@@ -57,6 +57,12 @@ export type ActionDtoShape_00637bc0469c177d = [
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
     }
 ][0];
+export type ActionDtoShape_006f29d8e51e69fd = [
+    {
+        atmosphere: ActionDtoShape_7a7d5a64aca66db3;
+        theme: 'auto' | 'dark' | 'light';
+    }
+][0];
 export type ActionDtoShape_007565c8c05605ff = [
     {
         hidden?: boolean | undefined;
@@ -71,6 +77,23 @@ export type ActionDtoShape_007565c8c05605ff = [
 ][0];
 export type ActionDtoShape_00862a2afd61ff5b = [
     undefined | ActionDtoShape_89e27b8f0a080244 | ActionDtoShape_7c4de59d3850b0f7
+][0];
+export type ActionDtoShape_0089deb01f1dc717 = [
+    {
+        provenance: ActionDtoShape_fd2c0363213f92eb;
+        sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
+        name: string;
+        body: WidgetDefinitionBodyV1;
+        inputs: ActionDtoShape_ace499c46c5eeb47;
+        inputSchema: PluginJsonSchemaV2;
+        v: 1;
+        id: string;
+        description?: string | undefined;
+        publicPresentation?: ActionDtoShape_7e1460abd89ac8f8;
+        sessionInputPath?: string | undefined;
+        connectedAccountPurposeBindings?: ActionDtoShape_37da74f0c846aa41;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
 ][0];
 export type ActionDtoShape_008a952eba0bcfc3 = [
     {
@@ -221,9 +244,6 @@ export type ActionDtoShape_013d0d9e41f187f2 = [
         kind: 'lowercase-username';
     }
 ][0];
-export type ActionDtoShape_0154f8df4ad4ab23 = [
-    undefined | ActionDtoShape_41060caea9923a6a
-][0];
 export type ActionDtoShape_0169820a8e4bf7de = [
     undefined | ActionDtoShape_021a92de8d843ed1[]
 ][0];
@@ -243,9 +263,6 @@ export type ActionDtoShape_016da42fc1c0e751 = [
 ][0];
 export type ActionDtoShape_016ea244a75d669e = [
     undefined | ActionDtoShape_d70bf9fcfeee5ffd | ActionDtoShape_3b0c3ec6c11f445e
-][0];
-export type ActionDtoShape_017a2f45ed9c909a = [
-    undefined | ActionDtoShape_a93d225f4096cade
 ][0];
 export type ActionDtoShape_017de4df5167679c = [
     {
@@ -333,21 +350,6 @@ export type ActionDtoShape_01c2d5c2d26b2e27 = [
         value: PluginJsonValueV2;
         title: ActionDtoShape_008fc4aa50175919;
         description?: ActionDtoShape_ec3d938d82ac1079;
-    }
-][0];
-export type ActionDtoShape_01c5938d436aa23b = [
-    {
-        trigger: ActionDtoShape_1da35f237ecc7328;
-        target: ActionDtoShape_981524228eaac888;
-        display?: ActionDtoShape_54a00f4925a8002f;
-        executionTarget?: ActionDtoShape_00862a2afd61ff5b;
-        approvalProfileId?: null | string | undefined;
-        inputs?: Record<string, unknown> | undefined;
-        deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
-        visibleTeamId?: null | string | undefined;
-        roleOverrides?: ActionDtoShape_0a718acb746e34af;
-        postSummaryToSource?: boolean | undefined;
-        onComplete?: ActionDtoShape_14ebf96cff2efd0c;
     }
 ][0];
 export type ActionDtoShape_01c9f300aeda0557 = [
@@ -461,6 +463,12 @@ export type ActionDtoShape_0245a3951662c2a0 = [
         c: string;
     } | ActionDtoShape_f1027b6521853f68
 ][0];
+export type ActionDtoShape_024dd886e88fe2ab = [
+    {
+        kind: 'inline';
+        definition: ActionDtoShape_fd3a75d6338871ac;
+    }
+][0];
 export type ActionDtoShape_025194d335eb7e48 = [
     ActionDtoShape_06efb3ad7b79502f | ActionDtoShape_961466b579e54f6b | ActionDtoShape_c7ac0819f0d61112
 ][0];
@@ -523,13 +531,6 @@ export type ActionDtoShape_027a55100a6677ba = [
         format: ActionDtoShape_31363558cacf7c6e;
     }
 ][0];
-export type ActionDtoShape_02848ec9101133cf = [
-    {
-        code: 'access_denied' | 'action_disabled' | 'action_failed' | 'action_outcome_unknown' | 'admission_unavailable' | 'approval_canceled' | 'approval_context_unavailable' | 'approval_invalid' | 'approval_rejected' | 'approval_requester_unavailable' | 'approval_required' | 'approval_stale' | 'bot_paused' | 'cancelled' | 'content_unavailable' | 'content_unpublished' | 'continuation_unavailable' | 'currentness_conflict' | 'custodian_only' | 'custodian_protected' | 'custody_pending' | 'daemon_upgrade_required' | 'data_key_not_required' | 'definition_exceeds_authority' | 'discussion_access_forbidden' | 'discussion_action_approval_origin_invalid' | 'discussion_action_approval_session_mismatch' | 'discussion_action_session_mismatch' | 'discussion_action_session_missing' | 'discussion_action_session_publisher_missing' | 'discussion_answer_policy_denied' | 'discussion_archived' | 'discussion_content_unavailable' | 'discussion_data_key_changed' | 'discussion_encryption_mode_mismatch' | 'discussion_idempotency_conflict' | 'discussion_invalid_content' | 'discussion_invalid_mention' | 'discussion_invalid_recipient_envelope' | 'discussion_invalid_reply_target' | 'discussion_machine_credential_not_current' | 'discussion_machine_custodian_mismatch' | 'discussion_machine_identity_mismatch' | 'discussion_machine_identity_missing' | 'discussion_machine_installation_mismatch' | 'discussion_machine_installation_missing' | 'discussion_machine_publication_invalid' | 'discussion_manage_denied' | 'discussion_not_found' | 'discussion_owner_grant_invalid' | 'discussion_owner_transfer_required' | 'discussion_participant_required' | 'discussion_post_denied' | 'discussion_publication_context_unavailable' | 'discussion_publication_read_only' | 'discussion_read_cursor_invalid' | 'discussion_read_denied' | 'discussion_replay_account_mismatch' | 'discussion_replay_action_mismatch' | 'discussion_replay_approval_already_executed' | 'discussion_replay_approval_context_missing' | 'discussion_replay_approval_missing' | 'discussion_replay_approval_not_approved' | 'discussion_replay_approval_not_executing' | 'discussion_replay_approval_version_unsupported' | 'discussion_replay_approved_input_invalid' | 'discussion_replay_attempt_mismatch' | 'discussion_replay_caller_mismatch' | 'discussion_replay_content_mismatch' | 'discussion_replay_context_return_invalid' | 'discussion_replay_context_return_missing' | 'discussion_replay_current_home_mismatch' | 'discussion_replay_current_machine_mismatch' | 'discussion_replay_decision_authority_mismatch' | 'discussion_replay_delivery_mismatch' | 'discussion_replay_delivery_missing' | 'discussion_replay_discussion_mismatch' | 'discussion_replay_envelope_invalid' | 'discussion_replay_home_mismatch' | 'discussion_replay_invocation_mismatch' | 'discussion_replay_local_id_mismatch' | 'discussion_replay_machine_client_unavailable' | 'discussion_replay_machine_context_unavailable' | 'discussion_replay_machine_mismatch' | 'discussion_replay_mentions_not_empty' | 'discussion_replay_reply_target_mismatch' | 'discussion_replay_resource_not_ready' | 'discussion_replay_resource_unavailable' | 'discussion_replay_result_mismatch' | 'discussion_replay_return_invalid' | 'discussion_replay_return_missing' | 'discussion_replay_review_pending' | 'discussion_replay_run_mismatch' | 'discussion_replay_sealed_content_mismatch' | 'discussion_replay_server_mismatch' | 'discussion_replay_source_invalid' | 'discussion_subject_ineligible' | 'discussion_subject_not_found' | 'discussion_task_share_required' | 'discussion_task_thread_exists' | 'discussion_workflow_attempt_mismatch' | 'discussion_workflow_custody_missing' | 'discussion_workflow_discussion_mismatch' | 'discussion_workflow_frontier_mismatch' | 'discussion_workflow_invocation_custody_mismatch' | 'discussion_workflow_lifecycle_mismatch' | 'discussion_workflow_local_id_mismatch' | 'discussion_workflow_producer_mismatch' | 'discussion_workflow_question_missing' | 'discussion_workflow_reply_target_mismatch' | 'discussion_workflow_return_conflict' | 'discussion_workflow_runtime_principal_conflict' | 'discussions_unavailable' | 'encryption_material_unavailable' | 'encryption_setup_required' | 'event_watcher_not_current' | 'event_watcher_not_owned' | 'github_webhook_home_unreachable' | 'history_not_readable' | 'ineligible_state' | 'invalid_action_output' | 'invalid_input' | 'invalid_parameters' | 'invalid_recipient_envelope' | 'invalid_reference_scope' | 'invalid_token' | 'legacy_conversion_unsupported' | 'machine_key_changed' | 'machine_unavailable' | 'missing_reference' | 'native_goal_owner' | 'not_authenticated' | 'outcome_unknown' | 'permission_exceeds_ceiling' | 'policy_denied_field' | 'present_user_required' | 'principal_ineligible' | 'principal_not_found' | 'pull_request_link_required' | 'recipient_binding_changed' | 'recipient_encryption_incompatible' | 'recipient_key_pending' | 'recipient_key_unavailable' | 'requester_custody_unavailable' | 'role_policy_unenforceable' | 'role_runs_as_mismatch' | 'role_target_unavailable' | 'run_access_denied' | 'run_not_found' | 'session_already_started' | 'source_unavailable' | 'storage_unavailable' | 'subtree_denied' | 'target_unavailable' | 'team_authentication_required' | 'team_authentication_unavailable' | 'unsupported_action' | 'unsupported_operation' | 'visible_team_not_granted' | 'waiting_for_keys' | 'work_depth_exceeded' | 'workflow_authorization_revoked' | 'workflow_conversation_unavailable' | 'workflow_http_error' | 'workflow_input_too_large' | 'workflow_interaction_capacity_exceeded' | 'workflow_outcome_unresolved' | 'workflow_step_preparation_failed' | 'workflow_wait_self_dependency' | 'workflow_workspace_restore_failed' | 'workflow_workspace_restore_unavailable';
-        phase: 'action_admission' | 'machine_publisher' | 'publisher_request' | 'session_publisher' | 'session_transport' | 'workflow_publication';
-        retryable: boolean;
-    }
-][0];
 export type ActionDtoShape_028ce1fce5941de1 = [
     {
         id: string;
@@ -558,6 +559,9 @@ export type ActionDtoShape_028ce1fce5941de1 = [
         requiresMachineLogin?: string | undefined;
         codingPromptBehaviorV1?: ActionDtoShape_aae29b86e22bf76b;
     }
+][0];
+export type ActionDtoShape_02a1cbd027ea59e4 = [
+    ActionDtoShape_8240b645b6f7144f | ActionDtoShape_b9f4fed6b6f85d06
 ][0];
 export type ActionDtoShape_02a86096a043b13d = [
     ActionDtoShape_ec6ff9a9fad50ef0 | ActionDtoShape_94bd8b02c7e2cb15 | ActionDtoShape_4369e79012510a03
@@ -633,61 +637,6 @@ export type ActionDtoShape_030130108edf3d2f = [
         fields: (ActionDtoShape_b46051cba5230a64)[];
     }
 ][0];
-export type ActionDtoShape_030780e0c8ab1a20 = [
-    {
-        directory: ActionDtoShape_57f4261280d9de66;
-        executionTarget?: ActionDtoShape_66b7d607d402735d;
-        agentTarget?: ActionDtoShape_6ebefebd9fe5f287;
-        spokenModelName?: string | undefined;
-        modelSelectionInput?: ActionDtoShape_622d801bd6acefad;
-        connectedServicesAuthIntent?: ActionDtoShape_8050ec56507e3323;
-        organizationPlacement?: ActionDtoShape_82cfb7a7e2529ccc;
-        agentArgs?: string[] | undefined;
-        creationKey?: string | undefined;
-        machineSetupPlanInput?: ActionDtoShape_d62ae25875fcd603;
-        managedTargetPlacement?: ActionDtoShape_498da68fc2cd5f82;
-        isolationOverride?: 'directly' | undefined;
-        sessionPlacement?: ActionDtoShape_5dcbcb939adbb853;
-        agentInstallConsent?: ActionDtoShape_28f5caca79d022c7;
-        observeSessionCommit?: true | undefined;
-        authoringOrigin?: ActionDtoShape_044d9e3eb6c5f832;
-        identity?: ActionDtoShape_74faeb0eb8dcfca5;
-        attestedContext?: ActionDtoShape_fc379d57973b412c;
-        managedCreation?: ActionDtoShape_abab25127a501f0b;
-        discussionParticipant?: ActionDtoShape_5e01244afb866c77;
-        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
-        initialInput?: ActionDtoShape_bd1fcde7bb3eb359;
-        initialTriggers?: ActionDtoShape_863d1cb5e9a08001;
-        initialAccess?: ActionDtoShape_b7855f48544cb6c4;
-        manager?: undefined | {
-            sessionId: string;
-        };
-        agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
-        sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
-        environmentVariables?: Record<string, string> | undefined;
-        placementOrigin?: ActionDtoShape_7422862546408acd;
-        projectContext?: ActionDtoShape_332d7bf5230aed05;
-        roleId?: string | undefined;
-        modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
-        profileId?: string | undefined;
-        approvalProfileId?: null | string | undefined;
-        secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
-        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
-        agentModeId?: string | undefined;
-        configuration?: unknown;
-        connectedServices?: ActionDtoShape_e29cc244f1469c58;
-        capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
-        transcriptStorage?: 'direct' | 'persisted' | undefined;
-        terminal?: ActionDtoShape_377a87c7d2376dcb;
-        checkoutCreationDraft?: ActionDtoShape_90ee717bf4ea6a6e;
-        title?: string | undefined;
-        memoryEnabled?: boolean | undefined;
-        primaryTeamId?: null | string | undefined;
-        teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
-        allowedTools?: string[] | undefined;
-        unlistedTools?: 'ask' | 'deny' | undefined;
-    }
-][0];
 export type ActionDtoShape_031ae4609b8059eb = [
     {
         kind: 'providerSubject' | 'provisionalLocalSubject';
@@ -709,14 +658,6 @@ export type ActionDtoShape_03226b1f65fdbf58 = [
         kind: 'unavailable';
         reason: 'admission_unavailable' | 'cancelled' | 'denied' | 'follow_only' | 'secret_redaction_unavailable' | 'unavailable' | 'unsupported';
         recipeRemedy?: ActionDtoShape_d43c3c3723bea539;
-    }
-][0];
-export type ActionDtoShape_034662a017a80fb9 = [
-    {
-        v: 1;
-        surface: ActionDtoShape_964ce6373ebb5217;
-        items: (ActionDtoShape_a170557f0a449faa)[];
-        name?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_034d88a84afe0b43 = [
@@ -789,15 +730,12 @@ export type ActionDtoShape_03c00eb341b6d57d = [
         effect: 'delete' | 'stop';
     }
 ][0];
+export type ActionDtoShape_03c326a8cb7714da = [
+    ActionDtoShape_389a62dc2c70b3e5 | ActionDtoShape_77e960c24028b3b5
+][0];
 export type ActionDtoShape_03c787cc7314c2da = [
     {
         expectedGeneration: string;
-    }
-][0];
-export type ActionDtoShape_03d08e462e8ddd3f = [
-    {
-        source: 'picture';
-        picture: ActionDtoShape_635e08a7e71846bc;
     }
 ][0];
 export type ActionDtoShape_03d19e54a2d72af4 = [
@@ -875,56 +813,6 @@ export type ActionDtoShape_0409e27b580e1571 = [
         adapter: ActionDtoShape_ced0351403049665;
         file: string;
         target: string;
-    }
-][0];
-export type ActionDtoShape_040aee2283d056f6 = [
-    {
-        directory: ActionDtoShape_57f4261280d9de66;
-        agentTarget: ActionDtoShape_b219889d3bedadb8;
-        identity?: ActionDtoShape_74faeb0eb8dcfca5;
-        title?: string | undefined;
-        profileId?: string | undefined;
-        allowedTools?: string[] | undefined;
-        initialInput?: ActionDtoShape_bd1fcde7bb3eb359;
-        terminal?: ActionDtoShape_377a87c7d2376dcb;
-        manager?: undefined | {
-            sessionId: string;
-        };
-        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
-        primaryTeamId?: null | string | undefined;
-        discussionParticipant?: ActionDtoShape_5e01244afb866c77;
-        modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
-        connectedServices?: ActionDtoShape_e29cc244f1469c58;
-        approvalProfileId?: null | string | undefined;
-        configuration?: unknown;
-        roleId?: string | undefined;
-        sessionPlacement?: ActionDtoShape_5dcbcb939adbb853;
-        capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
-        organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
-        attestedContext?: ActionDtoShape_fc379d57973b412c;
-        placementOrigin?: ActionDtoShape_7422862546408acd;
-        projectContext?: ActionDtoShape_332d7bf5230aed05;
-        secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
-        agentModeId?: string | undefined;
-        unlistedTools?: 'ask' | 'deny' | undefined;
-        transcriptStorage?: 'direct' | 'persisted' | undefined;
-        checkoutCreationDraft?: ActionDtoShape_90ee717bf4ea6a6e;
-        memoryEnabled?: boolean | undefined;
-        teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
-        agentArgs?: string[] | undefined;
-        creationKey?: string | undefined;
-        machineSetupPlanInput?: ActionDtoShape_d62ae25875fcd603;
-        managedTargetPlacement?: ActionDtoShape_498da68fc2cd5f82;
-        isolationOverride?: 'directly' | undefined;
-        agentInstallConsent?: ActionDtoShape_28f5caca79d022c7;
-        observeSessionCommit?: true | undefined;
-        authoringOrigin?: ActionDtoShape_044d9e3eb6c5f832;
-        managedCreation?: ActionDtoShape_abab25127a501f0b;
-        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
-        initialTriggers?: ActionDtoShape_863d1cb5e9a08001;
-        initialAccess?: ActionDtoShape_b7855f48544cb6c4;
-        agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
-        sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
     }
 ][0];
 export type ActionDtoShape_040ca5b5238cad60 = [
@@ -1066,6 +954,9 @@ export type ActionDtoShape_04bdd42ae664d502 = [
         serverId: string;
     }
 ][0];
+export type ActionDtoShape_04c03006a7efc568 = [
+    null | ActionDtoShape_f6953c3d019b7242
+][0];
 export type ActionDtoShape_04c136ccad735910 = [
     {
         contentArtifactId: string;
@@ -1195,6 +1086,39 @@ export type ActionDtoShape_051068a7283ca9d5 = [
         version: string;
     }
 ][0];
+export type ActionDtoShape_0515f5805dda3575 = [
+    {
+        v: 1;
+        authority: 'account_automation' | 'present_user';
+        surface: 'agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice';
+        caller: ActionDtoShape_77534bf5345eec2d;
+        serverId: string;
+        actionId: 'account.apiTokens.create' | 'account.apiTokens.list' | 'account.apiTokens.revoke' | 'account.apiTokens.revokeAll' | 'account.apiTokens.update' | 'account.credentials.forgetAll' | 'account.delete' | 'account.devices.approve' | 'account.email.change.request' | 'account.encryption.automationTemplates.recover' | 'account.encryption.historicalKey.forget' | 'account.home_continuation.invoke' | 'account.name.set' | 'account.password.change' | 'account.password.enroll' | 'account.password.remove' | 'account.plan.get' | 'account.plugins.availability.intent.set' | 'account.plugins.data.erase' | 'account.profile.get' | 'account.public_profile.embed.get' | 'account.public_profile.get' | 'account.public_profile.pause' | 'account.public_profile.preview' | 'account.public_profile.publish' | 'account.public_profile.refresh' | 'account.public_profile.report.get' | 'account.public_profile.resume' | 'account.public_profile.unpublish' | 'account.public_profile.update' | 'account.security.get' | 'account.sessions.signOutEverywhere' | 'account.signIns.list' | 'account.signIns.revoke' | 'account.signOut' | 'account.terminals.approve' | 'account.username.check' | 'account.username.release' | 'account.username.set' | 'action.invoke' | 'action.operations.cancel' | 'action.operations.get' | 'action.operations.list' | 'action.operations.task.respond' | 'action.options.resolve' | 'action.spec.get' | 'action.spec.search' | 'actions.policy.get' | 'actions.policy.reset' | 'actions.policy.set' | 'agents.acp.backends.delete' | 'agents.acp.backends.get' | 'agents.acp.backends.installFromRegistry' | 'agents.acp.backends.upsert' | 'agents.backends.list' | 'agents.config_options.list' | 'agents.models.list' | 'agents.session_modes.list' | 'app.icon.list' | 'app.icon.set' | 'app.updates.check' | 'app.updates.get' | 'app.updates.restart' | 'app.updates.retry' | 'app.updates.skip' | 'app.updates.update' | 'appearance.themes.apply' | 'appearance.themes.delete' | 'appearance.themes.duplicate' | 'appearance.themes.export' | 'appearance.themes.get' | 'appearance.themes.import' | 'appearance.themes.install' | 'appearance.themes.keep' | 'appearance.themes.list' | 'appearance.themes.revert' | 'appearance.themes.save' | 'appearance.themes.sharePlugin' | 'appearance.themes.store.get' | 'appearance.themes.tryOn' | 'appearance.themes.undo' | 'appearance.themes.uninstall' | 'approval.request.create' | 'approval.request.decide' | 'approval.request.get' | 'approval.request.list' | 'artifact.access.grants.list' | 'artifact.access.grants.remove' | 'artifact.access.grants.set' | 'artifact.create' | 'artifact.delete' | 'artifact.export' | 'artifact.folder.set' | 'artifact.folders.create' | 'artifact.folders.delete' | 'artifact.folders.list' | 'artifact.folders.move' | 'artifact.folders.read' | 'artifact.folders.rename' | 'artifact.get' | 'artifact.list' | 'artifact.public_link.audit' | 'artifact.public_link.create' | 'artifact.public_link.join' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.publish_from_file' | 'artifact.revisions.list' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.update' | 'automation.conversation.admit' | 'automation.conversation.target.verify' | 'automation.conversation.targets.list' | 'automation.event.admit' | 'automation.event.source.status.report' | 'automation.event.sources.list' | 'automation.run.reply_handoff.retry' | 'automation.run.result.redeliver' | 'billing.checkout.open' | 'billing.manage.open' | 'billing.refresh' | 'billing.restore' | 'boards.apply' | 'boards.list' | 'browser.automation.answerDialog' | 'browser.automation.cancelActive' | 'browser.automation.click' | 'browser.automation.clipboardRead' | 'browser.automation.clipboardWrite' | 'browser.automation.download' | 'browser.automation.drag' | 'browser.automation.focus' | 'browser.automation.getInteractionState' | 'browser.automation.goBack' | 'browser.automation.goForward' | 'browser.automation.hover' | 'browser.automation.navigate' | 'browser.automation.press' | 'browser.automation.queryElements' | 'browser.automation.reload' | 'browser.automation.scroll' | 'browser.automation.secret.fill' | 'browser.automation.select' | 'browser.automation.semanticSnapshot' | 'browser.automation.setValue' | 'browser.automation.snapshot' | 'browser.automation.status' | 'browser.automation.tap' | 'browser.automation.timeline.get' | 'browser.automation.type' | 'browser.automation.upload' | 'browser.automation.waitFor' | 'browser.context.annotation.attachDraft' | 'browser.context.annotation.cancel' | 'browser.context.annotation.setDraftComment' | 'browser.context.annotation.start' | 'browser.context.attachToAgentTurn' | 'browser.context.attachToComposer' | 'browser.context.captureConsoleSummary' | 'browser.context.captureNetworkSummary' | 'browser.context.capturePage' | 'browser.context.captureScreenshot' | 'browser.context.captureSelectedElement' | 'browser.context.clear' | 'browser.control.handBack' | 'browser.control.takeControl' | 'browser.diagnostics.clear' | 'browser.diagnostics.elementPicker.cancel' | 'browser.diagnostics.elementPicker.start' | 'browser.diagnostics.eval' | 'browser.diagnostics.getProperties' | 'browser.diagnostics.pause' | 'browser.diagnostics.releaseObjectGroup' | 'browser.diagnostics.resume' | 'browser.diagnostics.snapshot' | 'browser.extensions.disable' | 'browser.extensions.enable' | 'browser.extensions.install' | 'browser.extensions.list' | 'browser.extensions.openActionPopup' | 'browser.extensions.openOptions' | 'browser.extensions.remove' | 'browser.extensions.update' | 'browser.goBack' | 'browser.goForward' | 'browser.navigate' | 'browser.profile.create' | 'browser.profile.delete' | 'browser.profile.list' | 'browser.profile.logins.import' | 'browser.profile.select' | 'browser.recording.attachToComposer' | 'browser.recording.cancel' | 'browser.recording.cleanupExpired' | 'browser.recording.discard' | 'browser.recording.listForView' | 'browser.recording.start' | 'browser.recording.status' | 'browser.recording.stop' | 'browser.reload' | 'browser.sandbox.install' | 'browser.stop' | 'browser.target.set' | 'browser.view.close' | 'browser.view.focus' | 'browser.view.list' | 'browser.view.open' | 'browser.view.openDevtools' | 'browser.view.openExternal' | 'browser.view.setViewport' | 'browser.workspace.open' | 'bugreport.collectDiagnostics' | 'bugreport.getLogTail' | 'bugreport.submit' | 'bugreport.uploadArtifact' | 'capture.view' | 'clipboard.write' | 'code.callHierarchy.get' | 'code.codeAction.apply' | 'code.codeActions.list' | 'code.completion.list' | 'code.definition.get' | 'code.diagnostics.list' | 'code.file.rename.apply' | 'code.file.rename.preview' | 'code.format.apply' | 'code.hover.get' | 'code.implementation.get' | 'code.imports.organize' | 'code.references.list' | 'code.rename.apply' | 'code.rename.preview' | 'code.restart' | 'code.signature.get' | 'code.symbols.list' | 'code.symbols.workspace' | 'code.typeDefinition.get' | 'collection.space.membership.set' | 'composer.attachments.pick' | 'composer.transaction.apply' | 'computer.capture' | 'computer.clipboard.read' | 'computer.clipboard.write' | 'computer.control.handBack' | 'computer.control.interrupt' | 'computer.control.status' | 'computer.input' | 'computer.permissions.openSettings' | 'computer.query' | 'computer.recording.attachToComposer' | 'computer.recording.cancel' | 'computer.recording.cleanupExpired' | 'computer.recording.discard' | 'computer.recording.listForTarget' | 'computer.recording.start' | 'computer.recording.status' | 'computer.recording.stop' | 'computer.secret.fill' | 'computer.target.close' | 'computer.target.get' | 'computer.target.select' | 'computer.targets.list' | 'connectedServices.accounts.credentials.save' | 'connectedServices.accounts.default.set' | 'connectedServices.accounts.list' | 'connectedServices.accounts.purposeDefault.set' | 'connectedServices.accounts.rename' | 'connectedServices.accounts.revoke' | 'connectedServices.accounts.testConnection' | 'connectedServices.acknowledgements.reset' | 'connectedServices.acknowledgements.set' | 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.beginReconnect' | 'connectedServices.authentication.cancel' | 'connectedServices.authentication.completeOAuth' | 'connectedServices.authentication.continueConnect' | 'connectedServices.authentication.pending.list' | 'connectedServices.authentication.pollDevice' | 'connectedServices.authentication.read' | 'connectedServices.authentication.reconcile' | 'connectedServices.authentication.resumeDevice' | 'connectedServices.authentication.submitManual' | 'connectedServices.billing.open' | 'connectedServices.catalog.list' | 'connectedServices.configuration.get' | 'connectedServices.configuration.replace' | 'connectedServices.identityPrivacy.set' | 'connectedServices.labels.reset' | 'connectedServices.labels.set' | 'connectedServices.pools.create' | 'connectedServices.pools.default.set' | 'connectedServices.pools.delete' | 'connectedServices.pools.get' | 'connectedServices.pools.members.add' | 'connectedServices.pools.members.patch' | 'connectedServices.pools.members.remove' | 'connectedServices.pools.patch' | 'connectedServices.pools.reorder' | 'connectedServices.pools.selection.get' | 'connectedServices.pools.switchNow' | 'connectedServices.purposes.default.set' | 'connectedServices.quota.get' | 'connectedServices.quota.refresh' | 'connectedServices.quota.reset' | 'connectedServices.subscription.price.set' | 'daemon.filesystem.browseDirectory' | 'daemon.filesystem.copy' | 'daemon.filesystem.createDirectory' | 'daemon.filesystem.delete' | 'daemon.filesystem.download' | 'daemon.filesystem.getDirectoryTree' | 'daemon.filesystem.listDirectory' | 'daemon.filesystem.listFiles' | 'daemon.filesystem.listRoots' | 'daemon.filesystem.readFile' | 'daemon.filesystem.rename' | 'daemon.filesystem.transfer.cancel' | 'daemon.filesystem.upload' | 'daemon.filesystem.writeFile' | 'deployments.backups.configure' | 'deployments.backups.history' | 'deployments.backups.inventory' | 'deployments.backups.prune' | 'deployments.backups.restore' | 'deployments.backups.run' | 'deployments.backups.test' | 'deployments.backups.verify' | 'deployments.bindings.set' | 'deployments.cancel' | 'deployments.data.page' | 'deployments.data.size' | 'deployments.deploy' | 'deployments.domains.add' | 'deployments.domains.dns.create' | 'deployments.domains.dns.verify' | 'deployments.domains.get' | 'deployments.domains.list' | 'deployments.domains.page' | 'deployments.domains.remove' | 'deployments.domains.verify' | 'deployments.drift.read' | 'deployments.environments.controller.set' | 'deployments.environments.create' | 'deployments.environments.delete' | 'deployments.environments.get' | 'deployments.environments.list' | 'deployments.environments.maintenance.set' | 'deployments.environments.moveToRepository' | 'deployments.environments.telemetry.set' | 'deployments.environments.update' | 'deployments.health.current' | 'deployments.health.read' | 'deployments.logs.read' | 'deployments.observation.get' | 'deployments.prepare' | 'deployments.promote' | 'deployments.publish.prepare' | 'deployments.receipts.get' | 'deployments.receipts.list' | 'deployments.receipts.observe' | 'deployments.restart' | 'deployments.rollback' | 'deployments.suggestions.catalog' | 'deployments.suggestions.check' | 'deployments.targets.check' | 'deployments.targets.link' | 'deployments.targets.unlink' | 'deployments.teardown' | 'deployments.templates.instantiate' | 'desktop.displays.list' | 'desktop.notch.set' | 'desktop.windows.open' | 'devices.simulator.accessibility.press' | 'devices.simulator.accessibility.snapshot' | 'devices.simulator.app.launch' | 'devices.simulator.app.terminate' | 'devices.simulator.appearance.set' | 'devices.simulator.device.boot' | 'devices.simulator.device.powerOff' | 'devices.simulator.hardware.button' | 'devices.simulator.input.button' | 'devices.simulator.input.key' | 'devices.simulator.input.orientation' | 'devices.simulator.input.pinch' | 'devices.simulator.input.rotate' | 'devices.simulator.input.swipe' | 'devices.simulator.input.tap' | 'devices.simulator.input.text' | 'devices.simulator.lease.acquire' | 'devices.simulator.lease.release' | 'devices.simulator.lease.renew' | 'devices.simulator.list' | 'devices.simulator.location.clear' | 'devices.simulator.location.set' | 'devices.simulator.permission.set' | 'devices.simulator.push.send' | 'devices.simulator.rotation.set' | 'devices.simulator.screenshot.capture' | 'devices.simulator.sideband.request' | 'devices.simulator.stream.fps.set' | 'devices.simulator.stream.keyframe' | 'devices.simulator.stream.quality.set' | 'devices.simulator.stream.scale.set' | 'devices.simulator.stream.snapshot' | 'devices.simulator.textSize.set' | 'devices.simulator.url.open' | 'diagnostics.daemons.check' | 'diagnostics.diagnosis.run' | 'diagnostics.status.get' | 'discussion.access.grants.list' | 'discussion.access.grants.remove' | 'discussion.access.grants.set' | 'discussion.archive' | 'discussion.attachment.read' | 'discussion.attachment.remove' | 'discussion.candidates.list' | 'discussion.create' | 'discussion.get' | 'discussion.invite' | 'discussion.leave' | 'discussion.list' | 'discussion.list.view.get' | 'discussion.list.view.reset' | 'discussion.list.view.set' | 'discussion.owner.transfer' | 'discussion.participant.policy.set' | 'discussion.participant.remove' | 'discussion.participants.list' | 'discussion.pass' | 'discussion.post' | 'discussion.read' | 'discussion.read_state.set' | 'discussion.rename' | 'discussion.reply' | 'discussion.restore' | 'discussion.second_opinion.start' | 'discussion.settings.get' | 'discussion.settings.set' | 'doc.comment.reply' | 'doc.edit.accept' | 'doc.edit.decline' | 'doc.edit.propose' | 'doc.read' | 'execution.run.action' | 'execution.run.cancel_turn' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'execution.run.get' | 'execution.run.list' | 'execution.run.permission.respond' | 'execution.run.send' | 'execution.run.start' | 'execution.run.stop' | 'execution.run.stream.cancel' | 'execution.run.stream.read' | 'execution.run.stream.start' | 'execution.run.wait' | 'file.editor.resolve' | 'file.editor.save' | 'file.view.get' | 'file.view.preference.set' | 'file.view.set' | 'files.save' | 'follow.get' | 'follow.list' | 'follow.preferences.get' | 'follow.preferences.set' | 'follow.preview' | 'follow.remove' | 'follow.set' | 'friends.add' | 'friends.remove' | 'github.star' | 'github.star.status' | 'home.accounts.delete' | 'home.accounts.disable' | 'home.accounts.enable' | 'home.accounts.get' | 'home.accounts.list' | 'home.accounts.role.set' | 'home.accounts.search' | 'home.accounts.signOutEverywhere' | 'home.audit.list' | 'home.emptiness.get' | 'home.governance.claim' | 'home.governance.eligibility.get' | 'home.governance.get' | 'home.hub.layout.get' | 'home.hub.layout.update' | 'home.identity.connections.create' | 'home.identity.connections.disable' | 'home.identity.connections.enable' | 'home.identity.connections.list' | 'home.identity.connections.remove' | 'home.identity.connections.remove.preview' | 'home.identity.connections.settings.update' | 'home.identity.connections.test.consume' | 'home.identity.connections.test.start' | 'home.identity.workos.adminPortalLink.create' | 'home.identity.workos.connection.create' | 'home.identity.workos.connection.set' | 'home.identity.workos.reconcile' | 'home.mailDelivery.get' | 'home.mailDelivery.test' | 'home.policy.set' | 'home.public_profiles.handle_reclaim' | 'home.public_profiles.restore' | 'home.public_profiles.restrict' | 'home.reachNudge.dismiss' | 'home.reachability.get' | 'home.reachability.iroh.set' | 'home.retention.dryRun' | 'home.runtime.get' | 'home.runtime.restart' | 'home.search.rebuild' | 'home.settings.get' | 'home.settings.set' | 'homes.connect' | 'homes.connect_and_focus' | 'homes.forget' | 'homes.personal.create' | 'homes.reconnect' | 'homes.switch' | 'identity.githubApps.create' | 'identity.githubApps.list' | 'identity.githubApps.manifestSetup.start' | 'identity.githubApps.remove' | 'identity.githubApps.update' | 'identity.githubApps.verifyInstallation' | 'identity.providers.create' | 'identity.providers.disable' | 'identity.providers.enable' | 'identity.providers.list' | 'identity.providers.remove' | 'identity.providers.remove.preview' | 'identity.providers.secret.replace' | 'identity.providers.test.consume' | 'identity.providers.test.start' | 'identity.providers.update' | 'identity.providers.validate' | 'inbox.get' | 'inbox.mark_all_read' | 'inbox.notice.dismiss' | 'inbox.notice.reminder.set' | 'launch_profiles.create' | 'launch_profiles.delete' | 'launch_profiles.draft.discard' | 'launch_profiles.duplicate' | 'launch_profiles.edit' | 'launch_profiles.enabled.set' | 'launch_profiles.favorite.set' | 'launch_profiles.legacy.convert' | 'launch_profiles.legacy.preview' | 'launch_profiles.legacy.resolve_conflict' | 'launch_profiles.prompt_stack.update' | 'launch_profiles.publish' | 'launch_profiles.read' | 'launch_profiles.save' | 'launch_profiles.search' | 'launch_profiles.secrets.select' | 'launch_profiles.select' | 'links.openExternal' | 'localServices.actions.copyUrl' | 'localServices.actions.forget' | 'localServices.actions.openPreview' | 'localServices.actions.restartManaged' | 'localServices.actions.stopManaged' | 'localServices.actions.terminateDetected' | 'localServices.inventory.list' | 'localServices.inventory.refresh' | 'localServices.launcher.history.clear' | 'localServices.launcher.openPreview' | 'localServices.launcher.registerPreview' | 'localServices.launcher.snapshot' | 'localServices.launcher.start' | 'localServices.preview.openOrCreate' | 'localServices.preview.revoke' | 'localServices.preview.status' | 'localServices.publicPreview.copyUrl' | 'localServices.publicPreview.create' | 'localServices.publicPreview.revoke' | 'localServices.publicPreview.status' | 'machines.access.grant.remove' | 'machines.access.grant.set' | 'machines.access.grants.list' | 'machines.access.leave' | 'machines.access.prepareKeys' | 'machines.activity.list' | 'machines.add.command' | 'machines.add.local.cancel' | 'machines.add.local.start' | 'machines.add.ssh.cancel' | 'machines.add.ssh.respond' | 'machines.add.ssh.start' | 'machines.add.ssh.status' | 'machines.agentIsolation.preview' | 'machines.agentIsolation.set' | 'machines.agentIsolation.status' | 'machines.agents.install' | 'machines.agents.install.cancel' | 'machines.agents.install.list' | 'machines.agents.install.status' | 'machines.agents.list' | 'machines.agents.signIn.cancel' | 'machines.agents.signIn.restart' | 'machines.agents.signIn.start' | 'machines.agents.signIn.status' | 'machines.agents.uninstall' | 'machines.capabilities.detect' | 'machines.capabilities.install' | 'machines.cli.update' | 'machines.command.run' | 'machines.daemon.stop' | 'machines.detail' | 'machines.doctor.snapshot' | 'machines.guard.activity.list' | 'machines.guard.activity.undo' | 'machines.guard.get' | 'machines.guard.idleStop.keepRunning' | 'machines.guard.sessionCeiling.set' | 'machines.isolation.get' | 'machines.isolation.set' | 'machines.list' | 'machines.local.service.autostart.set' | 'machines.local.service.cancel' | 'machines.local.service.disconnect' | 'machines.local.service.pathExposure.set' | 'machines.local.service.restart' | 'machines.local.service.start' | 'machines.local.service.status' | 'machines.local.service.stop' | 'machines.local.service.update' | 'machines.managed.acquire' | 'machines.managed.birth.get' | 'machines.managed.bootstrap.respond' | 'machines.managed.bootstrap.retry' | 'machines.managed.cancel' | 'machines.managed.controller.update' | 'machines.managed.credentials.install' | 'machines.managed.delete' | 'machines.managed.exec' | 'machines.managed.get' | 'machines.managed.inspect' | 'machines.managed.list' | 'machines.managed.power.set' | 'machines.managed.rebuild' | 'machines.managed.references.get' | 'machines.managed.resize' | 'machines.managed.retention.update' | 'machines.managed.retire' | 'machines.managed.setup.skip' | 'machines.metadata.update' | 'machines.pairing.cancel' | 'machines.pairing.create' | 'machines.pools.create' | 'machines.pools.delete' | 'machines.pools.get' | 'machines.pools.list' | 'machines.pools.resolve' | 'machines.pools.update' | 'machines.presence.read' | 'machines.presets.archive' | 'machines.presets.create' | 'machines.presets.get' | 'machines.presets.list' | 'machines.presets.prepare' | 'machines.presets.restore' | 'machines.presets.update' | 'machines.processes.check' | 'machines.processes.get' | 'machines.processes.kill' | 'machines.processes.leftBehind.cleanUp' | 'machines.processes.list' | 'machines.processes.startAgain' | 'machines.processes.stop' | 'machines.provisioners.check' | 'machines.provisioners.list' | 'machines.provisioners.options' | 'machines.reachability.configure' | 'machines.reachability.inspect' | 'machines.reboot' | 'machines.remove' | 'machines.replacement.clear' | 'machines.replacement.set' | 'machines.resources.outcomes.read' | 'machines.resources.policy.get' | 'machines.resources.policy.set' | 'machines.roles.get' | 'machines.roles.list' | 'machines.roles.set' | 'machines.runs.list' | 'machines.scheduled.list' | 'machines.scheduled.watch' | 'machines.security.inspect' | 'machines.services.adopt' | 'machines.services.control' | 'machines.services.detail' | 'machines.services.discovery' | 'machines.services.exec' | 'machines.services.list' | 'machines.services.logs.read' | 'machines.services.unwatch' | 'machines.services.watch' | 'machines.setup.adminAccess.inspect' | 'machines.setup.adminAccess.set' | 'machines.setup.apply' | 'machines.setup.plan' | 'machines.setup.remove' | 'machines.setup.updates.apply' | 'machines.setup.updates.rollout' | 'machines.storage.category.list' | 'machines.storage.deleteNow' | 'machines.storage.docker.prune' | 'machines.storage.items.check' | 'machines.storage.path.capacity.get' | 'machines.storage.pile.get' | 'machines.storage.pile.set' | 'machines.storage.protected.add' | 'machines.storage.protected.remove' | 'machines.storage.scan.cancel' | 'machines.storage.scan.get' | 'machines.storage.scan.skip' | 'machines.storage.scan.start' | 'machines.storage.size.refresh' | 'machines.storage.suggestions.decline' | 'machines.storage.suggestions.list' | 'machines.storage.summary.get' | 'machines.storage.trash.empty' | 'machines.storage.trash.move' | 'machines.storage.trash.restore' | 'machines.storage.worktrees.list' | 'machines.terminal.close' | 'machines.terminal.list' | 'machines.terminal.open' | 'machines.terminal.read' | 'machines.terminal.restart' | 'machines.terminal.write' | 'machines.vitals.get' | 'machines.vitals.history.get' | 'machines.vitals.summaries.list' | 'machines.work.summary.get' | 'machines.worker.policy.get' | 'machines.worker.policy.set' | 'mcp.found.adopt' | 'mcp.found.list' | 'mcp.rules.set' | 'mcp.servers.create' | 'mcp.servers.delete' | 'mcp.servers.duplicate' | 'mcp.servers.import' | 'mcp.servers.list' | 'mcp.servers.read' | 'mcp.servers.signIn.start' | 'mcp.servers.test' | 'mcp.servers.tools.list' | 'mcp.servers.tools.set' | 'mcp.servers.update' | 'media.annotation.apply' | 'media.annotation.read' | 'memory.clear_index' | 'memory.decision.save' | 'memory.ensure_up_to_date' | 'memory.forget' | 'memory.get_window' | 'memory.list' | 'memory.read' | 'memory.remember' | 'memory.search' | 'memory.status' | 'memory.update' | 'models.favorite.set' | 'notifications.desktop.permission.read' | 'notifications.desktop.permission.request' | 'notifications.expoPush.update' | 'notifications.notify_me' | 'notifications.push.permission.read' | 'notifications.push.permission.request' | 'notifications.push.register' | 'notifications.push.test' | 'notifications.push.tokens.list' | 'notifications.push.tokens.remove' | 'notifications.sounds.preview' | 'notifications.test' | 'notifications.webhooks.add' | 'notifications.webhooks.list' | 'notifications.webhooks.remove' | 'notifications.webhooks.signingSecret.clear' | 'notifications.webhooks.signingSecret.set' | 'notifications.webhooks.test' | 'notifications.webhooks.update' | 'paths.list_recent' | 'peerMediation.observability.snapshot' | 'peerMediation.observability.subscribe' | 'peerMediation.observability.unsubscribe' | 'pet.delete' | 'pet.import' | 'plugin.webhook.delivery.discard' | 'plugin.webhook.delivery.movePending' | 'plugin.webhook.delivery.replay' | 'plugin.webhook.endpoint.checkCorrespondence' | 'plugin.webhook.endpoint.convergeTarget' | 'plugin.webhook.endpoint.credential.configure' | 'plugin.webhook.endpoint.credential.finishRotation' | 'plugin.webhook.endpoint.credential.rotate' | 'plugin.webhook.endpoint.ensure' | 'plugin.webhook.endpoint.read' | 'plugin.webhook.endpoint.retarget' | 'plugin.webhook.endpoint.revoke' | 'plugins.account.cache.clear' | 'plugins.account.hosting.remove' | 'plugins.account.hosting.set' | 'plugins.account.release.select' | 'plugins.change.status' | 'plugins.collections.shared.get' | 'plugins.collections.shared.grants.list' | 'plugins.collections.shared.grants.revoke' | 'plugins.collections.shared.grants.set' | 'plugins.collections.shared.list' | 'plugins.collections.shared.put' | 'plugins.dev.build' | 'plugins.dev.install' | 'plugins.dev.publication.inspect' | 'plugins.dev.publication.prepare' | 'plugins.dev.publication.status' | 'plugins.dev.publish' | 'plugins.dev.submit' | 'plugins.dev.test' | 'plugins.dev.typecheck' | 'plugins.dev.unregister' | 'plugins.disable' | 'plugins.doctor' | 'plugins.enable' | 'plugins.execution_origin.clear' | 'plugins.execution_origin.list' | 'plugins.execution_origin.set' | 'plugins.git.preview' | 'plugins.install' | 'plugins.list' | 'plugins.logs.read' | 'plugins.npm_registry_profiles.add' | 'plugins.npm_registry_profiles.list' | 'plugins.npm_registry_profiles.login' | 'plugins.npm_registry_profiles.logout' | 'plugins.npm_registry_profiles.remove' | 'plugins.npm_registry_profiles.test' | 'plugins.npm_registry_profiles.update' | 'plugins.pack' | 'plugins.permissions.grants.dismissRequest' | 'plugins.permissions.grants.grant' | 'plugins.permissions.grants.list' | 'plugins.permissions.grants.request' | 'plugins.permissions.grants.revoke' | 'plugins.reload' | 'plugins.rollback' | 'plugins.scaffold' | 'plugins.sessionHooks.disable' | 'plugins.sessionHooks.enable' | 'plugins.sessionHooks.install' | 'plugins.sessionHooks.status.get' | 'plugins.sessionHooks.uninstall' | 'plugins.settings.get' | 'plugins.settings.list' | 'plugins.settings.reset' | 'plugins.settings.secret.bind' | 'plugins.settings.secret.delete' | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.set' | 'plugins.trust.forget' | 'plugins.uninstall' | 'plugins.update_policy.set' | 'projects.compute.exec' | 'projects.context.update' | 'projects.deploymentDefaults.read' | 'projects.deploymentDefaults.set' | 'projects.execution.output.copy' | 'projects.execution.output.open' | 'projects.execution.output.read' | 'projects.inspect' | 'projects.list' | 'projects.manifest.update' | 'projects.open' | 'projects.organization.color.set' | 'projects.organization.update' | 'projects.pages.list' | 'projects.prepare' | 'projects.readiness.read' | 'projects.script.run' | 'projects.service.placement.get' | 'projects.service.placement.set' | 'projects.service.relocate' | 'projects.services.pin' | 'projects.sessionDefaults.get' | 'projects.setup.set' | 'projects.sources.create' | 'projects.sources.delete' | 'projects.sources.list' | 'projects.sources.moveToTeam' | 'projects.sources.read' | 'projects.sources.setupRequirements' | 'projects.sources.update' | 'projects.starters.create' | 'projects.trust.list' | 'projects.trust.revoke' | 'projects.visibility.set' | 'projects.worker.copy.inspect' | 'projects.worker.copy.retire' | 'projects.worker.preferences.get' | 'projects.worker.preferences.reset' | 'projects.worker.preferences.set' | 'projects.worker.status' | 'projects.workspace.forget' | 'projects.workspace.update' | 'projects.worktree.ports.reassign' | 'prompt_bundle.update' | 'prompt_doc.create' | 'prompt_doc.favorite.set' | 'prompt_doc.get' | 'prompt_doc.update' | 'prompt_registry.install' | 'prompts.invocation.create' | 'prompts.invocation.delete' | 'prompts.invocation.resolve' | 'prompts.invocation.update' | 'prompts.invocations.list' | 'prompts.library.list' | 'prompts.stack.update' | 'providers.binding.status' | 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.delete' | 'providers.connections.describe' | 'providers.connections.duplicate' | 'providers.connections.enable_detected' | 'providers.connections.enabled.set' | 'providers.connections.endpoint.set' | 'providers.connections.secrets.bind' | 'providers.connections.start_local' | 'providers.connections.update' | 'providers.defaults.set' | 'providers.gateways.choose' | 'providers.legacy.prepare' | 'providers.models.cancel_load' | 'providers.models.experimental.confirm' | 'providers.models.list' | 'providers.models.load' | 'providers.models.manual.add' | 'providers.models.manual.remove' | 'providers.models.projection' | 'providers.models.refresh' | 'providers.models.source_visibility.set' | 'providers.models.visibility.bulk' | 'providers.models.visibility.reset' | 'providers.models.visibility.set' | 'providers.probe' | 'providers.usage.refresh' | 'registries.items.list' | 'registries.items.read' | 'registries.sources.create' | 'registries.sources.delete' | 'registries.sources.detect' | 'registries.sources.list' | 'registries.sources.token.set' | 'registries.sources.update' | 'registries.updates.check' | 'relay.access.configure' | 'relay.access.disable' | 'relay.access.status' | 'relay.runtime.install_or_update' | 'relay.runtime.open_path' | 'relay.runtime.personal_home.backup' | 'relay.runtime.personal_home.choose_archive' | 'relay.runtime.personal_home.choose_backup_destination' | 'relay.runtime.personal_home.claim' | 'relay.runtime.personal_home.erase' | 'relay.runtime.personal_home.inspect' | 'relay.runtime.personal_home.recover_restore' | 'relay.runtime.personal_home.relocate' | 'relay.runtime.personal_home.restore' | 'relay.runtime.personal_home.verify_backup' | 'relay.runtime.restart' | 'relay.runtime.reveal_output' | 'relay.runtime.start' | 'relay.runtime.status' | 'relay.runtime.stop' | 'relay.runtime.task.cancel' | 'relay.runtime.uninstall' | 'remote_hosts.add' | 'remote_hosts.cli.install_or_update' | 'remote_hosts.connect' | 'remote_hosts.credential.change' | 'remote_hosts.daemon.install_or_update' | 'remote_hosts.daemon.restart' | 'remote_hosts.daemon.start' | 'remote_hosts.daemon.stop' | 'remote_hosts.delete' | 'remote_hosts.duplicate' | 'remote_hosts.edit' | 'remote_hosts.list' | 'remote_hosts.personal_home.erase' | 'remote_hosts.read' | 'remote_hosts.relay.access.status' | 'remote_hosts.relay.configure' | 'remote_hosts.relay.install_or_update' | 'remote_hosts.relay.restart' | 'remote_hosts.relay.start' | 'remote_hosts.relay.status' | 'remote_hosts.relay.stop' | 'remote_hosts.relay.test' | 'remote_hosts.relay.use' | 'remote_hosts.save' | 'remote_hosts.setup_as_machine' | 'remote_hosts.ssh.discover' | 'remote_hosts.trusted_keys.clear' | 'remote_hosts.trusted_keys.list' | 'remote_hosts.trusted_keys.remove' | 'remote_hosts.tunnel.list' | 'remote_hosts.tunnel.stop' | 'repository.upload.pick' | 'review.apply' | 'review.engines.list' | 'review.explain_findings' | 'review.get' | 'review.history.list' | 'review.human.get' | 'review.new_round' | 'review.prepare_round' | 'review.reviewers.set' | 'review.settle_round' | 'review.start' | 'review.verdict.submit' | 'review.walkthrough' | 'reviews.comments.attachEvidence' | 'reviews.comments.bulkTransition' | 'reviews.comments.claimPublicationDispatch' | 'reviews.comments.create' | 'reviews.comments.edit' | 'reviews.comments.get' | 'reviews.comments.list' | 'reviews.comments.redact' | 'reviews.comments.reply' | 'reviews.comments.setDisposition' | 'reviews.comments.transition' | 'reviews.list' | 'roles.create' | 'roles.delete' | 'roles.get' | 'roles.list' | 'roles.override.reset' | 'roles.override.set' | 'roles.update' | 'scm.backend.describe' | 'scm.blame.get' | 'scm.branch.checkout' | 'scm.branch.create' | 'scm.branch.list' | 'scm.branch.merge' | 'scm.branch.operation.abort' | 'scm.branch.operation.continue' | 'scm.branch.operation.skip' | 'scm.branch.rebase' | 'scm.change.discard' | 'scm.change.exclude' | 'scm.change.include' | 'scm.commit.backout' | 'scm.commit.create' | 'scm.commit.resolveOutcome' | 'scm.commit.undoLast' | 'scm.conflict.acceptSide' | 'scm.conflict.markResolved' | 'scm.diff.commit' | 'scm.diff.file' | 'scm.diffSummary.addOutputs' | 'scm.diffSummary.capture' | 'scm.diffSummary.commitPlan.accept' | 'scm.diffSummary.commitPlan.cancel' | 'scm.diffSummary.commitPlan.includeHookChanges' | 'scm.diffSummary.commitPlan.recover' | 'scm.diffSummary.commitPlan.stop' | 'scm.diffSummary.discuss' | 'scm.diffSummary.draftPullRequest' | 'scm.diffSummary.generate' | 'scm.diffSummary.refine' | 'scm.diffSummary.result.clear' | 'scm.diffSummary.result.delete' | 'scm.diffSummary.result.edit' | 'scm.diffSummary.result.list' | 'scm.diffSummary.result.read' | 'scm.diffSummary.result.undo' | 'scm.diffSummary.reviewed.mark' | 'scm.diffSummary.reviewed.unmark' | 'scm.file.read' | 'scm.history.entries' | 'scm.hostingRepository.describePublishTargets' | 'scm.hostingRepository.get' | 'scm.hostingRepository.publish' | 'scm.hostingRepository.resolveAddress' | 'scm.log.list' | 'scm.pullRequest.checkout' | 'scm.pullRequest.get' | 'scm.pullRequest.list' | 'scm.pullRequest.openCompose' | 'scm.pullRequest.openOrReuse' | 'scm.pullRequest.prepareWorktree' | 'scm.pullRequest.runStacked' | 'scm.remote.add' | 'scm.remote.fetch' | 'scm.remote.publish' | 'scm.remote.pull' | 'scm.remote.push' | 'scm.remote.remove' | 'scm.remote.setUrl' | 'scm.repository.clone' | 'scm.repository.discover' | 'scm.repository.init' | 'scm.repository.removeIndexLock' | 'scm.reviewWorkspace.materializePrepared' | 'scm.stash.apply' | 'scm.stash.create' | 'scm.stash.drop' | 'scm.stash.list' | 'scm.stash.pop' | 'scm.stash.show' | 'scm.status.snapshot' | 'scm.suggestion.apply' | 'scm.worktree.create' | 'scm.worktree.prune' | 'scm.worktree.remove' | 'scm.worktrees.enrichment' | 'screenCapture.addToDraft' | 'screenCapture.copy' | 'screenCapture.discard' | 'screenCapture.open' | 'screenCapture.permissions.read' | 'screenCapture.permissions.request' | 'screenCapture.privacy.set' | 'screenCapture.recent.list' | 'screenCapture.recording.edit' | 'screenCapture.recording.pause' | 'screenCapture.recording.read' | 'screenCapture.recording.resume' | 'screenCapture.recording.status' | 'screenCapture.recording.stop' | 'screenCapture.send' | 'screenCapture.showInFolder' | 'screenCapture.start' | 'screenCapture.targets.list' | 'screenCapture.windowText.read' | 'search.conversations' | 'search.settings.get' | 'search.settings.set' | 'secrets.create' | 'secrets.delete' | 'secrets.export' | 'secrets.link' | 'secrets.list' | 'secrets.shared.create' | 'secrets.shared.delete' | 'secrets.shared.disclosures.list' | 'secrets.shared.grants.set' | 'secrets.shared.list' | 'secrets.shared.promote' | 'secrets.shared.recipients.list' | 'secrets.shared.repair' | 'secrets.shared.reveal' | 'secrets.shared.update' | 'secrets.update' | 'secrets.usedBy' | 'servers.list' | 'session.access.accounts.search' | 'session.access.candidates.inspect' | 'session.access.context.set' | 'session.access.encryption.prepare' | 'session.access.encryption.reprepare' | 'session.access.grant.remove' | 'session.access.grant.set' | 'session.access.grants.list' | 'session.access.layout.update' | 'session.access.principals.resolve' | 'session.activity.get' | 'session.agent.transition' | 'session.approval_profile.set' | 'session.approval_reviewer.set' | 'session.archive' | 'session.attention.set' | 'session.authoring.open' | 'session.board.get' | 'session.board.item.remove' | 'session.board.item.upsert' | 'session.board.layout.update' | 'session.bot.face.set' | 'session.bot.set' | 'session.capabilities.get' | 'session.capabilities.set' | 'session.checkpoint' | 'session.checkpoint_code_rollback' | 'session.compact' | 'session.config_option.set' | 'session.connected_services_auth.set' | 'session.context.update' | 'session.continuation.inspect' | 'session.continue_with_replay' | 'session.control.switch' | 'session.coordinator.enable' | 'session.delete' | 'session.delivery.mute.list' | 'session.delivery.mute.remove' | 'session.delivery.mute.set' | 'session.draft.agent.set' | 'session.draft.append' | 'session.draft.delete' | 'session.draft.directory.set' | 'session.draft.model.set' | 'session.draft.open' | 'session.events.get' | 'session.exchange.control' | 'session.export' | 'session.fork' | 'session.goal.clear' | 'session.goal.get' | 'session.goal.set' | 'session.handoff' | 'session.handoff.abort' | 'session.handoff.commit' | 'session.handoff.prepare_target' | 'session.handoff.prepare_target.resume' | 'session.handoff.prepare_target_result.get' | 'session.handoff.status.get' | 'session.history.get' | 'session.input.handoff' | 'session.input.result.get' | 'session.instructions.set' | 'session.list' | 'session.list.view.get' | 'session.list.view.reset' | 'session.list.view.set' | 'session.log.tail' | 'session.manager.set' | 'session.memory.set' | 'session.message.reply' | 'session.message.send' | 'session.messages.pins' | 'session.messages.recent.get' | 'session.mode.set' | 'session.model.set' | 'session.model.unarm' | 'session.needs_you.raise' | 'session.notes.set' | 'session.open' | 'session.organization.appearance.set' | 'session.organization.move' | 'session.organization.pin.set' | 'session.pending.action.set' | 'session.pending.dismiss' | 'session.pending.edit' | 'session.pending.markHandled' | 'session.pending.next' | 'session.pending.reorder' | 'session.pending.requeue' | 'session.pending.resetStart.cancel' | 'session.pending.resetStart.set' | 'session.pending.retry' | 'session.pending.sendAsNew' | 'session.pending.sendNow' | 'session.pending.withdraw' | 'session.pendingInput.interruptAndRun' | 'session.permission.remote.grants.list' | 'session.permission.remote.grants.revoke' | 'session.permission.remote.pending.list' | 'session.permission.remote.respond' | 'session.permission.respond' | 'session.permission_mode.set' | 'session.presentation.apply' | 'session.public_link.create' | 'session.public_link.get' | 'session.public_link.remove' | 'session.read_state.set' | 'session.responsibility.candidates.list' | 'session.responsibility.set' | 'session.restore' | 'session.retention.leaving.dismiss' | 'session.retention.leaving.list' | 'session.retention.summary.get' | 'session.role.set' | 'session.roles.add' | 'session.roles.apply_to_reports' | 'session.roles.override.clear' | 'session.roles.override.set' | 'session.roles.remove' | 'session.rollback' | 'session.runtime.refresh' | 'session.section.set' | 'session.sections.archive' | 'session.sections.create' | 'session.sections.delete' | 'session.sections.list' | 'session.sections.reorder' | 'session.sections.update' | 'session.skill_catalog.list' | 'session.space_membership.set' | 'session.spawn_new' | 'session.status.clear' | 'session.status.get' | 'session.status.set_progress' | 'session.status.set_reason' | 'session.stop' | 'session.tags.create' | 'session.tags.delete' | 'session.tags.list' | 'session.tags.rename' | 'session.tags.set' | 'session.target.primary.set' | 'session.target.tracked.set' | 'session.targets.resolve' | 'session.tasks.set' | 'session.terminalComposer.clear' | 'session.terminals.close' | 'session.terminals.close_others' | 'session.terminals.close_tab' | 'session.terminals.detach' | 'session.terminals.focus' | 'session.terminals.list' | 'session.terminals.list_view' | 'session.terminals.open' | 'session.terminals.open_in_details' | 'session.terminals.rename' | 'session.terminals.reorder' | 'session.terminals.resize' | 'session.terminals.restart' | 'session.terminals.run_script' | 'session.terminals.split' | 'session.title.set' | 'session.transcript.get' | 'session.turn.cancel' | 'session.unarchive' | 'session.update.post' | 'session.usageLimit.checkNow' | 'session.usageLimit.consumeResetCredit' | 'session.usageLimit.waitResume.cancel' | 'session.usageLimit.waitResume.enable' | 'session.user_action.answer' | 'session.user_action.remote.answer' | 'session.vendor_plugin_catalog.list' | 'session.view.toolCalls.set' | 'session.voice.preference.set' | 'session.wait.idle' | 'session.work.get' | 'session.work_state.get' | 'session.workspace.return.apply' | 'session.workspace.return.capture' | 'session.workspace.return.prepare' | 'sessions.external.backgroundFollow.set' | 'sessions.external.candidate.delete' | 'sessions.external.candidates.list' | 'sessions.external.follow' | 'sessions.external.link.ensure' | 'sessions.external.materialize.start' | 'sessions.external.operation.cancel' | 'sessions.external.operation.discard' | 'sessions.external.operation.resume' | 'sessions.external.operation.retry' | 'sessions.external.operation.status.get' | 'sessions.external.status.get' | 'sessions.external.takeover' | 'sessions.external.takeover.start' | 'sessions.external.transcript.page' | 'sessions.external.transcript.readAfter' | 'sessions.external.unfollow' | 'sessions.runner.activation.cancel' | 'sessions.runner.activation.create' | 'sessions.runner.activation.get' | 'sessions.spawn.capabilities.preview' | 'sessions.spawn.connected_services.list' | 'sessions.spawn.mcp_servers.preview' | 'sessions.spawn.profiles.list' | 'sessions.subagents.complete' | 'sessions.subagents.get' | 'sessions.subagents.list' | 'sessions.subagents.updateStatus' | 'sessions.subagents.upsert' | 'sessions.subagents.watch' | 'settings.column.filter.clear' | 'settings.column.filter.get' | 'settings.column.filter.set' | 'settings.get' | 'settings.invoke' | 'settings.list' | 'settings.reset' | 'settings.set' | 'shell.column.get' | 'shell.column.set' | 'skills.create' | 'skills.delete' | 'skills.duplicate' | 'skills.export' | 'skills.found.adopt' | 'skills.found.list' | 'skills.found.read' | 'skills.install' | 'skills.list' | 'skills.machine.install' | 'skills.machine.uninstall' | 'skills.read' | 'skills.rules.set' | 'skills.update' | 'skills.updates.apply' | 'skills.updates.diff' | 'storage.inventory.read' | 'subagents.delegate.start' | 'subagents.plan.start' | 'subagents.side_question.start' | 'supporter.ask.close' | 'supporter.code.apply' | 'supporter.credits.list' | 'supporter.github.link' | 'supporter.profile.get' | 'supporter.profile.update' | 'supporter.ring.set' | 'tasks.internal.create' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.grants' | 'tasks.internal.labels.clearColor' | 'tasks.internal.labels.setColor' | 'tasks.internal.list' | 'tasks.internal.prepare' | 'tasks.internal.read' | 'tasks.internal.reorder' | 'tasks.internal.session.link' | 'tasks.internal.share' | 'tasks.internal.transition' | 'tasks.internal.unshare' | 'teams.archive' | 'teams.create' | 'teams.credentials.activity.list' | 'teams.credentials.audience.set' | 'teams.credentials.create' | 'teams.credentials.delete' | 'teams.credentials.entitled.list' | 'teams.credentials.externalKeys.authorize' | 'teams.credentials.externalKeys.create' | 'teams.credentials.externalKeys.list' | 'teams.credentials.externalKeys.revoke' | 'teams.credentials.externalKeys.revokeAll' | 'teams.credentials.get' | 'teams.credentials.limits.delete' | 'teams.credentials.limits.list' | 'teams.credentials.limits.upsert' | 'teams.credentials.list' | 'teams.credentials.preparation.get' | 'teams.credentials.requestPolicySupport.get' | 'teams.credentials.sourceResources.list' | 'teams.credentials.sources.list' | 'teams.credentials.test' | 'teams.credentials.update' | 'teams.credentials.usage.export' | 'teams.credentials.usage.query' | 'teams.directory.groups.list' | 'teams.directory.people.list' | 'teams.directory.sourceSetup.list' | 'teams.directory.sources.create' | 'teams.directory.sources.get' | 'teams.directory.sources.list' | 'teams.directory.sources.pause' | 'teams.directory.sources.remove' | 'teams.directory.sources.remove.preview' | 'teams.directory.sources.resume' | 'teams.directory.sources.sync' | 'teams.externalGroupBindings.list' | 'teams.externalGroupBindings.remove' | 'teams.externalGroupBindings.set' | 'teams.get' | 'teams.groups.archive' | 'teams.groups.create' | 'teams.groups.get' | 'teams.groups.list' | 'teams.groups.members.add' | 'teams.groups.members.list' | 'teams.groups.members.remove' | 'teams.groups.restore' | 'teams.groups.update' | 'teams.identity.connections.create' | 'teams.identity.connections.disable' | 'teams.identity.connections.enable' | 'teams.identity.connections.list' | 'teams.identity.connections.remove' | 'teams.identity.connections.remove.preview' | 'teams.identity.connections.settings.update' | 'teams.identity.connections.test.consume' | 'teams.identity.connections.test.start' | 'teams.identity.workos.adminPortalLink.create' | 'teams.identity.workos.connection.create' | 'teams.identity.workos.connection.set' | 'teams.identity.workos.reconcile' | 'teams.invitations.accept' | 'teams.invitations.accept.prepareApproval' | 'teams.invitations.create' | 'teams.invitations.list' | 'teams.invitations.preview' | 'teams.invitations.reissue' | 'teams.invitations.revoke' | 'teams.list' | 'teams.logo.remove' | 'teams.logo.set' | 'teams.members.add' | 'teams.members.get' | 'teams.members.groups.list' | 'teams.members.history.preparation.get' | 'teams.members.history.prepare' | 'teams.members.leave' | 'teams.members.list' | 'teams.members.management.set' | 'teams.members.reactivate' | 'teams.members.remove' | 'teams.members.role.set' | 'teams.members.suspend' | 'teams.policy.set' | 'teams.restore' | 'teams.seats.get' | 'teams.setup.run' | 'teams.sharedResources.summary' | 'teams.update' | 'template.draft' | 'template.export_file' | 'template.follow.stop' | 'template.instantiate' | 'template.open' | 'template.preview' | 'template.release' | 'template.updates.apply' | 'template.updates.diff' | 'template.updates.skip' | 'tools.call' | 'tools.describe' | 'tools.search' | 'transcript.follow' | 'transcript.import' | 'transcript.page' | 'transcript.readAfter' | 'transcript.search' | 'transcript.unfollow' | 'ui.command_palette.invoke' | 'ui.command_palette.list' | 'ui.current_context.command.invoke' | 'ui.current_context.read' | 'ui.find' | 'ui.pet.choose' | 'ui.prompts.history' | 'ui.prompts.picker.apply' | 'ui.prompts.picker.open' | 'ui.prompts.picker.select' | 'ui.voice_agent.teleport' | 'ui.voice_global.brief.close' | 'ui.voice_global.brief.request' | 'ui.voice_global.brief.retry' | 'ui.voice_global.brief.stop' | 'ui.voice_global.companion.reveal' | 'ui.voice_global.continue_conversation' | 'ui.voice_global.conversations.list' | 'ui.voice_global.conversations.open' | 'ui.voice_global.dictation.cancel' | 'ui.voice_global.dictation.dismiss' | 'ui.voice_global.dictation.finish' | 'ui.voice_global.dictation.retry' | 'ui.voice_global.dictation.start' | 'ui.voice_global.dismiss' | 'ui.voice_global.end' | 'ui.voice_global.get' | 'ui.voice_global.glance.close' | 'ui.voice_global.glance.open' | 'ui.voice_global.history.clear' | 'ui.voice_global.history.export' | 'ui.voice_global.history.load_older' | 'ui.voice_global.history.search' | 'ui.voice_global.hold_begin' | 'ui.voice_global.hold_cancel' | 'ui.voice_global.hold_release' | 'ui.voice_global.new_conversation' | 'ui.voice_global.open_conversation' | 'ui.voice_global.position.set' | 'ui.voice_global.recover' | 'ui.voice_global.reset' | 'ui.voice_global.say.start' | 'ui.voice_global.say.stop' | 'ui.voice_global.set_muted' | 'ui.voice_global.setup.close' | 'ui.voice_global.setup.microphone.permission.request' | 'ui.voice_global.setup.open' | 'ui.voice_global.setup.system_settings.open' | 'ui.voice_global.start' | 'ui.voice_global.transcript.set_visible' | 'ui.voice_global.turn_control' | 'updates.batch.start' | 'updates.batch.stop' | 'updates.check' | 'updates.get' | 'usage.calendar.export' | 'usage.coach.apply' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.undo' | 'usage.export' | 'usage.history.read' | 'usage.prices.get' | 'usage.prices.refresh' | 'usage.query' | 'usage.recap.compose' | 'usage.recap.deliver' | 'usage.recap.export' | 'usage.recap.private.compose' | 'usage.recap.private.deliver' | 'usage.recap.private.export' | 'usage.sources.consent.set' | 'usage.sources.discover' | 'usage.sources.dismiss' | 'usage.sources.get' | 'usage.sources.history.delete' | 'usage.sources.root.set' | 'usage.sources.stop' | 'voice_agent.start' | 'wait' | 'webhooks.call' | 'widgets.area.layout.create' | 'widgets.area.layout.delete' | 'widgets.area.layout.list' | 'widgets.area.layout.rename' | 'widgets.area.layout.reorder' | 'widgets.area.layout.reset' | 'widgets.area.layout.select' | 'widgets.area.layout.undo' | 'widgets.catalog.list' | 'widgets.definition.create' | 'widgets.definition.delete' | 'widgets.definition.duplicate' | 'widgets.definition.get' | 'widgets.definition.list' | 'widgets.definition.saveFromSession' | 'widgets.definition.update' | 'widgets.fragment.create' | 'widgets.fragment.delete' | 'widgets.fragment.duplicate' | 'widgets.fragment.get' | 'widgets.fragment.list' | 'widgets.fragment.update' | 'widgets.group.add' | 'widgets.group.create' | 'widgets.group.inputs.set' | 'widgets.group.set' | 'widgets.group.ungroup' | 'widgets.item.add' | 'widgets.item.frame.set' | 'widgets.item.inputs.get' | 'widgets.item.inputs.reset' | 'widgets.item.inputs.set' | 'widgets.item.inputs.validate' | 'widgets.item.list' | 'widgets.item.move' | 'widgets.item.network.set' | 'widgets.item.refresh' | 'widgets.item.remove' | 'widgets.item.rename' | 'widgets.item.size.set' | 'widgets.snapshot.post' | 'workflow.activity.list' | 'workflow.authoring.conversation.bind' | 'workflow.authoring.draft.discard' | 'workflow.authoring.draft.edit' | 'workflow.authoring.draft.get' | 'workflow.authoring.draft.redo' | 'workflow.authoring.draft.save' | 'workflow.authoring.draft.undo' | 'workflow.definition.capture' | 'workflow.definition.create' | 'workflow.definition.delete' | 'workflow.definition.edit' | 'workflow.definition.export' | 'workflow.definition.get' | 'workflow.definition.import' | 'workflow.definition.list' | 'workflow.definition.update' | 'workflow.discussion.round.project' | 'workflow.events.list' | 'workflow.library.view.get' | 'workflow.library.view.reset' | 'workflow.library.view.set' | 'workflow.run.cancel' | 'workflow.run.delete' | 'workflow.run.get' | 'workflow.run.invocations.complete_review' | 'workflow.run.invocations.get' | 'workflow.run.invocations.list' | 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.retry' | 'workflow.run.list' | 'workflow.run.pause' | 'workflow.run.read_state.set' | 'workflow.run.resume' | 'workflow.run.review.draft.set' | 'workflow.run.start' | 'workflow.run.summaries' | 'workflow.run.view.get' | 'workflow.run.view.reset' | 'workflow.run.view.set' | 'workflow.run.wait' | 'workflow.starters.list' | 'workflow.starters.resolve' | 'workflow.subjects.list' | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.remove' | 'workflow.trigger.run_now' | 'workflow.trigger.test' | 'workflow.trigger.update' | 'workflow.validate' | 'workspace.files.link.get' | 'workspace.files.replace' | 'workspace.files.replace.preview' | 'workspace.files.search' | 'workspace.groups.focus' | 'workspace.groups.maximize' | 'workspace.groups.restore' | 'workspace.resize' | 'workspace.split' | 'workspace.sync.conflict.inspect' | 'workspace.sync.conflict.resolve' | 'workspace.sync.conflicts.list' | 'workspace.sync.relationship.create' | 'workspace.sync.relationship.disable' | 'workspace.sync.relationship.enable' | 'workspace.sync.relationship.flush' | 'workspace.sync.relationship.replace' | 'workspace.sync.relationship.terminate' | 'workspace.sync.relationships.list' | 'workspace.tabs.activate' | 'workspace.tabs.close' | 'workspace.tabs.close_all' | 'workspace.tabs.close_left' | 'workspace.tabs.close_others' | 'workspace.tabs.close_right' | 'workspace.tabs.closed.list' | 'workspace.tabs.list' | 'workspace.tabs.move' | 'workspace.tabs.open' | 'workspace.tabs.pin' | 'workspace.tabs.reopen' | 'workspace.tabs.reorder';
+        requestId: string;
+        callerSurface?: 'foreign_session_html' | undefined;
+        approvalProfileId?: null | string | undefined;
+        agentStartWorkDepth?: number | undefined;
+        hostChild?: true | undefined;
+        reviewCommentActor?: ActionDtoShape_256a68867cb6be26;
+        serverIdentityId?: string | undefined;
+        accountId?: string | undefined;
+        principalId?: string | undefined;
+        credentialId?: string | undefined;
+        sessionId?: string | undefined;
+        sessionListAccess?: 'current_session' | 'led_subtree' | 'mounted_ui' | 'unavailable' | undefined;
+        sessionTargetsV1?: ActionDtoShape_90f5b4887bf1dae9;
+        machineId?: string | undefined;
+        runId?: string | undefined;
+        runOccurrenceId?: string | undefined;
+        callerPermissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | null | undefined;
+        sessionAgentSpawnPolicyV1?: ActionDtoShape_d19b7975da80e800;
+        causalPermissionAuthority?: ActionDtoShape_ee4b7e5aa503dce6;
+        sessionInputSource?: ActionDtoShape_da319ee9a42e92ba;
+        discussionReplyReturn?: ActionDtoShape_fd179b907080596f;
+        actionRequestAttributionV1?: ActionDtoShape_40d8ebd4cc6422ed;
+        target?: ActionDtoShape_b47b3f510e786181;
+    }
+][0];
 export type ActionDtoShape_0518bffd905df88e = [
     {
         kind: 'trigger_event';
@@ -1203,6 +1127,18 @@ export type ActionDtoShape_0518bffd905df88e = [
 ][0];
 export type ActionDtoShape_05201ae718dded90 = [
     null | ActionDtoShape_e1f335a6ed747447
+][0];
+export type ActionDtoShape_0525a3a41a1a7a37 = [
+    {
+        kind: "domain";
+        actionId: "deployments.domains.add" | "deployments.domains.remove" | "deployments.domains.verify";
+        environmentId: string;
+        domainId: string;
+        inputDigest: string;
+        authoredMetadataDigest?: string | undefined;
+        temporaryOriginMachineId?: string | undefined;
+        maintenanceSource?: ActionDtoShape_e7a512a290e2d233;
+    }
 ][0];
 export type ActionDtoShape_053932d84f162818 = [
     {
@@ -1234,8 +1170,8 @@ export type ActionDtoShape_0570eb4678b47de7 = [
         removedGroups: string[];
     }
 ][0];
-export type ActionDtoShape_057c343b6afad5cb = [
-    ActionDtoShape_fe0907c66d1001dd | ActionDtoShape_7c4de59d3850b0f7
+export type ActionDtoShape_057d7d67d93cf700 = [
+    ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_024dd886e88fe2ab | ActionDtoShape_c85c89a63a9bf288
 ][0];
 export type ActionDtoShape_0583b901534e9a64 = [
     {
@@ -1276,19 +1212,6 @@ export type ActionDtoShape_05bc170385783006 = [
         kind: 'machine_default';
         machineId: string;
         id: null | string;
-    }
-][0];
-export type ActionDtoShape_05d0a7aa1402e01a = [
-    {
-        value: JsonValue;
-        label: ActionDtoShape_008fc4aa50175919;
-        labelKey?: string | undefined;
-        description?: ActionDtoShape_ec3d938d82ac1079;
-        disabled?: boolean | undefined;
-        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
-        brand?: ActionDtoShape_6c3d9b3193aa8afd;
-        source?: ActionDtoShape_5f3dbf3d6ccd0479;
-        version?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_05d49825a9d9c2d0 = [
@@ -1348,14 +1271,6 @@ export type ActionDtoShape_05f4210ece9ec088 = [
         clientId?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_05fea1e37bac98fe = [
-    {
-        text?: string | undefined;
-        attachments?: ActionDtoShape_4e27956b18992d7a;
-        structuredInput?: ActionDtoShape_4b8f5fa7a93dbaac;
-        reviewComments?: ActionDtoShape_9f1193c6719b985d;
-    }
-][0];
 export type ActionDtoShape_06051575c2fe023e = [
     {
         source: 'happier_scm';
@@ -1382,10 +1297,10 @@ export type ActionDtoShape_0628dcf717903fb7 = [
         data: ActionDtoShape_d822c4df2a6044c5;
     }
 ][0];
-export type ActionDtoShape_062a6c4b7518b761 = [
+export type ActionDtoShape_062c2d99f03f29cc = [
     {
-        kind: 'unavailable';
-        reason: 'admission_unavailable' | 'approval_required' | 'bot_paused' | 'content_unavailable' | 'continuation_unavailable' | 'currentness_conflict' | 'custody_pending' | 'definition_exceeds_authority' | 'encryption_setup_required' | 'event_watcher_not_current' | 'event_watcher_not_owned' | 'github_webhook_home_unreachable' | 'history_not_readable' | 'ineligible_state' | 'invalid_input' | 'invalid_reference_scope' | 'invalid_token' | 'legacy_conversion_unsupported' | 'missing_reference' | 'native_goal_owner' | 'not_authenticated' | 'permission_exceeds_ceiling' | 'policy_denied_field' | 'present_user_required' | 'pull_request_link_required' | 'requester_custody_unavailable' | 'role_policy_unenforceable' | 'role_runs_as_mismatch' | 'role_target_unavailable' | 'run_access_denied' | 'run_not_found' | 'session_already_started' | 'source_unavailable' | 'storage_unavailable' | 'subtree_denied' | 'target_unavailable' | 'visible_team_not_granted' | 'waiting_for_keys' | 'work_depth_exceeded' | 'workflow_conversation_unavailable' | 'workflow_http_error' | 'workflow_input_too_large' | 'workflow_interaction_capacity_exceeded' | 'workflow_outcome_unresolved' | 'workflow_step_preparation_failed' | 'workflow_wait_self_dependency' | 'workflow_workspace_restore_failed' | 'workflow_workspace_restore_unavailable';
+        kind: 'replacement';
+        value: ActionDtoShape_ff0f17a4ee0e1848;
     }
 ][0];
 export type ActionDtoShape_063da22e08d77824 = [
@@ -1406,9 +1321,6 @@ export type ActionDtoShape_065f13c0aea84d3c = [
         botFace?: ActionDtoShape_7d917989e67547d1;
         createdAsBot?: true | undefined;
     }
-][0];
-export type ActionDtoShape_066250946f9f5057 = [
-    ActionDtoShape_b382d8c977494a09 | ActionDtoShape_062a6c4b7518b761
 ][0];
 export type ActionDtoShape_0669209b501cc6c0 = [
     {
@@ -1541,6 +1453,9 @@ export type ActionDtoShape_072d2a7070ab98cb = [
         port?: number | undefined;
     }
 ][0];
+export type ActionDtoShape_072df80a644acbd7 = [
+    readonly ActionDtoShape_70e8273ba1b99a30[] | undefined
+][0];
 export type ActionDtoShape_0739f605872e39da = [
     {
         v: 2;
@@ -1666,6 +1581,9 @@ export type ActionDtoShape_07ac961382f41e88 = [
         state: 'declined';
         decidedBy: ActionDtoShape_9d2abb628c8e50c4;
     }
+][0];
+export type ActionDtoShape_07b2b7672b9b115e = [
+    undefined | ActionDtoShape_c9d528e19fed512f
 ][0];
 export type ActionDtoShape_07b907d2c5d0b07b = [
     {
@@ -1834,6 +1752,25 @@ export type ActionDtoShape_0812ae71a217b97a = [
 export type ActionDtoShape_081334d11e43b8f3 = [
     undefined | ActionDtoShape_3008737a19b66ba7 | ActionDtoShape_5139af070a7e3be0 | ActionDtoShape_9143288696650b70
 ][0];
+export type ActionDtoShape_08203bad2fac9754 = [
+    {
+        v: 1;
+        input: JsonValue;
+        requestId?: string | undefined;
+        idempotencyKey?: string | undefined;
+        target?: ActionDtoShape_b47b3f510e786181;
+        workflowPreparation?: ActionDtoShape_3685375798706494;
+        resourceContinuation?: ActionDtoShape_dcd3980c87fd7a4a;
+        machineServiceLogsGeneration?: ActionDtoShape_3f071b320546288b;
+        registryThemeContent?: true | undefined;
+        selectedActionInputDigest?: string | undefined;
+        pluginInvocation?: ActionDtoShape_eaecd9880724a121;
+        managedAdmission?: ActionDtoShape_18b6c90a2cc9fe0b;
+        managedCreationCodec?: ActionDtoShape_443ba31b86325f18;
+        sessionSpawnAdmission?: ActionDtoShape_186d81ae822583ea;
+        handoffAdmission?: ActionDtoShape_5721bdf5a4e59c52;
+    }
+][0];
 export type ActionDtoShape_082442cd9cfe9841 = [
     {
         kind: "freshDatabase";
@@ -1878,6 +1815,13 @@ export type ActionDtoShape_0854676e973e45d6 = [
         stepId: string;
         bytesDone: number;
         bytesTotal: null | number;
+    }
+][0];
+export type ActionDtoShape_08641b265115c572 = [
+    {
+        actionId: 'machines.managed.acquire';
+        input: ActionDtoShape_1c5c21e5dd8479d8;
+        continuationPresent: boolean;
     }
 ][0];
 export type ActionDtoShape_08664b31f9bba382 = [
@@ -1936,8 +1880,11 @@ export type ActionDtoShape_088d3a4cf12186c9 = [
         createdByPlugin?: ActionDtoShape_e4e55d236ba095ff;
     }
 ][0];
-export type ActionDtoShape_08aa9077f8442454 = [
-    undefined | ActionDtoShape_37de6c8f625b68a6
+export type ActionDtoShape_08923928afbb7b58 = [
+    {
+        kind: 'inline';
+        definition: ActionDtoShape_0089deb01f1dc717;
+    }
 ][0];
 export type ActionDtoShape_08b3b62af96a6820 = [
     {
@@ -2315,11 +2262,19 @@ export type ActionDtoShape_0a6e90ed81ea19a4 = [
         detachedAtMs?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_0a718acb746e34af = [
-    undefined | ActionDtoShape_f2061ad73aa693c9[]
-][0];
 export type ActionDtoShape_0a7350cce30a47d9 = [
     undefined | ActionDtoShape_bb03c9296dbcba9c
+][0];
+export type ActionDtoShape_0a769fc42eb75501 = [
+    {
+        id: string;
+        kind: 'widget';
+        hidden: boolean;
+        hideable: true;
+        instance: ActionDtoShape_f6953c3d019b7242;
+        size: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide';
+        frameStyle?: 'card' | 'plain' | undefined;
+    }
 ][0];
 export type ActionDtoShape_0a7a8d6a7589d588 = [
     undefined | ActionDtoShape_298328b344a99c82
@@ -2363,15 +2318,6 @@ export type ActionDtoShape_0a981353fdee8220 = [
         remedy?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_0a98d04d65913a8a = [
-    {
-        kind: 'sourceBound';
-        key: string;
-        title: string;
-        definition: Readonly<ActionDtoShape_a5270a32d3c6b447>;
-        source: ActionDtoShape_637a9228af3577ea;
-    }
-][0];
 export type ActionDtoShape_0aabd026b2198ed8 = [
     ActionDtoShape_818b7bc000cc0f33 | ActionDtoShape_54057aff120c99be
 ][0];
@@ -2383,11 +2329,8 @@ export type ActionDtoShape_0acfa2fe14412ef6 = [
         phase: 'host_publication_rejected' | 'missing_matching_publication' | 'native_effect' | 'provider_completion' | 'tail_drain';
     }
 ][0];
-export type ActionDtoShape_0ae58f6055569a31 = [
-    {
-        source: 'picture';
-        picture: ActionDtoShape_ea1835c67ea10e68;
-    }
+export type ActionDtoShape_0adb50a63326c71b = [
+    ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_f3630ae76dd05f33 | ActionDtoShape_c85c89a63a9bf288
 ][0];
 export type ActionDtoShape_0ae590b8e36ac85e = [
     {
@@ -2584,6 +2527,15 @@ export type ActionDtoShape_0bb4e311ac3b0b4a = [
         clientId?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_0bc554024dfbe710 = [
+    {
+        actionId: string;
+        role: string;
+        inputDigest: string;
+        environmentId?: string | undefined;
+        deploymentNativeAdmission?: ActionDtoShape_1b91f037e93dfab2;
+    }
+][0];
 export type ActionDtoShape_0bc5b2351a65bbf1 = [
     undefined | ActionDtoShape_a3762b2e7db20acc
 ][0];
@@ -2643,14 +2595,6 @@ export type ActionDtoShape_0c1ce8e4385bd820 = [
 ][0];
 export type ActionDtoShape_0c26c99389431ad6 = [
     ActionDtoShape_0bc753b4d05db092 & ActionDtoShape_0a542be32d842c8a
-][0];
-export type ActionDtoShape_0c2b9e9ef81221ae = [
-    {
-        kind: 'widget';
-        instance: ActionDtoShape_5ad2a9c3019373f8;
-        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
-        frameStyle?: 'card' | 'plain' | undefined;
-    }
 ][0];
 export type ActionDtoShape_0c35574512085d4b = [
     {
@@ -2734,9 +2678,6 @@ export type ActionDtoShape_0c5da9d5687960fc = [
         workspaces?: ActionDtoShape_33afdd7936dacce0;
         engines?: ActionDtoShape_33afdd7936dacce0;
     }
-][0];
-export type ActionDtoShape_0c64facb1684ef0b = [
-    ActionDtoShape_1236dadee880baa1 | ActionDtoShape_4d06889a453ab3ab | ActionDtoShape_4275c500f0aea70f | ActionDtoShape_174d83bb5b2cfa32
 ][0];
 export type ActionDtoShape_0c711db36fa95d10 = [
     {
@@ -2877,9 +2818,6 @@ export type ActionDtoShape_0d1367e6c191b8a1 = [
 export type ActionDtoShape_0d1b9be8f35f0e9e = [
     undefined | ActionDtoShape_32d5722f64af3b82[]
 ][0];
-export type ActionDtoShape_0d2aa811fab16215 = [
-    undefined | ActionDtoShape_9deea83df42133c6[]
-][0];
 export type ActionDtoShape_0d4ad5f5f974fb20 = [
     {
         itemId: string;
@@ -2960,6 +2898,12 @@ export type ActionDtoShape_0da34498e1cfafbb = [
         sourceTurnId: string;
     }
 ][0];
+export type ActionDtoShape_0da6c8af7a93d7bd = [
+    {
+        binding: ActionDtoShape_0939b79099611b11;
+        envelope: ActionDtoShape_48b35ad635c839db;
+    }
+][0];
 export type ActionDtoShape_0da6cc3384cefef1 = [
     undefined | ActionDtoShape_30326c7e44c397f9 | ActionDtoShape_d08b151e46fd91b1 | ActionDtoShape_6bde6573ac8fce14 | ActionDtoShape_0e137f641463cc4c | ActionDtoShape_d7fe353a1de64761 | ActionDtoShape_967edb39547da752 | ActionDtoShape_53ca97b69c6e2eac | ActionDtoShape_a5252967e87af8a3 | ActionDtoShape_f025b84eccc94362 | ActionDtoShape_56734407a549f962 | ActionDtoShape_88a9532641c4eacf | ActionDtoShape_f3a072804039b318 | ActionDtoShape_1925038c6fe3c115 | ActionDtoShape_414def84b4fe154d | ActionDtoShape_41c574cb92725b83 | ActionDtoShape_22e8e525eba19e7c
 ][0];
@@ -2992,17 +2936,6 @@ export type ActionDtoShape_0dbb7aa5c3afd3fa = [
         operation?: ActionDtoShape_5167342ec96c09f6;
         settledAtMs?: number | undefined;
         errorCode?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_0dbde031f7cb255c = [
-    {
-        width: 'full' | 'half';
-        frameStyle: 'card' | 'plain';
-        dividers: 'hairline' | 'none';
-        children: ActionDtoShape_0c2b9e9ef81221ae[];
-        title?: string | undefined;
-        context?: ActionDtoShape_3c18fe90e8d54245;
-        titleKey?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_0dbe19495668fa02 = [
@@ -3202,19 +3135,6 @@ export type ActionDtoShape_0ecbd65f81dcadf1 = [
         type?: undefined;
     }
 ][0];
-export type ActionDtoShape_0edb715ae7d0fb3f = [
-    {
-        value: JsonValue;
-        label: string;
-        labelKey?: string | undefined;
-        description?: string | undefined;
-        disabled?: boolean | undefined;
-        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
-        brand?: any | any | undefined;
-        source?: any | undefined;
-        version?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_0ee289d04bc41cf3 = [
     undefined | ActionDtoShape_0846daccca0f2086 | ActionDtoShape_dbef2ec4b0b157ba | ActionDtoShape_09e295c662894d51
 ][0];
@@ -3325,15 +3245,6 @@ export type ActionDtoShape_0f6f5a93a22ccbfb = [
 export type ActionDtoShape_0f760a32190a038a = [
     undefined | ActionDtoShape_9aa37c207f2a3b4c
 ][0];
-export type ActionDtoShape_0f7e840392fac287 = [
-    {
-        kind: 'widget';
-        ref: ActionDtoShape_7649e7969ae154cc;
-        instance: ActionDtoShape_b39b280144710bd8;
-        size: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide';
-        frameStyle?: 'card' | 'plain' | undefined;
-    }
-][0];
 export type ActionDtoShape_0f86c92e92b9d365 = [
     {
         kind: 'disk_full' | 'disk_nearly_full';
@@ -3397,9 +3308,6 @@ export type ActionDtoShape_0fe2f05c6e25c79d = [
         usable: boolean | null;
         repair: ActionDtoShape_b4b4c99feaea2aa2;
     }
-][0];
-export type ActionDtoShape_0ff2d9a54ed5404c = [
-    undefined | ActionDtoShape_c6a35b4d29a4a8a8
 ][0];
 export type ActionDtoShape_0ff69145fe993ece = [
     {
@@ -3496,12 +3404,6 @@ export type ActionDtoShape_10bbc8a01baf51d6 = [
     {
         kind: 'attach';
         entry: ActionDtoShape_cea5e8cd0dd694e0;
-    }
-][0];
-export type ActionDtoShape_10c4922c204973aa = [
-    {
-        kind: 'inline';
-        definition: Readonly<ActionDtoShape_a5270a32d3c6b447>;
     }
 ][0];
 export type ActionDtoShape_10cda2de0d7f6706 = [
@@ -3706,15 +3608,6 @@ export type ActionDtoShape_1195dfc351c78f66 = [
         machineId: string;
     }
 ][0];
-export type ActionDtoShape_11a7276031491819 = [
-    {
-        kind: 'inline';
-        key: string;
-        title: string;
-        definition: Readonly<ActionDtoShape_2c857c00c40137fc>;
-        trigger: ActionDtoShape_daea5d5c0899e3a8;
-    }
-][0];
 export type ActionDtoShape_11a980d0c0823da6 = [
     {
         service: string;
@@ -3823,9 +3716,6 @@ export type ActionDtoShape_120b555667a527cb = [
         kind: 'first_needs_you';
     } | ActionDtoShape_0da34498e1cfafbb
 ][0];
-export type ActionDtoShape_1219c63d0fe5be2a = [
-    readonly ActionDtoShape_51124a75dd385b0a[] | undefined
-][0];
 export type ActionDtoShape_121d27dbdca7bbdf = [
     {
         eventRef: ActionDtoShape_ced0351403049665;
@@ -3871,22 +3761,6 @@ export type ActionDtoShape_1239deb9cd286193 = [
         eventCount: number;
         asOfMs: number;
         complete: boolean;
-    }
-][0];
-export type ActionDtoShape_123bbfab4cb5b656 = [
-    {
-        [x: string]: unknown;
-        v?: 1 | undefined;
-        mentions?: ActionDtoShape_8a6dd87f548ab095;
-        vendorPluginMentions?: ActionDtoShape_d423c925b609ca34;
-        skillMentions?: ActionDtoShape_0740d593ab133c2f;
-        imageInputs?: ActionDtoShape_c7d967da9f167d31;
-        browserContext?: ActionDtoShape_89cbb17e8c4f8202;
-        executionRunCompletion?: ActionDtoShape_0abd41569e68a993;
-        discussionSelectionSourceV1?: ActionDtoShape_d1b0a544a0fd4210;
-        composerAttachments?: ActionDtoShape_37b514d4a2b7bda5;
-        reviewComments?: ActionDtoShape_6450e23959f26900;
-        sessionAttachments?: ActionDtoShape_dd7038325acd1d22;
     }
 ][0];
 export type ActionDtoShape_124451b01be3ef81 = [
@@ -4006,9 +3880,6 @@ export type ActionDtoShape_12b202bddb1b2e52 = [
         artifactId: string;
     }
 ][0];
-export type ActionDtoShape_12b340022386dda5 = [
-    ActionDtoShape_ec01039cd399e6c2 | ActionDtoShape_21a616a507dd3af4
-][0];
 export type ActionDtoShape_12bbfd990caac010 = [
     undefined | ActionDtoShape_fddab65c8e2f670b
 ][0];
@@ -4028,6 +3899,9 @@ export type ActionDtoShape_12d241ecbe05e9a7 = [
         };
     }
 ][0];
+export type ActionDtoShape_12e453b972fdfaa2 = [
+    undefined | ActionDtoShape_0bc554024dfbe710
+][0];
 export type ActionDtoShape_12eb01f5211ed78c = [
     {
         installationPublicKey: string;
@@ -4036,24 +3910,12 @@ export type ActionDtoShape_12eb01f5211ed78c = [
         };
     }
 ][0];
-export type ActionDtoShape_1306c10c68208990 = [
-    {
-        [x: string]: unknown;
-        run: ActionDtoShape_db575da909cd5c99;
-        latestToolResult?: unknown;
-        structuredMeta?: ActionDtoShape_c31687c8faaa2742;
-        reviewFindings?: ActionDtoShape_f5319639def3aa2c;
-    }
-][0];
 export type ActionDtoShape_130fd80c4c7e6a84 = [
     {
         v: 1;
         kind: 'provider_accepted';
         content: ActionDtoShape_541ef4d8812de61f;
     }
-][0];
-export type ActionDtoShape_131592254c8939b1 = [
-    undefined | ActionDtoShape_d9c024fd3767deee[]
 ][0];
 export type ActionDtoShape_131a40b022d757ff = [
     {
@@ -4087,13 +3949,6 @@ export type ActionDtoShape_132dd40033b9a095 = [
 ][0];
 export type ActionDtoShape_1334aa929a972c66 = [
     null | ActionDtoShape_9c6766c376bcbef5
-][0];
-export type ActionDtoShape_133b00bc24b225dd = [
-    {
-        agentMix?: ActionDtoShape_cf8301ce90e7f565;
-        agentActiveDays?: ActionDtoShape_7135aaa01888a647;
-        weeklyAgentMix?: ActionDtoShape_da1c0595d86e8ee5;
-    }
 ][0];
 export type ActionDtoShape_1345c7a75d4d5649 = [
     {
@@ -4136,9 +3991,6 @@ export type ActionDtoShape_137f1ff6dd22d646 = [
 export type ActionDtoShape_13967b31fb9c1bf7 = [
     undefined | ActionDtoShape_32346edcf92ba53a
 ][0];
-export type ActionDtoShape_139b23f9e438140a = [
-    undefined | ActionDtoShape_1f63774c795ef5fa
-][0];
 export type ActionDtoShape_13ac6019b996205f = [
     {
         v: 1;
@@ -4156,9 +4008,6 @@ export type ActionDtoShape_13af4272033bd2e5 = [
 ][0];
 export type ActionDtoShape_13af9b9b9d56159e = [
     ActionDtoShape_23208ee361f2e339 | ActionDtoShape_40f690892d2f1886
-][0];
-export type ActionDtoShape_13b2f202460caad1 = [
-    (ActionDtoShape_6c84be79ea37e890)[] | undefined
 ][0];
 export type ActionDtoShape_13bb4111702934d8 = [
     {
@@ -4224,13 +4073,6 @@ export type ActionDtoShape_13e27252ebfef806 = [
         reason: 'open_occurrence';
     }
 ][0];
-export type ActionDtoShape_13ea6bb7f309bc7c = [
-    {
-        status: 'applied';
-        scope: ActionDtoShape_e1f335a6ed747447;
-        todo: ActionDtoShape_79b5b60377ea1dd7;
-    }
-][0];
 export type ActionDtoShape_13f20e94d5ae45bd = [
     {
         ref: string;
@@ -4254,14 +4096,6 @@ export type ActionDtoShape_1408aec4b08b0b6c = [
 ][0];
 export type ActionDtoShape_1414449ce6bc2cd6 = [
     ActionDtoShape_4c48bb84a76fd60b | ActionDtoShape_bcfb3f3a8d28aaa0
-][0];
-export type ActionDtoShape_14173cfabe096ac5 = [
-    {
-        discussion: ActionDtoShape_48a9bc04ff0e856e;
-        v: 1;
-        serverId: string;
-        ownedSessions?: ActionDtoShape_a18fa114685fa6a7;
-    }
 ][0];
 export type ActionDtoShape_1418603244acf90a = [
     {
@@ -4334,9 +4168,6 @@ export type ActionDtoShape_1458e6ba15f2d37d = [
         account?: ActionDtoShape_ebbf0f3940048cc9;
         native?: ActionDtoShape_f6f9715e5fe2f041;
     }
-][0];
-export type ActionDtoShape_1465bd24f1fa9b9c = [
-    undefined | ActionDtoShape_b9b11f75a7f9a8af | ActionDtoShape_0ef20dfc781f4010
 ][0];
 export type ActionDtoShape_146a3e8a0a779998 = [
     {
@@ -4592,6 +4423,18 @@ export type ActionDtoShape_15efa7f5ca2cc446 = [
 export type ActionDtoShape_15f0d85c5bd14255 = [
     undefined | ActionDtoShape_8f54ef00e89bac3d
 ][0];
+export type ActionDtoShape_15f228f7e6cbf6bb = [
+    {
+        kind: 'action';
+        phase: 'after' | 'before';
+        actionIds: unknown[];
+        enabled: boolean;
+        subject?: ActionDtoShape_0423db24792a437d;
+        filter?: ActionDtoShape_0eba9cdce4f22d1a;
+        mode?: 'notify' | 'wait' | undefined;
+        onFailure?: 'ask' | 'refuse' | undefined;
+    }
+][0];
 export type ActionDtoShape_15f430723f4b6fdd = [
     {
         target: ActionDtoShape_7bfe563fa3161c49;
@@ -4774,6 +4617,9 @@ export type ActionDtoShape_16a808f15ad647d4 = [
 export type ActionDtoShape_16a8cbb06b3ed27f = [
     ActionDtoShape_7f392cad60511f43 | ActionDtoShape_c70ca994450ac89e
 ][0];
+export type ActionDtoShape_16a8da4484725320 = [
+    ActionDtoShape_2c165cb87cb8afd4 | ActionDtoShape_c305bf82fec12d29
+][0];
 export type ActionDtoShape_16c42ffcc92ac94c = [
     ActionDtoShape_8ddcc5495eb8f24b | ActionDtoShape_18ab035d9724c8bb
 ][0];
@@ -4829,8 +4675,8 @@ export type ActionDtoShape_1711e626fece5148 = [
 export type ActionDtoShape_1724f3f01418dac2 = [
     undefined | ActionDtoShape_f81148578d5ac6ef[]
 ][0];
-export type ActionDtoShape_173f4c0e64026b59 = [
-    undefined | ActionDtoShape_70d7df5acc856601
+export type ActionDtoShape_17337717a18e4aba = [
+    undefined | ActionDtoShape_6ea13fabdb7789bc
 ][0];
 export type ActionDtoShape_17470fa6d4337dbf = [
     {
@@ -5007,6 +4853,9 @@ export type ActionDtoShape_18508476654e82f4 = [
         restoreWorkspace: ActionDtoShape_f050bb6adda7a5fd;
     }
 ][0];
+export type ActionDtoShape_1859e56222f10ae5 = [
+    null | ActionDtoShape_ace499c46c5eeb47
+][0];
 export type ActionDtoShape_186085fffa50fa7e = [
     {
         source: ActionDtoShape_42b4b8a73abc2f93;
@@ -5068,8 +4917,22 @@ export type ActionDtoShape_18b4c228269153f7 = [
         recoveryStash?: ActionDtoShape_a172612beecb340c;
     }
 ][0];
+export type ActionDtoShape_18b6c90a2cc9fe0b = [
+    undefined | ActionDtoShape_24164f908eeff694 | ActionDtoShape_d2aa9e2686294f6b | ActionDtoShape_08641b265115c572 | ActionDtoShape_9b21f7626a1951fc | ActionDtoShape_07d7c447ff9ef28f | ActionDtoShape_4170f083c1011d00 | ActionDtoShape_008a952eba0bcfc3 | ActionDtoShape_351ce3ab5a77f6ea | ActionDtoShape_5dc04348e6bf541b | ActionDtoShape_30af6959e7df1432 | ActionDtoShape_aa5abb8a847b117e | ActionDtoShape_46d09057c26b8a26
+][0];
 export type ActionDtoShape_18bc37484d20fb0b = [
     undefined | ActionDtoShape_e83ec99f96d7c7bd
+][0];
+export type ActionDtoShape_18beb1929e92ccfc = [
+    {
+        id: string;
+        kind: 'group';
+        hidden: boolean;
+        hideable: true;
+        frameStyle: 'card' | 'plain';
+        group: ActionDtoShape_8240b645b6f7144f;
+        children: ActionDtoShape_0a769fc42eb75501[];
+    }
 ][0];
 export type ActionDtoShape_18bf247f0adfcbb6 = [
     {
@@ -5353,9 +5216,6 @@ export type ActionDtoShape_1a1fcb92ce431a6b = [
 export type ActionDtoShape_1a22d276909b7092 = [
     'environment' | 'healthCheck' | 'machine' | undefined | ActionDtoShape_c08bd6e0873a83ce
 ][0];
-export type ActionDtoShape_1a441713069d57cf = [
-    ActionDtoShape_b9b11f75a7f9a8af | ActionDtoShape_0ef20dfc781f4010
-][0];
 export type ActionDtoShape_1a46041a8c2a6ae9 = [
     {
         url: string;
@@ -5380,15 +5240,6 @@ export type ActionDtoShape_1a65c33b7c34d4fb = [
         rootRequestId: string;
         rootRequestEnvelopeDigest: string;
         handoffId: string;
-    }
-][0];
-export type ActionDtoShape_1a78db601929802e = [
-    {
-        revision: number;
-        startedAt: null | string;
-        entries: ActionDtoShape_f1f46f88dabe64cd[];
-        featureDecisions?: ActionDtoShape_131592254c8939b1;
-        githubOAuthCallbackUrl?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_1a9b3c7baeef5cce = [
@@ -5464,13 +5315,6 @@ export type ActionDtoShape_1afb6e8880d71268 = [
         accountBound: boolean;
         boundMachineIds: string[];
         label?: ActionDtoShape_ec3d938d82ac1079;
-    }
-][0];
-export type ActionDtoShape_1aff690abb974cca = [
-    {
-        occurrenceId: string;
-        current?: ActionDtoShape_b2af8f8df7c2ec23;
-        last?: ActionDtoShape_b2af8f8df7c2ec23;
     }
 ][0];
 export type ActionDtoShape_1b01648129357b33 = [
@@ -5609,6 +5453,9 @@ export type ActionDtoShape_1b7c83b243f58898 = [
 export type ActionDtoShape_1b88a7bf87526b6e = [
     ActionDtoShape_e0660829f03ff301 | ActionDtoShape_9e65d6bc3ea3ccb9
 ][0];
+export type ActionDtoShape_1b91f037e93dfab2 = [
+    undefined | ActionDtoShape_6daa805cfd80056e | ActionDtoShape_2bb4e41ab3f6ae69 | ActionDtoShape_0525a3a41a1a7a37
+][0];
 export type ActionDtoShape_1b9f14445fba028d = [
     {
         width: number;
@@ -5689,12 +5536,6 @@ export type ActionDtoShape_1bfa264d0b7f9e83 = [
         indexable: boolean;
     }
 ][0];
-export type ActionDtoShape_1c052b9e2b0bcee2 = [
-    {
-        kind: 'inline';
-        definition: ActionDtoShape_e97e3feff82ecbd2;
-    }
-][0];
 export type ActionDtoShape_1c181b612d09ba1a = [
     {
         connected: boolean;
@@ -5702,6 +5543,9 @@ export type ActionDtoShape_1c181b612d09ba1a = [
         scanProblemCount: number;
         transitionProblemCount: number;
     }
+][0];
+export type ActionDtoShape_1c186ddfddd6270b = [
+    undefined | ActionDtoShape_9cdd33ea28ced7e4
 ][0];
 export type ActionDtoShape_1c18a9c5955a3489 = [
     {
@@ -5745,6 +5589,9 @@ export type ActionDtoShape_1c45c0a890577139 = [
 export type ActionDtoShape_1c58e8a1bcdb8378 = [
     null | ActionDtoShape_98f3482cd560c75b
 ][0];
+export type ActionDtoShape_1c5c21e5dd8479d8 = [
+    ActionDtoShape_a60742fcb938ada7 | ActionDtoShape_9a076770e53c3390
+][0];
 export type ActionDtoShape_1c5d336df64ee5c8 = [
     {
         action: 'public_profile.restricted';
@@ -5756,6 +5603,9 @@ export type ActionDtoShape_1c5d336df64ee5c8 = [
         actor: ActionDtoShape_df1972b915719462;
         target: ActionDtoShape_a49413f2203331f5;
     }
+][0];
+export type ActionDtoShape_1c65730133c9ca51 = [
+    (ActionDtoShape_359fc1f9e227fbe7)[] | undefined
 ][0];
 export type ActionDtoShape_1c6757e3e9cbec0c = [
     undefined | ActionDtoShape_0108119ca18b6b1d | ActionDtoShape_07520d0073550047
@@ -5822,9 +5672,6 @@ export type ActionDtoShape_1cce668c67063343 = [
         remote?: ActionDtoShape_4f370c1bf556100c;
         envPatch?: ActionDtoShape_11b1fa206a631e35;
     }
-][0];
-export type ActionDtoShape_1cd1e387884d6e92 = [
-    undefined | ActionDtoShape_a591f5b8abdf5d84
 ][0];
 export type ActionDtoShape_1cd4a978f341e255 = [
     {
@@ -5998,9 +5845,6 @@ export type ActionDtoShape_1dee742bedec05c0 = [
 export type ActionDtoShape_1e00cda677c8e326 = [
     undefined | ActionDtoShape_e203e4c00594e34d
 ][0];
-export type ActionDtoShape_1e1cfad651f51b2f = [
-    ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_45f682bec6b0c163 | ActionDtoShape_c85c89a63a9bf288
-][0];
 export type ActionDtoShape_1e418271779de6e5 = [
     {
         selected: ActionDtoShape_a2e4479f47e8f148;
@@ -6074,6 +5918,16 @@ export type ActionDtoShape_1e7026dbca6ced27 = [
         github?: ActionDtoShape_280b371bf1835af1;
     }
 ][0];
+export type ActionDtoShape_1e810c5ba36568cd = [
+    {
+        runId: string;
+        state: 'cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review';
+        workflowCustodyState: 'pending' | 'settled' | null;
+        attentionRequired: boolean;
+        failureUnseen: boolean;
+        invocationAttentionRequired: boolean;
+    }
+][0];
 export type ActionDtoShape_1e8d66e076a0855b = [
     ActionDtoShape_b5279f30bfa67edd | ActionDtoShape_52a42d7f0b23d69f | {
         kind: 'stored';
@@ -6095,6 +5949,14 @@ export type ActionDtoShape_1eb71fe3d50135eb = [
 export type ActionDtoShape_1ebacc174dc500a2 = [
     ActionDtoShape_12b202bddb1b2e52 | ActionDtoShape_f3b39655adacbe3f
 ][0];
+export type ActionDtoShape_1ebfec3c0c3b9797 = [
+    {
+        discussion: ActionDtoShape_3ed4fe2faa736068;
+        v: 1;
+        serverId: string;
+        ownedSessions?: ActionDtoShape_a18fa114685fa6a7;
+    }
+][0];
 export type ActionDtoShape_1ec62198e4eed61d = [
     {
         templateEnvironmentId: string;
@@ -6104,6 +5966,16 @@ export type ActionDtoShape_1ec62198e4eed61d = [
         provenance: ActionDtoShape_ff5ff7949c58a1ae;
         headSha: string;
         pullRequestTitle?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_1ecfdd3e6eab6eba = [
+    {
+        tokens?: number | undefined;
+        tokensFromParts?: true | undefined;
+        agentActiveDays?: ActionDtoShape_7135aaa01888a647;
+        weeklyAgentMix?: ActionDtoShape_da1c0595d86e8ee5;
+        agentMix?: ActionDtoShape_cf8301ce90e7f565;
+        footprint?: ActionDtoShape_a85545d05b11e8de;
     }
 ][0];
 export type ActionDtoShape_1ed99fad86c9c514 = [
@@ -6214,18 +6086,11 @@ export type ActionDtoShape_1f4f36eb877d43eb = [
         profileRecordRevision?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_1f63774c795ef5fa = [
+export type ActionDtoShape_1f6d86317376a587 = [
     {
-        kind: 'recurring_automation';
-        queryKey: string;
-        query: ActionDtoShape_8bebe16b02a2146f;
-        lookbackMs: number;
-        actionId: 'workflow.trigger.add';
-        requiredInputs: [
-            'project',
-            'trigger'
-        ];
-        target: ActionDtoShape_ebfb0cac8db63b38;
+        agentActiveDays?: ActionDtoShape_7135aaa01888a647;
+        weeklyAgentMix?: ActionDtoShape_da1c0595d86e8ee5;
+        agentMix?: ActionDtoShape_cf8301ce90e7f565;
     }
 ][0];
 export type ActionDtoShape_1f7e3c1d38170e9f = [
@@ -6346,6 +6211,12 @@ export type ActionDtoShape_1fdf5c47f4c1499f = [
 export type ActionDtoShape_1fe36992dc34c5a4 = [
     undefined | ActionDtoShape_e67138c725bd5cf9 | ActionDtoShape_b95019e28431b77d
 ][0];
+export type ActionDtoShape_1fe962d504d574cf = [
+    undefined | ActionDtoShape_510822062dc88433
+][0];
+export type ActionDtoShape_1fee6708cfcfb0df = [
+    undefined | ActionDtoShape_9ba5810c19572377[]
+][0];
 export type ActionDtoShape_1ff4e383e93ac3bd = [
     {
         mediaId: string;
@@ -6417,14 +6288,6 @@ export type ActionDtoShape_20315559a15c8d24 = [
         targetKind: string;
         contribution: ActionDtoShape_ced0351403049665;
         provision: ActionDtoShape_adf7a5e727442123;
-    }
-][0];
-export type ActionDtoShape_2035c170aa45656a = [
-    {
-        categories?: string[] | undefined;
-        contentCounts?: ActionDtoShape_ceb9781cfc4b092b;
-        notImported?: ActionDtoShape_7374570485ead6fd;
-        suggestedAutomations?: ActionDtoShape_29244d40459bf700;
     }
 ][0];
 export type ActionDtoShape_20372eb0207b3e90 = [
@@ -6542,6 +6405,12 @@ export type ActionDtoShape_209e555f52099e84 = [
 ][0];
 export type ActionDtoShape_20a2b55334133131 = [
     undefined | ActionDtoShape_b4ebdd22ab778909[]
+][0];
+export type ActionDtoShape_20a9bf9035650f8c = [
+    {
+        kind: 'replacement';
+        value: ActionDtoShape_51703c7599ca5c70;
+    }
 ][0];
 export type ActionDtoShape_20b18a6451a6785b = [
     {
@@ -6662,6 +6531,9 @@ export type ActionDtoShape_210ee0749162fc04 = [
         windowDurationMs: number;
     }
 ][0];
+export type ActionDtoShape_211b9bb06c40cb17 = [
+    undefined | ActionDtoShape_8070129aa8a3b128
+][0];
 export type ActionDtoShape_2122a533d0814db7 = [
     {
         serverId: string;
@@ -6706,6 +6578,9 @@ export type ActionDtoShape_214f85065b4ed0e3 = [
 ][0];
 export type ActionDtoShape_21583f7362cf6a1f = [
     undefined | ActionDtoShape_8dafb4cd7d7cbe2b | ActionDtoShape_30fd59b31927f721
+][0];
+export type ActionDtoShape_215cb0c9df640200 = [
+    ActionDtoShape_96fe3a05397a54be | ActionDtoShape_45e3d62f1bf25091
 ][0];
 export type ActionDtoShape_215e1185dde9f684 = [
     {
@@ -6775,12 +6650,6 @@ export type ActionDtoShape_21a47787267beca9 = [
     {
         status: 'ready';
         machineId: string;
-    }
-][0];
-export type ActionDtoShape_21a616a507dd3af4 = [
-    {
-        kind: 'replacement';
-        value: ActionDtoShape_84c76cca0b029bd7;
     }
 ][0];
 export type ActionDtoShape_21af28e6981f0bc2 = [
@@ -6893,6 +6762,9 @@ export type ActionDtoShape_2205844358418e8d = [
         afterMs: number;
         idleAfterMs?: number | undefined;
     }
+][0];
+export type ActionDtoShape_220a155915ebd95f = [
+    ActionDtoShape_fd775899348bed00 | ActionDtoShape_7be1a6d1f237a12d | ActionDtoShape_30d500172f4d51ee | ActionDtoShape_151f07cef192a171 | ActionDtoShape_e346da09b46870c0 | ActionDtoShape_5adc4c6cc6df55ac | ActionDtoShape_08664b31f9bba382 | ActionDtoShape_568b2478138cbd5d
 ][0];
 export type ActionDtoShape_221069134438b19d = [
     {
@@ -7181,12 +7053,6 @@ export type ActionDtoShape_236f1955737f4d7a = [
         additionalCredentials?: ActionDtoShape_fcbd5e9d786c6696;
     }
 ][0];
-export type ActionDtoShape_237395e0ac99b57e = [
-    {
-        kind: 'failed';
-        failure: ActionDtoShape_02848ec9101133cf;
-    }
-][0];
 export type ActionDtoShape_238f06cfb0eacc7b = [
     {
         count: number;
@@ -7207,6 +7073,24 @@ export type ActionDtoShape_239c11fa670f3bab = [
         hasIncludedDelta: boolean;
         hasPendingDelta: boolean;
         stats: ActionDtoShape_2e653f1436accaf7;
+    }
+][0];
+export type ActionDtoShape_239e53f2b1767dda = [
+    {
+        v: 1;
+        mode: 'return' | 'wait';
+        disposition: 'inline' | 'observing' | 'released' | 'return_pending' | 'returned';
+        sourceSession?: ActionDtoShape_7071d317dccc0b09;
+        humanOrigin?: undefined | {
+            sessionId: string;
+        };
+        discussion?: ActionDtoShape_23bde96ca4d5f1b8;
+        workflow?: ActionDtoShape_fc89ed9165fbb09e;
+        actionRequestAttributionV1?: ActionDtoShape_40d8ebd4cc6422ed;
+        acceptedTurnId?: string | undefined;
+        outcome?: ActionDtoShape_10d5b1a3a5516332;
+        returnPublication?: ActionDtoShape_73eeed90ac0a6683;
+        returnedInputLocalId?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_23a42525c4599538 = [
@@ -7544,16 +7428,6 @@ export type ActionDtoShape_25485bc75cf33d60 = [
         skills?: ActionDtoShape_9db0166718ef0882;
     }
 ][0];
-export type ActionDtoShape_2558b3da1eb779db = [
-    {
-        v: 1;
-        id: string;
-        definition: ActionDtoShape_1e1cfad651f51b2f;
-        bindings: Record<string, ActionDtoShape_a21539b6fc70aac1>;
-        displayName?: string | undefined;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
-    }
-][0];
 export type ActionDtoShape_25630c857d91b041 = [
     {
         kind: 'unavailable';
@@ -7590,6 +7464,13 @@ export type ActionDtoShape_2584519c0eb77bef = [
 ][0];
 export type ActionDtoShape_258962c627cf7054 = [
     undefined | ActionDtoShape_9628801f05d4c5d6
+][0];
+export type ActionDtoShape_2589a321c9bba5bd = [
+    {
+        preset: ActionDtoShape_54cca162b9059f54;
+        presetContent: ActionDtoShape_218c9981e381146a;
+        delegated: boolean;
+    }
 ][0];
 export type ActionDtoShape_259a0f551f9e2908 = [
     {
@@ -7715,6 +7596,9 @@ export type ActionDtoShape_25faab656a26ee80 = [
         scaleY: number;
         crop: ActionDtoShape_dc198d93fef7d89b;
     }
+][0];
+export type ActionDtoShape_2601119c776f373a = [
+    undefined | ActionDtoShape_5d554cb9b09d8c44[]
 ][0];
 export type ActionDtoShape_26039b8645829289 = [
     [
@@ -7890,17 +7774,6 @@ export type ActionDtoShape_27003f8342a284ff = [
 export type ActionDtoShape_2705b2189e0a3f1c = [
     undefined | ActionDtoShape_2eb3abc52bc26408
 ][0];
-export type ActionDtoShape_2707476d8b846729 = [
-    {
-        id: string;
-        identity: ActionDtoShape_ced0351403049665;
-        occurrenceId: string;
-        title: string;
-        description: null | string;
-        inputSchema: PluginJsonSchemaV2;
-        inputHints: ActionDtoShape_875f945b72f785e4;
-    }
-][0];
 export type ActionDtoShape_27094d08811c053b = [
     undefined | ActionDtoShape_b1a476af65206235
 ][0];
@@ -8043,39 +7916,30 @@ export type ActionDtoShape_282a120590159fa7 = [
 export type ActionDtoShape_282bff90696ab512 = [
     ActionDtoShape_a841703c2844b5df | ActionDtoShape_1b0ed107051b5061
 ][0];
+export type ActionDtoShape_284f2212a6ca25c8 = [
+    {
+        value: JsonValue;
+        label: string;
+        labelKey?: string | undefined;
+        description?: string | undefined;
+        disabled?: boolean | undefined;
+        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
+        brand?: ActionDtoShape_6c3d9b3193aa8afd;
+        source?: ActionDtoShape_5f3dbf3d6ccd0479;
+        version?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_285468f94d53a532 = [
     {
         [x: string]: unknown;
         headBranch: string;
     }
 ][0];
-export type ActionDtoShape_2855dba7ce70b224 = [
-    {
-        kind: 'widget';
-        instance: ActionDtoShape_2558b3da1eb779db;
-        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
-        frameStyle?: 'card' | 'plain' | undefined;
-        area?: 'aside' | 'main' | undefined;
-    }
-][0];
-export type ActionDtoShape_2862afd85ad52c1b = [
-    (ActionDtoShape_723bbb8826b4ba70)[] | undefined
-][0];
 export type ActionDtoShape_286bf7827dc0dbbe = [
     {
         voice?: ActionDtoShape_891e535259c1e87e;
         mcp?: ActionDtoShape_891e535259c1e87e;
         sdk?: ActionDtoShape_7c32ccf1bd310fe9;
-    }
-][0];
-export type ActionDtoShape_2875f66625552911 = [
-    {
-        label: string;
-        typeLabel: string;
-        description?: string | undefined;
-        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
-        tone?: 'danger' | 'info' | 'neutral' | 'success' | 'warning' | undefined;
-        source?: ActionDtoShape_2671802692acc1d9;
     }
 ][0];
 export type ActionDtoShape_287808dc14c6a207 = [
@@ -8111,15 +7975,6 @@ export type ActionDtoShape_287ed9ac1265925e = [
         recipe: ActionDtoShape_a42d6312b24130f4;
         afterApply: ActionDtoShape_f74879e73d2bf980;
         inputPrefill?: ActionDtoShape_5ab2c6ead2e52832;
-    }
-][0];
-export type ActionDtoShape_28810371f1758a5f = [
-    {
-        kind: 'state';
-        state: 'empty' | 'error' | 'loading';
-        title: ActionDtoShape_008fc4aa50175919;
-        description?: ActionDtoShape_ec3d938d82ac1079;
-        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
     }
 ][0];
 export type ActionDtoShape_2886dff86e62f629 = [
@@ -8184,9 +8039,6 @@ export type ActionDtoShape_28c3f865c96bf880 = [
         ref: ActionDtoShape_95bd7b629d37c7c5;
     }
 ][0];
-export type ActionDtoShape_28c8394073580af5 = [
-    undefined | ActionDtoShape_2c960030fb7cd04c
-][0];
 export type ActionDtoShape_28e4540671509984 = [
     undefined | ActionDtoShape_baee3097e57700c1
 ][0];
@@ -8197,6 +8049,14 @@ export type ActionDtoShape_28f3590132ae494c = [
         ref: ActionDtoShape_9b9f60af09b99657;
         revision: ActionDtoShape_968a7793d24a089b;
         candidates: ActionDtoShape_67f45aad48dbc6eb[];
+    }
+][0];
+export type ActionDtoShape_28f4d502ba82b535 = [
+    {
+        fields: readonly ActionDtoShape_addf655e32965ec9[];
+        title?: string | undefined;
+        description?: string | undefined;
+        submitLabel?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_28f5caca79d022c7 = [
@@ -8241,9 +8101,6 @@ export type ActionDtoShape_29232fe83c7421b1 = [
         afterMs: number;
         warnBeforeMs: number;
     }
-][0];
-export type ActionDtoShape_29244d40459bf700 = [
-    undefined | ActionDtoShape_4df6aa4ffc285f75[]
 ][0];
 export type ActionDtoShape_292930ce58461303 = [
     {
@@ -8352,6 +8209,12 @@ export type ActionDtoShape_29e81d404d114158 = [
     {
         kind: 'clientPluginAction';
         clientActionBinding: ActionDtoShape_667888985a86a953;
+    }
+][0];
+export type ActionDtoShape_29f757c90c30dcab = [
+    {
+        source: 'picture';
+        picture: ActionDtoShape_65c53e610dfe1009;
     }
 ][0];
 export type ActionDtoShape_2a0549a2e6006b8e = [
@@ -8624,9 +8487,6 @@ export type ActionDtoShape_2bb4e41ab3f6ae69 = [
         receiverInstallationId?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_2bbc69813ac06e51 = [
-    ActionDtoShape_96fe3a05397a54be | ActionDtoShape_2c942d9c430dcedb
-][0];
 export type ActionDtoShape_2bbd278ac747b7cc = [
     {
         titleEdited: boolean;
@@ -8744,11 +8604,6 @@ export type ActionDtoShape_2c422d57c82556ce = [
         observedBusyMs: null | number;
     }
 ][0];
-export type ActionDtoShape_2c44ee82905fe2ff = [
-    {
-        definition: ActionDtoShape_37d19dc1c715b923;
-    }
-][0];
 export type ActionDtoShape_2c4607308d6133f4 = [
     {
         kind: 'decision';
@@ -8794,16 +8649,6 @@ export type ActionDtoShape_2c7c72069f0d9fe0 = [
         userId: string;
     }
 ][0];
-export type ActionDtoShape_2c857c00c40137fc = [
-    {
-        version: 1;
-        inputs: readonly ActionDtoShape_e14103be195407fb[];
-        defaults: ActionDtoShape_8509d374864aa17b;
-        roles?: ActionDtoShape_a553b470b391203a;
-        blocks: readonly PluginActionWorkflowBlockV1[];
-        finalOutput?: ActionDtoShape_f745c123e53ced94;
-    }
-][0];
 export type ActionDtoShape_2c89421a3510e698 = [
     {
         ok: false;
@@ -8821,34 +8666,6 @@ export type ActionDtoShape_2c941ec0c6bd478d = [
         kind: 'move_block';
         blockId: string;
         direction: 'down' | 'in' | 'out' | 'up';
-    }
-][0];
-export type ActionDtoShape_2c942d9c430dcedb = [
-    {
-        kind: 'updated';
-        record: ActionDtoShape_b98173b9fe144d62;
-        omittedPrivateProjectCount?: number | undefined;
-    }
-][0];
-export type ActionDtoShape_2c960030fb7cd04c = [
-    {
-        id: string;
-        title: string;
-        summary: string;
-        category: 'correctness' | 'docs' | 'maintainability' | 'performance' | 'security' | 'style' | 'testing';
-        severity: 'blocker' | 'high' | 'low' | 'medium' | 'nit';
-        publicationPlacement?: 'summary' | undefined;
-        evidence?: string | undefined;
-        confidence?: number | undefined;
-        extensions?: Record<string, JSONType> | undefined;
-        filePath?: string | undefined;
-        startLine?: number | undefined;
-        endLine?: number | undefined;
-        scopeAttribution?: 'in_selected_changes' | 'pre_existing' | 'unknown' | undefined;
-        whyItMatters?: string | undefined;
-        suggestion?: string | undefined;
-        patch?: string | undefined;
-        attributionConfidence?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_2c991bc245bab419 = [
@@ -8929,16 +8746,35 @@ export type ActionDtoShape_2d462dc0a9273db7 = [
         result: ActionDtoShape_5acc44dfbf67cf5c;
     }
 ][0];
-export type ActionDtoShape_2d4fef166e5a8ade = [
+export type ActionDtoShape_2d6685246bfd274a = [
     {
-        v: 1;
-        instanceId: string;
-        attachment: ActionDtoShape_ced0351403049665;
-        key: string;
-        value: unknown;
-        presentation: ActionDtoShape_2875f66625552911;
-        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
-        content?: ActionDtoShape_0ccf312465a25499;
+        path: string;
+        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
+        title: string;
+        inputType?: ActionDtoShape_1b2eb3767de35ee2;
+        contextMode?: 'follow' | 'own' | undefined;
+        required?: boolean | undefined;
+        requireExplicitSelection?: boolean | undefined;
+        allowCustomValue?: boolean | undefined;
+        listSeparator?: 'comma' | 'newline' | undefined;
+        maxSelections?: number | undefined;
+        defaultValue?: JsonValue | undefined;
+        unit?: 'bytes' | undefined;
+        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
+        visibleWhen?: InputPredicate | undefined;
+        visibleWhenContextSlot?: string | undefined;
+        requiredWhen?: InputPredicate | undefined;
+        disabledWhen?: InputPredicate | undefined;
+        createNew?: ActionDtoShape_dd8d4ad1fa761556;
+        optionsDraftDependencies?: readonly string[] | undefined;
+        optionsSourceId?: string | undefined;
+        connectedAccountOptions?: true | undefined;
+        resolvedEmptyConnectedAccountOptions?: true | undefined;
+        prompt?: string | undefined;
+        description?: string | undefined;
+        placeholder?: string | undefined;
+        unsetLabel?: string | undefined;
+        options?: ActionDtoShape_99f14d2c9a1df1e8;
     }
 ][0];
 export type ActionDtoShape_2d6a17e793108075 = [
@@ -9007,8 +8843,10 @@ export type ActionDtoShape_2da6af4a7d5d424d = [
         state: 'active' | 'joining';
     }
 ][0];
-export type ActionDtoShape_2db39fc390267f7d = [
-    ActionDtoShape_389a62dc2c70b3e5 | ActionDtoShape_403159799fbba41f
+export type ActionDtoShape_2dc37bf6199324c6 = [
+    undefined | ActionDtoShape_3fc310f4afbbf407 | {
+        environmentId: string;
+    } | ActionDtoShape_25ca59f41ecd8bf8 | ActionDtoShape_8ebc4005acd13719 | ActionDtoShape_f90ed93e43029c9e | ActionDtoShape_5ba8095a394bc9cb | ActionDtoShape_fa7357def47be5b7 | ActionDtoShape_8a089288e3dce028 | ActionDtoShape_b247033a4c2e4415 | ActionDtoShape_0e7022f7a4500c82 | ActionDtoShape_adca6ab545d82992 | ActionDtoShape_efacbba48846af81 | ActionDtoShape_5e2503382eb0a71a | ActionDtoShape_8477a7f25b1f79f7 | ActionDtoShape_c1df1edd8f55e6c1 | ActionDtoShape_2467897f13120dfb | ActionDtoShape_b6d179e8a409a6a2
 ][0];
 export type ActionDtoShape_2dcbf07934826fd9 = [
     {
@@ -9265,17 +9103,6 @@ export type ActionDtoShape_2f067a6411257775 = [
 export type ActionDtoShape_2f15b52afa21849e = [
     null | undefined | ActionDtoShape_07b907d2c5d0b07b
 ][0];
-export type ActionDtoShape_2f1c69d73f6b3f43 = [
-    {
-        children: ActionDtoShape_a0e7ab9f94f2274b[];
-        title?: string | undefined;
-        width?: 'full' | 'half' | undefined;
-        context?: ActionDtoShape_b6a31c080bf4e0cf;
-        titleKey?: string | undefined;
-        frameStyle?: 'card' | 'plain' | undefined;
-        dividers?: 'hairline' | 'none' | undefined;
-    }
-][0];
 export type ActionDtoShape_2f205cb3ff09001b = [
     {
         kind: 'team_connection';
@@ -9453,9 +9280,6 @@ export type ActionDtoShape_2fcdd3975402412d = [
         domainIds?: string[] | undefined;
     }
 ][0];
-export type ActionDtoShape_2fdd9289092b90ba = [
-    ActionDtoShape_2f3a203c153bef47 | ActionDtoShape_ff4d7a0159bfbec5 | ActionDtoShape_82393f334cc65423
-][0];
 export type ActionDtoShape_2fe114a2cbbc6cee = [
     {
         eventId: string;
@@ -9480,13 +9304,6 @@ export type ActionDtoShape_2fe6006562f0c18f = [
 ][0];
 export type ActionDtoShape_2ff0749956ac81ed = [
     Readonly<ActionDtoShape_75ac923dfecd7fd9> | string
-][0];
-export type ActionDtoShape_2ff50c62c5d5478f = [
-    {
-        teamGrants?: string[] | undefined;
-        accountGrants?: string[] | undefined;
-        groupGrants?: string[] | undefined;
-    }
 ][0];
 export type ActionDtoShape_2ff9738c9137028c = [
     undefined | ActionDtoShape_261926f8b8fe02dd[]
@@ -9629,20 +9446,6 @@ export type ActionDtoShape_30af6959e7df1432 = [
         input: ActionDtoShape_fbaf2f8e6b432148;
     }
 ][0];
-export type ActionDtoShape_30bf7565efa31c72 = [
-    {
-        v: 1;
-        source: ActionDtoShape_1ebacc174dc500a2;
-        acceptedVersion: string;
-        acceptedBase: ActionDtoShape_8d0d04e849ed4480;
-        skillIds: Record<string, string>;
-        mcpServerIds: Record<string, string>;
-        follow: boolean;
-        channelNeeds?: ActionDtoShape_71d5cb933c60a2c4;
-        sourceWorkflowNeeds?: ActionDtoShape_0d2aa811fab16215;
-        skippedVersion?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_30c35dda551f0161 = [
     undefined | ActionDtoShape_35693e0100483c46
 ][0];
@@ -9695,9 +9498,6 @@ export type ActionDtoShape_30f889ef0c30718c = [
         kind: "in_place";
         workspace: ActionDtoShape_7a0e6f3cb8fa4079;
     }
-][0];
-export type ActionDtoShape_30fcab6e1758162e = [
-    undefined | ActionDtoShape_a9202cd2d40d3c35
 ][0];
 export type ActionDtoShape_30fd59b31927f721 = [
     {
@@ -9825,13 +9625,6 @@ export type ActionDtoShape_31ed2d4e1fff3e35 = [
         expectedResourceRevision: number;
     }
 ][0];
-export type ActionDtoShape_31ef91bb46b34aae = [
-    {
-        homeId: string;
-        machineId: string;
-        targets: ActionDtoShape_d8382c21b4714f2d[];
-    }
-][0];
 export type ActionDtoShape_31f0150082840ee3 = [
     undefined | ActionDtoShape_3660641727e25684
 ][0];
@@ -9869,9 +9662,6 @@ export type ActionDtoShape_321455c6ae26dac8 = [
         machineId: string;
         serverId?: string | undefined;
     }
-][0];
-export type ActionDtoShape_3227ce52dbc63894 = [
-    undefined | ActionDtoShape_133b00bc24b225dd
 ][0];
 export type ActionDtoShape_322871d8d21a22d5 = [
     {
@@ -9971,6 +9761,22 @@ export type ActionDtoShape_329e2f9e349dd79a = [
         weekday: number;
         time: string;
         onlyOnPower: true;
+    }
+][0];
+export type ActionDtoShape_32a0ba77782d79ce = [
+    {
+        [x: string]: unknown;
+        v?: 1 | undefined;
+        mentions?: ActionDtoShape_8a6dd87f548ab095;
+        vendorPluginMentions?: ActionDtoShape_d423c925b609ca34;
+        skillMentions?: ActionDtoShape_0740d593ab133c2f;
+        imageInputs?: ActionDtoShape_c7d967da9f167d31;
+        browserContext?: ActionDtoShape_89cbb17e8c4f8202;
+        executionRunCompletion?: ActionDtoShape_0abd41569e68a993;
+        discussionSelectionSourceV1?: ActionDtoShape_d1b0a544a0fd4210;
+        composerAttachments?: ActionDtoShape_c60605712dfd2674;
+        reviewComments?: ActionDtoShape_6450e23959f26900;
+        sessionAttachments?: ActionDtoShape_dd7038325acd1d22;
     }
 ][0];
 export type ActionDtoShape_32a5b002c3c48f36 = [
@@ -10200,19 +10006,10 @@ export type ActionDtoShape_33556dc2dcdb41b0 = [
         homeDefaults?: ActionDtoShape_8dc7fb49e476c6c8;
     }
 ][0];
-export type ActionDtoShape_3360374c78990ca5 = [
-    undefined | ActionDtoShape_28810371f1758a5f
-][0];
 export type ActionDtoShape_33663d117c4dfbaf = [
     {
         kind: 'after-stop';
         afterMs: number;
-    }
-][0];
-export type ActionDtoShape_336ada4d9867b3ce = [
-    {
-        binding: ActionDtoShape_0939b79099611b11;
-        envelope: ActionDtoShape_cdbe677a119148e1;
     }
 ][0];
 export type ActionDtoShape_336af619c05f47b1 = [
@@ -10230,9 +10027,6 @@ export type ActionDtoShape_3389ccb79bb45916 = [
     {
         onStart: 'activity' | 'current' | 'detail';
     }
-][0];
-export type ActionDtoShape_338d01fdaa14048d = [
-    readonly ActionDtoShape_05d0a7aa1402e01a[] | undefined
 ][0];
 export type ActionDtoShape_3395777926a4339a = [
     {
@@ -10311,13 +10105,6 @@ export type ActionDtoShape_33d905259ac4f190 = [
         lastUsedAt?: number | undefined;
         loses?: ActionDtoShape_366111b5d99225b4;
         retainedFor?: 'former_access' | undefined;
-    }
-][0];
-export type ActionDtoShape_33db2e7e05e25d27 = [
-    {
-        sourceIndex: number;
-        itemIndex: number;
-        plan: ActionDtoShape_587592a33eb69519;
     }
 ][0];
 export type ActionDtoShape_33e6ec91e2fcb029 = [
@@ -10399,15 +10186,6 @@ export type ActionDtoShape_34239d7bc73eba94 = [
         maximumSignedDistance: 0;
     }
 ][0];
-export type ActionDtoShape_343a9f761f8c23e9 = [
-    {
-        turnId: string;
-        inputIds: string[];
-        state: 'active' | 'cancelled' | 'completed' | 'failed';
-        result?: ActionDtoShape_7c0b11c89e9acd57;
-        error?: ActionDtoShape_a5af9f09bf2f1976;
-    }
-][0];
 export type ActionDtoShape_3455f90b89334b69 = [
     {
         afterMs: number;
@@ -10434,15 +10212,6 @@ export type ActionDtoShape_34796445f98c0853 = [
     {
         type: 'seq';
         upToSeqInclusive: number;
-    }
-][0];
-export type ActionDtoShape_347e042931f1af92 = [
-    {
-        v: 1;
-        definition: ActionDtoShape_87987154a2d3887f;
-        bindings: Record<string, ActionDtoShape_6a4cec98c92ca2c1>;
-        displayName?: string | undefined;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
     }
 ][0];
 export type ActionDtoShape_3492ab2ab9f5bd8e = [
@@ -10483,6 +10252,23 @@ export type ActionDtoShape_34d455b0d847e30d = [
         browserMaxConcurrent: null | number;
     }
 ][0];
+export type ActionDtoShape_34da2d01f21c7460 = [
+    {
+        provenance: ActionDtoShape_fd2c0363213f92eb;
+        sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
+        name: string;
+        body: WidgetDefinitionBodyV1Input<true>;
+        inputs: ActionDtoShape_a431e48994f95bae;
+        inputSchema: unknown;
+        v: 1;
+        id: string;
+        description?: string | undefined;
+        publicPresentation?: ActionDtoShape_5ddd925a789401be;
+        sessionInputPath?: string | undefined;
+        connectedAccountPurposeBindings?: ActionDtoShape_37da74f0c846aa41;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
+][0];
 export type ActionDtoShape_350367e87773dd8b = [
     {
         bytes: null | number;
@@ -10521,12 +10307,6 @@ export type ActionDtoShape_353ae5961afe4812 = [
     {
         key: string;
         machineIds: string[];
-    }
-][0];
-export type ActionDtoShape_354a58244c1f52a7 = [
-    {
-        itemKey: string;
-        plan: ActionDtoShape_6642057111bd5219;
     }
 ][0];
 export type ActionDtoShape_354b4e3959417116 = [
@@ -10593,8 +10373,20 @@ export type ActionDtoShape_3585c0743f45ecde = [
 export type ActionDtoShape_358816a63a691cdd = [
     null | ActionDtoShape_8a9d9bf1e862b7c5
 ][0];
+export type ActionDtoShape_35919ab67638b9d2 = [
+    {
+        kind: 'widget';
+        instance: ActionDtoShape_86ed95531654b1b6;
+        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
+        frameStyle?: 'card' | 'plain' | undefined;
+        area?: 'aside' | 'main' | undefined;
+    }
+][0];
 export type ActionDtoShape_359d30abffd54b91 = [
     null | ActionDtoShape_9b5776bb440d6ad4
+][0];
+export type ActionDtoShape_359fc1f9e227fbe7 = [
+    ActionDtoShape_1236dadee880baa1 | ActionDtoShape_1b070b8336c4971f | ActionDtoShape_87cc0e53d34cdcb9 | ActionDtoShape_174d83bb5b2cfa32
 ][0];
 export type ActionDtoShape_35a651f822e82690 = [
     {
@@ -10662,12 +10454,30 @@ export type ActionDtoShape_35e22b83c2757cae = [
         previewNativeData?: ActionDtoShape_de678b6a8eac6242;
     }
 ][0];
+export type ActionDtoShape_35e5e9a9271cff95 = [
+    {
+        selection: ActionDtoShape_c0b33c6bb0246d0b;
+        controller: ActionDtoShape_76daaff9e5f83ee9;
+        admission?: ActionDtoShape_548b4c6353b889f5;
+    }
+][0];
 export type ActionDtoShape_35e92ee22845f27a = [
     {
         kind: 'backend';
         backendId: string;
         configuredBackendId?: string | undefined;
         sourceKind?: 'built_in' | 'configured' | undefined;
+    }
+][0];
+export type ActionDtoShape_35ea7af5d8c7e4b1 = [
+    {
+        id: string;
+        identity: ActionDtoShape_ced0351403049665;
+        occurrenceId: string;
+        title: string;
+        description: null | string;
+        inputSchema: PluginJsonSchemaV2;
+        inputHints: ActionDtoShape_1859e56222f10ae5;
     }
 ][0];
 export type ActionDtoShape_35eb2e1a570e1b81 = [
@@ -10698,21 +10508,44 @@ export type ActionDtoShape_35fa4cf9fdb94f89 = [
         followUp?: ActionDtoShape_324b7b21cc59de62;
     }
 ][0];
+export type ActionDtoShape_3603816600d6a120 = [
+    {
+        id: string;
+        createdAt: number;
+        updatedAt: number;
+        title: string;
+        done: boolean;
+        state: 'backlog' | 'canceled' | 'completed' | 'ready_for_review' | 'started' | 'unstarted';
+        owner?: string | undefined;
+        branch?: string | undefined;
+        links?: ActionDtoShape_336af619c05f47b1;
+        parentId?: string | undefined;
+        completedAt?: number | undefined;
+        handoff?: ActionDtoShape_721c5ba431acb1cd;
+        labels?: string[] | undefined;
+        claimedAt?: number | undefined;
+        dueAt?: number | undefined;
+        createdBy?: string | undefined;
+        report?: string | undefined;
+        notes?: string | undefined;
+        blockedBy?: ActionDtoShape_e7d0ed57472e3919;
+        assignee?: ActionDtoShape_91ca059c427acc11;
+        linkedSessions?: ActionDtoShape_fa33be6a228a7b83;
+        attemptBinding?: ActionDtoShape_eb8c7681a786de10;
+        runLink?: ActionDtoShape_eff5d5b69990c816;
+        planWorker?: ActionDtoShape_4a81b52229a906a2;
+        labelChange?: ActionDtoShape_3de214d22fde2746;
+        version?: number | undefined;
+        readiness?: ActionDtoShape_ec34082c772c1175;
+        ownerAccountId?: string | undefined;
+        access?: 'admin' | 'edit' | 'owner' | 'view' | undefined;
+        ownerDisplayName?: null | string | undefined;
+        labelColors?: ActionDtoShape_56ea0bf7fe3dfee6;
+    }
+][0];
 export type ActionDtoShape_3604852c7cf7b8fa = [
     {
         pendingRequest: ActionDtoShape_f7ce56628b54203c;
-    }
-][0];
-export type ActionDtoShape_36078ad7f7141074 = [
-    {
-        kind: 'action';
-        phase: 'after' | 'before';
-        actionIds: string[];
-        enabled: boolean;
-        subject?: ActionDtoShape_0423db24792a437d;
-        filter?: ActionDtoShape_0eba9cdce4f22d1a;
-        mode?: 'notify' | 'wait' | undefined;
-        onFailure?: 'ask' | 'refuse' | undefined;
     }
 ][0];
 export type ActionDtoShape_36173757849f58c9 = [
@@ -10793,9 +10626,6 @@ export type ActionDtoShape_36769e0474619d6e = [
         destination: ActionDtoShape_31a4d057fadca612;
     }
 ][0];
-export type ActionDtoShape_3679da8beae1163b = [
-    undefined | ActionDtoShape_fe0907c66d1001dd | ActionDtoShape_7c4de59d3850b0f7
-][0];
 export type ActionDtoShape_3680442ca7721779 = [
     {
         root?: string | undefined;
@@ -10846,51 +10676,6 @@ export type ActionDtoShape_36ac44b836dd6e53 = [
         fileSha?: string | undefined;
         lineRange?: ActionDtoShape_6b06c5ec190a9355;
         engineId?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_36c23c4929aebe1b = [
-    {
-        anchor: ActionDtoShape_20372eb0207b3e90;
-        snapshot: ActionDtoShape_7e71857eb2c4810e;
-        body: ActionDtoShape_901fa24a18da7c0e;
-        bodyVersion: number;
-        edits: ActionDtoShape_6058e59634a0bd4b[];
-        author: ActionDtoShape_1be70c8feb7101a8;
-        state: 'delegated' | 'dismissed' | 'open' | 'pending_review' | 'proposed' | 'resolved';
-        flags: ActionDtoShape_366161cae4a4efec;
-        dispositions: Record<string, 'blocking' | 'satisfied' | 'working'>;
-        threadId: string;
-        transitions: ActionDtoShape_eac7913d0096e0a3[];
-        createdAt: number;
-        updatedAt: number;
-        serverRevision: number;
-        v: 1;
-        id: string;
-        accountId: string;
-        roundOrdinal?: number | undefined;
-        appearances?: ActionDtoShape_efb4f8f0629587ea;
-        scopeAttribution?: 'in_selected_changes' | 'pre_existing' | 'unknown' | undefined;
-        extensions?: Record<string, JSONType> | undefined;
-        finding?: ActionDtoShape_28c8394073580af5;
-        workspaceId?: string | undefined;
-        sessionId?: string | undefined;
-        runId?: string | undefined;
-        engineId?: string | undefined;
-        findingId?: string | undefined;
-        findingIdentity?: string | undefined;
-        findingSeverity?: 'blocker' | 'high' | 'low' | 'medium' | 'nit' | undefined;
-        reviewedFingerprint?: null | string | undefined;
-        reviewTriageStatus?: 'accept' | 'defer' | 'needs_refinement' | 'reject' | undefined;
-        parentCommentId?: string | undefined;
-        evidence?: ActionDtoShape_6ba25142cafa1d96;
-        tombstone?: ActionDtoShape_e523eb128c7eaadb;
-        fingerprint?: ActionDtoShape_736860472d471e91;
-        linkedRefs?: ActionDtoShape_82cbfbae38e1a213;
-        suggestedFix?: ActionDtoShape_3b7e745427aece02;
-        metadata?: ActionDtoShape_2176cfaed38b48da;
-        reviewId?: string | undefined;
-        projectId?: string | undefined;
-        workspace?: ActionDtoShape_7539b2446ccfdfd4;
     }
 ][0];
 export type ActionDtoShape_36d3656eb7cdf1fd = [
@@ -11017,6 +10802,27 @@ export type ActionDtoShape_3769e19ee365625c = [
         title?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_3770fd9fb12eff1f = [
+    {
+        id: string;
+        title: string;
+        summary: string;
+        category: 'correctness' | 'docs' | 'maintainability' | 'performance' | 'security' | 'style' | 'testing';
+        severity: 'blocker' | 'high' | 'low' | 'medium' | 'nit';
+        publicationPlacement?: 'summary' | undefined;
+        evidence?: string | undefined;
+        confidence?: number | undefined;
+        extensions?: Record<string, JSONType> | undefined;
+        filePath?: string | undefined;
+        startLine?: number | undefined;
+        endLine?: number | undefined;
+        suggestion?: string | undefined;
+        scopeAttribution?: 'in_selected_changes' | 'pre_existing' | 'unknown' | undefined;
+        whyItMatters?: string | undefined;
+        patch?: string | undefined;
+        attributionConfidence?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_37741e22f7bf954a = [
     undefined | ActionDtoShape_99c336afbe675790
 ][0];
@@ -11063,13 +10869,13 @@ export type ActionDtoShape_378e13f6ca03c703 = [
         closing?: ActionDtoShape_18972e4d3fed0e52;
     }
 ][0];
+export type ActionDtoShape_379df86c086a1c7b = [
+    null | ActionDtoShape_4c764fd613bf594b
+][0];
 export type ActionDtoShape_37a9c657ef9bbc80 = [
     {
         argsExample?: string | undefined;
     }
-][0];
-export type ActionDtoShape_37b514d4a2b7bda5 = [
-    undefined | ActionDtoShape_70eb14acafd9db99[]
 ][0];
 export type ActionDtoShape_37bd8f1174fd8b01 = [
     undefined | ActionDtoShape_c94aff47ff8d4136
@@ -11084,23 +10890,6 @@ export type ActionDtoShape_37c40f63b4e1eaa9 = [
         gitIdentity?: ActionDtoShape_af55101c431f3f28;
         backendPreference?: ActionDtoShape_35743730220635d7;
         outcomeVersion?: 1 | undefined;
-    }
-][0];
-export type ActionDtoShape_37d19dc1c715b923 = [
-    {
-        provenance: ActionDtoShape_fd2c0363213f92eb;
-        sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
-        name: string;
-        body: WidgetDefinitionBodyV1;
-        inputs: ActionDtoShape_a645e2e25860b32e;
-        inputSchema: PluginJsonSchemaV2;
-        v: 1;
-        id: string;
-        description?: string | undefined;
-        publicPresentation?: ActionDtoShape_7e1460abd89ac8f8;
-        sessionInputPath?: string | undefined;
-        connectedAccountPurposeBindings?: ActionDtoShape_37da74f0c846aa41;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
     }
 ][0];
 export type ActionDtoShape_37d6034f98ac287e = [
@@ -11126,20 +10915,6 @@ export type ActionDtoShape_37d6034f98ac287e = [
 ][0];
 export type ActionDtoShape_37da74f0c846aa41 = [
     undefined | ActionDtoShape_2ded5eae38faab60[]
-][0];
-export type ActionDtoShape_37de6c8f625b68a6 = [
-    {
-        [x: string]: unknown;
-        v?: 1 | undefined;
-        mentions?: ActionDtoShape_8a6dd87f548ab095;
-        vendorPluginMentions?: ActionDtoShape_d423c925b609ca34;
-        skillMentions?: ActionDtoShape_0740d593ab133c2f;
-        imageInputs?: ActionDtoShape_c7d967da9f167d31;
-        browserContext?: ActionDtoShape_89cbb17e8c4f8202;
-        composerAttachments?: ActionDtoShape_c4f9553ba1a5a52b;
-        executionRunCompletion?: ActionDtoShape_0abd41569e68a993;
-        discussionSelectionSourceV1?: ActionDtoShape_d1b0a544a0fd4210;
-    }
 ][0];
 export type ActionDtoShape_37e339baf0db7cce = [
     {
@@ -11304,12 +11079,6 @@ export type ActionDtoShape_3881e73adaa86e9c = [
 ][0];
 export type ActionDtoShape_3882608371a0bd39 = [
     undefined | ActionDtoShape_d188e65cb53f151d
-][0];
-export type ActionDtoShape_38836644f0d5f30f = [
-    {
-        atmosphere: ActionDtoShape_aeffa8247b4345c5;
-        theme: 'auto' | 'dark' | 'light';
-    }
 ][0];
 export type ActionDtoShape_388f2ebda86ba4c8 = [
     {
@@ -11491,12 +11260,6 @@ export type ActionDtoShape_395e05a4618e5cdd = [
         disk: ActionDtoShape_a3e13ccfc24a08f3;
     }
 ][0];
-export type ActionDtoShape_395e83f343ae1921 = [
-    {
-        attachmentLocalId: string;
-        value: ActionDtoShape_fe1f6677f1782332;
-    }
-][0];
 export type ActionDtoShape_396a91e2b3bcf7e4 = [
     {
         source: string;
@@ -11640,13 +11403,6 @@ export type ActionDtoShape_3a1e4939324d4936 = [
         formats: ('bearer' | 'raw' | 'template')[];
     }
 ][0];
-export type ActionDtoShape_3a28dc0d1e7e66f1 = [
-    {
-        key: string;
-        value: PluginJsonValueV2;
-        presentation: ActionDtoShape_a93d225f4096cade;
-    }
-][0];
 export type ActionDtoShape_3a313d5890c1003b = [
     {
         status: 'unchanged';
@@ -11679,6 +11435,9 @@ export type ActionDtoShape_3a5ba77c200d8149 = [
         metric: 'cpu' | 'disk' | 'limits' | 'memory' | 'network';
         nextStep?: 'free_up_space' | 'review_processes' | undefined;
     }
+][0];
+export type ActionDtoShape_3a5bf5f4be145bea = [
+    ActionDtoShape_570748439754a85c | ActionDtoShape_4a9caf38e119a5ee | ActionDtoShape_d10f6fd39cf2da87
 ][0];
 export type ActionDtoShape_3a648e015df4a4c9 = [
     {
@@ -11757,9 +11516,6 @@ export type ActionDtoShape_3ab0aebc0d5e464f = [
 export type ActionDtoShape_3ab0c8f8b2b33b70 = [
     undefined | ActionDtoShape_a81a8b80aa2a3cb8
 ][0];
-export type ActionDtoShape_3ab3d2738833d0bd = [
-    undefined | ActionDtoShape_82044ba547fcdb16
-][0];
 export type ActionDtoShape_3ab7e6183fbb1cd8 = [
     undefined | ActionDtoShape_b61e261f11089a82[]
 ][0];
@@ -11793,25 +11549,6 @@ export type ActionDtoShape_3af0516898aaf6b3 = [
         kind: 'group';
         teamGroupId: string;
         accountId: string;
-    }
-][0];
-export type ActionDtoShape_3af7f81cfafc9e3e = [
-    {
-        v: 1;
-        input: JsonValue;
-        requestId?: string | undefined;
-        idempotencyKey?: string | undefined;
-        target?: ActionDtoShape_b47b3f510e786181;
-        workflowPreparation?: ActionDtoShape_3685375798706494;
-        resourceContinuation?: ActionDtoShape_dcd3980c87fd7a4a;
-        machineServiceLogsGeneration?: ActionDtoShape_3f071b320546288b;
-        registryThemeContent?: true | undefined;
-        selectedActionInputDigest?: string | undefined;
-        pluginInvocation?: ActionDtoShape_eaecd9880724a121;
-        managedAdmission?: ActionDtoShape_bddb76c6d2af05d1;
-        managedCreationCodec?: ActionDtoShape_443ba31b86325f18;
-        sessionSpawnAdmission?: ActionDtoShape_186d81ae822583ea;
-        handoffAdmission?: ActionDtoShape_5721bdf5a4e59c52;
     }
 ][0];
 export type ActionDtoShape_3b0c3ec6c11f445e = [
@@ -12028,15 +11765,6 @@ export type ActionDtoShape_3be47c046bce416a = [
         handoffRecovery?: ActionDtoShape_7d7f7c2e85c5b0b3;
     }
 ][0];
-export type ActionDtoShape_3be6cf44d8a6d15a = [
-    {
-        hostMethods?: ('acquireComposerInputLock' | 'actionControl' | 'activeComposer' | 'admitAction' | 'applyComposer' | 'confirm' | 'context' | 'deviceState' | 'diagnostic' | 'downloadFile' | 'executeAction' | 'focusComposer' | 'inspectComposerContent' | 'notify' | 'openAutomationEvent' | 'openConnectedAccounts' | 'openDeployment' | 'openExternalLink' | 'openManagedMachineConfiguration' | 'openNewSession' | 'openResource' | 'openSurface' | 'pickComposerMedia' | 'pickWorkspaceFile' | 'presentActionFailure' | 'publishCurrentUiContext' | 'readClipboard' | 'readComposer' | 'readDiscussionComposer' | 'readEntityDragItem' | 'readMachineDisplayName' | 'readOpenableContent' | 'readResource' | 'readSession' | 'readStoredImage' | 'releaseComposerContent' | 'replacePageLocation' | 'respondToSessionPermission' | 'revealSessionInput' | 'selectActionInput' | 'setComposerDecorations' | 'setPageNavigation' | 'setUnsavedChanges' | 'settleEphemeralInput' | 'statOpenableContent' | 'updateEntityDragDrop' | 'watchComposer' | 'watchContext' | 'watchEntityDragDrop' | 'watchLiveStream' | 'watchResource' | 'watchSession' | 'widgetArea' | 'writeClipboard')[] | undefined;
-        resources?: ActionDtoShape_ab672d1839ced919;
-        actions?: ActionDtoShape_d8097e32e30c1414;
-        networkOrigins?: string[] | undefined;
-        network?: 'none' | 'open' | undefined;
-    }
-][0];
 export type ActionDtoShape_3be941dc5411dbc7 = [
     undefined | ActionDtoShape_ce076d31354e4af9
 ][0];
@@ -12207,9 +11935,6 @@ export type ActionDtoShape_3d88414fc9fe6cee = [
 export type ActionDtoShape_3d9360d905ca2a68 = [
     undefined | ActionDtoShape_39767c198606bd4e | ActionDtoShape_4a3d6091f858590e | ActionDtoShape_e26b05288797fcf6 | ActionDtoShape_2d462dc0a9273db7 | ActionDtoShape_127f60115ec83f44 | ActionDtoShape_5360dee78c8c9ab0 | ActionDtoShape_9e34d7847ad3ee00
 ][0];
-export type ActionDtoShape_3d978863117504b6 = [
-    readonly ActionDtoShape_cc0a9f78a021008e[] | undefined
-][0];
 export type ActionDtoShape_3d9a69388000b500 = [
     ActionDtoShape_3f12a6d7d48e4078 | ActionDtoShape_c129ab94d7318ac1 | {
         kind: 'missing';
@@ -12256,9 +11981,6 @@ export type ActionDtoShape_3ddeeb019666b74c = [
 export type ActionDtoShape_3de214d22fde2746 = [
     undefined | ActionDtoShape_0de4312406cee5b3
 ][0];
-export type ActionDtoShape_3df2936a92d0d9f0 = [
-    undefined | ActionDtoShape_2ff50c62c5d5478f
-][0];
 export type ActionDtoShape_3df692f69ef27749 = [
     {
         kind: 'notRequested';
@@ -12299,23 +12021,6 @@ export type ActionDtoShape_3e199363b6afb42f = [
         keyUrl?: string | undefined;
         authorityDescription?: ActionDtoShape_ec3d938d82ac1079;
         additionalCredentials?: ActionDtoShape_bbb5d00ad9b1c2d5;
-    }
-][0];
-export type ActionDtoShape_3e37e75917ca630a = [
-    {
-        provenance: ActionDtoShape_fd2c0363213f92eb;
-        sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
-        name: string;
-        body: WidgetDefinitionBodyV1;
-        inputs: ActionDtoShape_ea78a939bb8d28cc;
-        inputSchema: PluginJsonSchemaV2;
-        v: 1;
-        id: string;
-        description?: string | undefined;
-        publicPresentation?: ActionDtoShape_7e1460abd89ac8f8;
-        sessionInputPath?: string | undefined;
-        connectedAccountPurposeBindings?: ActionDtoShape_37da74f0c846aa41;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
     }
 ][0];
 export type ActionDtoShape_3e3ca09160064fe0 = [
@@ -12411,13 +12116,6 @@ export type ActionDtoShape_3e95ad86be3048de = [
         target: ActionDtoShape_a49413f2203331f5;
     }
 ][0];
-export type ActionDtoShape_3e9f6e0fe0ac0804 = [
-    {
-        expectedRevision: number;
-        operations: (ActionDtoShape_f524514d78d96370)[];
-        kind: 'composerApply';
-    }
-][0];
 export type ActionDtoShape_3eadf714c83b274b = [
     undefined | ActionDtoShape_93cc89cc176672b8[]
 ][0];
@@ -12432,12 +12130,6 @@ export type ActionDtoShape_3eb248eccc3e7b4d = [
 ][0];
 export type ActionDtoShape_3ebb68bdd9685766 = [
     undefined | ActionDtoShape_75338e8dc4f10d06
-][0];
-export type ActionDtoShape_3ec33056e60d0fc9 = [
-    {
-        atmosphere: ActionDtoShape_62b9abd4811357fb;
-        theme: 'auto' | 'dark' | 'light';
-    }
 ][0];
 export type ActionDtoShape_3ec49e72cb55aba1 = [
     {
@@ -12466,6 +12158,34 @@ export type ActionDtoShape_3ece5dbb778d27fc = [
     {
         providerId?: string | undefined;
         requiredContext?: 'organization' | undefined;
+    }
+][0];
+export type ActionDtoShape_3ed4fe2faa736068 = [
+    {
+        title: null | string;
+        latestMessage: ActionDtoShape_ae69e7c289bbd1fe;
+        id: string;
+        encryptionMode: 'e2ee' | 'plain';
+        ownerAccountId: string;
+        capabilities: ActionDtoShape_fe01839ae6aad996;
+        access: 'admin' | 'edit' | 'owner' | 'view';
+        anchor: ActionDtoShape_4001ef92c56914d7;
+        archivedAt: null | number;
+        keyReadiness: boolean;
+        dataEncryptionKey: null | string;
+        creationLocalId: null | string;
+        messageSeq: number;
+        lastReadSeq: null | number;
+        unreadCount: number;
+        unreadMentionCount: number;
+        recentAuthorAccountIds: string[];
+        firstMessage?: ActionDtoShape_e8c30d9ec07beba3;
+        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
+        roundOutcomeV1?: ActionDtoShape_75f877a57bc90b5c;
+        openCommentCount?: null | number | undefined;
+        recipientKeyPreparationRequired?: boolean | undefined;
+        participantSessionIds?: string[] | undefined;
+        participantAccounts?: ActionDtoShape_1980aab26090abc5;
     }
 ][0];
 export type ActionDtoShape_3ee74bdd840cc7c8 = [
@@ -12506,9 +12226,6 @@ export type ActionDtoShape_3f12a6d7d48e4078 = [
         kind: 'directory';
         fingerprint: string;
     }
-][0];
-export type ActionDtoShape_3f198a5f29c6eaf1 = [
-    ActionDtoShape_1236dadee880baa1 | ActionDtoShape_1b070b8336c4971f | ActionDtoShape_4275c500f0aea70f | ActionDtoShape_174d83bb5b2cfa32
 ][0];
 export type ActionDtoShape_3f1d94814232e178 = [
     undefined | ActionDtoShape_b8a7eaf043472979 | ActionDtoShape_e890cb12ee2367db | ActionDtoShape_8c0c603973fd3a78
@@ -12584,6 +12301,14 @@ export type ActionDtoShape_3f801d246d29a738 = [
 export type ActionDtoShape_3f8660842b5d62df = [
     undefined | ActionDtoShape_92eeb210109b2dee
 ][0];
+export type ActionDtoShape_3fa5266a39c51eb4 = [
+    {
+        text: string;
+        references: ActionDtoShape_116442a806287e56[];
+        attachments: ActionDtoShape_70c8949391938083[];
+        displayText?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_3fb95fa13dec5af5 = [
     Record<string, ActionDtoShape_9a6d6ff92292b5c2> | undefined
 ][0];
@@ -12644,31 +12369,11 @@ export type ActionDtoShape_3fe64c47497afbd8 = [
 export type ActionDtoShape_3ff8d5a674479b21 = [
     undefined | ActionDtoShape_04dd8feb7d76b4e4
 ][0];
-export type ActionDtoShape_3ffa090c8d178fbd = [
-    {
-        kind: 'inline';
-        key: string;
-        title: string;
-        definition: Readonly<ActionDtoShape_a5270a32d3c6b447>;
-        trigger: ActionDtoShape_daea5d5c0899e3a8;
-    }
-][0];
 export type ActionDtoShape_3ffa7fb3833fc065 = [
     {
         kind: 'session';
         message: ActionDtoShape_0501869c72742b7b;
     }
-][0];
-export type ActionDtoShape_3fff5b31ea27a451 = [
-    {
-        title?: string | undefined;
-        description?: string | undefined;
-        submitLabel?: string | undefined;
-        fields?: ActionDtoShape_3d978863117504b6;
-    }
-][0];
-export type ActionDtoShape_4000819e51db7c2e = [
-    undefined | ActionDtoShape_1aff690abb974cca
 ][0];
 export type ActionDtoShape_4001ef92c56914d7 = [
     null | ActionDtoShape_ce05c4567a082f4d | ActionDtoShape_0c35574512085d4b | ActionDtoShape_3094124ff073c15a
@@ -12677,14 +12382,6 @@ export type ActionDtoShape_40264aa754cc74ae = [
     {
         kind: 'reasoning';
         message: string;
-    }
-][0];
-export type ActionDtoShape_403159799fbba41f = [
-    {
-        v: 1;
-        surface: ActionDtoShape_964ce6373ebb5217;
-        items: (ActionDtoShape_b59eb90459106826)[];
-        name?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_4031f7d971a5031f = [
@@ -12741,24 +12438,6 @@ export type ActionDtoShape_4047bd442e3045b8 = [
 export type ActionDtoShape_4047f8445bdada54 = [
     null | ActionDtoShape_d12ee1ca8335b054 | ActionDtoShape_53dbb55246d106a0
 ][0];
-export type ActionDtoShape_404dee2775539b73 = [
-    {
-        source: 'cached' | 'connectedServiceProbe' | 'manual' | 'providerHttp' | 'proxy' | 'runtimeSignal' | 'unknown';
-        v: 1;
-        state: 'error_last_known_good' | 'loaded_data' | 'loaded_empty' | 'not_loaded' | 'stale_data';
-        providerId: string;
-        confidence: 'confirmed' | 'estimated' | 'unknown';
-        recordId: string;
-        staleAfterMs: number;
-        recordKey: ActionDtoShape_3269e80f0f983ed8;
-        accountSubject: ActionDtoShape_031ae4609b8059eb;
-        diagnostics?: ActionDtoShape_8fd9c37ef7876ab2;
-        recoveryCreditDetails?: ActionDtoShape_28b696bc134a343c;
-        accountLabel?: null | string | undefined;
-        planLabel?: null | string | undefined;
-        recoveryCredits?: ActionDtoShape_c808c4f6cfa2b8ed;
-    }
-][0];
 export type ActionDtoShape_40652a594e6310a0 = [
     {
         path: ActionDtoShape_7f1a4f1c93c14edb;
@@ -12787,14 +12466,24 @@ export type ActionDtoShape_4069a5ea4f181628 = [
         };
     }
 ][0];
-export type ActionDtoShape_406d77db3f4238b7 = [
-    {
-        kind: 'updated';
-        record: ActionDtoShape_b98173b9fe144d62;
-    }
-][0];
 export type ActionDtoShape_40761e38b388330d = [
     (ActionDtoShape_7550b0b7846f7a81)[] | undefined | ActionDtoShape_a3772375c0262535 | ActionDtoShape_8539b5164cd85b57 | ActionDtoShape_02645041612f69fa
+][0];
+export type ActionDtoShape_40831c3b9bdfd8c5 = [
+    {
+        machineId: string;
+        installationId: string;
+        currentPostureRevision: null | number;
+        currentSelections: ActionDtoShape_750cf237ff38eaeb[];
+        change: ActionDtoShape_54299786fabf0ef5;
+        occurrences: ActionDtoShape_a969417d8b3960a4[];
+        recipePlans: ActionDtoShape_67c399170d51d0fd[];
+        homeRelay?: ActionDtoShape_1136278eab27b65a;
+        nativeFirewall?: ActionDtoShape_39d2e66266b540c1;
+        firewallTransition?: ActionDtoShape_7fb1a0c93e79d2cf;
+        nativeProfiles?: ActionDtoShape_5c7538ddda8ef585;
+        credentialFileReview?: ActionDtoShape_dafd66f7a2a79cd9;
+    }
 ][0];
 export type ActionDtoShape_40d8ebd4cc6422ed = [
     undefined | ActionDtoShape_7242eb5344895e1b
@@ -12826,56 +12515,6 @@ export type ActionDtoShape_4100b77982ac6a96 = [
         v?: 1 | undefined;
         sessionTitleUpdates?: 'agent' | 'disabled' | 'initial' | 'ongoing' | undefined;
         responseOptions?: 'agent' | 'disabled' | undefined;
-    }
-][0];
-export type ActionDtoShape_41060caea9923a6a = [
-    {
-        directory: ActionDtoShape_57f4261280d9de66;
-        agentTarget: ActionDtoShape_b219889d3bedadb8;
-        identity?: ActionDtoShape_74faeb0eb8dcfca5;
-        title?: string | undefined;
-        profileId?: string | undefined;
-        allowedTools?: string[] | undefined;
-        initialInput?: ActionDtoShape_bd1fcde7bb3eb359;
-        terminal?: ActionDtoShape_377a87c7d2376dcb;
-        manager?: undefined | {
-            sessionId: string;
-        };
-        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
-        primaryTeamId?: null | string | undefined;
-        discussionParticipant?: ActionDtoShape_5e01244afb866c77;
-        sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
-        approvalProfileId?: null | string | undefined;
-        modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
-        connectedServices?: ActionDtoShape_e29cc244f1469c58;
-        roleId?: string | undefined;
-        configuration?: unknown;
-        sessionPlacement?: ActionDtoShape_5dcbcb939adbb853;
-        organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
-        attestedContext?: ActionDtoShape_fc379d57973b412c;
-        placementOrigin?: ActionDtoShape_7422862546408acd;
-        projectContext?: ActionDtoShape_332d7bf5230aed05;
-        secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
-        agentModeId?: string | undefined;
-        unlistedTools?: 'ask' | 'deny' | undefined;
-        capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
-        transcriptStorage?: 'direct' | 'persisted' | undefined;
-        checkoutCreationDraft?: ActionDtoShape_90ee717bf4ea6a6e;
-        memoryEnabled?: boolean | undefined;
-        teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
-        agentArgs?: string[] | undefined;
-        creationKey?: string | undefined;
-        machineSetupPlanInput?: ActionDtoShape_d62ae25875fcd603;
-        managedTargetPlacement?: ActionDtoShape_498da68fc2cd5f82;
-        isolationOverride?: 'directly' | undefined;
-        agentInstallConsent?: ActionDtoShape_28f5caca79d022c7;
-        observeSessionCommit?: true | undefined;
-        authoringOrigin?: ActionDtoShape_044d9e3eb6c5f832;
-        managedCreation?: ActionDtoShape_abab25127a501f0b;
-        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
-        initialTriggers?: ActionDtoShape_3eadf714c83b274b;
-        initialAccess?: ActionDtoShape_b7855f48544cb6c4;
-        agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
     }
 ][0];
 export type ActionDtoShape_411516cb2c6f961c = [
@@ -13004,46 +12643,6 @@ export type ActionDtoShape_41ed2d61d9e153c1 = [
         presetId: string;
     }
 ][0];
-export type ActionDtoShape_420728a48792e2fd = [
-    {
-        id: string;
-        homeId: string;
-        custodianAccountId: string;
-        launch: ActionDtoShape_760c1b772512d398;
-        allocation: 'bound' | 'confirmed-absent' | 'may-exist' | 'unsubmitted';
-        creationState: 'active' | 'canceled';
-        desired: 'delete' | 'rebuild' | 'resume' | 'start' | 'stop' | 'suspend';
-        desiredWhen: 'after-idle' | 'now';
-        intentRevision: number;
-        retention: ActionDtoShape_7b289ed034224780;
-        wakeOnAcceptedMessage: boolean;
-        enrollmentAccountId?: string | undefined;
-        guestCli?: ActionDtoShape_ca06cfe1604502f9;
-        acquisitionMode?: 'resource-bound' | undefined;
-        workspaceAttachment?: ActionDtoShape_48c5d9f669a30430;
-        preset?: ActionDtoShape_2d79904ca1664b72;
-        controller?: ActionDtoShape_b1514a53343d4182;
-        controllerAccess?: ActionDtoShape_e28db0e539c46906;
-        enrollmentIdentity?: ActionDtoShape_6b88f77fbe370482;
-        guestActivityRole?: 'manage' | 'use' | undefined;
-        reviewedFacts?: ActionDtoShape_31f0150082840ee3;
-        machineSetup?: ActionDtoShape_a6109590a0b480b7;
-        nativeOperationRef?: ActionDtoShape_9a036b55bdddaa98;
-        recovery?: ActionDtoShape_bf662a04aa8833b6;
-        bootstrapCredentialRef?: ActionDtoShape_0f760a32190a038a;
-        bootstrapInstalled?: true | undefined;
-        resource?: ActionDtoShape_e5a7dcf1dab2b35a;
-        devcontainerChild?: ActionDtoShape_83236c6ceedd91f5;
-        enrolledMachineId?: string | undefined;
-        desiredAfterMs?: number | undefined;
-        archivedAt?: number | undefined;
-        submittedNativeEffect?: ActionDtoShape_7dafb7098b1285b2;
-        creationScopeRetention?: ActionDtoShape_e8665a9c10d7de91;
-        observation?: ActionDtoShape_6234c859c54f9c24;
-        cleanup?: ActionDtoShape_29b121716997f5ff;
-        retainedWorkflowRoot?: ActionDtoShape_6f601897606057e4;
-    }
-][0];
 export type ActionDtoShape_4214ed8f70e2638a = [
     {
         id: string;
@@ -13134,14 +12733,6 @@ export type ActionDtoShape_4272574713f510d2 = [
 export type ActionDtoShape_4273f519870d9efd = [
     ActionDtoShape_e0f6caf8348a8471 | ActionDtoShape_5eb4c71b759e190d
 ][0];
-export type ActionDtoShape_4275c500f0aea70f = [
-    {
-        sourceIndex: number;
-        itemIndex: number;
-        actionId: 'deployments.templates.instantiate';
-        input: ActionDtoShape_5c84f6c5cc07238a;
-    }
-][0];
 export type ActionDtoShape_427731cc7c25989f = [
     {
         source: ActionDtoShape_42b4b8a73abc2f93;
@@ -13209,6 +12800,19 @@ export type ActionDtoShape_42e93b7cdf0802d0 = [
 export type ActionDtoShape_42ea272452330b4d = [
     undefined | ActionDtoShape_32aea983126aa7f9
 ][0];
+export type ActionDtoShape_42fdfa280e8fab52 = [
+    {
+        provenance: ActionDtoShape_fd2c0363213f92eb;
+        name: string;
+        inputs: ActionDtoShape_ace499c46c5eeb47;
+        inputSchema: PluginJsonSchemaV2;
+        group: ActionDtoShape_6eddaa743ec34f4f;
+        v: 1;
+        id: string;
+        description?: string | undefined;
+        origin?: ActionDtoShape_a7eb9ba0bc01b1d7;
+    }
+][0];
 export type ActionDtoShape_4301ca52601bdc1b = [
     {
         address: ActionDtoShape_b380b9a7967adb10;
@@ -13233,9 +12837,6 @@ export type ActionDtoShape_43121f940e570583 = [
         status: 'invalid';
         reason: 'actionCollision' | 'duplicate' | 'invalid' | 'reserved';
     }
-][0];
-export type ActionDtoShape_431640854da05f4d = [
-    undefined | ActionDtoShape_040aee2283d056f6
 ][0];
 export type ActionDtoShape_433bcd6e9005f6d0 = [
     undefined | ActionDtoShape_e7048dd21764c09d
@@ -13381,30 +12982,6 @@ export type ActionDtoShape_43f5726be0868b0a = [
 ][0];
 export type ActionDtoShape_43ff8ea337fa3619 = [
     undefined | ActionDtoShape_f7e6b04dbf9cd47a
-][0];
-export type ActionDtoShape_440cd5d07f980b9f = [
-    {
-        v: 1;
-        id: string;
-        at: number;
-        kind: 'ceiling_near' | 'ceiling_reached' | 'closed_browser' | 'closed_terminal' | 'housekeeping' | 'kept_running' | 'out_of_steps' | 'start_failed' | 'stop_failed' | 'stopped_left_behind' | 'stopped_service' | 'stopped_session' | 'system_oom_kill' | 'trash_emptied' | 'trash_moved' | 'undone';
-        rule: 'approved_proposal' | 'ceiling' | 'housekeeping' | 'idle_sessions' | 'idle_terminals' | 'left_behind' | 'memory_guard' | 'system';
-        outcome: 'did_not_help' | 'done' | 'failed';
-        attribution: ActionDtoShape_d518ef3eb3b30d69;
-        subject?: ActionDtoShape_0f54b2bf2b8a1526;
-        trigger?: ActionDtoShape_b22ea7bf567e9c46;
-        step?: 1 | 2 | 3 | undefined;
-        episodeId?: string | undefined;
-        freedBytes?: number | undefined;
-        inTrashBytes?: number | undefined;
-        memory?: ActionDtoShape_03944bfed33cb1a0;
-        note?: string | undefined;
-        wayBack?: ActionDtoShape_a49c815cbb8b59ac;
-        ref?: string | undefined;
-        failure?: ActionDtoShape_d4eae54b9b1320d0;
-        nextStep?: 'close_idle_terminals' | 'review_processes' | undefined;
-        undoneAt?: number | undefined;
-    }
 ][0];
 export type ActionDtoShape_44171693c0eafee7 = [
     {
@@ -13641,6 +13218,11 @@ export type ActionDtoShape_44dc833bdbff86b7 = [
         revision: number;
     }
 ][0];
+export type ActionDtoShape_44f54e46c60732cb = [
+    {
+        definition: ActionDtoShape_0089deb01f1dc717;
+    }
+][0];
 export type ActionDtoShape_44f80f0017aa96be = [
     {
         kind: 'line';
@@ -13660,39 +13242,6 @@ export type ActionDtoShape_44fca046da911d88 = [
 export type ActionDtoShape_4506e2095c01f5e9 = [
     null | ActionDtoShape_c43e38b87c0001dd | ActionDtoShape_b5b87876125ff2e1
 ][0];
-export type ActionDtoShape_450abd89991ef3d3 = [
-    {
-        v: 1;
-        authority: 'account_automation' | 'present_user';
-        surface: 'agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice';
-        caller: ActionDtoShape_77534bf5345eec2d;
-        serverId: string;
-        actionId: 'account.apiTokens.create' | 'account.apiTokens.list' | 'account.apiTokens.revoke' | 'account.apiTokens.revokeAll' | 'account.apiTokens.update' | 'account.credentials.forgetAll' | 'account.delete' | 'account.devices.approve' | 'account.email.change.request' | 'account.encryption.automationTemplates.recover' | 'account.encryption.historicalKey.forget' | 'account.home_continuation.invoke' | 'account.name.set' | 'account.password.change' | 'account.password.enroll' | 'account.password.remove' | 'account.plan.get' | 'account.plugins.availability.intent.set' | 'account.plugins.data.erase' | 'account.profile.get' | 'account.public_profile.embed.get' | 'account.public_profile.get' | 'account.public_profile.pause' | 'account.public_profile.preview' | 'account.public_profile.publish' | 'account.public_profile.refresh' | 'account.public_profile.report.get' | 'account.public_profile.resume' | 'account.public_profile.unpublish' | 'account.public_profile.update' | 'account.security.get' | 'account.sessions.signOutEverywhere' | 'account.signIns.list' | 'account.signIns.revoke' | 'account.signOut' | 'account.terminals.approve' | 'account.username.check' | 'account.username.release' | 'account.username.set' | 'action.invoke' | 'action.operations.cancel' | 'action.operations.get' | 'action.operations.list' | 'action.operations.task.respond' | 'action.options.resolve' | 'action.spec.get' | 'action.spec.search' | 'actions.policy.get' | 'actions.policy.reset' | 'actions.policy.set' | 'agents.acp.backends.delete' | 'agents.acp.backends.get' | 'agents.acp.backends.installFromRegistry' | 'agents.acp.backends.upsert' | 'agents.backends.list' | 'agents.config_options.list' | 'agents.models.list' | 'agents.session_modes.list' | 'app.icon.list' | 'app.icon.set' | 'app.updates.check' | 'app.updates.get' | 'app.updates.restart' | 'app.updates.retry' | 'app.updates.skip' | 'app.updates.update' | 'appearance.themes.apply' | 'appearance.themes.delete' | 'appearance.themes.duplicate' | 'appearance.themes.export' | 'appearance.themes.get' | 'appearance.themes.import' | 'appearance.themes.install' | 'appearance.themes.keep' | 'appearance.themes.list' | 'appearance.themes.revert' | 'appearance.themes.save' | 'appearance.themes.sharePlugin' | 'appearance.themes.store.get' | 'appearance.themes.tryOn' | 'appearance.themes.undo' | 'appearance.themes.uninstall' | 'approval.request.create' | 'approval.request.decide' | 'approval.request.get' | 'approval.request.list' | 'artifact.access.grants.list' | 'artifact.access.grants.remove' | 'artifact.access.grants.set' | 'artifact.create' | 'artifact.delete' | 'artifact.export' | 'artifact.folder.set' | 'artifact.folders.create' | 'artifact.folders.delete' | 'artifact.folders.list' | 'artifact.folders.move' | 'artifact.folders.read' | 'artifact.folders.rename' | 'artifact.get' | 'artifact.list' | 'artifact.public_link.audit' | 'artifact.public_link.create' | 'artifact.public_link.join' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.publish_from_file' | 'artifact.revisions.list' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.update' | 'automation.conversation.admit' | 'automation.conversation.target.verify' | 'automation.conversation.targets.list' | 'automation.event.admit' | 'automation.event.source.status.report' | 'automation.event.sources.list' | 'automation.run.reply_handoff.retry' | 'automation.run.result.redeliver' | 'billing.checkout.open' | 'billing.manage.open' | 'billing.refresh' | 'billing.restore' | 'boards.apply' | 'boards.list' | 'browser.automation.answerDialog' | 'browser.automation.cancelActive' | 'browser.automation.click' | 'browser.automation.clipboardRead' | 'browser.automation.clipboardWrite' | 'browser.automation.download' | 'browser.automation.drag' | 'browser.automation.focus' | 'browser.automation.getInteractionState' | 'browser.automation.goBack' | 'browser.automation.goForward' | 'browser.automation.hover' | 'browser.automation.navigate' | 'browser.automation.press' | 'browser.automation.queryElements' | 'browser.automation.reload' | 'browser.automation.scroll' | 'browser.automation.secret.fill' | 'browser.automation.select' | 'browser.automation.semanticSnapshot' | 'browser.automation.setValue' | 'browser.automation.snapshot' | 'browser.automation.status' | 'browser.automation.tap' | 'browser.automation.timeline.get' | 'browser.automation.type' | 'browser.automation.upload' | 'browser.automation.waitFor' | 'browser.context.annotation.attachDraft' | 'browser.context.annotation.cancel' | 'browser.context.annotation.setDraftComment' | 'browser.context.annotation.start' | 'browser.context.attachToAgentTurn' | 'browser.context.attachToComposer' | 'browser.context.captureConsoleSummary' | 'browser.context.captureNetworkSummary' | 'browser.context.capturePage' | 'browser.context.captureScreenshot' | 'browser.context.captureSelectedElement' | 'browser.context.clear' | 'browser.control.handBack' | 'browser.control.takeControl' | 'browser.diagnostics.clear' | 'browser.diagnostics.elementPicker.cancel' | 'browser.diagnostics.elementPicker.start' | 'browser.diagnostics.eval' | 'browser.diagnostics.getProperties' | 'browser.diagnostics.pause' | 'browser.diagnostics.releaseObjectGroup' | 'browser.diagnostics.resume' | 'browser.diagnostics.snapshot' | 'browser.extensions.disable' | 'browser.extensions.enable' | 'browser.extensions.install' | 'browser.extensions.list' | 'browser.extensions.openActionPopup' | 'browser.extensions.openOptions' | 'browser.extensions.remove' | 'browser.extensions.update' | 'browser.goBack' | 'browser.goForward' | 'browser.navigate' | 'browser.profile.create' | 'browser.profile.delete' | 'browser.profile.list' | 'browser.profile.logins.import' | 'browser.profile.select' | 'browser.recording.attachToComposer' | 'browser.recording.cancel' | 'browser.recording.cleanupExpired' | 'browser.recording.discard' | 'browser.recording.listForView' | 'browser.recording.start' | 'browser.recording.status' | 'browser.recording.stop' | 'browser.reload' | 'browser.sandbox.install' | 'browser.stop' | 'browser.target.set' | 'browser.view.close' | 'browser.view.focus' | 'browser.view.list' | 'browser.view.open' | 'browser.view.openDevtools' | 'browser.view.openExternal' | 'browser.view.setViewport' | 'browser.workspace.open' | 'bugreport.collectDiagnostics' | 'bugreport.getLogTail' | 'bugreport.submit' | 'bugreport.uploadArtifact' | 'capture.view' | 'clipboard.write' | 'code.callHierarchy.get' | 'code.codeAction.apply' | 'code.codeActions.list' | 'code.completion.list' | 'code.definition.get' | 'code.diagnostics.list' | 'code.file.rename.apply' | 'code.file.rename.preview' | 'code.format.apply' | 'code.hover.get' | 'code.implementation.get' | 'code.imports.organize' | 'code.references.list' | 'code.rename.apply' | 'code.rename.preview' | 'code.restart' | 'code.signature.get' | 'code.symbols.list' | 'code.symbols.workspace' | 'code.typeDefinition.get' | 'collection.space.membership.set' | 'composer.attachments.pick' | 'composer.transaction.apply' | 'computer.capture' | 'computer.clipboard.read' | 'computer.clipboard.write' | 'computer.control.handBack' | 'computer.control.interrupt' | 'computer.control.status' | 'computer.input' | 'computer.permissions.openSettings' | 'computer.query' | 'computer.recording.attachToComposer' | 'computer.recording.cancel' | 'computer.recording.cleanupExpired' | 'computer.recording.discard' | 'computer.recording.listForTarget' | 'computer.recording.start' | 'computer.recording.status' | 'computer.recording.stop' | 'computer.secret.fill' | 'computer.target.close' | 'computer.target.get' | 'computer.target.select' | 'computer.targets.list' | 'connectedServices.accounts.credentials.save' | 'connectedServices.accounts.default.set' | 'connectedServices.accounts.list' | 'connectedServices.accounts.purposeDefault.set' | 'connectedServices.accounts.rename' | 'connectedServices.accounts.revoke' | 'connectedServices.accounts.testConnection' | 'connectedServices.acknowledgements.reset' | 'connectedServices.acknowledgements.set' | 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.beginReconnect' | 'connectedServices.authentication.cancel' | 'connectedServices.authentication.completeOAuth' | 'connectedServices.authentication.continueConnect' | 'connectedServices.authentication.pending.list' | 'connectedServices.authentication.pollDevice' | 'connectedServices.authentication.read' | 'connectedServices.authentication.reconcile' | 'connectedServices.authentication.resumeDevice' | 'connectedServices.authentication.submitManual' | 'connectedServices.billing.open' | 'connectedServices.catalog.list' | 'connectedServices.configuration.get' | 'connectedServices.configuration.replace' | 'connectedServices.identityPrivacy.set' | 'connectedServices.labels.reset' | 'connectedServices.labels.set' | 'connectedServices.pools.create' | 'connectedServices.pools.default.set' | 'connectedServices.pools.delete' | 'connectedServices.pools.get' | 'connectedServices.pools.members.add' | 'connectedServices.pools.members.patch' | 'connectedServices.pools.members.remove' | 'connectedServices.pools.patch' | 'connectedServices.pools.reorder' | 'connectedServices.pools.selection.get' | 'connectedServices.pools.switchNow' | 'connectedServices.purposes.default.set' | 'connectedServices.quota.get' | 'connectedServices.quota.refresh' | 'connectedServices.quota.reset' | 'connectedServices.subscription.price.set' | 'daemon.filesystem.browseDirectory' | 'daemon.filesystem.copy' | 'daemon.filesystem.createDirectory' | 'daemon.filesystem.delete' | 'daemon.filesystem.download' | 'daemon.filesystem.getDirectoryTree' | 'daemon.filesystem.listDirectory' | 'daemon.filesystem.listFiles' | 'daemon.filesystem.listRoots' | 'daemon.filesystem.readFile' | 'daemon.filesystem.rename' | 'daemon.filesystem.transfer.cancel' | 'daemon.filesystem.upload' | 'daemon.filesystem.writeFile' | 'deployments.backups.configure' | 'deployments.backups.history' | 'deployments.backups.inventory' | 'deployments.backups.prune' | 'deployments.backups.restore' | 'deployments.backups.run' | 'deployments.backups.test' | 'deployments.backups.verify' | 'deployments.bindings.set' | 'deployments.cancel' | 'deployments.data.page' | 'deployments.data.size' | 'deployments.deploy' | 'deployments.domains.add' | 'deployments.domains.dns.create' | 'deployments.domains.dns.verify' | 'deployments.domains.get' | 'deployments.domains.list' | 'deployments.domains.page' | 'deployments.domains.remove' | 'deployments.domains.verify' | 'deployments.drift.read' | 'deployments.environments.controller.set' | 'deployments.environments.create' | 'deployments.environments.delete' | 'deployments.environments.get' | 'deployments.environments.list' | 'deployments.environments.maintenance.set' | 'deployments.environments.moveToRepository' | 'deployments.environments.telemetry.set' | 'deployments.environments.update' | 'deployments.health.current' | 'deployments.health.read' | 'deployments.logs.read' | 'deployments.observation.get' | 'deployments.prepare' | 'deployments.promote' | 'deployments.publish.prepare' | 'deployments.receipts.get' | 'deployments.receipts.list' | 'deployments.receipts.observe' | 'deployments.restart' | 'deployments.rollback' | 'deployments.suggestions.catalog' | 'deployments.suggestions.check' | 'deployments.targets.check' | 'deployments.targets.link' | 'deployments.targets.unlink' | 'deployments.teardown' | 'deployments.templates.instantiate' | 'desktop.displays.list' | 'desktop.notch.set' | 'desktop.windows.open' | 'devices.simulator.accessibility.press' | 'devices.simulator.accessibility.snapshot' | 'devices.simulator.app.launch' | 'devices.simulator.app.terminate' | 'devices.simulator.appearance.set' | 'devices.simulator.device.boot' | 'devices.simulator.device.powerOff' | 'devices.simulator.hardware.button' | 'devices.simulator.input.button' | 'devices.simulator.input.key' | 'devices.simulator.input.orientation' | 'devices.simulator.input.pinch' | 'devices.simulator.input.rotate' | 'devices.simulator.input.swipe' | 'devices.simulator.input.tap' | 'devices.simulator.input.text' | 'devices.simulator.lease.acquire' | 'devices.simulator.lease.release' | 'devices.simulator.lease.renew' | 'devices.simulator.list' | 'devices.simulator.location.clear' | 'devices.simulator.location.set' | 'devices.simulator.permission.set' | 'devices.simulator.push.send' | 'devices.simulator.rotation.set' | 'devices.simulator.screenshot.capture' | 'devices.simulator.sideband.request' | 'devices.simulator.stream.fps.set' | 'devices.simulator.stream.keyframe' | 'devices.simulator.stream.quality.set' | 'devices.simulator.stream.scale.set' | 'devices.simulator.stream.snapshot' | 'devices.simulator.textSize.set' | 'devices.simulator.url.open' | 'diagnostics.daemons.check' | 'diagnostics.diagnosis.run' | 'diagnostics.status.get' | 'discussion.access.grants.list' | 'discussion.access.grants.remove' | 'discussion.access.grants.set' | 'discussion.archive' | 'discussion.attachment.read' | 'discussion.attachment.remove' | 'discussion.candidates.list' | 'discussion.create' | 'discussion.get' | 'discussion.invite' | 'discussion.leave' | 'discussion.list' | 'discussion.list.view.get' | 'discussion.list.view.reset' | 'discussion.list.view.set' | 'discussion.owner.transfer' | 'discussion.participant.policy.set' | 'discussion.participant.remove' | 'discussion.participants.list' | 'discussion.pass' | 'discussion.post' | 'discussion.read' | 'discussion.read_state.set' | 'discussion.rename' | 'discussion.reply' | 'discussion.restore' | 'discussion.second_opinion.start' | 'discussion.settings.get' | 'discussion.settings.set' | 'doc.comment.reply' | 'doc.edit.accept' | 'doc.edit.decline' | 'doc.edit.propose' | 'doc.read' | 'execution.run.action' | 'execution.run.cancel_turn' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'execution.run.get' | 'execution.run.list' | 'execution.run.permission.respond' | 'execution.run.send' | 'execution.run.start' | 'execution.run.stop' | 'execution.run.stream.cancel' | 'execution.run.stream.read' | 'execution.run.stream.start' | 'execution.run.wait' | 'file.editor.resolve' | 'file.editor.save' | 'file.view.get' | 'file.view.preference.set' | 'file.view.set' | 'files.save' | 'follow.get' | 'follow.list' | 'follow.preferences.get' | 'follow.preferences.set' | 'follow.preview' | 'follow.remove' | 'follow.set' | 'friends.add' | 'friends.remove' | 'github.star' | 'github.star.status' | 'home.accounts.delete' | 'home.accounts.disable' | 'home.accounts.enable' | 'home.accounts.get' | 'home.accounts.list' | 'home.accounts.role.set' | 'home.accounts.search' | 'home.accounts.signOutEverywhere' | 'home.audit.list' | 'home.emptiness.get' | 'home.governance.claim' | 'home.governance.eligibility.get' | 'home.governance.get' | 'home.hub.layout.get' | 'home.hub.layout.update' | 'home.identity.connections.create' | 'home.identity.connections.disable' | 'home.identity.connections.enable' | 'home.identity.connections.list' | 'home.identity.connections.remove' | 'home.identity.connections.remove.preview' | 'home.identity.connections.settings.update' | 'home.identity.connections.test.consume' | 'home.identity.connections.test.start' | 'home.identity.workos.adminPortalLink.create' | 'home.identity.workos.connection.create' | 'home.identity.workos.connection.set' | 'home.identity.workos.reconcile' | 'home.mailDelivery.get' | 'home.mailDelivery.test' | 'home.policy.set' | 'home.public_profiles.handle_reclaim' | 'home.public_profiles.restore' | 'home.public_profiles.restrict' | 'home.reachNudge.dismiss' | 'home.reachability.get' | 'home.reachability.iroh.set' | 'home.retention.dryRun' | 'home.runtime.get' | 'home.runtime.restart' | 'home.search.rebuild' | 'home.settings.get' | 'home.settings.set' | 'homes.connect' | 'homes.connect_and_focus' | 'homes.forget' | 'homes.personal.create' | 'homes.reconnect' | 'homes.switch' | 'identity.githubApps.create' | 'identity.githubApps.list' | 'identity.githubApps.manifestSetup.start' | 'identity.githubApps.remove' | 'identity.githubApps.update' | 'identity.githubApps.verifyInstallation' | 'identity.providers.create' | 'identity.providers.disable' | 'identity.providers.enable' | 'identity.providers.list' | 'identity.providers.remove' | 'identity.providers.remove.preview' | 'identity.providers.secret.replace' | 'identity.providers.test.consume' | 'identity.providers.test.start' | 'identity.providers.update' | 'identity.providers.validate' | 'inbox.get' | 'inbox.mark_all_read' | 'inbox.notice.dismiss' | 'inbox.notice.reminder.set' | 'launch_profiles.create' | 'launch_profiles.delete' | 'launch_profiles.draft.discard' | 'launch_profiles.duplicate' | 'launch_profiles.edit' | 'launch_profiles.enabled.set' | 'launch_profiles.favorite.set' | 'launch_profiles.legacy.convert' | 'launch_profiles.legacy.preview' | 'launch_profiles.legacy.resolve_conflict' | 'launch_profiles.prompt_stack.update' | 'launch_profiles.publish' | 'launch_profiles.read' | 'launch_profiles.save' | 'launch_profiles.search' | 'launch_profiles.secrets.select' | 'launch_profiles.select' | 'links.openExternal' | 'localServices.actions.copyUrl' | 'localServices.actions.forget' | 'localServices.actions.openPreview' | 'localServices.actions.restartManaged' | 'localServices.actions.stopManaged' | 'localServices.actions.terminateDetected' | 'localServices.inventory.list' | 'localServices.inventory.refresh' | 'localServices.launcher.history.clear' | 'localServices.launcher.openPreview' | 'localServices.launcher.registerPreview' | 'localServices.launcher.snapshot' | 'localServices.launcher.start' | 'localServices.preview.openOrCreate' | 'localServices.preview.revoke' | 'localServices.preview.status' | 'localServices.publicPreview.copyUrl' | 'localServices.publicPreview.create' | 'localServices.publicPreview.revoke' | 'localServices.publicPreview.status' | 'machines.access.grant.remove' | 'machines.access.grant.set' | 'machines.access.grants.list' | 'machines.access.leave' | 'machines.access.prepareKeys' | 'machines.activity.list' | 'machines.add.command' | 'machines.add.local.cancel' | 'machines.add.local.start' | 'machines.add.ssh.cancel' | 'machines.add.ssh.respond' | 'machines.add.ssh.start' | 'machines.add.ssh.status' | 'machines.agentIsolation.preview' | 'machines.agentIsolation.set' | 'machines.agentIsolation.status' | 'machines.agents.install' | 'machines.agents.install.cancel' | 'machines.agents.install.list' | 'machines.agents.install.status' | 'machines.agents.list' | 'machines.agents.signIn.cancel' | 'machines.agents.signIn.restart' | 'machines.agents.signIn.start' | 'machines.agents.signIn.status' | 'machines.agents.uninstall' | 'machines.capabilities.detect' | 'machines.capabilities.install' | 'machines.cli.update' | 'machines.command.run' | 'machines.daemon.stop' | 'machines.detail' | 'machines.doctor.snapshot' | 'machines.guard.activity.list' | 'machines.guard.activity.undo' | 'machines.guard.get' | 'machines.guard.idleStop.keepRunning' | 'machines.guard.sessionCeiling.set' | 'machines.isolation.get' | 'machines.isolation.set' | 'machines.list' | 'machines.local.service.autostart.set' | 'machines.local.service.cancel' | 'machines.local.service.disconnect' | 'machines.local.service.pathExposure.set' | 'machines.local.service.restart' | 'machines.local.service.start' | 'machines.local.service.status' | 'machines.local.service.stop' | 'machines.local.service.update' | 'machines.managed.acquire' | 'machines.managed.birth.get' | 'machines.managed.bootstrap.respond' | 'machines.managed.bootstrap.retry' | 'machines.managed.cancel' | 'machines.managed.controller.update' | 'machines.managed.credentials.install' | 'machines.managed.delete' | 'machines.managed.exec' | 'machines.managed.get' | 'machines.managed.inspect' | 'machines.managed.list' | 'machines.managed.power.set' | 'machines.managed.rebuild' | 'machines.managed.references.get' | 'machines.managed.resize' | 'machines.managed.retention.update' | 'machines.managed.retire' | 'machines.managed.setup.skip' | 'machines.metadata.update' | 'machines.pairing.cancel' | 'machines.pairing.create' | 'machines.pools.create' | 'machines.pools.delete' | 'machines.pools.get' | 'machines.pools.list' | 'machines.pools.resolve' | 'machines.pools.update' | 'machines.presence.read' | 'machines.presets.archive' | 'machines.presets.create' | 'machines.presets.get' | 'machines.presets.list' | 'machines.presets.prepare' | 'machines.presets.restore' | 'machines.presets.update' | 'machines.processes.check' | 'machines.processes.get' | 'machines.processes.kill' | 'machines.processes.leftBehind.cleanUp' | 'machines.processes.list' | 'machines.processes.startAgain' | 'machines.processes.stop' | 'machines.provisioners.check' | 'machines.provisioners.list' | 'machines.provisioners.options' | 'machines.reachability.configure' | 'machines.reachability.inspect' | 'machines.reboot' | 'machines.remove' | 'machines.replacement.clear' | 'machines.replacement.set' | 'machines.resources.outcomes.read' | 'machines.resources.policy.get' | 'machines.resources.policy.set' | 'machines.roles.get' | 'machines.roles.list' | 'machines.roles.set' | 'machines.runs.list' | 'machines.scheduled.list' | 'machines.scheduled.watch' | 'machines.security.inspect' | 'machines.services.adopt' | 'machines.services.control' | 'machines.services.detail' | 'machines.services.discovery' | 'machines.services.exec' | 'machines.services.list' | 'machines.services.logs.read' | 'machines.services.unwatch' | 'machines.services.watch' | 'machines.setup.adminAccess.inspect' | 'machines.setup.adminAccess.set' | 'machines.setup.apply' | 'machines.setup.plan' | 'machines.setup.remove' | 'machines.setup.updates.apply' | 'machines.setup.updates.rollout' | 'machines.storage.category.list' | 'machines.storage.deleteNow' | 'machines.storage.docker.prune' | 'machines.storage.items.check' | 'machines.storage.path.capacity.get' | 'machines.storage.pile.get' | 'machines.storage.pile.set' | 'machines.storage.protected.add' | 'machines.storage.protected.remove' | 'machines.storage.scan.cancel' | 'machines.storage.scan.get' | 'machines.storage.scan.skip' | 'machines.storage.scan.start' | 'machines.storage.size.refresh' | 'machines.storage.suggestions.decline' | 'machines.storage.suggestions.list' | 'machines.storage.summary.get' | 'machines.storage.trash.empty' | 'machines.storage.trash.move' | 'machines.storage.trash.restore' | 'machines.storage.worktrees.list' | 'machines.terminal.close' | 'machines.terminal.list' | 'machines.terminal.open' | 'machines.terminal.read' | 'machines.terminal.restart' | 'machines.terminal.write' | 'machines.vitals.get' | 'machines.vitals.history.get' | 'machines.vitals.summaries.list' | 'machines.work.summary.get' | 'machines.worker.policy.get' | 'machines.worker.policy.set' | 'mcp.found.adopt' | 'mcp.found.list' | 'mcp.rules.set' | 'mcp.servers.create' | 'mcp.servers.delete' | 'mcp.servers.duplicate' | 'mcp.servers.import' | 'mcp.servers.list' | 'mcp.servers.read' | 'mcp.servers.signIn.start' | 'mcp.servers.test' | 'mcp.servers.tools.list' | 'mcp.servers.tools.set' | 'mcp.servers.update' | 'media.annotation.apply' | 'media.annotation.read' | 'memory.clear_index' | 'memory.decision.save' | 'memory.ensure_up_to_date' | 'memory.forget' | 'memory.get_window' | 'memory.list' | 'memory.read' | 'memory.remember' | 'memory.search' | 'memory.status' | 'memory.update' | 'models.favorite.set' | 'notifications.desktop.permission.read' | 'notifications.desktop.permission.request' | 'notifications.expoPush.update' | 'notifications.notify_me' | 'notifications.push.permission.read' | 'notifications.push.permission.request' | 'notifications.push.register' | 'notifications.push.test' | 'notifications.push.tokens.list' | 'notifications.push.tokens.remove' | 'notifications.sounds.preview' | 'notifications.test' | 'notifications.webhooks.add' | 'notifications.webhooks.list' | 'notifications.webhooks.remove' | 'notifications.webhooks.signingSecret.clear' | 'notifications.webhooks.signingSecret.set' | 'notifications.webhooks.test' | 'notifications.webhooks.update' | 'paths.list_recent' | 'peerMediation.observability.snapshot' | 'peerMediation.observability.subscribe' | 'peerMediation.observability.unsubscribe' | 'pet.delete' | 'pet.import' | 'plugin.webhook.delivery.discard' | 'plugin.webhook.delivery.movePending' | 'plugin.webhook.delivery.replay' | 'plugin.webhook.endpoint.checkCorrespondence' | 'plugin.webhook.endpoint.convergeTarget' | 'plugin.webhook.endpoint.credential.configure' | 'plugin.webhook.endpoint.credential.finishRotation' | 'plugin.webhook.endpoint.credential.rotate' | 'plugin.webhook.endpoint.ensure' | 'plugin.webhook.endpoint.read' | 'plugin.webhook.endpoint.retarget' | 'plugin.webhook.endpoint.revoke' | 'plugins.account.cache.clear' | 'plugins.account.hosting.remove' | 'plugins.account.hosting.set' | 'plugins.account.release.select' | 'plugins.change.status' | 'plugins.collections.shared.get' | 'plugins.collections.shared.grants.list' | 'plugins.collections.shared.grants.revoke' | 'plugins.collections.shared.grants.set' | 'plugins.collections.shared.list' | 'plugins.collections.shared.put' | 'plugins.dev.build' | 'plugins.dev.install' | 'plugins.dev.publication.inspect' | 'plugins.dev.publication.prepare' | 'plugins.dev.publication.status' | 'plugins.dev.publish' | 'plugins.dev.submit' | 'plugins.dev.test' | 'plugins.dev.typecheck' | 'plugins.dev.unregister' | 'plugins.disable' | 'plugins.doctor' | 'plugins.enable' | 'plugins.execution_origin.clear' | 'plugins.execution_origin.list' | 'plugins.execution_origin.set' | 'plugins.git.preview' | 'plugins.install' | 'plugins.list' | 'plugins.logs.read' | 'plugins.npm_registry_profiles.add' | 'plugins.npm_registry_profiles.list' | 'plugins.npm_registry_profiles.login' | 'plugins.npm_registry_profiles.logout' | 'plugins.npm_registry_profiles.remove' | 'plugins.npm_registry_profiles.test' | 'plugins.npm_registry_profiles.update' | 'plugins.pack' | 'plugins.permissions.grants.dismissRequest' | 'plugins.permissions.grants.grant' | 'plugins.permissions.grants.list' | 'plugins.permissions.grants.request' | 'plugins.permissions.grants.revoke' | 'plugins.reload' | 'plugins.rollback' | 'plugins.scaffold' | 'plugins.sessionHooks.disable' | 'plugins.sessionHooks.enable' | 'plugins.sessionHooks.install' | 'plugins.sessionHooks.status.get' | 'plugins.sessionHooks.uninstall' | 'plugins.settings.get' | 'plugins.settings.list' | 'plugins.settings.reset' | 'plugins.settings.secret.bind' | 'plugins.settings.secret.delete' | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.set' | 'plugins.trust.forget' | 'plugins.uninstall' | 'plugins.update_policy.set' | 'projects.compute.exec' | 'projects.context.update' | 'projects.deploymentDefaults.read' | 'projects.deploymentDefaults.set' | 'projects.execution.output.copy' | 'projects.execution.output.open' | 'projects.execution.output.read' | 'projects.inspect' | 'projects.list' | 'projects.manifest.update' | 'projects.open' | 'projects.organization.color.set' | 'projects.organization.update' | 'projects.pages.list' | 'projects.prepare' | 'projects.readiness.read' | 'projects.script.run' | 'projects.service.placement.get' | 'projects.service.placement.set' | 'projects.service.relocate' | 'projects.services.pin' | 'projects.sessionDefaults.get' | 'projects.setup.set' | 'projects.sources.create' | 'projects.sources.delete' | 'projects.sources.list' | 'projects.sources.moveToTeam' | 'projects.sources.read' | 'projects.sources.setupRequirements' | 'projects.sources.update' | 'projects.starters.create' | 'projects.trust.list' | 'projects.trust.revoke' | 'projects.visibility.set' | 'projects.worker.copy.inspect' | 'projects.worker.copy.retire' | 'projects.worker.preferences.get' | 'projects.worker.preferences.reset' | 'projects.worker.preferences.set' | 'projects.worker.status' | 'projects.workspace.forget' | 'projects.workspace.update' | 'projects.worktree.ports.reassign' | 'prompt_bundle.update' | 'prompt_doc.create' | 'prompt_doc.favorite.set' | 'prompt_doc.get' | 'prompt_doc.update' | 'prompt_registry.install' | 'prompts.invocation.create' | 'prompts.invocation.delete' | 'prompts.invocation.resolve' | 'prompts.invocation.update' | 'prompts.invocations.list' | 'prompts.library.list' | 'prompts.stack.update' | 'providers.binding.status' | 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.delete' | 'providers.connections.describe' | 'providers.connections.duplicate' | 'providers.connections.enable_detected' | 'providers.connections.enabled.set' | 'providers.connections.endpoint.set' | 'providers.connections.secrets.bind' | 'providers.connections.start_local' | 'providers.connections.update' | 'providers.defaults.set' | 'providers.gateways.choose' | 'providers.legacy.prepare' | 'providers.models.cancel_load' | 'providers.models.experimental.confirm' | 'providers.models.list' | 'providers.models.load' | 'providers.models.manual.add' | 'providers.models.manual.remove' | 'providers.models.projection' | 'providers.models.refresh' | 'providers.models.source_visibility.set' | 'providers.models.visibility.bulk' | 'providers.models.visibility.reset' | 'providers.models.visibility.set' | 'providers.probe' | 'providers.usage.refresh' | 'registries.items.list' | 'registries.items.read' | 'registries.sources.create' | 'registries.sources.delete' | 'registries.sources.detect' | 'registries.sources.list' | 'registries.sources.token.set' | 'registries.sources.update' | 'registries.updates.check' | 'relay.access.configure' | 'relay.access.disable' | 'relay.access.status' | 'relay.runtime.install_or_update' | 'relay.runtime.open_path' | 'relay.runtime.personal_home.backup' | 'relay.runtime.personal_home.choose_archive' | 'relay.runtime.personal_home.choose_backup_destination' | 'relay.runtime.personal_home.claim' | 'relay.runtime.personal_home.erase' | 'relay.runtime.personal_home.inspect' | 'relay.runtime.personal_home.recover_restore' | 'relay.runtime.personal_home.relocate' | 'relay.runtime.personal_home.restore' | 'relay.runtime.personal_home.verify_backup' | 'relay.runtime.restart' | 'relay.runtime.reveal_output' | 'relay.runtime.start' | 'relay.runtime.status' | 'relay.runtime.stop' | 'relay.runtime.task.cancel' | 'relay.runtime.uninstall' | 'remote_hosts.add' | 'remote_hosts.cli.install_or_update' | 'remote_hosts.connect' | 'remote_hosts.credential.change' | 'remote_hosts.daemon.install_or_update' | 'remote_hosts.daemon.restart' | 'remote_hosts.daemon.start' | 'remote_hosts.daemon.stop' | 'remote_hosts.delete' | 'remote_hosts.duplicate' | 'remote_hosts.edit' | 'remote_hosts.list' | 'remote_hosts.personal_home.erase' | 'remote_hosts.read' | 'remote_hosts.relay.access.status' | 'remote_hosts.relay.configure' | 'remote_hosts.relay.install_or_update' | 'remote_hosts.relay.restart' | 'remote_hosts.relay.start' | 'remote_hosts.relay.status' | 'remote_hosts.relay.stop' | 'remote_hosts.relay.test' | 'remote_hosts.relay.use' | 'remote_hosts.save' | 'remote_hosts.setup_as_machine' | 'remote_hosts.ssh.discover' | 'remote_hosts.trusted_keys.clear' | 'remote_hosts.trusted_keys.list' | 'remote_hosts.trusted_keys.remove' | 'remote_hosts.tunnel.list' | 'remote_hosts.tunnel.stop' | 'repository.upload.pick' | 'review.apply' | 'review.engines.list' | 'review.explain_findings' | 'review.get' | 'review.history.list' | 'review.human.get' | 'review.new_round' | 'review.prepare_round' | 'review.reviewers.set' | 'review.settle_round' | 'review.start' | 'review.verdict.submit' | 'review.walkthrough' | 'reviews.comments.attachEvidence' | 'reviews.comments.bulkTransition' | 'reviews.comments.claimPublicationDispatch' | 'reviews.comments.create' | 'reviews.comments.edit' | 'reviews.comments.get' | 'reviews.comments.list' | 'reviews.comments.redact' | 'reviews.comments.reply' | 'reviews.comments.setDisposition' | 'reviews.comments.transition' | 'reviews.list' | 'roles.create' | 'roles.delete' | 'roles.get' | 'roles.list' | 'roles.override.reset' | 'roles.override.set' | 'roles.update' | 'scm.backend.describe' | 'scm.blame.get' | 'scm.branch.checkout' | 'scm.branch.create' | 'scm.branch.list' | 'scm.branch.merge' | 'scm.branch.operation.abort' | 'scm.branch.operation.continue' | 'scm.branch.operation.skip' | 'scm.branch.rebase' | 'scm.change.discard' | 'scm.change.exclude' | 'scm.change.include' | 'scm.commit.backout' | 'scm.commit.create' | 'scm.commit.resolveOutcome' | 'scm.commit.undoLast' | 'scm.conflict.acceptSide' | 'scm.conflict.markResolved' | 'scm.diff.commit' | 'scm.diff.file' | 'scm.diffSummary.addOutputs' | 'scm.diffSummary.capture' | 'scm.diffSummary.commitPlan.accept' | 'scm.diffSummary.commitPlan.cancel' | 'scm.diffSummary.commitPlan.includeHookChanges' | 'scm.diffSummary.commitPlan.recover' | 'scm.diffSummary.commitPlan.stop' | 'scm.diffSummary.discuss' | 'scm.diffSummary.draftPullRequest' | 'scm.diffSummary.generate' | 'scm.diffSummary.refine' | 'scm.diffSummary.result.clear' | 'scm.diffSummary.result.delete' | 'scm.diffSummary.result.edit' | 'scm.diffSummary.result.list' | 'scm.diffSummary.result.read' | 'scm.diffSummary.result.undo' | 'scm.diffSummary.reviewed.mark' | 'scm.diffSummary.reviewed.unmark' | 'scm.file.read' | 'scm.history.entries' | 'scm.hostingRepository.describePublishTargets' | 'scm.hostingRepository.get' | 'scm.hostingRepository.publish' | 'scm.hostingRepository.resolveAddress' | 'scm.log.list' | 'scm.pullRequest.checkout' | 'scm.pullRequest.get' | 'scm.pullRequest.list' | 'scm.pullRequest.openCompose' | 'scm.pullRequest.openOrReuse' | 'scm.pullRequest.prepareWorktree' | 'scm.pullRequest.runStacked' | 'scm.remote.add' | 'scm.remote.fetch' | 'scm.remote.publish' | 'scm.remote.pull' | 'scm.remote.push' | 'scm.remote.remove' | 'scm.remote.setUrl' | 'scm.repository.clone' | 'scm.repository.discover' | 'scm.repository.init' | 'scm.repository.removeIndexLock' | 'scm.reviewWorkspace.materializePrepared' | 'scm.stash.apply' | 'scm.stash.create' | 'scm.stash.drop' | 'scm.stash.list' | 'scm.stash.pop' | 'scm.stash.show' | 'scm.status.snapshot' | 'scm.suggestion.apply' | 'scm.worktree.create' | 'scm.worktree.prune' | 'scm.worktree.remove' | 'scm.worktrees.enrichment' | 'screenCapture.addToDraft' | 'screenCapture.copy' | 'screenCapture.discard' | 'screenCapture.open' | 'screenCapture.permissions.read' | 'screenCapture.permissions.request' | 'screenCapture.privacy.set' | 'screenCapture.recent.list' | 'screenCapture.recording.edit' | 'screenCapture.recording.pause' | 'screenCapture.recording.read' | 'screenCapture.recording.resume' | 'screenCapture.recording.status' | 'screenCapture.recording.stop' | 'screenCapture.send' | 'screenCapture.showInFolder' | 'screenCapture.start' | 'screenCapture.targets.list' | 'screenCapture.windowText.read' | 'search.conversations' | 'search.settings.get' | 'search.settings.set' | 'secrets.create' | 'secrets.delete' | 'secrets.export' | 'secrets.link' | 'secrets.list' | 'secrets.shared.create' | 'secrets.shared.delete' | 'secrets.shared.disclosures.list' | 'secrets.shared.grants.set' | 'secrets.shared.list' | 'secrets.shared.promote' | 'secrets.shared.recipients.list' | 'secrets.shared.repair' | 'secrets.shared.reveal' | 'secrets.shared.update' | 'secrets.update' | 'secrets.usedBy' | 'servers.list' | 'session.access.accounts.search' | 'session.access.candidates.inspect' | 'session.access.context.set' | 'session.access.encryption.prepare' | 'session.access.encryption.reprepare' | 'session.access.grant.remove' | 'session.access.grant.set' | 'session.access.grants.list' | 'session.access.layout.update' | 'session.access.principals.resolve' | 'session.activity.get' | 'session.agent.transition' | 'session.approval_profile.set' | 'session.approval_reviewer.set' | 'session.archive' | 'session.attention.set' | 'session.authoring.open' | 'session.board.get' | 'session.board.item.remove' | 'session.board.item.upsert' | 'session.board.layout.update' | 'session.bot.face.set' | 'session.bot.set' | 'session.capabilities.get' | 'session.capabilities.set' | 'session.checkpoint' | 'session.checkpoint_code_rollback' | 'session.compact' | 'session.config_option.set' | 'session.connected_services_auth.set' | 'session.context.update' | 'session.continuation.inspect' | 'session.continue_with_replay' | 'session.control.switch' | 'session.coordinator.enable' | 'session.delete' | 'session.delivery.mute.list' | 'session.delivery.mute.remove' | 'session.delivery.mute.set' | 'session.draft.agent.set' | 'session.draft.append' | 'session.draft.delete' | 'session.draft.directory.set' | 'session.draft.model.set' | 'session.draft.open' | 'session.events.get' | 'session.exchange.control' | 'session.export' | 'session.fork' | 'session.goal.clear' | 'session.goal.get' | 'session.goal.set' | 'session.handoff' | 'session.handoff.abort' | 'session.handoff.commit' | 'session.handoff.prepare_target' | 'session.handoff.prepare_target.resume' | 'session.handoff.prepare_target_result.get' | 'session.handoff.status.get' | 'session.history.get' | 'session.input.handoff' | 'session.input.result.get' | 'session.instructions.set' | 'session.list' | 'session.list.view.get' | 'session.list.view.reset' | 'session.list.view.set' | 'session.log.tail' | 'session.manager.set' | 'session.memory.set' | 'session.message.reply' | 'session.message.send' | 'session.messages.pins' | 'session.messages.recent.get' | 'session.mode.set' | 'session.model.set' | 'session.model.unarm' | 'session.needs_you.raise' | 'session.notes.set' | 'session.open' | 'session.organization.appearance.set' | 'session.organization.move' | 'session.organization.pin.set' | 'session.pending.action.set' | 'session.pending.dismiss' | 'session.pending.edit' | 'session.pending.markHandled' | 'session.pending.next' | 'session.pending.reorder' | 'session.pending.requeue' | 'session.pending.resetStart.cancel' | 'session.pending.resetStart.set' | 'session.pending.retry' | 'session.pending.sendAsNew' | 'session.pending.sendNow' | 'session.pending.withdraw' | 'session.pendingInput.interruptAndRun' | 'session.permission.remote.grants.list' | 'session.permission.remote.grants.revoke' | 'session.permission.remote.pending.list' | 'session.permission.remote.respond' | 'session.permission.respond' | 'session.permission_mode.set' | 'session.presentation.apply' | 'session.public_link.create' | 'session.public_link.get' | 'session.public_link.remove' | 'session.read_state.set' | 'session.responsibility.candidates.list' | 'session.responsibility.set' | 'session.restore' | 'session.retention.leaving.dismiss' | 'session.retention.leaving.list' | 'session.retention.summary.get' | 'session.role.set' | 'session.roles.add' | 'session.roles.apply_to_reports' | 'session.roles.override.clear' | 'session.roles.override.set' | 'session.roles.remove' | 'session.rollback' | 'session.runtime.refresh' | 'session.section.set' | 'session.sections.archive' | 'session.sections.create' | 'session.sections.delete' | 'session.sections.list' | 'session.sections.reorder' | 'session.sections.update' | 'session.skill_catalog.list' | 'session.space_membership.set' | 'session.spawn_new' | 'session.status.clear' | 'session.status.get' | 'session.status.set_progress' | 'session.status.set_reason' | 'session.stop' | 'session.tags.create' | 'session.tags.delete' | 'session.tags.list' | 'session.tags.rename' | 'session.tags.set' | 'session.target.primary.set' | 'session.target.tracked.set' | 'session.targets.resolve' | 'session.tasks.set' | 'session.terminalComposer.clear' | 'session.terminals.close' | 'session.terminals.close_others' | 'session.terminals.close_tab' | 'session.terminals.detach' | 'session.terminals.focus' | 'session.terminals.list' | 'session.terminals.list_view' | 'session.terminals.open' | 'session.terminals.open_in_details' | 'session.terminals.rename' | 'session.terminals.reorder' | 'session.terminals.resize' | 'session.terminals.restart' | 'session.terminals.run_script' | 'session.terminals.split' | 'session.title.set' | 'session.transcript.get' | 'session.turn.cancel' | 'session.unarchive' | 'session.update.post' | 'session.usageLimit.checkNow' | 'session.usageLimit.consumeResetCredit' | 'session.usageLimit.waitResume.cancel' | 'session.usageLimit.waitResume.enable' | 'session.user_action.answer' | 'session.user_action.remote.answer' | 'session.vendor_plugin_catalog.list' | 'session.view.toolCalls.set' | 'session.voice.preference.set' | 'session.wait.idle' | 'session.work.get' | 'session.work_state.get' | 'session.workspace.return.apply' | 'session.workspace.return.capture' | 'session.workspace.return.prepare' | 'sessions.external.backgroundFollow.set' | 'sessions.external.candidate.delete' | 'sessions.external.candidates.list' | 'sessions.external.follow' | 'sessions.external.link.ensure' | 'sessions.external.materialize.start' | 'sessions.external.operation.cancel' | 'sessions.external.operation.discard' | 'sessions.external.operation.resume' | 'sessions.external.operation.retry' | 'sessions.external.operation.status.get' | 'sessions.external.status.get' | 'sessions.external.takeover' | 'sessions.external.takeover.start' | 'sessions.external.transcript.page' | 'sessions.external.transcript.readAfter' | 'sessions.external.unfollow' | 'sessions.runner.activation.cancel' | 'sessions.runner.activation.create' | 'sessions.runner.activation.get' | 'sessions.spawn.capabilities.preview' | 'sessions.spawn.connected_services.list' | 'sessions.spawn.mcp_servers.preview' | 'sessions.spawn.profiles.list' | 'sessions.subagents.complete' | 'sessions.subagents.get' | 'sessions.subagents.list' | 'sessions.subagents.updateStatus' | 'sessions.subagents.upsert' | 'sessions.subagents.watch' | 'settings.column.filter.clear' | 'settings.column.filter.get' | 'settings.column.filter.set' | 'settings.get' | 'settings.invoke' | 'settings.list' | 'settings.reset' | 'settings.set' | 'shell.column.get' | 'shell.column.set' | 'skills.create' | 'skills.delete' | 'skills.duplicate' | 'skills.export' | 'skills.found.adopt' | 'skills.found.list' | 'skills.found.read' | 'skills.install' | 'skills.list' | 'skills.machine.install' | 'skills.machine.uninstall' | 'skills.read' | 'skills.rules.set' | 'skills.update' | 'skills.updates.apply' | 'skills.updates.diff' | 'storage.inventory.read' | 'subagents.delegate.start' | 'subagents.plan.start' | 'supporter.ask.close' | 'supporter.code.apply' | 'supporter.credits.list' | 'supporter.github.link' | 'supporter.profile.get' | 'supporter.profile.update' | 'supporter.ring.set' | 'tasks.internal.create' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.grants' | 'tasks.internal.labels.clearColor' | 'tasks.internal.labels.setColor' | 'tasks.internal.list' | 'tasks.internal.prepare' | 'tasks.internal.read' | 'tasks.internal.reorder' | 'tasks.internal.session.link' | 'tasks.internal.share' | 'tasks.internal.transition' | 'tasks.internal.unshare' | 'teams.archive' | 'teams.create' | 'teams.credentials.activity.list' | 'teams.credentials.audience.set' | 'teams.credentials.create' | 'teams.credentials.delete' | 'teams.credentials.entitled.list' | 'teams.credentials.externalKeys.authorize' | 'teams.credentials.externalKeys.create' | 'teams.credentials.externalKeys.list' | 'teams.credentials.externalKeys.revoke' | 'teams.credentials.externalKeys.revokeAll' | 'teams.credentials.get' | 'teams.credentials.limits.delete' | 'teams.credentials.limits.list' | 'teams.credentials.limits.upsert' | 'teams.credentials.list' | 'teams.credentials.preparation.get' | 'teams.credentials.requestPolicySupport.get' | 'teams.credentials.sourceResources.list' | 'teams.credentials.sources.list' | 'teams.credentials.test' | 'teams.credentials.update' | 'teams.credentials.usage.export' | 'teams.credentials.usage.query' | 'teams.directory.groups.list' | 'teams.directory.people.list' | 'teams.directory.sourceSetup.list' | 'teams.directory.sources.create' | 'teams.directory.sources.get' | 'teams.directory.sources.list' | 'teams.directory.sources.pause' | 'teams.directory.sources.remove' | 'teams.directory.sources.remove.preview' | 'teams.directory.sources.resume' | 'teams.directory.sources.sync' | 'teams.externalGroupBindings.list' | 'teams.externalGroupBindings.remove' | 'teams.externalGroupBindings.set' | 'teams.get' | 'teams.groups.archive' | 'teams.groups.create' | 'teams.groups.get' | 'teams.groups.list' | 'teams.groups.members.add' | 'teams.groups.members.list' | 'teams.groups.members.remove' | 'teams.groups.restore' | 'teams.groups.update' | 'teams.identity.connections.create' | 'teams.identity.connections.disable' | 'teams.identity.connections.enable' | 'teams.identity.connections.list' | 'teams.identity.connections.remove' | 'teams.identity.connections.remove.preview' | 'teams.identity.connections.settings.update' | 'teams.identity.connections.test.consume' | 'teams.identity.connections.test.start' | 'teams.identity.workos.adminPortalLink.create' | 'teams.identity.workos.connection.create' | 'teams.identity.workos.connection.set' | 'teams.identity.workos.reconcile' | 'teams.invitations.accept' | 'teams.invitations.accept.prepareApproval' | 'teams.invitations.create' | 'teams.invitations.list' | 'teams.invitations.preview' | 'teams.invitations.reissue' | 'teams.invitations.revoke' | 'teams.list' | 'teams.logo.remove' | 'teams.logo.set' | 'teams.members.add' | 'teams.members.get' | 'teams.members.groups.list' | 'teams.members.history.preparation.get' | 'teams.members.history.prepare' | 'teams.members.leave' | 'teams.members.list' | 'teams.members.management.set' | 'teams.members.reactivate' | 'teams.members.remove' | 'teams.members.role.set' | 'teams.members.suspend' | 'teams.policy.set' | 'teams.restore' | 'teams.seats.get' | 'teams.setup.run' | 'teams.sharedResources.summary' | 'teams.update' | 'template.draft' | 'template.export_file' | 'template.follow.stop' | 'template.instantiate' | 'template.open' | 'template.preview' | 'template.release' | 'template.updates.apply' | 'template.updates.diff' | 'template.updates.skip' | 'tools.call' | 'tools.describe' | 'tools.search' | 'transcript.follow' | 'transcript.import' | 'transcript.page' | 'transcript.readAfter' | 'transcript.search' | 'transcript.unfollow' | 'ui.command_palette.invoke' | 'ui.command_palette.list' | 'ui.current_context.command.invoke' | 'ui.current_context.read' | 'ui.find' | 'ui.pet.choose' | 'ui.prompts.history' | 'ui.prompts.picker.apply' | 'ui.prompts.picker.open' | 'ui.prompts.picker.select' | 'ui.voice_agent.teleport' | 'ui.voice_global.brief.close' | 'ui.voice_global.brief.request' | 'ui.voice_global.brief.retry' | 'ui.voice_global.brief.stop' | 'ui.voice_global.companion.reveal' | 'ui.voice_global.continue_conversation' | 'ui.voice_global.conversations.list' | 'ui.voice_global.conversations.open' | 'ui.voice_global.dictation.cancel' | 'ui.voice_global.dictation.dismiss' | 'ui.voice_global.dictation.finish' | 'ui.voice_global.dictation.retry' | 'ui.voice_global.dictation.start' | 'ui.voice_global.dismiss' | 'ui.voice_global.end' | 'ui.voice_global.get' | 'ui.voice_global.glance.close' | 'ui.voice_global.glance.open' | 'ui.voice_global.history.clear' | 'ui.voice_global.history.export' | 'ui.voice_global.history.load_older' | 'ui.voice_global.history.search' | 'ui.voice_global.hold_begin' | 'ui.voice_global.hold_cancel' | 'ui.voice_global.hold_release' | 'ui.voice_global.new_conversation' | 'ui.voice_global.open_conversation' | 'ui.voice_global.position.set' | 'ui.voice_global.recover' | 'ui.voice_global.reset' | 'ui.voice_global.say.start' | 'ui.voice_global.say.stop' | 'ui.voice_global.set_muted' | 'ui.voice_global.setup.close' | 'ui.voice_global.setup.microphone.permission.request' | 'ui.voice_global.setup.open' | 'ui.voice_global.setup.system_settings.open' | 'ui.voice_global.start' | 'ui.voice_global.transcript.set_visible' | 'ui.voice_global.turn_control' | 'updates.batch.start' | 'updates.batch.stop' | 'updates.check' | 'updates.get' | 'usage.calendar.export' | 'usage.coach.apply' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.undo' | 'usage.export' | 'usage.history.read' | 'usage.prices.get' | 'usage.prices.refresh' | 'usage.query' | 'usage.recap.compose' | 'usage.recap.deliver' | 'usage.recap.export' | 'usage.recap.private.compose' | 'usage.recap.private.deliver' | 'usage.recap.private.export' | 'usage.sources.consent.set' | 'usage.sources.discover' | 'usage.sources.dismiss' | 'usage.sources.get' | 'usage.sources.history.delete' | 'usage.sources.root.set' | 'usage.sources.stop' | 'voice_agent.start' | 'wait' | 'webhooks.call' | 'widgets.area.layout.create' | 'widgets.area.layout.delete' | 'widgets.area.layout.list' | 'widgets.area.layout.rename' | 'widgets.area.layout.reorder' | 'widgets.area.layout.reset' | 'widgets.area.layout.select' | 'widgets.area.layout.undo' | 'widgets.catalog.list' | 'widgets.definition.create' | 'widgets.definition.delete' | 'widgets.definition.duplicate' | 'widgets.definition.get' | 'widgets.definition.list' | 'widgets.definition.saveFromSession' | 'widgets.definition.update' | 'widgets.fragment.create' | 'widgets.fragment.delete' | 'widgets.fragment.duplicate' | 'widgets.fragment.get' | 'widgets.fragment.list' | 'widgets.fragment.update' | 'widgets.group.add' | 'widgets.group.create' | 'widgets.group.inputs.set' | 'widgets.group.set' | 'widgets.group.ungroup' | 'widgets.item.add' | 'widgets.item.frame.set' | 'widgets.item.inputs.get' | 'widgets.item.inputs.reset' | 'widgets.item.inputs.set' | 'widgets.item.inputs.validate' | 'widgets.item.list' | 'widgets.item.move' | 'widgets.item.network.set' | 'widgets.item.refresh' | 'widgets.item.remove' | 'widgets.item.rename' | 'widgets.item.size.set' | 'widgets.snapshot.post' | 'workflow.activity.list' | 'workflow.authoring.conversation.bind' | 'workflow.authoring.draft.discard' | 'workflow.authoring.draft.edit' | 'workflow.authoring.draft.get' | 'workflow.authoring.draft.redo' | 'workflow.authoring.draft.save' | 'workflow.authoring.draft.undo' | 'workflow.definition.capture' | 'workflow.definition.create' | 'workflow.definition.delete' | 'workflow.definition.edit' | 'workflow.definition.export' | 'workflow.definition.get' | 'workflow.definition.import' | 'workflow.definition.list' | 'workflow.definition.update' | 'workflow.discussion.round.project' | 'workflow.events.list' | 'workflow.library.view.get' | 'workflow.library.view.reset' | 'workflow.library.view.set' | 'workflow.run.cancel' | 'workflow.run.delete' | 'workflow.run.get' | 'workflow.run.invocations.complete_review' | 'workflow.run.invocations.get' | 'workflow.run.invocations.list' | 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.retry' | 'workflow.run.list' | 'workflow.run.pause' | 'workflow.run.read_state.set' | 'workflow.run.resume' | 'workflow.run.review.draft.set' | 'workflow.run.start' | 'workflow.run.summaries' | 'workflow.run.view.get' | 'workflow.run.view.reset' | 'workflow.run.view.set' | 'workflow.run.wait' | 'workflow.starters.list' | 'workflow.starters.resolve' | 'workflow.subjects.list' | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.remove' | 'workflow.trigger.run_now' | 'workflow.trigger.test' | 'workflow.trigger.update' | 'workflow.validate' | 'workspace.files.link.get' | 'workspace.files.replace' | 'workspace.files.replace.preview' | 'workspace.files.search' | 'workspace.groups.focus' | 'workspace.groups.maximize' | 'workspace.groups.restore' | 'workspace.resize' | 'workspace.split' | 'workspace.sync.conflict.inspect' | 'workspace.sync.conflict.resolve' | 'workspace.sync.conflicts.list' | 'workspace.sync.relationship.create' | 'workspace.sync.relationship.disable' | 'workspace.sync.relationship.enable' | 'workspace.sync.relationship.flush' | 'workspace.sync.relationship.replace' | 'workspace.sync.relationship.terminate' | 'workspace.sync.relationships.list' | 'workspace.tabs.activate' | 'workspace.tabs.close' | 'workspace.tabs.close_all' | 'workspace.tabs.close_left' | 'workspace.tabs.close_others' | 'workspace.tabs.close_right' | 'workspace.tabs.closed.list' | 'workspace.tabs.list' | 'workspace.tabs.move' | 'workspace.tabs.open' | 'workspace.tabs.pin' | 'workspace.tabs.reopen' | 'workspace.tabs.reorder';
-        requestId: string;
-        callerSurface?: 'foreign_session_html' | undefined;
-        approvalProfileId?: null | string | undefined;
-        agentStartWorkDepth?: number | undefined;
-        hostChild?: true | undefined;
-        reviewCommentActor?: ActionDtoShape_256a68867cb6be26;
-        serverIdentityId?: string | undefined;
-        accountId?: string | undefined;
-        principalId?: string | undefined;
-        credentialId?: string | undefined;
-        sessionId?: string | undefined;
-        sessionListAccess?: 'current_session' | 'led_subtree' | 'mounted_ui' | 'unavailable' | undefined;
-        sessionTargetsV1?: ActionDtoShape_90f5b4887bf1dae9;
-        machineId?: string | undefined;
-        runId?: string | undefined;
-        runOccurrenceId?: string | undefined;
-        callerPermissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | null | undefined;
-        sessionAgentSpawnPolicyV1?: ActionDtoShape_d19b7975da80e800;
-        causalPermissionAuthority?: ActionDtoShape_ee4b7e5aa503dce6;
-        sessionInputSource?: ActionDtoShape_da319ee9a42e92ba;
-        discussionReplyReturn?: ActionDtoShape_fd179b907080596f;
-        actionRequestAttributionV1?: ActionDtoShape_40d8ebd4cc6422ed;
-        target?: ActionDtoShape_b47b3f510e786181;
-    }
-][0];
 export type ActionDtoShape_4512533bd5049e85 = [
     {
         kind: 'session';
@@ -13702,12 +13251,6 @@ export type ActionDtoShape_4512533bd5049e85 = [
 ][0];
 export type ActionDtoShape_451297481004ebf0 = [
     ActionDtoShape_4214ed8f70e2638a | ActionDtoShape_afbe206440d562e3
-][0];
-export type ActionDtoShape_451f0ed11e865b11 = [
-    {
-        kind: 'inline';
-        definition: ActionDtoShape_37d19dc1c715b923;
-    }
 ][0];
 export type ActionDtoShape_45376f43771440d8 = [
     null | undefined | ActionDtoShape_b219889d3bedadb8
@@ -13790,14 +13333,6 @@ export type ActionDtoShape_45922cb943da8234 = [
 export type ActionDtoShape_45aefa6141b6a9ef = [
     undefined | ActionDtoShape_292930ce58461303
 ][0];
-export type ActionDtoShape_45b33076dc75596e = [
-    {
-        source: ActionDtoShape_1ebacc174dc500a2;
-        release: ActionDtoShape_62f1724bc0640b74;
-        revision?: ActionDtoShape_fd53b42ff78cf321;
-        presentation?: ActionDtoShape_ce7f2aeee7e5f77a;
-    }
-][0];
 export type ActionDtoShape_45b3c7dfb4728722 = [
     {
         mode: 'dark' | 'light';
@@ -13842,18 +13377,10 @@ export type ActionDtoShape_45db2f755f1ccb76 = [
         requiredApiKeyTransports?: ActionDtoShape_e79cc017a938d0a4;
     }
 ][0];
-export type ActionDtoShape_45e2bcabb7f63fed = [
+export type ActionDtoShape_45e3d62f1bf25091 = [
     {
-        triggerDefinitionEnvelope: ActionDtoShape_f7be3dfbfe6137a2;
-        kind: 'action';
-        phase: 'after' | 'before';
-        actionIds: string[];
-        enabled: boolean;
-        reachesOthers?: boolean | undefined;
-        subjectKind?: string | undefined;
-        subjectKey?: string | undefined;
-        mode?: 'notify' | 'wait' | undefined;
-        onFailure?: 'ask' | 'refuse' | undefined;
+        kind: 'updated';
+        record: ActionDtoShape_954b00cd72488c00;
     }
 ][0];
 export type ActionDtoShape_45e61d511af065fd = [
@@ -13862,28 +13389,11 @@ export type ActionDtoShape_45e61d511af065fd = [
         sessionId: string;
     }
 ][0];
-export type ActionDtoShape_45f682bec6b0c163 = [
-    {
-        kind: 'inline';
-        definition: ActionDtoShape_d02b86af64429b7f;
-    }
-][0];
 export type ActionDtoShape_45f8b7340371d61f = [
     {
         include: readonly ActionDtoShape_7cc6bdb422f1d05a[];
         exclude: readonly ActionDtoShape_7cc6bdb422f1d05a[];
     }
-][0];
-export type ActionDtoShape_46042bd38c5e840c = [
-    {
-        ref: ActionDtoShape_7649e7969ae154cc;
-        instance: ActionDtoShape_ddaf7a1c91384816;
-        item?: ActionDtoShape_9f0606c662e20979;
-        area?: 'aside' | 'main' | undefined;
-    }
-][0];
-export type ActionDtoShape_460831986291b00d = [
-    ActionDtoShape_8b4c6a41dd250691 | ActionDtoShape_9a076770e53c3390
 ][0];
 export type ActionDtoShape_4608ab05b442a6ed = [
     null | ActionDtoShape_58923060484088e1 | ActionDtoShape_7f033369ea2903da
@@ -13893,27 +13403,17 @@ export type ActionDtoShape_461adcc3fc9a123d = [
         code: 'removed_from_source';
     }
 ][0];
-export type ActionDtoShape_461b4ce1f2c98de6 = [
-    {
-        trigger: ActionDtoShape_f234ff28d6ce445a;
-        target: ActionDtoShape_89b7d4308a5dfa90;
-        display?: ActionDtoShape_54a00f4925a8002f;
-        executionTarget?: ActionDtoShape_00862a2afd61ff5b;
-        approvalProfileId?: null | string | undefined;
-        inputs?: Record<string, JsonValue> | undefined;
-        deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
-        visibleTeamId?: null | string | undefined;
-        roleOverrides?: ActionDtoShape_7c35b9da429154ae;
-        postSummaryToSource?: boolean | undefined;
-        onComplete?: ActionDtoShape_14ebf96cff2efd0c;
-    }
-][0];
 export type ActionDtoShape_4623a055b86c7b6b = [
     {
         kind: 'team';
         teamId: string;
         serverId: string;
     }
+][0];
+export type ActionDtoShape_46301bfb0ac397d2 = [
+    {
+        source: 'none';
+    } | ActionDtoShape_90bbafd81b5bf5d4 | ActionDtoShape_8411b169623d7a51
 ][0];
 export type ActionDtoShape_464655d736aeafe5 = [
     {
@@ -14137,6 +13637,19 @@ export type ActionDtoShape_4777e1352329e61e = [
 export type ActionDtoShape_47985e4de75da7b7 = [
     undefined | ActionDtoShape_93437f34b6e81d8f
 ][0];
+export type ActionDtoShape_479c583a7fde97e1 = [
+    {
+        value: JsonValue;
+        label: ActionDtoShape_008fc4aa50175919;
+        labelKey?: string | undefined;
+        description?: ActionDtoShape_ec3d938d82ac1079;
+        disabled?: boolean | undefined;
+        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
+        brand?: ActionDtoShape_6c3d9b3193aa8afd;
+        source?: ActionDtoShape_5f3dbf3d6ccd0479;
+        version?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_479df3122edc6ef3 = [
     {
         automationId: string;
@@ -14342,39 +13855,14 @@ export type ActionDtoShape_48a1b6fcfdf78a90 = [
 export type ActionDtoShape_48a8593c06a71075 = [
     ActionDtoShape_493d9ca5c5854637 | ActionDtoShape_41971ae64107f7f9
 ][0];
-export type ActionDtoShape_48a9bc04ff0e856e = [
-    {
-        title: null | string;
-        latestMessage: ActionDtoShape_ae69e7c289bbd1fe;
-        id: string;
-        encryptionMode: 'e2ee' | 'plain';
-        ownerAccountId: string;
-        capabilities: ActionDtoShape_fe01839ae6aad996;
-        access: 'admin' | 'edit' | 'owner' | 'view';
-        anchor: ActionDtoShape_4001ef92c56914d7;
-        archivedAt: null | number;
-        dataEncryptionKey: null | string;
-        keyReadiness: boolean;
-        creationLocalId: null | string;
-        messageSeq: number;
-        lastReadSeq: null | number;
-        unreadCount: number;
-        unreadMentionCount: number;
-        recentAuthorAccountIds: string[];
-        firstMessage?: ActionDtoShape_abc2dc223e6a2cf8;
-        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
-        participantSessionIds?: string[] | undefined;
-        roundOutcomeV1?: ActionDtoShape_75f877a57bc90b5c;
-        openCommentCount?: null | number | undefined;
-        recipientKeyPreparationRequired?: boolean | undefined;
-        participantAccounts?: ActionDtoShape_1980aab26090abc5;
-    }
-][0];
 export type ActionDtoShape_48ade735a2740119 = [
     {
         kind: 'turn';
         turnId: string;
     }
+][0];
+export type ActionDtoShape_48b35ad635c839db = [
+    ActionDtoShape_08203bad2fac9754 | ActionDtoShape_5eb01b6419708524
 ][0];
 export type ActionDtoShape_48bd1238732aebd8 = [
     {
@@ -14427,6 +13915,11 @@ export type ActionDtoShape_48daa8eb28f950d8 = [
         sizes: ('full' | 'large' | 'medium' | 'small' | 'tall' | 'wide')[];
         defaultSize: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide';
     }
+][0];
+export type ActionDtoShape_48e90c7da27cfb6a = [
+    ActionDtoShape_e01a498e1b276bbe | ActionDtoShape_efd0bc42bd921845 | ActionDtoShape_5fedabf751fafac3 | ActionDtoShape_3cb81a16e86d58a5 | ActionDtoShape_57e2be8e9f18bb9f | ActionDtoShape_901c8b63664846f2 | {
+        kind: 'text.clear';
+    } | ActionDtoShape_704d4b90b8d35bae | ActionDtoShape_e0f1aade99028fea | ActionDtoShape_2fc6475cae02a67b
 ][0];
 export type ActionDtoShape_48f07d1868f28359 = [
     undefined | ActionDtoShape_3cef7695dc144f1d[]
@@ -14507,6 +14000,19 @@ export type ActionDtoShape_493d9ca5c5854637 = [
         value: ActionDtoShape_69a62711a976b48c;
     }
 ][0];
+export type ActionDtoShape_494a558f10b55333 = [
+    {
+        value: unknown;
+        label: string;
+        labelKey?: string | undefined;
+        description?: string | undefined;
+        disabled?: boolean | undefined;
+        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
+        brand?: ActionDtoShape_6e8d90b5774cf9bc;
+        source?: ActionDtoShape_5f3dbf3d6ccd0479;
+        version?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_49531d7a13e3a6bb = [
     undefined | ActionDtoShape_1bdf5932940101e7
 ][0];
@@ -14532,9 +14038,6 @@ export type ActionDtoShape_499b4e43d096e65f = [
 ][0];
 export type ActionDtoShape_49a4f24ee76e23bc = [
     undefined | ActionDtoShape_b2c2f65ca5e42803
-][0];
-export type ActionDtoShape_49b7a3bc99efa4af = [
-    undefined | ActionDtoShape_3be6cf44d8a6d15a
 ][0];
 export type ActionDtoShape_49ee19adc985f1de = [
     {
@@ -14719,26 +14222,6 @@ export type ActionDtoShape_4a95f1a3d7d7acd2 = [
         maxTokens?: null | number | undefined;
     }
 ][0];
-export type ActionDtoShape_4a9c801777a03efd = [
-    {
-        id: string;
-        owner: ActionDtoShape_0f5fa53646cebb17;
-        revision: number;
-        homeId: string;
-        contentEncryptionMode: "e2ee" | "plain";
-        sharedWithTeamScope?: "group" | "team" | "team_and_group" | undefined;
-        retention?: ActionDtoShape_8a3a9210953f373e;
-        wakeOnAcceptedMessage?: boolean | undefined;
-        controller?: ActionDtoShape_b1514a53343d4182;
-        archivedAt?: number | undefined;
-        configurationRevision?: number | undefined;
-        setupRevision?: number | undefined;
-        lastUsedAt?: number | undefined;
-        controllerPoolId?: string | undefined;
-        teamAcquireDelegated?: boolean | undefined;
-        simultaneousLimit?: ActionDtoShape_ad55f4952a65ad7b;
-    }
-][0];
 export type ActionDtoShape_4a9caf38e119a5ee = [
     {
         participantSessionId: string;
@@ -14889,12 +14372,6 @@ export type ActionDtoShape_4b5190618d5e32b6 = [
 export type ActionDtoShape_4b645d708a7d21ad = [
     undefined | ActionDtoShape_db6c76ffa0e250ec | ActionDtoShape_476801b426f5f1af | ActionDtoShape_27f6eeb7e5ccf050
 ][0];
-export type ActionDtoShape_4b762445d205010d = [
-    {
-        kind: 'replacement';
-        value: ActionDtoShape_a919c14f29f103f3;
-    }
-][0];
 export type ActionDtoShape_4b77e9aa02f15b6b = [
     undefined | ActionDtoShape_7ed25848e8e4479d
 ][0];
@@ -14916,9 +14393,6 @@ export type ActionDtoShape_4b8f5776242e3dbb = [
         kind: 'mountedPluginSurface';
         mountedBinding: ActionDtoShape_667888985a86a953;
     }
-][0];
-export type ActionDtoShape_4b8f5fa7a93dbaac = [
-    undefined | ActionDtoShape_123bbfab4cb5b656
 ][0];
 export type ActionDtoShape_4b963222c6eb37f1 = [
     undefined | ActionDtoShape_ebd63375331ca490
@@ -15052,6 +14526,19 @@ export type ActionDtoShape_4c728c881aebaf0a = [
     {
         name: null | string;
         username?: null | string | undefined;
+    }
+][0];
+export type ActionDtoShape_4c764fd613bf594b = [
+    {
+        runId: string;
+        state: 'cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review';
+        workflowCustodyState: 'pending' | 'settled' | null;
+        attentionRequired: boolean;
+        failureUnseen: boolean;
+        invocationAttentionRequired: boolean;
+        createdAt: string;
+        startedAt: string;
+        finishedAt: null | string;
     }
 ][0];
 export type ActionDtoShape_4c795e139c245d4d = [
@@ -15294,19 +14781,6 @@ export type ActionDtoShape_4d8c323b64ba0c89 = [
         accountErasure?: ActionDtoShape_e9bd33c5d0233a27;
     }
 ][0];
-export type ActionDtoShape_4da0636b68b049cd = [
-    {
-        source: ActionDtoShape_2e9a0a8ddaa5d989;
-        current: ActionDtoShape_4c5f8259ba6c0fbc;
-        pace: ActionDtoShape_806b28a38d1b4331[];
-        targets: ActionDtoShape_5816a372775d940d[];
-        waitingWork: ActionDtoShape_142fb77383507641;
-        history?: ActionDtoShape_ae74a78c8ca28f90;
-        pageProjection?: ActionDtoShape_bb287d3e5a4a4ad7;
-        pageFacts?: ActionDtoShape_3990e50f2bb224f1;
-        unusedCapacity?: ActionDtoShape_801ce362343b1806;
-    }
-][0];
 export type ActionDtoShape_4da6e618c7fd670f = [
     {
         kind: 'execution_run';
@@ -15381,14 +14855,6 @@ export type ActionDtoShape_4df182e1e474d396 = [
 export type ActionDtoShape_4df4a96d4848009f = [
     undefined | ActionDtoShape_905dd14465635d82 | ActionDtoShape_fc786f0c3d31fa60 | ActionDtoShape_978ad609e4741ac1 | ActionDtoShape_fa4c5bb918456396
 ][0];
-export type ActionDtoShape_4df6aa4ffc285f75 = [
-    {
-        id: string;
-        title: string;
-        definition: Readonly<ActionDtoShape_2c857c00c40137fc>;
-        description?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_4dffff544e7c500c = [
     {
         setup: Readonly<ActionDtoShape_08fe70695b67dd4e>;
@@ -15420,24 +14886,8 @@ export type ActionDtoShape_4e25eff20b12496e = [
         maxOutputTokens?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_4e27956b18992d7a = [
-    undefined | ActionDtoShape_395e83f343ae1921[]
-][0];
 export type ActionDtoShape_4e2d919fc19e480c = [
     undefined | ActionDtoShape_5827f4250cb31704
-][0];
-export type ActionDtoShape_4e32edfda9a3ee73 = [
-    {
-        roleId: string;
-        name: string;
-        instructions: string;
-        runsAs: ActionDtoShape_057c343b6afad5cb;
-        engine?: ActionDtoShape_cb63c0a65e12e3d7;
-        profileId?: string | undefined;
-        workspaceWrites?: 'allow' | 'deny' | undefined;
-        secondOpinion?: 'encouraged' | 'off' | undefined;
-        canDelegateToOtherRoles?: boolean | undefined;
-    }
 ][0];
 export type ActionDtoShape_4e3c85b2f4721961 = [
     {
@@ -15501,18 +14951,42 @@ export type ActionDtoShape_4e7936e37cb1f3fb = [
 export type ActionDtoShape_4e8dd2e25ce25362 = [
     null | ActionDtoShape_d29ea9eedd9d531e
 ][0];
+export type ActionDtoShape_4e914a3536eff49b = [
+    {
+        path: string;
+        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
+        title: string;
+        inputType?: ActionDtoShape_1b2eb3767de35ee2;
+        contextMode?: 'follow' | 'own' | undefined;
+        required?: boolean | undefined;
+        requireExplicitSelection?: boolean | undefined;
+        allowCustomValue?: boolean | undefined;
+        listSeparator?: 'comma' | 'newline' | undefined;
+        maxSelections?: number | undefined;
+        defaultValue?: JsonValue | undefined;
+        unit?: 'bytes' | undefined;
+        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
+        visibleWhen?: InputPredicate | undefined;
+        visibleWhenContextSlot?: string | undefined;
+        requiredWhen?: InputPredicate | undefined;
+        disabledWhen?: InputPredicate | undefined;
+        createNew?: ActionDtoShape_fcc0f79ecf5c4e4e;
+        optionsDraftDependencies?: readonly string[] | undefined;
+        optionsSourceId?: string | undefined;
+        connectedAccountOptions?: true | undefined;
+        resolvedEmptyConnectedAccountOptions?: true | undefined;
+        prompt?: string | undefined;
+        description?: string | undefined;
+        placeholder?: string | undefined;
+        unsetLabel?: string | undefined;
+        options?: ActionDtoShape_e078a5eca585be59;
+    }
+][0];
 export type ActionDtoShape_4e95f725f9fe4ba7 = [
     {
         pid: number;
         name: string;
         exitedAtMs?: number | undefined;
-    }
-][0];
-export type ActionDtoShape_4ea7743bccc4032c = [
-    {
-        conversation: 'fresh_agent' | 'same_conversation';
-        input: ActionDtoShape_12b340022386dda5;
-        acknowledgeUncertainPriorEffects?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_4eab36f9b23371d6 = [
@@ -15586,11 +15060,6 @@ export type ActionDtoShape_4efb6ce9409968d4 = [
 export type ActionDtoShape_4efca47fa0e3c0e2 = [
     undefined | ActionDtoShape_60071c80a83f821a
 ][0];
-export type ActionDtoShape_4f04dcef2f847d98 = [
-    undefined | ActionDtoShape_3fc310f4afbbf407 | {
-        environmentId: string;
-    } | ActionDtoShape_25ca59f41ecd8bf8 | ActionDtoShape_68b522e34af33121 | ActionDtoShape_f90ed93e43029c9e | ActionDtoShape_5ba8095a394bc9cb | ActionDtoShape_fa7357def47be5b7 | ActionDtoShape_8a089288e3dce028 | ActionDtoShape_b247033a4c2e4415 | ActionDtoShape_0e7022f7a4500c82 | ActionDtoShape_adca6ab545d82992 | ActionDtoShape_ae163aca67526689 | ActionDtoShape_5e2503382eb0a71a | ActionDtoShape_8477a7f25b1f79f7 | ActionDtoShape_c1df1edd8f55e6c1 | ActionDtoShape_2467897f13120dfb | ActionDtoShape_b6d179e8a409a6a2
-][0];
 export type ActionDtoShape_4f1e0f7946bbdb47 = [
     ActionDtoShape_16f5163ad550d7da | ActionDtoShape_97331734946c10f5
 ][0];
@@ -15600,9 +15069,6 @@ export type ActionDtoShape_4f26e3441add6c04 = [
         service: string;
         volume: string;
     }
-][0];
-export type ActionDtoShape_4f3473f4520be2fd = [
-    undefined | ActionDtoShape_6daa805cfd80056e | ActionDtoShape_2bb4e41ab3f6ae69 | ActionDtoShape_a9f437102c514a4b
 ][0];
 export type ActionDtoShape_4f370c1bf556100c = [
     undefined | ActionDtoShape_f9a5830e1e7b9b2f
@@ -15706,22 +15172,6 @@ export type ActionDtoShape_4fc6d922d301a72a = [
 export type ActionDtoShape_4fd0fab0c40a506b = [
     undefined | ActionDtoShape_dcc68c3f1c58d796
 ][0];
-export type ActionDtoShape_4fdd75f1e5aa4fa7 = [
-    {
-        adaptiveHaze: boolean;
-        look: ActionDtoShape_858b091d49d60dd0;
-        credit: ActionDtoShape_27b439b6fce19d50;
-        dark: 'dusk' | 'night';
-        kind: 'painting' | 'photo';
-        title: string;
-        horizon: ActionDtoShape_99fc2ecfa2916bf7;
-        focus: ActionDtoShape_ca852be355e1c6df;
-        hour: number;
-        grades: ActionDtoShape_aae8062c7e9e0c2a;
-        themes?: ('dark' | 'light')[] | undefined;
-        adjust?: ActionDtoShape_b4cc332f877fb11c;
-    }
-][0];
 export type ActionDtoShape_4fe6eb92482c892e = [
     {
         kind: 'provider_turn';
@@ -15738,6 +15188,9 @@ export type ActionDtoShape_4ff61a48a87a96c6 = [
 ][0];
 export type ActionDtoShape_4ffca3f4ffdce361 = [
     undefined | ActionDtoShape_cbfd2aac5360e078[]
+][0];
+export type ActionDtoShape_4ffec65a71a26795 = [
+    undefined | ActionDtoShape_55f996fb452b0650
 ][0];
 export type ActionDtoShape_50018dca17771696 = [
     {
@@ -15937,6 +15390,56 @@ export type ActionDtoShape_50fba142134d5b83 = [
         secretRef: string;
     }
 ][0];
+export type ActionDtoShape_510822062dc88433 = [
+    {
+        directory: ActionDtoShape_57f4261280d9de66;
+        agentTarget: ActionDtoShape_b219889d3bedadb8;
+        identity?: ActionDtoShape_74faeb0eb8dcfca5;
+        title?: string | undefined;
+        profileId?: string | undefined;
+        allowedTools?: string[] | undefined;
+        initialInput?: ActionDtoShape_92b6f0623ce421c2;
+        terminal?: ActionDtoShape_377a87c7d2376dcb;
+        manager?: undefined | {
+            sessionId: string;
+        };
+        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
+        primaryTeamId?: null | string | undefined;
+        discussionParticipant?: ActionDtoShape_5e01244afb866c77;
+        sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
+        approvalProfileId?: null | string | undefined;
+        modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
+        connectedServices?: ActionDtoShape_e29cc244f1469c58;
+        roleId?: string | undefined;
+        configuration?: unknown;
+        sessionPlacement?: ActionDtoShape_5dcbcb939adbb853;
+        organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
+        attestedContext?: ActionDtoShape_fc379d57973b412c;
+        placementOrigin?: ActionDtoShape_7422862546408acd;
+        projectContext?: ActionDtoShape_332d7bf5230aed05;
+        secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
+        agentModeId?: string | undefined;
+        unlistedTools?: 'ask' | 'deny' | undefined;
+        capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
+        transcriptStorage?: 'direct' | 'persisted' | undefined;
+        checkoutCreationDraft?: ActionDtoShape_90ee717bf4ea6a6e;
+        memoryEnabled?: boolean | undefined;
+        teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
+        agentArgs?: string[] | undefined;
+        creationKey?: string | undefined;
+        machineSetupPlanInput?: ActionDtoShape_d62ae25875fcd603;
+        managedTargetPlacement?: ActionDtoShape_498da68fc2cd5f82;
+        isolationOverride?: 'directly' | undefined;
+        agentInstallConsent?: ActionDtoShape_28f5caca79d022c7;
+        observeSessionCommit?: true | undefined;
+        authoringOrigin?: ActionDtoShape_044d9e3eb6c5f832;
+        managedCreation?: ActionDtoShape_abab25127a501f0b;
+        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
+        initialTriggers?: ActionDtoShape_3eadf714c83b274b;
+        initialAccess?: ActionDtoShape_b7855f48544cb6c4;
+        agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
+    }
+][0];
 export type ActionDtoShape_510b200143a52413 = [
     {
         inputName: string;
@@ -15952,37 +15455,6 @@ export type ActionDtoShape_510d9275bcf97505 = [
         requestId?: string | undefined;
         wakeExit?: true | undefined;
         transcriptSeq?: number | undefined;
-    }
-][0];
-export type ActionDtoShape_51124a75dd385b0a = [
-    {
-        path: string;
-        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
-        title: string;
-        inputType?: ActionDtoShape_1b2eb3767de35ee2;
-        contextMode?: 'follow' | 'own' | undefined;
-        required?: boolean | undefined;
-        requireExplicitSelection?: boolean | undefined;
-        allowCustomValue?: boolean | undefined;
-        listSeparator?: 'comma' | 'newline' | undefined;
-        maxSelections?: number | undefined;
-        defaultValue?: unknown;
-        unit?: 'bytes' | undefined;
-        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
-        visibleWhen?: unknown;
-        visibleWhenContextSlot?: string | undefined;
-        requiredWhen?: unknown;
-        disabledWhen?: unknown;
-        createNew?: ActionDtoShape_fcc0f79ecf5c4e4e;
-        optionsDraftDependencies?: readonly string[] | undefined;
-        optionsSourceId?: string | undefined;
-        connectedAccountOptions?: true | undefined;
-        resolvedEmptyConnectedAccountOptions?: true | undefined;
-        prompt?: string | undefined;
-        description?: string | undefined;
-        placeholder?: string | undefined;
-        unsetLabel?: string | undefined;
-        options?: ActionDtoShape_7ada80478c0a47b3;
     }
 ][0];
 export type ActionDtoShape_5112e0d6098db1e2 = [
@@ -16012,16 +15484,6 @@ export type ActionDtoShape_5116db20d3de9d10 = [
         kind: 'keyboard_text';
         text: string;
         leaseId?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_5118684ad1c0e0a2 = [
-    {
-        runId: string;
-        requestId: string;
-        stepApprovalArtifactId?: string | undefined;
-        reviewedChild?: ActionDtoShape_173f4c0e64026b59;
-        sessionLeaf?: ActionDtoShape_023b5941a89273c0;
-        sessionAuthority?: ActionDtoShape_d35d5f801551261d;
     }
 ][0];
 export type ActionDtoShape_511eeed991be1e3b = [
@@ -16070,37 +15532,16 @@ export type ActionDtoShape_5150670929f993fc = [
         observedAtMs: number;
     }
 ][0];
-export type ActionDtoShape_5166c2755de261ae = [
-    {
-        sourceId: string;
-        kind: 'agent' | 'app' | 'browserExtension' | 'mcpServer' | 'pet' | 'plugin' | 'skill' | 'starter' | 'theme';
-        itemId: string;
-        title: string;
-        description?: string | undefined;
-        version?: string | undefined;
-        iconUrl?: string | undefined;
-        iconDarkUrl?: string | undefined;
-        iconMonochrome?: true | undefined;
-        publisher?: ActionDtoShape_bbb69df7dab0b57f;
-        updatedAt?: number | undefined;
-        installs?: number | undefined;
-        license?: string | undefined;
-        links?: ActionDtoShape_72e066d62a670093;
-        flags?: ActionDtoShape_4239d1bee8611eeb;
-        problem?: ActionDtoShape_f171bb6d85bd1b7f;
-        appMetadata?: ActionDtoShape_04cd43c01842d809;
-        agentDistribution?: ActionDtoShape_3ef591870b551eea;
-        starterDeploy?: ActionDtoShape_9709e55dd155d4fd;
-        pluginListing?: ActionDtoShape_6a8468c20697f973;
-        pluginGit?: ActionDtoShape_f03555069bbdd371;
-        vendorPlugin?: ActionDtoShape_5e11e2b2f929b503;
-        themeMetadata?: ActionDtoShape_49a4f24ee76e23bc;
-        petMetadata?: ActionDtoShape_b57fbd0147425e38;
-    }
-][0];
 export type ActionDtoShape_5167342ec96c09f6 = [
     undefined | {
         operationId: string;
+    }
+][0];
+export type ActionDtoShape_51703c7599ca5c70 = [
+    {
+        document: ActionDtoShape_3fa5266a39c51eb4;
+        input: JsonValue[];
+        renderedText?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_5171c08bccb9de6e = [
@@ -16161,6 +15602,12 @@ export type ActionDtoShape_51b79c3766d89183 = [
 export type ActionDtoShape_51b943d934f9ce8e = [
     undefined | ActionDtoShape_019426147e9d99df
 ][0];
+export type ActionDtoShape_51bd389344ce0141 = [
+    {
+        kind: 'failed';
+        failure: ActionDtoShape_ceceffef54a4c396;
+    }
+][0];
 export type ActionDtoShape_51c1850bfc698b3e = [
     {
         id: string;
@@ -16184,6 +15631,9 @@ export type ActionDtoShape_51ead7f87da063a8 = [
         groups: ActionDtoShape_2a4df03cc8e3605e[];
         tokensFromParts?: true | undefined;
     }
+][0];
+export type ActionDtoShape_51ef1d788061945b = [
+    undefined | ActionDtoShape_8e641da312ac54e9
 ][0];
 export type ActionDtoShape_51f0c8f9991a3e06 = [
     {
@@ -16224,14 +15674,18 @@ export type ActionDtoShape_521bfd5cf41978d7 = [
         backupReceivers?: ActionDtoShape_801d84e818c8ba9a;
     }
 ][0];
-export type ActionDtoShape_5224bc5954fc6cf7 = [
-    ActionDtoShape_8f2219330e332e42 | ActionDtoShape_4e32edfda9a3ee73
-][0];
 export type ActionDtoShape_5228407ad52f3d2a = [
     undefined | ActionDtoShape_ca38216f3de09bf2
 ][0];
 export type ActionDtoShape_522ceaf867dde25d = [
     undefined | ActionDtoShape_2b9515357fe33131
+][0];
+export type ActionDtoShape_52320bb6cb404a00 = [
+    {
+        homeId: string;
+        machineId: string;
+        targets: ActionDtoShape_66e028c29f0df0fd[];
+    }
 ][0];
 export type ActionDtoShape_523a2284137b7d51 = [
     {
@@ -16307,6 +15761,17 @@ export type ActionDtoShape_527d29f6c7376e20 = [
 export type ActionDtoShape_52807e1ada1eaa02 = [
     ActionDtoShape_58923060484088e1 | ActionDtoShape_4a89729035c3d8f4
 ][0];
+export type ActionDtoShape_5283af0339826c25 = [
+    {
+        v: 1;
+        instanceId: string;
+        attachment: ActionDtoShape_ced0351403049665;
+        key: string;
+        value: unknown;
+        presentation: ActionDtoShape_b2642e0bfa90805c;
+        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
+    }
+][0];
 export type ActionDtoShape_528645d7e9ae9616 = [
     undefined | ActionDtoShape_ca67aaed5e0292aa | ActionDtoShape_66b728a3d195098f | ActionDtoShape_7a3c91832feec99d | ActionDtoShape_59a93c46c45236bb
 ][0];
@@ -16348,6 +15813,19 @@ export type ActionDtoShape_52986707e6527ffa = [
         projectSourceId: string;
         environmentId: string;
         previewRole?: 'preview_admission' | 'preview_cleanup' | undefined;
+    }
+][0];
+export type ActionDtoShape_52a12707a4de99c2 = [
+    {
+        id: string;
+        name: string;
+        source: Readonly<ActionDtoShape_a68cdb42e6946eff>;
+        mode: 'by_status' | 'canvas';
+        snap: boolean;
+        positionsByItemRef: Readonly<Record<string, Readonly<ActionDtoShape_0ae590b8e36ac85e>>>;
+        pinnedInSessions: boolean;
+        widgets?: ActionDtoShape_072df80a644acbd7;
+        itemOrder?: readonly string[] | undefined;
     }
 ][0];
 export type ActionDtoShape_52a42d7f0b23d69f = [
@@ -16642,6 +16120,9 @@ export type ActionDtoShape_54608a0c59b97398 = [
 export type ActionDtoShape_54771455a06f9412 = [
     (ActionDtoShape_75f5aa4e0ea12a0e)[] | null | undefined
 ][0];
+export type ActionDtoShape_548b4c6353b889f5 = [
+    undefined | ActionDtoShape_2589a321c9bba5bd
+][0];
 export type ActionDtoShape_548d1d3794336e82 = [
     Readonly<ActionDtoShape_fd0f433d313ef641> | undefined
 ][0];
@@ -16666,6 +16147,26 @@ export type ActionDtoShape_54c5a857fd3733ac = [
         execution?: 'portable' | 'primary' | undefined;
         port?: number | undefined;
         runtime?: ActionDtoShape_88a1c312adf10125;
+    }
+][0];
+export type ActionDtoShape_54cca162b9059f54 = [
+    {
+        id: string;
+        owner: ActionDtoShape_0f5fa53646cebb17;
+        revision: number;
+        homeId: string;
+        contentEncryptionMode: "e2ee" | "plain";
+        sharedWithTeamScope?: "group" | "team" | "team_and_group" | undefined;
+        retention?: ActionDtoShape_8a3a9210953f373e;
+        wakeOnAcceptedMessage?: boolean | undefined;
+        controller?: ActionDtoShape_b1514a53343d4182;
+        archivedAt?: number | undefined;
+        lastUsedAt?: number | undefined;
+        configurationRevision?: number | undefined;
+        setupRevision?: number | undefined;
+        controllerPoolId?: string | undefined;
+        teamAcquireDelegated?: boolean | undefined;
+        simultaneousLimit?: ActionDtoShape_ad55f4952a65ad7b;
     }
 ][0];
 export type ActionDtoShape_54d2751f46a5214f = [
@@ -16702,6 +16203,9 @@ export type ActionDtoShape_54fb0cba91d516c4 = [
         paddingRight?: boolean | undefined;
         textEdits?: ActionDtoShape_b77dfc7a7aa4c329;
     }
+][0];
+export type ActionDtoShape_54ffc9f87393be07 = [
+    undefined | ActionDtoShape_35e5e9a9271cff95
 ][0];
 export type ActionDtoShape_5507e775dc596160 = [
     undefined | ActionDtoShape_0a981353fdee8220
@@ -16898,6 +16402,13 @@ export type ActionDtoShape_55f83367f6bd96a4 = [
         message?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_55f996fb452b0650 = [
+    {
+        expectedRevision: number;
+        operations: (ActionDtoShape_48e90c7da27cfb6a)[];
+        kind: 'composerApply';
+    }
+][0];
 export type ActionDtoShape_5615d75e8fc97168 = [
     {
         automationId: string;
@@ -16921,13 +16432,6 @@ export type ActionDtoShape_562b9fac02556d02 = [
     {
         path: string;
         reason: string;
-    }
-][0];
-export type ActionDtoShape_562f719adfe2f6d4 = [
-    {
-        ok: true;
-        status: 'cancelled' | 'failed' | 'succeeded' | 'timeout';
-        result: ActionDtoShape_1306c10c68208990;
     }
 ][0];
 export type ActionDtoShape_563e03b00554c37e = [
@@ -17104,6 +16608,13 @@ export type ActionDtoShape_56fcee8fd56b154a = [
 ][0];
 export type ActionDtoShape_57051e57ccf8b9e5 = [
     ActionDtoShape_5d07337fcc35c749 | ActionDtoShape_e738063f234578a0 | ActionDtoShape_caeb746918ad4bc5 | ActionDtoShape_5d5ac4ca386ec2cb | ActionDtoShape_b67cd13f715c120a | ActionDtoShape_58934c56911a21b5 | ActionDtoShape_7f47925c315eefb3 | ActionDtoShape_8589f0c772c7769a | ActionDtoShape_c2e6188d0eee6de9
+][0];
+export type ActionDtoShape_570748439754a85c = [
+    {
+        participantSessionId: string;
+        disposition: 'failed';
+        failure: ActionDtoShape_ceceffef54a4c396;
+    }
 ][0];
 export type ActionDtoShape_57168686835ed749 = [
     {
@@ -17317,37 +16828,6 @@ export type ActionDtoShape_5827f4250cb31704 = [
         child?: ActionDtoShape_d66efe1347360ea2;
     }
 ][0];
-export type ActionDtoShape_582e5d18614095b6 = [
-    {
-        path: string;
-        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
-        title: string;
-        inputType?: ActionDtoShape_1b2eb3767de35ee2;
-        contextMode?: 'follow' | 'own' | undefined;
-        required?: boolean | undefined;
-        requireExplicitSelection?: boolean | undefined;
-        allowCustomValue?: boolean | undefined;
-        listSeparator?: 'comma' | 'newline' | undefined;
-        maxSelections?: number | undefined;
-        defaultValue?: JsonValue | undefined;
-        unit?: 'bytes' | undefined;
-        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
-        visibleWhen?: InputPredicate | undefined;
-        visibleWhenContextSlot?: string | undefined;
-        requiredWhen?: InputPredicate | undefined;
-        disabledWhen?: InputPredicate | undefined;
-        createNew?: ActionDtoShape_dd8d4ad1fa761556;
-        optionsDraftDependencies?: readonly string[] | undefined;
-        optionsSourceId?: string | undefined;
-        connectedAccountOptions?: true | undefined;
-        resolvedEmptyConnectedAccountOptions?: true | undefined;
-        prompt?: string | undefined;
-        description?: string | undefined;
-        placeholder?: string | undefined;
-        unsetLabel?: string | undefined;
-        options?: ActionDtoShape_bee4c19709c8c607;
-    }
-][0];
 export type ActionDtoShape_5842896f75c89405 = [
     {
         accountId: string;
@@ -17401,18 +16881,6 @@ export type ActionDtoShape_5871e17eaabfe60a = [
         workflowRunId: string;
     }
 ][0];
-export type ActionDtoShape_587592a33eb69519 = [
-    {
-        v: 1;
-        basis: ActionDtoShape_c4a841b1a7b256cc;
-        steps: (ActionDtoShape_6fdd161b37e118b9)[];
-        nativeFacts: ActionDtoShape_811ca6282245932b[];
-        planDigest: string;
-        checks?: ActionDtoShape_1b7c83b243f58898;
-        checkFacts?: ActionDtoShape_c59e6d566b2e3e62;
-        selectedCheckIds?: string[] | undefined;
-    }
-][0];
 export type ActionDtoShape_58912742b7a0c4c6 = [
     ActionDtoShape_f4e916d46c7070df | ActionDtoShape_b6c8b141a6d352ea | ActionDtoShape_5c54a0c4dfa1a0c8 | ActionDtoShape_1d7122eac89b4533
 ][0];
@@ -17442,20 +16910,13 @@ export type ActionDtoShape_58934c56911a21b5 = [
         operationId: string;
     }
 ][0];
+export type ActionDtoShape_5898f7687385ec6e = [
+    ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_08923928afbb7b58 | ActionDtoShape_c85c89a63a9bf288
+][0];
 export type ActionDtoShape_58a12b5988b5b063 = [
     {
         actionId: string;
         audience: 'agent' | 'api' | 'cli' | 'foreign_session_html' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice';
-    }
-][0];
-export type ActionDtoShape_58a810bf3e18484e = [
-    {
-        v: 1;
-        id: string;
-        definition: ActionDtoShape_e6baf715f8008d97;
-        bindings: Record<string, ActionDtoShape_6a4cec98c92ca2c1>;
-        displayName?: string | undefined;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
     }
 ][0];
 export type ActionDtoShape_58b1797b07aba40e = [
@@ -17545,23 +17006,6 @@ export type ActionDtoShape_5909b2daafb795e4 = [
         errorCode?: 'adapter_unavailable' | 'collector_degraded' | 'collector_denied' | 'collector_unavailable' | 'feature_disabled' | 'navigation_stale' | 'page_crashed' | 'policy_denied' | 'target_detached' | 'unsupported_fidelity' | undefined;
     }
 ][0];
-export type ActionDtoShape_591409b749bfa641 = [
-    {
-        v: 1;
-        instructions: {
-            markdown: string;
-        };
-        memoryRules: ActionDtoShape_fd8483a5e4799f8c[];
-        skills: ActionDtoShape_8ddd32b3c748ec59[];
-        needs: ActionDtoShape_eda692caa2e893c1;
-        identity: ActionDtoShape_60326e5bf3632a70;
-        pet?: ActionDtoShape_f8c7184c04fb1d8b;
-        pausedWorkflows?: ActionDtoShape_e0c45720be187bdd;
-        workedExample?: ActionDtoShape_fa2705f9cc36233f;
-        suggestedAgent?: ActionDtoShape_433bcd6e9005f6d0;
-        firstTask?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_591651a5d84a0bb5 = [
     {
         kind: 'environment';
@@ -17608,13 +17052,6 @@ export type ActionDtoShape_5961c5f8b2836ac1 = [
 ][0];
 export type ActionDtoShape_59690488f5770b9f = [
     ActionDtoShape_e6c968c21682a49d | ActionDtoShape_c13bc2313d6a9c6c
-][0];
-export type ActionDtoShape_597e4a887a16e61a = [
-    {
-        homeId: string;
-        machineId: string;
-        targets: ActionDtoShape_de47719b268f9f75[];
-    }
 ][0];
 export type ActionDtoShape_5981fdbc207c1d87 = [
     {
@@ -17876,6 +17313,15 @@ export type ActionDtoShape_5a9d77431fbd3c7f = [
         launch: ActionDtoShape_ea6a883f8fd69655;
     }
 ][0];
+export type ActionDtoShape_5aa02029b443f29b = [
+    {
+        v: 1;
+        definition: ActionDtoShape_a95aa0dd95dade05;
+        bindings: Record<string, ActionDtoShape_6a4cec98c92ca2c1>;
+        displayName?: string | undefined;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
+][0];
 export type ActionDtoShape_5aaa5d1af5c85e49 = [
     {
         kind: 'machine';
@@ -17927,15 +17373,6 @@ export type ActionDtoShape_5acc44dfbf67cf5c = [
         reviewFindings?: ActionDtoShape_f5319639def3aa2c;
     }
 ][0];
-export type ActionDtoShape_5ad2a9c3019373f8 = [
-    {
-        v: 1;
-        definition: ActionDtoShape_b861aba2668077a7;
-        bindings: Record<string, ActionDtoShape_a21539b6fc70aac1>;
-        displayName?: string | undefined;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
-    }
-][0];
 export type ActionDtoShape_5adc4c6cc6df55ac = [
     {
         kind: 'runLifecycle';
@@ -17944,13 +17381,6 @@ export type ActionDtoShape_5adc4c6cc6df55ac = [
         triggerId?: string | undefined;
         enabled?: boolean | undefined;
         setUpBy?: ActionDtoShape_f457a8f14d6ae5ee;
-    }
-][0];
-export type ActionDtoShape_5ae67916d63981fe = [
-    {
-        surface: ActionDtoShape_964ce6373ebb5217;
-        layout: ActionDtoShape_df2b6c9c48b1c643;
-        undo?: ActionDtoShape_1cd1e387884d6e92;
     }
 ][0];
 export type ActionDtoShape_5aeb02762aa3110d = [
@@ -18002,6 +17432,13 @@ export type ActionDtoShape_5b09ac5f621a2b60 = [
         accountSigningPublicKey: string;
         kdf: ActionDtoShape_b6eb7fb3c8dedd90;
         cipher: ActionDtoShape_2fb483303adfa330;
+    }
+][0];
+export type ActionDtoShape_5b27d428754e2184 = [
+    {
+        groupGrants?: string[] | undefined;
+        teamGrants?: string[] | undefined;
+        accountGrants?: string[] | undefined;
     }
 ][0];
 export type ActionDtoShape_5b2e8180cc419865 = [
@@ -18175,6 +17612,14 @@ export type ActionDtoShape_5bf4c9da2c0de03c = [
         redirectTo?: undefined;
     }
 ][0];
+export type ActionDtoShape_5bf780b1b01ec243 = [
+    {
+        v: 1;
+        surface: ActionDtoShape_964ce6373ebb5217;
+        items: (ActionDtoShape_02a1cbd027ea59e4)[];
+        name?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_5bf918cf5da6f37c = [
     {
         status: 'outcomeUnknown';
@@ -18284,34 +17729,6 @@ export type ActionDtoShape_5c7b2a15d9233875 = [
         idleMs: number;
     }
 ][0];
-export type ActionDtoShape_5c84f6c5cc07238a = [
-    {
-        mode: 'apply' | 'preview';
-        serverId: string;
-        machineId: string;
-        templateRef: ActionDtoShape_3fe64c47497afbd8;
-        environment: ActionDtoShape_b1be11eee08d1e0a;
-        target: ActionDtoShape_ef78edfdc905c348;
-        destination: ActionDtoShape_1e8d66e076a0855b;
-        bindings: ActionDtoShape_3308d8bad40998e4[];
-        projectSourceId?: string | undefined;
-        newProject?: ActionDtoShape_3a36fe2ea7327f3b;
-        appMappingCorrection?: ActionDtoShape_8d74eb74b9ef1423;
-        intent?: 'add' | undefined;
-        managedRetention?: 'keep' | 'until-delete' | undefined;
-        generatedSecretAudience?: ActionDtoShape_3df2936a92d0d9f0;
-        connectTo?: undefined | {
-            service: string;
-        };
-        replace?: string[] | undefined;
-        domainBindings?: ActionDtoShape_cef7270528ac1324;
-        volumeBindings?: ActionDtoShape_6886ee663cdc0f90;
-        companions?: string[] | undefined;
-        deploy?: undefined | {
-            requestKey: string;
-        };
-    }
-][0];
 export type ActionDtoShape_5c8a2bc25fa908e6 = [
     ActionDtoShape_174897117cb5f2ab | ActionDtoShape_53a8e2eb9c0f0fae
 ][0];
@@ -18413,15 +17830,6 @@ export type ActionDtoShape_5d13b6af2d9dbb8f = [
 export type ActionDtoShape_5d27ead466f209b4 = [
     undefined | ActionDtoShape_84c9f94eba9c5b68
 ][0];
-export type ActionDtoShape_5d3bb026a39c5081 = [
-    {
-        v: 1;
-        version: string;
-        releasedAtMs: number;
-        changelog: string;
-        content: ActionDtoShape_591409b749bfa641;
-    }
-][0];
 export type ActionDtoShape_5d3c4e9fbb7ef124 = [
     {
         actionId: 'projects.readiness.read';
@@ -18437,6 +17845,18 @@ export type ActionDtoShape_5d4ade2946412c2b = [
         url: string;
         expiresAt: number;
         authorizationToken?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_5d554cb9b09d8c44 = [
+    {
+        featureId: 'account.publicProfiles' | 'actions.approvals' | 'agents.claude.unifiedTerminal' | 'agents.claude.unifiedTerminal.tuiRuntimeControl' | 'agents.codex.appServer.goals' | 'agents.codex.appServer.permissionProfiles' | 'agents.codex.appServer.plugins' | 'agents.codex.appServer.structuredInput' | 'agents.goals' | 'app.analytics' | 'app.crashReports' | 'app.ui.changelog' | 'app.ui.homeScreenWidgets' | 'app.ui.liveActivities' | 'app.ui.onboardingShowcase' | 'app.ui.releaseNotes' | 'app.ui.sessionGettingStartedGuidance' | 'app.ui.storeReviewPrompts' | 'artifacts.queryHints' | 'attachments.uploads' | 'auth.login.keyChallenge' | 'auth.mtls' | 'auth.pairing.boundQrV2' | 'auth.pairing.desktopQrMobileScan' | 'auth.recovery.providerReset' | 'auth.ui.recoveryKeyReminder' | 'automations' | 'bots' | 'browser' | 'browser.automation' | 'browser.automation.eval' | 'browser.automation.injectedPage' | 'browser.context' | 'browser.diagnostics' | 'browser.internal' | 'browser.recording' | 'browser.recording.attachments' | 'browser.sidecar' | 'browser.viewTargets' | 'bugReports' | 'connectedServices.accountFallback' | 'connectedServices.accountGroups' | 'connectedServices.autoDisablePlanInvalid' | 'connectedServices.autoQuotaReset' | 'connectedServices.poolQuotaLimitSelection' | 'connectedServices.quotas' | 'connectedServices.subscription' | 'deployments' | 'devices' | 'devices.simulatorPreview' | 'e2ee.keylessAccounts' | 'encryption.accountOptOut' | 'encryption.plaintextStorage' | 'execution.runs' | 'files.diffSyntaxHighlighting' | 'files.editor' | 'files.markdownRichEditor' | 'files.reviewComments' | 'files.syntaxHighlighting.advanced' | 'inbox.global' | 'localServices' | 'localServices.actions' | 'localServices.actions.terminate' | 'localServices.inventory' | 'localServices.launcher' | 'localServices.managed' | 'localServices.preview' | 'localServices.publicPreview' | 'localServices.temporaryPreview' | 'localServices.temporaryPreview.quickTunnel' | 'machines' | 'machines.liveStream' | 'machines.liveStream.directPeer' | 'machines.liveStream.serverRouted' | 'machines.peerMediation' | 'machines.peerMediation.observability' | 'machines.pools' | 'machines.rpc' | 'machines.rpc.directPeer' | 'machines.transfer' | 'machines.transfer.directPeer' | 'machines.transfer.serverRouted' | 'machines.tunnel' | 'machines.tunnel.directPeer' | 'machines.tunnel.serverRouted' | 'memory.search' | 'pets.companion' | 'pets.sync' | 'plans' | 'plugins' | 'plugins.ui' | 'plugins.ui.hostedWeb' | 'plugins.ui.reactNativeBundles' | 'plugins.webhooks' | 'prompts.library' | 'providers' | 'providers.localDiscovery' | 'providers.localModelManagement' | 'remoteHosts.management' | 'remoteHosts.secretMaterial' | 'scm.writeOperations' | 'search' | 'sessions' | 'sessions.agentSwitching' | 'sessions.autonomousExchange' | 'sessions.board' | 'sessions.codeMode' | 'sessions.conversations' | 'sessions.direct' | 'sessions.drafts' | 'sessions.ephemeralRunner' | 'sessions.filteredListing' | 'sessions.folders' | 'sessions.following' | 'sessions.handoff' | 'sessions.usageLimitRecovery' | 'setup.machine.allowLocalMachineSetup' | 'setup.machine.allowRemoteSshMachineSetup' | 'setup.providers.allowProviderSetup' | 'setup.relay.allowCustomRelayUrl' | 'setup.relay.allowHappierCloud' | 'setup.relay.allowLocalRelayHost' | 'setup.relay.allowRelaySelection' | 'setup.relay.allowRemoteSshRelayHost' | 'setup.relayAccess.allowCloudflareTunnel' | 'setup.relayAccess.allowTailscale' | 'setup.ssh.nativeTransport' | 'sharing.contentKeys' | 'sharing.pendingDeliveryState' | 'sharing.pendingQueueV2' | 'sharing.public' | 'sharing.session' | 'social.friends' | 'supporter' | 'teams' | 'teams.credentialResources' | 'teams.credentialResources.externalApi' | 'terminal.embeddedPty' | 'terminal.renderer.androidTermux' | 'terminal.renderer.iosGhostty' | 'terminal.renderer.native' | 'terminal.transport.byteStream' | 'updates.ota' | 'usage.compactBatch' | 'usage.reporting' | 'voice' | 'voice.agent' | 'voice.daemonInference' | 'voice.happierVoice' | 'workflows' | 'zen.navigation';
+        state: 'disabled' | 'enabled' | 'unknown' | 'unsupported';
+        blockedBy: 'build_policy' | 'client' | 'daemon' | 'dependency' | 'local_policy' | 'scope' | 'server' | null;
+        blockerCode: 'build_disabled' | 'capability_missing' | 'dependency_disabled' | 'dependency_unknown' | 'endpoint_missing' | 'feature_disabled' | 'flag_disabled' | 'misconfigured' | 'mixed_scope_support' | 'none' | 'not_implemented' | 'probe_failed';
+        diagnostics: string[];
+        evaluatedAt: number;
+        scope: ActionDtoShape_5a24e7b5aeefb62f;
+        blockingDependencyId?: 'account.publicProfiles' | 'actions.approvals' | 'agents.claude.unifiedTerminal' | 'agents.claude.unifiedTerminal.tuiRuntimeControl' | 'agents.codex.appServer.goals' | 'agents.codex.appServer.permissionProfiles' | 'agents.codex.appServer.plugins' | 'agents.codex.appServer.structuredInput' | 'agents.goals' | 'app.analytics' | 'app.crashReports' | 'app.ui.changelog' | 'app.ui.homeScreenWidgets' | 'app.ui.liveActivities' | 'app.ui.onboardingShowcase' | 'app.ui.releaseNotes' | 'app.ui.sessionGettingStartedGuidance' | 'app.ui.storeReviewPrompts' | 'artifacts.queryHints' | 'attachments.uploads' | 'auth.login.keyChallenge' | 'auth.mtls' | 'auth.pairing.boundQrV2' | 'auth.pairing.desktopQrMobileScan' | 'auth.recovery.providerReset' | 'auth.ui.recoveryKeyReminder' | 'automations' | 'bots' | 'browser' | 'browser.automation' | 'browser.automation.eval' | 'browser.automation.injectedPage' | 'browser.context' | 'browser.diagnostics' | 'browser.internal' | 'browser.recording' | 'browser.recording.attachments' | 'browser.sidecar' | 'browser.viewTargets' | 'bugReports' | 'connectedServices.accountFallback' | 'connectedServices.accountGroups' | 'connectedServices.autoDisablePlanInvalid' | 'connectedServices.autoQuotaReset' | 'connectedServices.poolQuotaLimitSelection' | 'connectedServices.quotas' | 'connectedServices.subscription' | 'deployments' | 'devices' | 'devices.simulatorPreview' | 'e2ee.keylessAccounts' | 'encryption.accountOptOut' | 'encryption.plaintextStorage' | 'execution.runs' | 'files.diffSyntaxHighlighting' | 'files.editor' | 'files.markdownRichEditor' | 'files.reviewComments' | 'files.syntaxHighlighting.advanced' | 'inbox.global' | 'localServices' | 'localServices.actions' | 'localServices.actions.terminate' | 'localServices.inventory' | 'localServices.launcher' | 'localServices.managed' | 'localServices.preview' | 'localServices.publicPreview' | 'localServices.temporaryPreview' | 'localServices.temporaryPreview.quickTunnel' | 'machines' | 'machines.liveStream' | 'machines.liveStream.directPeer' | 'machines.liveStream.serverRouted' | 'machines.peerMediation' | 'machines.peerMediation.observability' | 'machines.pools' | 'machines.rpc' | 'machines.rpc.directPeer' | 'machines.transfer' | 'machines.transfer.directPeer' | 'machines.transfer.serverRouted' | 'machines.tunnel' | 'machines.tunnel.directPeer' | 'machines.tunnel.serverRouted' | 'memory.search' | 'pets.companion' | 'pets.sync' | 'plans' | 'plugins' | 'plugins.ui' | 'plugins.ui.hostedWeb' | 'plugins.ui.reactNativeBundles' | 'plugins.webhooks' | 'prompts.library' | 'providers' | 'providers.localDiscovery' | 'providers.localModelManagement' | 'remoteHosts.management' | 'remoteHosts.secretMaterial' | 'scm.writeOperations' | 'search' | 'sessions' | 'sessions.agentSwitching' | 'sessions.autonomousExchange' | 'sessions.board' | 'sessions.codeMode' | 'sessions.conversations' | 'sessions.direct' | 'sessions.drafts' | 'sessions.ephemeralRunner' | 'sessions.filteredListing' | 'sessions.folders' | 'sessions.following' | 'sessions.handoff' | 'sessions.usageLimitRecovery' | 'setup.machine.allowLocalMachineSetup' | 'setup.machine.allowRemoteSshMachineSetup' | 'setup.providers.allowProviderSetup' | 'setup.relay.allowCustomRelayUrl' | 'setup.relay.allowHappierCloud' | 'setup.relay.allowLocalRelayHost' | 'setup.relay.allowRelaySelection' | 'setup.relay.allowRemoteSshRelayHost' | 'setup.relayAccess.allowCloudflareTunnel' | 'setup.relayAccess.allowTailscale' | 'setup.ssh.nativeTransport' | 'sharing.contentKeys' | 'sharing.pendingDeliveryState' | 'sharing.pendingQueueV2' | 'sharing.public' | 'sharing.session' | 'social.friends' | 'supporter' | 'teams' | 'teams.credentialResources' | 'teams.credentialResources.externalApi' | 'terminal.embeddedPty' | 'terminal.renderer.androidTermux' | 'terminal.renderer.iosGhostty' | 'terminal.renderer.native' | 'terminal.transport.byteStream' | 'updates.ota' | 'usage.compactBatch' | 'usage.reporting' | 'voice' | 'voice.agent' | 'voice.daemonInference' | 'voice.happierVoice' | 'workflows' | 'zen.navigation' | undefined;
     }
 ][0];
 export type ActionDtoShape_5d5a8822eb831963 = [
@@ -18598,6 +18018,9 @@ export type ActionDtoShape_5de5257a9f25425f = [
         reason?: "database_agent_access_none" | "database_agent_access_read_only" | "database_editing_off" | "database_not_an_editor" | undefined;
     }
 ][0];
+export type ActionDtoShape_5de7fd19f92617d5 = [
+    ActionDtoShape_e26f4d7a9e85280f | ActionDtoShape_ea1f868cf93994e7
+][0];
 export type ActionDtoShape_5ded59f50c7ab004 = [
     {
         localId: string;
@@ -18631,9 +18054,6 @@ export type ActionDtoShape_5e0171ae7986a884 = [
         errorCode: 'unsaved_editor_changes';
         diskHash: string;
     }
-][0];
-export type ActionDtoShape_5e11e2b2f929b503 = [
-    undefined | ActionDtoShape_2035c170aa45656a
 ][0];
 export type ActionDtoShape_5e177e19d045f33b = [
     {
@@ -18778,11 +18198,51 @@ export type ActionDtoShape_5e9571fb862ac54c = [
         addressing?: 'auto' | 'dns' | 'path' | undefined;
     }
 ][0];
+export type ActionDtoShape_5eb01b6419708524 = [
+    {
+        v: 2;
+        requestId: string;
+        payload: ActionDtoShape_58923060484088e1;
+        requesterOperationRead?: true | undefined;
+        telemetryCollectorCodec?: true | undefined;
+        browserSessionId?: string | undefined;
+        machineRuntimeDemand?: 'required' | undefined;
+        idempotencyKey?: string | undefined;
+        discussionId?: string | undefined;
+        discussionTask?: ActionDtoShape_6ab95c9fdd88ec7a;
+        terminalId?: string | undefined;
+        target?: ActionDtoShape_b47b3f510e786181;
+        pluginInvocation?: ActionDtoShape_eaecd9880724a121;
+        contributedAction?: ActionDtoShape_0b407b549a3822d0;
+        managedCreationCodec?: ActionDtoShape_443ba31b86325f18;
+        managedAdmission?: ActionDtoShape_18b6c90a2cc9fe0b;
+        sessionSpawnAdmission?: ActionDtoShape_186d81ae822583ea;
+        handoffAdmission?: ActionDtoShape_5721bdf5a4e59c52;
+        pendingResetStartAdmission?: ActionDtoShape_37741e22f7bf954a;
+        workspaceSyncAdmission?: ActionDtoShape_c1d8c71ef1290a76;
+        approvalDecisionAdmission?: ActionDtoShape_81398c1220cea08a;
+        deploymentReadAdmission?: ActionDtoShape_e49dfcc980f5e2a6;
+        deploymentLinkEnvironmentId?: string | undefined;
+        deploymentLinkReplacement?: ActionDtoShape_f116212e006be07d;
+        deploymentMetadataEnvironmentId?: string | undefined;
+        deploymentMetadataReceiptId?: string | undefined;
+        deploymentStopReceipt?: ActionDtoShape_69bef483243c304c;
+        presetPreparationAdmission?: ActionDtoShape_f0e68c39a1488de6;
+        deploymentPreparationAdmission?: ActionDtoShape_2390268f46ebc248;
+        deploymentNativeAdmission?: ActionDtoShape_2dc37bf6199324c6;
+        registryAppUpdateAdmission?: ActionDtoShape_58dd2bf70966ee30;
+        projectSessionDefaultsAdmission?: ActionDtoShape_654a3d7077e1bf9d;
+        projectSourceCheckoutId?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_5eb4c71b759e190d = [
     {
         status: 'unavailable';
         reason: string;
     }
+][0];
+export type ActionDtoShape_5ebd10e805dd3375 = [
+    readonly ActionDtoShape_c4a600f19b29411d[] | undefined
 ][0];
 export type ActionDtoShape_5ec58c50347d8bfa = [
     {
@@ -18890,6 +18350,9 @@ export type ActionDtoShape_5f2b206ce63d6bdf = [
         status: 'unchanged';
     }
 ][0];
+export type ActionDtoShape_5f2d4d93163eb2f5 = [
+    ActionDtoShape_f1f03bba40344327 | ActionDtoShape_0ef20dfc781f4010
+][0];
 export type ActionDtoShape_5f2d551f057e102e = [
     {
         kind: 'message';
@@ -18918,6 +18381,9 @@ export type ActionDtoShape_5f3f532c32b555c2 = [
         environmentContent?: ActionDtoShape_5c028da9c0fd0c39;
         targetLinkContent?: ActionDtoShape_5c028da9c0fd0c39;
     }
+][0];
+export type ActionDtoShape_5f517077c40ef5a0 = [
+    (ActionDtoShape_220a155915ebd95f)[] | undefined
 ][0];
 export type ActionDtoShape_5f5b7a7e37983652 = [
     undefined | ActionDtoShape_b2d83647ef870baf | ActionDtoShape_9604113e96c0019f
@@ -19036,6 +18502,13 @@ export type ActionDtoShape_5fdc65587b800014 = [
 export type ActionDtoShape_5fea39ef8a4b5138 = [
     undefined | ActionDtoShape_5db7a8488748765f
 ][0];
+export type ActionDtoShape_5fedabf751fafac3 = [
+    {
+        kind: 'attachment.update';
+        instanceId: string;
+        update: ActionDtoShape_8e0d190017bfe971;
+    }
+][0];
 export type ActionDtoShape_5ff583714cc591f4 = [
     {
         requestRef: string;
@@ -19062,15 +18535,6 @@ export type ActionDtoShape_601014f3350f28de = [
 ][0];
 export type ActionDtoShape_60125365899e005f = [
     Readonly<ActionDtoShape_12a6c2c5e3fa2ddd> | undefined
-][0];
-export type ActionDtoShape_6014883241aa02d2 = [
-    {
-        kind: 'widget';
-        instance: ActionDtoShape_b39b280144710bd8;
-        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
-        frameStyle?: 'card' | 'plain' | undefined;
-        area?: 'aside' | 'main' | undefined;
-    }
 ][0];
 export type ActionDtoShape_6028ead2d3837519 = [
     ActionDtoShape_4c8f5e99c6252c9c | ActionDtoShape_cc15fc287481a101
@@ -19476,13 +18940,16 @@ export type ActionDtoShape_62a6d10b26daeeb4 = [
         providerTicket: string;
     }
 ][0];
+export type ActionDtoShape_62a7369016133dfe = [
+    {
+        layout: ActionDtoShape_83dc529dbeda3a52;
+        sections: (ActionDtoShape_d1bf0ef4afaa45b4)[];
+        availableWidgetIds: string[];
+        hiddenSetupStepIds: string[];
+    }
+][0];
 export type ActionDtoShape_62b7ce6363586a73 = [
     undefined | ActionDtoShape_1d0bf304bc50ba6c[]
-][0];
-export type ActionDtoShape_62b9abd4811357fb = [
-    {
-        source: 'none';
-    } | ActionDtoShape_03d08e462e8ddd3f | ActionDtoShape_8411b169623d7a51
 ][0];
 export type ActionDtoShape_62bd5e83278fe8ef = [
     {
@@ -19526,15 +18993,6 @@ export type ActionDtoShape_62eec2fdee4768c3 = [
 export type ActionDtoShape_62ef66ea8ab71b8d = [
     undefined | ActionDtoShape_09fef854d206a024[]
 ][0];
-export type ActionDtoShape_62f1724bc0640b74 = [
-    {
-        v: 1;
-        version: string;
-        releasedAtMs: number;
-        changelog: string;
-        content: ActionDtoShape_8cd9da0ba07c23e5;
-    }
-][0];
 export type ActionDtoShape_6307b5d4032d7cf3 = [
     {
         sizes: ('full' | 'large' | 'medium' | 'small' | 'tall' | 'wide')[];
@@ -19566,13 +19024,6 @@ export type ActionDtoShape_635a75773c97437d = [
     {
         style: 'aroundPeriod' | 'daylight' | 'daysOnSurface' | 'heatmap' | 'ninetyPlanets' | 'ringedStreaks' | 'sky' | 'streakThread' | 'weekTide' | 'weekdayHour' | 'weeksSkyline';
         colourBy?: 'intensity' | undefined;
-    }
-][0];
-export type ActionDtoShape_635e08a7e71846bc = [
-    {
-        ref: ActionDtoShape_80182d3063ec7679;
-        layout: 'horizon' | 'wallpaper';
-        descriptor: ActionDtoShape_4fdd75f1e5aa4fa7;
     }
 ][0];
 export type ActionDtoShape_636525fc73b93984 = [
@@ -19693,6 +19144,9 @@ export type ActionDtoShape_63e1ab2ad2484d26 = [
         edits?: ActionDtoShape_92e79fbf6d81fb4b;
     }
 ][0];
+export type ActionDtoShape_63eeb049c3c4bf3c = [
+    ActionDtoShape_c9c35dd55871374c | ActionDtoShape_8e641da312ac54e9
+][0];
 export type ActionDtoShape_63f33481e3175db7 = [
     undefined | ActionDtoShape_9e572fa1141ee477 | ActionDtoShape_3345b6b24f5dc88f | ActionDtoShape_1d81b27214868b79 | ActionDtoShape_e18350f3e586f046 | ActionDtoShape_893a5dd3ed393ccc | ActionDtoShape_826d4cd3b0bb1b96 | ActionDtoShape_51333ad5aa929223 | ActionDtoShape_67e7d8727855c40e | ActionDtoShape_1489d8019f048882 | ActionDtoShape_9c1933d51d17ba44 | ActionDtoShape_57740ddab307a0b8 | ActionDtoShape_b9d3a3216b2749b8 | ActionDtoShape_21e498017e70c0f0 | ActionDtoShape_a4c8a79bfef27c20
 ][0];
@@ -19716,9 +19170,6 @@ export type ActionDtoShape_64439cfe37c8fac9 = [
 export type ActionDtoShape_6450e23959f26900 = [
     undefined | ActionDtoShape_b43a7cd24c26379d
 ][0];
-export type ActionDtoShape_645b95d2a0cf4a32 = [
-    undefined | ActionDtoShape_b77f913ccc237048
-][0];
 export type ActionDtoShape_645e9ad141d226bd = [
     'docker' | 'sudoers' | undefined | ActionDtoShape_f384aa442db3bfa1 | ActionDtoShape_6730b72c763fdb54 | ActionDtoShape_f06d764ff11a31c0 | {
         kind: 'caddy';
@@ -19733,14 +19184,6 @@ export type ActionDtoShape_646d3ee6b1b04d8f = [
         stepId: string;
         label: string;
         state: 'done' | 'failed' | 'running';
-    }
-][0];
-export type ActionDtoShape_646ee2b9c0d026ad = [
-    {
-        serverId: string;
-        projectSourceId?: string | undefined;
-        cursor?: string | undefined;
-        limit?: number | undefined;
     }
 ][0];
 export type ActionDtoShape_64898e2dd45aa209 = [
@@ -19758,9 +19201,6 @@ export type ActionDtoShape_648cf4a8c5ae1069 = [
         artifactId: string;
         access: 'admin' | 'edit' | 'owner' | 'view';
     }
-][0];
-export type ActionDtoShape_64ac86fd642cd9aa = [
-    undefined | ActionDtoShape_4ea7743bccc4032c
 ][0];
 export type ActionDtoShape_64acfd252831667e = [
     {
@@ -19843,9 +19283,6 @@ export type ActionDtoShape_651adf8b34aa7b82 = [
     {
         sdkError: 'AlreadyExistsError' | 'ClientClosedError' | 'ConflictError' | 'ExecutionError' | 'InternalFailure' | 'InvalidError' | 'NotFoundError' | 'RemoteError' | 'ResourceExhaustedError' | 'SandboxTimeoutError' | 'TimeoutError';
     }
-][0];
-export type ActionDtoShape_652dc3bd9ac323fe = [
-    ActionDtoShape_f2061ad73aa693c9 | ActionDtoShape_f4a680ae9850457b
 ][0];
 export type ActionDtoShape_653c70c06ab714dd = [
     undefined | ActionDtoShape_59a144d6af80ae42
@@ -19941,6 +19378,13 @@ export type ActionDtoShape_65bf37735fc7590f = [
 export type ActionDtoShape_65c1fcc3eb048de8 = [
     undefined | ActionDtoShape_54ee593ed1d67d2e
 ][0];
+export type ActionDtoShape_65c53e610dfe1009 = [
+    {
+        ref: ActionDtoShape_80182d3063ec7679;
+        layout: 'horizon' | 'wallpaper';
+        descriptor: ActionDtoShape_ff8b680a018eff2c;
+    }
+][0];
 export type ActionDtoShape_65c71d47727d8011 = [
     {
         kind: 'finiteCommand';
@@ -20017,18 +19461,6 @@ export type ActionDtoShape_660a1e4c28084bab = [
 export type ActionDtoShape_660faa974e9d23e9 = [
     undefined | ActionDtoShape_0918a56c56b4f200
 ][0];
-export type ActionDtoShape_6633fdc4aab63364 = [
-    {
-        kind: 'happier_action_confirmation_v1';
-        requestId: string;
-        actionId: 'account.apiTokens.create' | 'account.apiTokens.list' | 'account.apiTokens.revoke' | 'account.apiTokens.revokeAll' | 'account.apiTokens.update' | 'account.credentials.forgetAll' | 'account.delete' | 'account.devices.approve' | 'account.email.change.request' | 'account.encryption.automationTemplates.recover' | 'account.encryption.historicalKey.forget' | 'account.home_continuation.invoke' | 'account.name.set' | 'account.password.change' | 'account.password.enroll' | 'account.password.remove' | 'account.plan.get' | 'account.plugins.availability.intent.set' | 'account.plugins.data.erase' | 'account.profile.get' | 'account.public_profile.embed.get' | 'account.public_profile.get' | 'account.public_profile.pause' | 'account.public_profile.preview' | 'account.public_profile.publish' | 'account.public_profile.refresh' | 'account.public_profile.report.get' | 'account.public_profile.resume' | 'account.public_profile.unpublish' | 'account.public_profile.update' | 'account.security.get' | 'account.sessions.signOutEverywhere' | 'account.signIns.list' | 'account.signIns.revoke' | 'account.signOut' | 'account.terminals.approve' | 'account.username.check' | 'account.username.release' | 'account.username.set' | 'action.invoke' | 'action.operations.cancel' | 'action.operations.get' | 'action.operations.list' | 'action.operations.task.respond' | 'action.options.resolve' | 'action.spec.get' | 'action.spec.search' | 'actions.policy.get' | 'actions.policy.reset' | 'actions.policy.set' | 'agents.acp.backends.delete' | 'agents.acp.backends.get' | 'agents.acp.backends.installFromRegistry' | 'agents.acp.backends.upsert' | 'agents.backends.list' | 'agents.config_options.list' | 'agents.models.list' | 'agents.session_modes.list' | 'app.icon.list' | 'app.icon.set' | 'app.updates.check' | 'app.updates.get' | 'app.updates.restart' | 'app.updates.retry' | 'app.updates.skip' | 'app.updates.update' | 'appearance.themes.apply' | 'appearance.themes.delete' | 'appearance.themes.duplicate' | 'appearance.themes.export' | 'appearance.themes.get' | 'appearance.themes.import' | 'appearance.themes.install' | 'appearance.themes.keep' | 'appearance.themes.list' | 'appearance.themes.revert' | 'appearance.themes.save' | 'appearance.themes.sharePlugin' | 'appearance.themes.store.get' | 'appearance.themes.tryOn' | 'appearance.themes.undo' | 'appearance.themes.uninstall' | 'approval.request.create' | 'approval.request.decide' | 'approval.request.get' | 'approval.request.list' | 'artifact.access.grants.list' | 'artifact.access.grants.remove' | 'artifact.access.grants.set' | 'artifact.create' | 'artifact.delete' | 'artifact.export' | 'artifact.folder.set' | 'artifact.folders.create' | 'artifact.folders.delete' | 'artifact.folders.list' | 'artifact.folders.move' | 'artifact.folders.read' | 'artifact.folders.rename' | 'artifact.get' | 'artifact.list' | 'artifact.public_link.audit' | 'artifact.public_link.create' | 'artifact.public_link.join' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.publish_from_file' | 'artifact.revisions.list' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.update' | 'automation.conversation.admit' | 'automation.conversation.target.verify' | 'automation.conversation.targets.list' | 'automation.event.admit' | 'automation.event.source.status.report' | 'automation.event.sources.list' | 'automation.run.reply_handoff.retry' | 'automation.run.result.redeliver' | 'billing.checkout.open' | 'billing.manage.open' | 'billing.refresh' | 'billing.restore' | 'boards.apply' | 'boards.list' | 'browser.automation.answerDialog' | 'browser.automation.cancelActive' | 'browser.automation.click' | 'browser.automation.clipboardRead' | 'browser.automation.clipboardWrite' | 'browser.automation.download' | 'browser.automation.drag' | 'browser.automation.focus' | 'browser.automation.getInteractionState' | 'browser.automation.goBack' | 'browser.automation.goForward' | 'browser.automation.hover' | 'browser.automation.navigate' | 'browser.automation.press' | 'browser.automation.queryElements' | 'browser.automation.reload' | 'browser.automation.scroll' | 'browser.automation.secret.fill' | 'browser.automation.select' | 'browser.automation.semanticSnapshot' | 'browser.automation.setValue' | 'browser.automation.snapshot' | 'browser.automation.status' | 'browser.automation.tap' | 'browser.automation.timeline.get' | 'browser.automation.type' | 'browser.automation.upload' | 'browser.automation.waitFor' | 'browser.context.annotation.attachDraft' | 'browser.context.annotation.cancel' | 'browser.context.annotation.setDraftComment' | 'browser.context.annotation.start' | 'browser.context.attachToAgentTurn' | 'browser.context.attachToComposer' | 'browser.context.captureConsoleSummary' | 'browser.context.captureNetworkSummary' | 'browser.context.capturePage' | 'browser.context.captureScreenshot' | 'browser.context.captureSelectedElement' | 'browser.context.clear' | 'browser.control.handBack' | 'browser.control.takeControl' | 'browser.diagnostics.clear' | 'browser.diagnostics.elementPicker.cancel' | 'browser.diagnostics.elementPicker.start' | 'browser.diagnostics.eval' | 'browser.diagnostics.getProperties' | 'browser.diagnostics.pause' | 'browser.diagnostics.releaseObjectGroup' | 'browser.diagnostics.resume' | 'browser.diagnostics.snapshot' | 'browser.extensions.disable' | 'browser.extensions.enable' | 'browser.extensions.install' | 'browser.extensions.list' | 'browser.extensions.openActionPopup' | 'browser.extensions.openOptions' | 'browser.extensions.remove' | 'browser.extensions.update' | 'browser.goBack' | 'browser.goForward' | 'browser.navigate' | 'browser.profile.create' | 'browser.profile.delete' | 'browser.profile.list' | 'browser.profile.logins.import' | 'browser.profile.select' | 'browser.recording.attachToComposer' | 'browser.recording.cancel' | 'browser.recording.cleanupExpired' | 'browser.recording.discard' | 'browser.recording.listForView' | 'browser.recording.start' | 'browser.recording.status' | 'browser.recording.stop' | 'browser.reload' | 'browser.sandbox.install' | 'browser.stop' | 'browser.target.set' | 'browser.view.close' | 'browser.view.focus' | 'browser.view.list' | 'browser.view.open' | 'browser.view.openDevtools' | 'browser.view.openExternal' | 'browser.view.setViewport' | 'browser.workspace.open' | 'bugreport.collectDiagnostics' | 'bugreport.getLogTail' | 'bugreport.submit' | 'bugreport.uploadArtifact' | 'capture.view' | 'clipboard.write' | 'code.callHierarchy.get' | 'code.codeAction.apply' | 'code.codeActions.list' | 'code.completion.list' | 'code.definition.get' | 'code.diagnostics.list' | 'code.file.rename.apply' | 'code.file.rename.preview' | 'code.format.apply' | 'code.hover.get' | 'code.implementation.get' | 'code.imports.organize' | 'code.references.list' | 'code.rename.apply' | 'code.rename.preview' | 'code.restart' | 'code.signature.get' | 'code.symbols.list' | 'code.symbols.workspace' | 'code.typeDefinition.get' | 'collection.space.membership.set' | 'composer.attachments.pick' | 'composer.transaction.apply' | 'computer.capture' | 'computer.clipboard.read' | 'computer.clipboard.write' | 'computer.control.handBack' | 'computer.control.interrupt' | 'computer.control.status' | 'computer.input' | 'computer.permissions.openSettings' | 'computer.query' | 'computer.recording.attachToComposer' | 'computer.recording.cancel' | 'computer.recording.cleanupExpired' | 'computer.recording.discard' | 'computer.recording.listForTarget' | 'computer.recording.start' | 'computer.recording.status' | 'computer.recording.stop' | 'computer.secret.fill' | 'computer.target.close' | 'computer.target.get' | 'computer.target.select' | 'computer.targets.list' | 'connectedServices.accounts.credentials.save' | 'connectedServices.accounts.default.set' | 'connectedServices.accounts.list' | 'connectedServices.accounts.purposeDefault.set' | 'connectedServices.accounts.rename' | 'connectedServices.accounts.revoke' | 'connectedServices.accounts.testConnection' | 'connectedServices.acknowledgements.reset' | 'connectedServices.acknowledgements.set' | 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.beginReconnect' | 'connectedServices.authentication.cancel' | 'connectedServices.authentication.completeOAuth' | 'connectedServices.authentication.continueConnect' | 'connectedServices.authentication.pending.list' | 'connectedServices.authentication.pollDevice' | 'connectedServices.authentication.read' | 'connectedServices.authentication.reconcile' | 'connectedServices.authentication.resumeDevice' | 'connectedServices.authentication.submitManual' | 'connectedServices.billing.open' | 'connectedServices.catalog.list' | 'connectedServices.configuration.get' | 'connectedServices.configuration.replace' | 'connectedServices.identityPrivacy.set' | 'connectedServices.labels.reset' | 'connectedServices.labels.set' | 'connectedServices.pools.create' | 'connectedServices.pools.default.set' | 'connectedServices.pools.delete' | 'connectedServices.pools.get' | 'connectedServices.pools.members.add' | 'connectedServices.pools.members.patch' | 'connectedServices.pools.members.remove' | 'connectedServices.pools.patch' | 'connectedServices.pools.reorder' | 'connectedServices.pools.selection.get' | 'connectedServices.pools.switchNow' | 'connectedServices.purposes.default.set' | 'connectedServices.quota.get' | 'connectedServices.quota.refresh' | 'connectedServices.quota.reset' | 'connectedServices.subscription.price.set' | 'daemon.filesystem.browseDirectory' | 'daemon.filesystem.copy' | 'daemon.filesystem.createDirectory' | 'daemon.filesystem.delete' | 'daemon.filesystem.download' | 'daemon.filesystem.getDirectoryTree' | 'daemon.filesystem.listDirectory' | 'daemon.filesystem.listFiles' | 'daemon.filesystem.listRoots' | 'daemon.filesystem.readFile' | 'daemon.filesystem.rename' | 'daemon.filesystem.transfer.cancel' | 'daemon.filesystem.upload' | 'daemon.filesystem.writeFile' | 'deployments.backups.configure' | 'deployments.backups.history' | 'deployments.backups.inventory' | 'deployments.backups.prune' | 'deployments.backups.restore' | 'deployments.backups.run' | 'deployments.backups.test' | 'deployments.backups.verify' | 'deployments.bindings.set' | 'deployments.cancel' | 'deployments.data.page' | 'deployments.data.size' | 'deployments.deploy' | 'deployments.domains.add' | 'deployments.domains.dns.create' | 'deployments.domains.dns.verify' | 'deployments.domains.get' | 'deployments.domains.list' | 'deployments.domains.page' | 'deployments.domains.remove' | 'deployments.domains.verify' | 'deployments.drift.read' | 'deployments.environments.controller.set' | 'deployments.environments.create' | 'deployments.environments.delete' | 'deployments.environments.get' | 'deployments.environments.list' | 'deployments.environments.maintenance.set' | 'deployments.environments.moveToRepository' | 'deployments.environments.telemetry.set' | 'deployments.environments.update' | 'deployments.health.current' | 'deployments.health.read' | 'deployments.logs.read' | 'deployments.observation.get' | 'deployments.prepare' | 'deployments.promote' | 'deployments.publish.prepare' | 'deployments.receipts.get' | 'deployments.receipts.list' | 'deployments.receipts.observe' | 'deployments.restart' | 'deployments.rollback' | 'deployments.suggestions.catalog' | 'deployments.suggestions.check' | 'deployments.targets.check' | 'deployments.targets.link' | 'deployments.targets.unlink' | 'deployments.teardown' | 'deployments.templates.instantiate' | 'desktop.displays.list' | 'desktop.notch.set' | 'desktop.windows.open' | 'devices.simulator.accessibility.press' | 'devices.simulator.accessibility.snapshot' | 'devices.simulator.app.launch' | 'devices.simulator.app.terminate' | 'devices.simulator.appearance.set' | 'devices.simulator.device.boot' | 'devices.simulator.device.powerOff' | 'devices.simulator.hardware.button' | 'devices.simulator.input.button' | 'devices.simulator.input.key' | 'devices.simulator.input.orientation' | 'devices.simulator.input.pinch' | 'devices.simulator.input.rotate' | 'devices.simulator.input.swipe' | 'devices.simulator.input.tap' | 'devices.simulator.input.text' | 'devices.simulator.lease.acquire' | 'devices.simulator.lease.release' | 'devices.simulator.lease.renew' | 'devices.simulator.list' | 'devices.simulator.location.clear' | 'devices.simulator.location.set' | 'devices.simulator.permission.set' | 'devices.simulator.push.send' | 'devices.simulator.rotation.set' | 'devices.simulator.screenshot.capture' | 'devices.simulator.sideband.request' | 'devices.simulator.stream.fps.set' | 'devices.simulator.stream.keyframe' | 'devices.simulator.stream.quality.set' | 'devices.simulator.stream.scale.set' | 'devices.simulator.stream.snapshot' | 'devices.simulator.textSize.set' | 'devices.simulator.url.open' | 'diagnostics.daemons.check' | 'diagnostics.diagnosis.run' | 'diagnostics.status.get' | 'discussion.access.grants.list' | 'discussion.access.grants.remove' | 'discussion.access.grants.set' | 'discussion.archive' | 'discussion.attachment.read' | 'discussion.attachment.remove' | 'discussion.candidates.list' | 'discussion.create' | 'discussion.get' | 'discussion.invite' | 'discussion.leave' | 'discussion.list' | 'discussion.list.view.get' | 'discussion.list.view.reset' | 'discussion.list.view.set' | 'discussion.owner.transfer' | 'discussion.participant.policy.set' | 'discussion.participant.remove' | 'discussion.participants.list' | 'discussion.pass' | 'discussion.post' | 'discussion.read' | 'discussion.read_state.set' | 'discussion.rename' | 'discussion.reply' | 'discussion.restore' | 'discussion.second_opinion.start' | 'discussion.settings.get' | 'discussion.settings.set' | 'doc.comment.reply' | 'doc.edit.accept' | 'doc.edit.decline' | 'doc.edit.propose' | 'doc.read' | 'execution.run.action' | 'execution.run.cancel_turn' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'execution.run.get' | 'execution.run.list' | 'execution.run.permission.respond' | 'execution.run.send' | 'execution.run.start' | 'execution.run.stop' | 'execution.run.stream.cancel' | 'execution.run.stream.read' | 'execution.run.stream.start' | 'execution.run.wait' | 'file.editor.resolve' | 'file.editor.save' | 'file.view.get' | 'file.view.preference.set' | 'file.view.set' | 'files.save' | 'follow.get' | 'follow.list' | 'follow.preferences.get' | 'follow.preferences.set' | 'follow.preview' | 'follow.remove' | 'follow.set' | 'friends.add' | 'friends.remove' | 'github.star' | 'github.star.status' | 'home.accounts.delete' | 'home.accounts.disable' | 'home.accounts.enable' | 'home.accounts.get' | 'home.accounts.list' | 'home.accounts.role.set' | 'home.accounts.search' | 'home.accounts.signOutEverywhere' | 'home.audit.list' | 'home.emptiness.get' | 'home.governance.claim' | 'home.governance.eligibility.get' | 'home.governance.get' | 'home.hub.layout.get' | 'home.hub.layout.update' | 'home.identity.connections.create' | 'home.identity.connections.disable' | 'home.identity.connections.enable' | 'home.identity.connections.list' | 'home.identity.connections.remove' | 'home.identity.connections.remove.preview' | 'home.identity.connections.settings.update' | 'home.identity.connections.test.consume' | 'home.identity.connections.test.start' | 'home.identity.workos.adminPortalLink.create' | 'home.identity.workos.connection.create' | 'home.identity.workos.connection.set' | 'home.identity.workos.reconcile' | 'home.mailDelivery.get' | 'home.mailDelivery.test' | 'home.policy.set' | 'home.public_profiles.handle_reclaim' | 'home.public_profiles.restore' | 'home.public_profiles.restrict' | 'home.reachNudge.dismiss' | 'home.reachability.get' | 'home.reachability.iroh.set' | 'home.retention.dryRun' | 'home.runtime.get' | 'home.runtime.restart' | 'home.search.rebuild' | 'home.settings.get' | 'home.settings.set' | 'homes.connect' | 'homes.connect_and_focus' | 'homes.forget' | 'homes.personal.create' | 'homes.reconnect' | 'homes.switch' | 'identity.githubApps.create' | 'identity.githubApps.list' | 'identity.githubApps.manifestSetup.start' | 'identity.githubApps.remove' | 'identity.githubApps.update' | 'identity.githubApps.verifyInstallation' | 'identity.providers.create' | 'identity.providers.disable' | 'identity.providers.enable' | 'identity.providers.list' | 'identity.providers.remove' | 'identity.providers.remove.preview' | 'identity.providers.secret.replace' | 'identity.providers.test.consume' | 'identity.providers.test.start' | 'identity.providers.update' | 'identity.providers.validate' | 'inbox.get' | 'inbox.mark_all_read' | 'inbox.notice.dismiss' | 'inbox.notice.reminder.set' | 'launch_profiles.create' | 'launch_profiles.delete' | 'launch_profiles.draft.discard' | 'launch_profiles.duplicate' | 'launch_profiles.edit' | 'launch_profiles.enabled.set' | 'launch_profiles.favorite.set' | 'launch_profiles.legacy.convert' | 'launch_profiles.legacy.preview' | 'launch_profiles.legacy.resolve_conflict' | 'launch_profiles.prompt_stack.update' | 'launch_profiles.publish' | 'launch_profiles.read' | 'launch_profiles.save' | 'launch_profiles.search' | 'launch_profiles.secrets.select' | 'launch_profiles.select' | 'links.openExternal' | 'localServices.actions.copyUrl' | 'localServices.actions.forget' | 'localServices.actions.openPreview' | 'localServices.actions.restartManaged' | 'localServices.actions.stopManaged' | 'localServices.actions.terminateDetected' | 'localServices.inventory.list' | 'localServices.inventory.refresh' | 'localServices.launcher.history.clear' | 'localServices.launcher.openPreview' | 'localServices.launcher.registerPreview' | 'localServices.launcher.snapshot' | 'localServices.launcher.start' | 'localServices.preview.openOrCreate' | 'localServices.preview.revoke' | 'localServices.preview.status' | 'localServices.publicPreview.copyUrl' | 'localServices.publicPreview.create' | 'localServices.publicPreview.revoke' | 'localServices.publicPreview.status' | 'machines.access.grant.remove' | 'machines.access.grant.set' | 'machines.access.grants.list' | 'machines.access.leave' | 'machines.access.prepareKeys' | 'machines.activity.list' | 'machines.add.command' | 'machines.add.local.cancel' | 'machines.add.local.start' | 'machines.add.ssh.cancel' | 'machines.add.ssh.respond' | 'machines.add.ssh.start' | 'machines.add.ssh.status' | 'machines.agentIsolation.preview' | 'machines.agentIsolation.set' | 'machines.agentIsolation.status' | 'machines.agents.install' | 'machines.agents.install.cancel' | 'machines.agents.install.list' | 'machines.agents.install.status' | 'machines.agents.list' | 'machines.agents.signIn.cancel' | 'machines.agents.signIn.restart' | 'machines.agents.signIn.start' | 'machines.agents.signIn.status' | 'machines.agents.uninstall' | 'machines.capabilities.detect' | 'machines.capabilities.install' | 'machines.cli.update' | 'machines.command.run' | 'machines.daemon.stop' | 'machines.detail' | 'machines.doctor.snapshot' | 'machines.guard.activity.list' | 'machines.guard.activity.undo' | 'machines.guard.get' | 'machines.guard.idleStop.keepRunning' | 'machines.guard.sessionCeiling.set' | 'machines.isolation.get' | 'machines.isolation.set' | 'machines.list' | 'machines.local.service.autostart.set' | 'machines.local.service.cancel' | 'machines.local.service.disconnect' | 'machines.local.service.pathExposure.set' | 'machines.local.service.restart' | 'machines.local.service.start' | 'machines.local.service.status' | 'machines.local.service.stop' | 'machines.local.service.update' | 'machines.managed.acquire' | 'machines.managed.birth.get' | 'machines.managed.bootstrap.respond' | 'machines.managed.bootstrap.retry' | 'machines.managed.cancel' | 'machines.managed.controller.update' | 'machines.managed.credentials.install' | 'machines.managed.delete' | 'machines.managed.exec' | 'machines.managed.get' | 'machines.managed.inspect' | 'machines.managed.list' | 'machines.managed.power.set' | 'machines.managed.rebuild' | 'machines.managed.references.get' | 'machines.managed.resize' | 'machines.managed.retention.update' | 'machines.managed.retire' | 'machines.managed.setup.skip' | 'machines.metadata.update' | 'machines.pairing.cancel' | 'machines.pairing.create' | 'machines.pools.create' | 'machines.pools.delete' | 'machines.pools.get' | 'machines.pools.list' | 'machines.pools.resolve' | 'machines.pools.update' | 'machines.presence.read' | 'machines.presets.archive' | 'machines.presets.create' | 'machines.presets.get' | 'machines.presets.list' | 'machines.presets.prepare' | 'machines.presets.restore' | 'machines.presets.update' | 'machines.processes.check' | 'machines.processes.get' | 'machines.processes.kill' | 'machines.processes.leftBehind.cleanUp' | 'machines.processes.list' | 'machines.processes.startAgain' | 'machines.processes.stop' | 'machines.provisioners.check' | 'machines.provisioners.list' | 'machines.provisioners.options' | 'machines.reachability.configure' | 'machines.reachability.inspect' | 'machines.reboot' | 'machines.remove' | 'machines.replacement.clear' | 'machines.replacement.set' | 'machines.resources.outcomes.read' | 'machines.resources.policy.get' | 'machines.resources.policy.set' | 'machines.roles.get' | 'machines.roles.list' | 'machines.roles.set' | 'machines.runs.list' | 'machines.scheduled.list' | 'machines.scheduled.watch' | 'machines.security.inspect' | 'machines.services.adopt' | 'machines.services.control' | 'machines.services.detail' | 'machines.services.discovery' | 'machines.services.exec' | 'machines.services.list' | 'machines.services.logs.read' | 'machines.services.unwatch' | 'machines.services.watch' | 'machines.setup.adminAccess.inspect' | 'machines.setup.adminAccess.set' | 'machines.setup.apply' | 'machines.setup.plan' | 'machines.setup.remove' | 'machines.setup.updates.apply' | 'machines.setup.updates.rollout' | 'machines.storage.category.list' | 'machines.storage.deleteNow' | 'machines.storage.docker.prune' | 'machines.storage.items.check' | 'machines.storage.path.capacity.get' | 'machines.storage.pile.get' | 'machines.storage.pile.set' | 'machines.storage.protected.add' | 'machines.storage.protected.remove' | 'machines.storage.scan.cancel' | 'machines.storage.scan.get' | 'machines.storage.scan.skip' | 'machines.storage.scan.start' | 'machines.storage.size.refresh' | 'machines.storage.suggestions.decline' | 'machines.storage.suggestions.list' | 'machines.storage.summary.get' | 'machines.storage.trash.empty' | 'machines.storage.trash.move' | 'machines.storage.trash.restore' | 'machines.storage.worktrees.list' | 'machines.terminal.close' | 'machines.terminal.list' | 'machines.terminal.open' | 'machines.terminal.read' | 'machines.terminal.restart' | 'machines.terminal.write' | 'machines.vitals.get' | 'machines.vitals.history.get' | 'machines.vitals.summaries.list' | 'machines.work.summary.get' | 'machines.worker.policy.get' | 'machines.worker.policy.set' | 'mcp.found.adopt' | 'mcp.found.list' | 'mcp.rules.set' | 'mcp.servers.create' | 'mcp.servers.delete' | 'mcp.servers.duplicate' | 'mcp.servers.import' | 'mcp.servers.list' | 'mcp.servers.read' | 'mcp.servers.signIn.start' | 'mcp.servers.test' | 'mcp.servers.tools.list' | 'mcp.servers.tools.set' | 'mcp.servers.update' | 'media.annotation.apply' | 'media.annotation.read' | 'memory.clear_index' | 'memory.decision.save' | 'memory.ensure_up_to_date' | 'memory.forget' | 'memory.get_window' | 'memory.list' | 'memory.read' | 'memory.remember' | 'memory.search' | 'memory.status' | 'memory.update' | 'models.favorite.set' | 'notifications.desktop.permission.read' | 'notifications.desktop.permission.request' | 'notifications.expoPush.update' | 'notifications.notify_me' | 'notifications.push.permission.read' | 'notifications.push.permission.request' | 'notifications.push.register' | 'notifications.push.test' | 'notifications.push.tokens.list' | 'notifications.push.tokens.remove' | 'notifications.sounds.preview' | 'notifications.test' | 'notifications.webhooks.add' | 'notifications.webhooks.list' | 'notifications.webhooks.remove' | 'notifications.webhooks.signingSecret.clear' | 'notifications.webhooks.signingSecret.set' | 'notifications.webhooks.test' | 'notifications.webhooks.update' | 'paths.list_recent' | 'peerMediation.observability.snapshot' | 'peerMediation.observability.subscribe' | 'peerMediation.observability.unsubscribe' | 'pet.delete' | 'pet.import' | 'plugin.webhook.delivery.discard' | 'plugin.webhook.delivery.movePending' | 'plugin.webhook.delivery.replay' | 'plugin.webhook.endpoint.checkCorrespondence' | 'plugin.webhook.endpoint.convergeTarget' | 'plugin.webhook.endpoint.credential.configure' | 'plugin.webhook.endpoint.credential.finishRotation' | 'plugin.webhook.endpoint.credential.rotate' | 'plugin.webhook.endpoint.ensure' | 'plugin.webhook.endpoint.read' | 'plugin.webhook.endpoint.retarget' | 'plugin.webhook.endpoint.revoke' | 'plugins.account.cache.clear' | 'plugins.account.hosting.remove' | 'plugins.account.hosting.set' | 'plugins.account.release.select' | 'plugins.change.status' | 'plugins.collections.shared.get' | 'plugins.collections.shared.grants.list' | 'plugins.collections.shared.grants.revoke' | 'plugins.collections.shared.grants.set' | 'plugins.collections.shared.list' | 'plugins.collections.shared.put' | 'plugins.dev.build' | 'plugins.dev.install' | 'plugins.dev.publication.inspect' | 'plugins.dev.publication.prepare' | 'plugins.dev.publication.status' | 'plugins.dev.publish' | 'plugins.dev.submit' | 'plugins.dev.test' | 'plugins.dev.typecheck' | 'plugins.dev.unregister' | 'plugins.disable' | 'plugins.doctor' | 'plugins.enable' | 'plugins.execution_origin.clear' | 'plugins.execution_origin.list' | 'plugins.execution_origin.set' | 'plugins.git.preview' | 'plugins.install' | 'plugins.list' | 'plugins.logs.read' | 'plugins.npm_registry_profiles.add' | 'plugins.npm_registry_profiles.list' | 'plugins.npm_registry_profiles.login' | 'plugins.npm_registry_profiles.logout' | 'plugins.npm_registry_profiles.remove' | 'plugins.npm_registry_profiles.test' | 'plugins.npm_registry_profiles.update' | 'plugins.pack' | 'plugins.permissions.grants.dismissRequest' | 'plugins.permissions.grants.grant' | 'plugins.permissions.grants.list' | 'plugins.permissions.grants.request' | 'plugins.permissions.grants.revoke' | 'plugins.reload' | 'plugins.rollback' | 'plugins.scaffold' | 'plugins.sessionHooks.disable' | 'plugins.sessionHooks.enable' | 'plugins.sessionHooks.install' | 'plugins.sessionHooks.status.get' | 'plugins.sessionHooks.uninstall' | 'plugins.settings.get' | 'plugins.settings.list' | 'plugins.settings.reset' | 'plugins.settings.secret.bind' | 'plugins.settings.secret.delete' | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.set' | 'plugins.trust.forget' | 'plugins.uninstall' | 'plugins.update_policy.set' | 'projects.compute.exec' | 'projects.context.update' | 'projects.deploymentDefaults.read' | 'projects.deploymentDefaults.set' | 'projects.execution.output.copy' | 'projects.execution.output.open' | 'projects.execution.output.read' | 'projects.inspect' | 'projects.list' | 'projects.manifest.update' | 'projects.open' | 'projects.organization.color.set' | 'projects.organization.update' | 'projects.pages.list' | 'projects.prepare' | 'projects.readiness.read' | 'projects.script.run' | 'projects.service.placement.get' | 'projects.service.placement.set' | 'projects.service.relocate' | 'projects.services.pin' | 'projects.sessionDefaults.get' | 'projects.setup.set' | 'projects.sources.create' | 'projects.sources.delete' | 'projects.sources.list' | 'projects.sources.moveToTeam' | 'projects.sources.read' | 'projects.sources.setupRequirements' | 'projects.sources.update' | 'projects.starters.create' | 'projects.trust.list' | 'projects.trust.revoke' | 'projects.visibility.set' | 'projects.worker.copy.inspect' | 'projects.worker.copy.retire' | 'projects.worker.preferences.get' | 'projects.worker.preferences.reset' | 'projects.worker.preferences.set' | 'projects.worker.status' | 'projects.workspace.forget' | 'projects.workspace.update' | 'projects.worktree.ports.reassign' | 'prompt_bundle.update' | 'prompt_doc.create' | 'prompt_doc.favorite.set' | 'prompt_doc.get' | 'prompt_doc.update' | 'prompt_registry.install' | 'prompts.invocation.create' | 'prompts.invocation.delete' | 'prompts.invocation.resolve' | 'prompts.invocation.update' | 'prompts.invocations.list' | 'prompts.library.list' | 'prompts.stack.update' | 'providers.binding.status' | 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.delete' | 'providers.connections.describe' | 'providers.connections.duplicate' | 'providers.connections.enable_detected' | 'providers.connections.enabled.set' | 'providers.connections.endpoint.set' | 'providers.connections.secrets.bind' | 'providers.connections.start_local' | 'providers.connections.update' | 'providers.defaults.set' | 'providers.gateways.choose' | 'providers.legacy.prepare' | 'providers.models.cancel_load' | 'providers.models.experimental.confirm' | 'providers.models.list' | 'providers.models.load' | 'providers.models.manual.add' | 'providers.models.manual.remove' | 'providers.models.projection' | 'providers.models.refresh' | 'providers.models.source_visibility.set' | 'providers.models.visibility.bulk' | 'providers.models.visibility.reset' | 'providers.models.visibility.set' | 'providers.probe' | 'providers.usage.refresh' | 'registries.items.list' | 'registries.items.read' | 'registries.sources.create' | 'registries.sources.delete' | 'registries.sources.detect' | 'registries.sources.list' | 'registries.sources.token.set' | 'registries.sources.update' | 'registries.updates.check' | 'relay.access.configure' | 'relay.access.disable' | 'relay.access.status' | 'relay.runtime.install_or_update' | 'relay.runtime.open_path' | 'relay.runtime.personal_home.backup' | 'relay.runtime.personal_home.choose_archive' | 'relay.runtime.personal_home.choose_backup_destination' | 'relay.runtime.personal_home.claim' | 'relay.runtime.personal_home.erase' | 'relay.runtime.personal_home.inspect' | 'relay.runtime.personal_home.recover_restore' | 'relay.runtime.personal_home.relocate' | 'relay.runtime.personal_home.restore' | 'relay.runtime.personal_home.verify_backup' | 'relay.runtime.restart' | 'relay.runtime.reveal_output' | 'relay.runtime.start' | 'relay.runtime.status' | 'relay.runtime.stop' | 'relay.runtime.task.cancel' | 'relay.runtime.uninstall' | 'remote_hosts.add' | 'remote_hosts.cli.install_or_update' | 'remote_hosts.connect' | 'remote_hosts.credential.change' | 'remote_hosts.daemon.install_or_update' | 'remote_hosts.daemon.restart' | 'remote_hosts.daemon.start' | 'remote_hosts.daemon.stop' | 'remote_hosts.delete' | 'remote_hosts.duplicate' | 'remote_hosts.edit' | 'remote_hosts.list' | 'remote_hosts.personal_home.erase' | 'remote_hosts.read' | 'remote_hosts.relay.access.status' | 'remote_hosts.relay.configure' | 'remote_hosts.relay.install_or_update' | 'remote_hosts.relay.restart' | 'remote_hosts.relay.start' | 'remote_hosts.relay.status' | 'remote_hosts.relay.stop' | 'remote_hosts.relay.test' | 'remote_hosts.relay.use' | 'remote_hosts.save' | 'remote_hosts.setup_as_machine' | 'remote_hosts.ssh.discover' | 'remote_hosts.trusted_keys.clear' | 'remote_hosts.trusted_keys.list' | 'remote_hosts.trusted_keys.remove' | 'remote_hosts.tunnel.list' | 'remote_hosts.tunnel.stop' | 'repository.upload.pick' | 'review.apply' | 'review.engines.list' | 'review.explain_findings' | 'review.get' | 'review.history.list' | 'review.human.get' | 'review.new_round' | 'review.prepare_round' | 'review.reviewers.set' | 'review.settle_round' | 'review.start' | 'review.verdict.submit' | 'review.walkthrough' | 'reviews.comments.attachEvidence' | 'reviews.comments.bulkTransition' | 'reviews.comments.claimPublicationDispatch' | 'reviews.comments.create' | 'reviews.comments.edit' | 'reviews.comments.get' | 'reviews.comments.list' | 'reviews.comments.redact' | 'reviews.comments.reply' | 'reviews.comments.setDisposition' | 'reviews.comments.transition' | 'reviews.list' | 'roles.create' | 'roles.delete' | 'roles.get' | 'roles.list' | 'roles.override.reset' | 'roles.override.set' | 'roles.update' | 'scm.backend.describe' | 'scm.blame.get' | 'scm.branch.checkout' | 'scm.branch.create' | 'scm.branch.list' | 'scm.branch.merge' | 'scm.branch.operation.abort' | 'scm.branch.operation.continue' | 'scm.branch.operation.skip' | 'scm.branch.rebase' | 'scm.change.discard' | 'scm.change.exclude' | 'scm.change.include' | 'scm.commit.backout' | 'scm.commit.create' | 'scm.commit.resolveOutcome' | 'scm.commit.undoLast' | 'scm.conflict.acceptSide' | 'scm.conflict.markResolved' | 'scm.diff.commit' | 'scm.diff.file' | 'scm.diffSummary.addOutputs' | 'scm.diffSummary.capture' | 'scm.diffSummary.commitPlan.accept' | 'scm.diffSummary.commitPlan.cancel' | 'scm.diffSummary.commitPlan.includeHookChanges' | 'scm.diffSummary.commitPlan.recover' | 'scm.diffSummary.commitPlan.stop' | 'scm.diffSummary.discuss' | 'scm.diffSummary.draftPullRequest' | 'scm.diffSummary.generate' | 'scm.diffSummary.refine' | 'scm.diffSummary.result.clear' | 'scm.diffSummary.result.delete' | 'scm.diffSummary.result.edit' | 'scm.diffSummary.result.list' | 'scm.diffSummary.result.read' | 'scm.diffSummary.result.undo' | 'scm.diffSummary.reviewed.mark' | 'scm.diffSummary.reviewed.unmark' | 'scm.file.read' | 'scm.history.entries' | 'scm.hostingRepository.describePublishTargets' | 'scm.hostingRepository.get' | 'scm.hostingRepository.publish' | 'scm.hostingRepository.resolveAddress' | 'scm.log.list' | 'scm.pullRequest.checkout' | 'scm.pullRequest.get' | 'scm.pullRequest.list' | 'scm.pullRequest.openCompose' | 'scm.pullRequest.openOrReuse' | 'scm.pullRequest.prepareWorktree' | 'scm.pullRequest.runStacked' | 'scm.remote.add' | 'scm.remote.fetch' | 'scm.remote.publish' | 'scm.remote.pull' | 'scm.remote.push' | 'scm.remote.remove' | 'scm.remote.setUrl' | 'scm.repository.clone' | 'scm.repository.discover' | 'scm.repository.init' | 'scm.repository.removeIndexLock' | 'scm.reviewWorkspace.materializePrepared' | 'scm.stash.apply' | 'scm.stash.create' | 'scm.stash.drop' | 'scm.stash.list' | 'scm.stash.pop' | 'scm.stash.show' | 'scm.status.snapshot' | 'scm.suggestion.apply' | 'scm.worktree.create' | 'scm.worktree.prune' | 'scm.worktree.remove' | 'scm.worktrees.enrichment' | 'screenCapture.addToDraft' | 'screenCapture.copy' | 'screenCapture.discard' | 'screenCapture.open' | 'screenCapture.permissions.read' | 'screenCapture.permissions.request' | 'screenCapture.privacy.set' | 'screenCapture.recent.list' | 'screenCapture.recording.edit' | 'screenCapture.recording.pause' | 'screenCapture.recording.read' | 'screenCapture.recording.resume' | 'screenCapture.recording.status' | 'screenCapture.recording.stop' | 'screenCapture.send' | 'screenCapture.showInFolder' | 'screenCapture.start' | 'screenCapture.targets.list' | 'screenCapture.windowText.read' | 'search.conversations' | 'search.settings.get' | 'search.settings.set' | 'secrets.create' | 'secrets.delete' | 'secrets.export' | 'secrets.link' | 'secrets.list' | 'secrets.shared.create' | 'secrets.shared.delete' | 'secrets.shared.disclosures.list' | 'secrets.shared.grants.set' | 'secrets.shared.list' | 'secrets.shared.promote' | 'secrets.shared.recipients.list' | 'secrets.shared.repair' | 'secrets.shared.reveal' | 'secrets.shared.update' | 'secrets.update' | 'secrets.usedBy' | 'servers.list' | 'session.access.accounts.search' | 'session.access.candidates.inspect' | 'session.access.context.set' | 'session.access.encryption.prepare' | 'session.access.encryption.reprepare' | 'session.access.grant.remove' | 'session.access.grant.set' | 'session.access.grants.list' | 'session.access.layout.update' | 'session.access.principals.resolve' | 'session.activity.get' | 'session.agent.transition' | 'session.approval_profile.set' | 'session.approval_reviewer.set' | 'session.archive' | 'session.attention.set' | 'session.authoring.open' | 'session.board.get' | 'session.board.item.remove' | 'session.board.item.upsert' | 'session.board.layout.update' | 'session.bot.face.set' | 'session.bot.set' | 'session.capabilities.get' | 'session.capabilities.set' | 'session.checkpoint' | 'session.checkpoint_code_rollback' | 'session.compact' | 'session.config_option.set' | 'session.connected_services_auth.set' | 'session.context.update' | 'session.continuation.inspect' | 'session.continue_with_replay' | 'session.control.switch' | 'session.coordinator.enable' | 'session.delete' | 'session.delivery.mute.list' | 'session.delivery.mute.remove' | 'session.delivery.mute.set' | 'session.draft.agent.set' | 'session.draft.append' | 'session.draft.delete' | 'session.draft.directory.set' | 'session.draft.model.set' | 'session.draft.open' | 'session.events.get' | 'session.exchange.control' | 'session.export' | 'session.fork' | 'session.goal.clear' | 'session.goal.get' | 'session.goal.set' | 'session.handoff' | 'session.handoff.abort' | 'session.handoff.commit' | 'session.handoff.prepare_target' | 'session.handoff.prepare_target.resume' | 'session.handoff.prepare_target_result.get' | 'session.handoff.status.get' | 'session.history.get' | 'session.input.handoff' | 'session.input.result.get' | 'session.instructions.set' | 'session.list' | 'session.list.view.get' | 'session.list.view.reset' | 'session.list.view.set' | 'session.log.tail' | 'session.manager.set' | 'session.memory.set' | 'session.message.reply' | 'session.message.send' | 'session.messages.pins' | 'session.messages.recent.get' | 'session.mode.set' | 'session.model.set' | 'session.model.unarm' | 'session.needs_you.raise' | 'session.notes.set' | 'session.open' | 'session.organization.appearance.set' | 'session.organization.move' | 'session.organization.pin.set' | 'session.pending.action.set' | 'session.pending.dismiss' | 'session.pending.edit' | 'session.pending.markHandled' | 'session.pending.next' | 'session.pending.reorder' | 'session.pending.requeue' | 'session.pending.resetStart.cancel' | 'session.pending.resetStart.set' | 'session.pending.retry' | 'session.pending.sendAsNew' | 'session.pending.sendNow' | 'session.pending.withdraw' | 'session.pendingInput.interruptAndRun' | 'session.permission.remote.grants.list' | 'session.permission.remote.grants.revoke' | 'session.permission.remote.pending.list' | 'session.permission.remote.respond' | 'session.permission.respond' | 'session.permission_mode.set' | 'session.presentation.apply' | 'session.public_link.create' | 'session.public_link.get' | 'session.public_link.remove' | 'session.read_state.set' | 'session.responsibility.candidates.list' | 'session.responsibility.set' | 'session.restore' | 'session.retention.leaving.dismiss' | 'session.retention.leaving.list' | 'session.retention.summary.get' | 'session.role.set' | 'session.roles.add' | 'session.roles.apply_to_reports' | 'session.roles.override.clear' | 'session.roles.override.set' | 'session.roles.remove' | 'session.rollback' | 'session.runtime.refresh' | 'session.section.set' | 'session.sections.archive' | 'session.sections.create' | 'session.sections.delete' | 'session.sections.list' | 'session.sections.reorder' | 'session.sections.update' | 'session.skill_catalog.list' | 'session.space_membership.set' | 'session.spawn_new' | 'session.status.clear' | 'session.status.get' | 'session.status.set_progress' | 'session.status.set_reason' | 'session.stop' | 'session.tags.create' | 'session.tags.delete' | 'session.tags.list' | 'session.tags.rename' | 'session.tags.set' | 'session.target.primary.set' | 'session.target.tracked.set' | 'session.targets.resolve' | 'session.tasks.set' | 'session.terminalComposer.clear' | 'session.terminals.close' | 'session.terminals.close_others' | 'session.terminals.close_tab' | 'session.terminals.detach' | 'session.terminals.focus' | 'session.terminals.list' | 'session.terminals.list_view' | 'session.terminals.open' | 'session.terminals.open_in_details' | 'session.terminals.rename' | 'session.terminals.reorder' | 'session.terminals.resize' | 'session.terminals.restart' | 'session.terminals.run_script' | 'session.terminals.split' | 'session.title.set' | 'session.transcript.get' | 'session.turn.cancel' | 'session.unarchive' | 'session.update.post' | 'session.usageLimit.checkNow' | 'session.usageLimit.consumeResetCredit' | 'session.usageLimit.waitResume.cancel' | 'session.usageLimit.waitResume.enable' | 'session.user_action.answer' | 'session.user_action.remote.answer' | 'session.vendor_plugin_catalog.list' | 'session.view.toolCalls.set' | 'session.voice.preference.set' | 'session.wait.idle' | 'session.work.get' | 'session.work_state.get' | 'session.workspace.return.apply' | 'session.workspace.return.capture' | 'session.workspace.return.prepare' | 'sessions.external.backgroundFollow.set' | 'sessions.external.candidate.delete' | 'sessions.external.candidates.list' | 'sessions.external.follow' | 'sessions.external.link.ensure' | 'sessions.external.materialize.start' | 'sessions.external.operation.cancel' | 'sessions.external.operation.discard' | 'sessions.external.operation.resume' | 'sessions.external.operation.retry' | 'sessions.external.operation.status.get' | 'sessions.external.status.get' | 'sessions.external.takeover' | 'sessions.external.takeover.start' | 'sessions.external.transcript.page' | 'sessions.external.transcript.readAfter' | 'sessions.external.unfollow' | 'sessions.runner.activation.cancel' | 'sessions.runner.activation.create' | 'sessions.runner.activation.get' | 'sessions.spawn.capabilities.preview' | 'sessions.spawn.connected_services.list' | 'sessions.spawn.mcp_servers.preview' | 'sessions.spawn.profiles.list' | 'sessions.subagents.complete' | 'sessions.subagents.get' | 'sessions.subagents.list' | 'sessions.subagents.updateStatus' | 'sessions.subagents.upsert' | 'sessions.subagents.watch' | 'settings.column.filter.clear' | 'settings.column.filter.get' | 'settings.column.filter.set' | 'settings.get' | 'settings.invoke' | 'settings.list' | 'settings.reset' | 'settings.set' | 'shell.column.get' | 'shell.column.set' | 'skills.create' | 'skills.delete' | 'skills.duplicate' | 'skills.export' | 'skills.found.adopt' | 'skills.found.list' | 'skills.found.read' | 'skills.install' | 'skills.list' | 'skills.machine.install' | 'skills.machine.uninstall' | 'skills.read' | 'skills.rules.set' | 'skills.update' | 'skills.updates.apply' | 'skills.updates.diff' | 'storage.inventory.read' | 'subagents.delegate.start' | 'subagents.plan.start' | 'supporter.ask.close' | 'supporter.code.apply' | 'supporter.credits.list' | 'supporter.github.link' | 'supporter.profile.get' | 'supporter.profile.update' | 'supporter.ring.set' | 'tasks.internal.create' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.grants' | 'tasks.internal.labels.clearColor' | 'tasks.internal.labels.setColor' | 'tasks.internal.list' | 'tasks.internal.prepare' | 'tasks.internal.read' | 'tasks.internal.reorder' | 'tasks.internal.session.link' | 'tasks.internal.share' | 'tasks.internal.transition' | 'tasks.internal.unshare' | 'teams.archive' | 'teams.create' | 'teams.credentials.activity.list' | 'teams.credentials.audience.set' | 'teams.credentials.create' | 'teams.credentials.delete' | 'teams.credentials.entitled.list' | 'teams.credentials.externalKeys.authorize' | 'teams.credentials.externalKeys.create' | 'teams.credentials.externalKeys.list' | 'teams.credentials.externalKeys.revoke' | 'teams.credentials.externalKeys.revokeAll' | 'teams.credentials.get' | 'teams.credentials.limits.delete' | 'teams.credentials.limits.list' | 'teams.credentials.limits.upsert' | 'teams.credentials.list' | 'teams.credentials.preparation.get' | 'teams.credentials.requestPolicySupport.get' | 'teams.credentials.sourceResources.list' | 'teams.credentials.sources.list' | 'teams.credentials.test' | 'teams.credentials.update' | 'teams.credentials.usage.export' | 'teams.credentials.usage.query' | 'teams.directory.groups.list' | 'teams.directory.people.list' | 'teams.directory.sourceSetup.list' | 'teams.directory.sources.create' | 'teams.directory.sources.get' | 'teams.directory.sources.list' | 'teams.directory.sources.pause' | 'teams.directory.sources.remove' | 'teams.directory.sources.remove.preview' | 'teams.directory.sources.resume' | 'teams.directory.sources.sync' | 'teams.externalGroupBindings.list' | 'teams.externalGroupBindings.remove' | 'teams.externalGroupBindings.set' | 'teams.get' | 'teams.groups.archive' | 'teams.groups.create' | 'teams.groups.get' | 'teams.groups.list' | 'teams.groups.members.add' | 'teams.groups.members.list' | 'teams.groups.members.remove' | 'teams.groups.restore' | 'teams.groups.update' | 'teams.identity.connections.create' | 'teams.identity.connections.disable' | 'teams.identity.connections.enable' | 'teams.identity.connections.list' | 'teams.identity.connections.remove' | 'teams.identity.connections.remove.preview' | 'teams.identity.connections.settings.update' | 'teams.identity.connections.test.consume' | 'teams.identity.connections.test.start' | 'teams.identity.workos.adminPortalLink.create' | 'teams.identity.workos.connection.create' | 'teams.identity.workos.connection.set' | 'teams.identity.workos.reconcile' | 'teams.invitations.accept' | 'teams.invitations.accept.prepareApproval' | 'teams.invitations.create' | 'teams.invitations.list' | 'teams.invitations.preview' | 'teams.invitations.reissue' | 'teams.invitations.revoke' | 'teams.list' | 'teams.logo.remove' | 'teams.logo.set' | 'teams.members.add' | 'teams.members.get' | 'teams.members.groups.list' | 'teams.members.history.preparation.get' | 'teams.members.history.prepare' | 'teams.members.leave' | 'teams.members.list' | 'teams.members.management.set' | 'teams.members.reactivate' | 'teams.members.remove' | 'teams.members.role.set' | 'teams.members.suspend' | 'teams.policy.set' | 'teams.restore' | 'teams.seats.get' | 'teams.setup.run' | 'teams.sharedResources.summary' | 'teams.update' | 'template.draft' | 'template.export_file' | 'template.follow.stop' | 'template.instantiate' | 'template.open' | 'template.preview' | 'template.release' | 'template.updates.apply' | 'template.updates.diff' | 'template.updates.skip' | 'tools.call' | 'tools.describe' | 'tools.search' | 'transcript.follow' | 'transcript.import' | 'transcript.page' | 'transcript.readAfter' | 'transcript.search' | 'transcript.unfollow' | 'ui.command_palette.invoke' | 'ui.command_palette.list' | 'ui.current_context.command.invoke' | 'ui.current_context.read' | 'ui.find' | 'ui.pet.choose' | 'ui.prompts.history' | 'ui.prompts.picker.apply' | 'ui.prompts.picker.open' | 'ui.prompts.picker.select' | 'ui.voice_agent.teleport' | 'ui.voice_global.brief.close' | 'ui.voice_global.brief.request' | 'ui.voice_global.brief.retry' | 'ui.voice_global.brief.stop' | 'ui.voice_global.companion.reveal' | 'ui.voice_global.continue_conversation' | 'ui.voice_global.conversations.list' | 'ui.voice_global.conversations.open' | 'ui.voice_global.dictation.cancel' | 'ui.voice_global.dictation.dismiss' | 'ui.voice_global.dictation.finish' | 'ui.voice_global.dictation.retry' | 'ui.voice_global.dictation.start' | 'ui.voice_global.dismiss' | 'ui.voice_global.end' | 'ui.voice_global.get' | 'ui.voice_global.glance.close' | 'ui.voice_global.glance.open' | 'ui.voice_global.history.clear' | 'ui.voice_global.history.export' | 'ui.voice_global.history.load_older' | 'ui.voice_global.history.search' | 'ui.voice_global.hold_begin' | 'ui.voice_global.hold_cancel' | 'ui.voice_global.hold_release' | 'ui.voice_global.new_conversation' | 'ui.voice_global.open_conversation' | 'ui.voice_global.position.set' | 'ui.voice_global.recover' | 'ui.voice_global.reset' | 'ui.voice_global.say.start' | 'ui.voice_global.say.stop' | 'ui.voice_global.set_muted' | 'ui.voice_global.setup.close' | 'ui.voice_global.setup.microphone.permission.request' | 'ui.voice_global.setup.open' | 'ui.voice_global.setup.system_settings.open' | 'ui.voice_global.start' | 'ui.voice_global.transcript.set_visible' | 'ui.voice_global.turn_control' | 'updates.batch.start' | 'updates.batch.stop' | 'updates.check' | 'updates.get' | 'usage.calendar.export' | 'usage.coach.apply' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.undo' | 'usage.export' | 'usage.history.read' | 'usage.prices.get' | 'usage.prices.refresh' | 'usage.query' | 'usage.recap.compose' | 'usage.recap.deliver' | 'usage.recap.export' | 'usage.recap.private.compose' | 'usage.recap.private.deliver' | 'usage.recap.private.export' | 'usage.sources.consent.set' | 'usage.sources.discover' | 'usage.sources.dismiss' | 'usage.sources.get' | 'usage.sources.history.delete' | 'usage.sources.root.set' | 'usage.sources.stop' | 'voice_agent.start' | 'wait' | 'webhooks.call' | 'widgets.area.layout.create' | 'widgets.area.layout.delete' | 'widgets.area.layout.list' | 'widgets.area.layout.rename' | 'widgets.area.layout.reorder' | 'widgets.area.layout.reset' | 'widgets.area.layout.select' | 'widgets.area.layout.undo' | 'widgets.catalog.list' | 'widgets.definition.create' | 'widgets.definition.delete' | 'widgets.definition.duplicate' | 'widgets.definition.get' | 'widgets.definition.list' | 'widgets.definition.saveFromSession' | 'widgets.definition.update' | 'widgets.fragment.create' | 'widgets.fragment.delete' | 'widgets.fragment.duplicate' | 'widgets.fragment.get' | 'widgets.fragment.list' | 'widgets.fragment.update' | 'widgets.group.add' | 'widgets.group.create' | 'widgets.group.inputs.set' | 'widgets.group.set' | 'widgets.group.ungroup' | 'widgets.item.add' | 'widgets.item.frame.set' | 'widgets.item.inputs.get' | 'widgets.item.inputs.reset' | 'widgets.item.inputs.set' | 'widgets.item.inputs.validate' | 'widgets.item.list' | 'widgets.item.move' | 'widgets.item.network.set' | 'widgets.item.refresh' | 'widgets.item.remove' | 'widgets.item.rename' | 'widgets.item.size.set' | 'widgets.snapshot.post' | 'workflow.activity.list' | 'workflow.authoring.conversation.bind' | 'workflow.authoring.draft.discard' | 'workflow.authoring.draft.edit' | 'workflow.authoring.draft.get' | 'workflow.authoring.draft.redo' | 'workflow.authoring.draft.save' | 'workflow.authoring.draft.undo' | 'workflow.definition.capture' | 'workflow.definition.create' | 'workflow.definition.delete' | 'workflow.definition.edit' | 'workflow.definition.export' | 'workflow.definition.get' | 'workflow.definition.import' | 'workflow.definition.list' | 'workflow.definition.update' | 'workflow.discussion.round.project' | 'workflow.events.list' | 'workflow.library.view.get' | 'workflow.library.view.reset' | 'workflow.library.view.set' | 'workflow.run.cancel' | 'workflow.run.delete' | 'workflow.run.get' | 'workflow.run.invocations.complete_review' | 'workflow.run.invocations.get' | 'workflow.run.invocations.list' | 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.retry' | 'workflow.run.list' | 'workflow.run.pause' | 'workflow.run.read_state.set' | 'workflow.run.resume' | 'workflow.run.review.draft.set' | 'workflow.run.start' | 'workflow.run.summaries' | 'workflow.run.view.get' | 'workflow.run.view.reset' | 'workflow.run.view.set' | 'workflow.run.wait' | 'workflow.starters.list' | 'workflow.starters.resolve' | 'workflow.subjects.list' | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.remove' | 'workflow.trigger.run_now' | 'workflow.trigger.test' | 'workflow.trigger.update' | 'workflow.validate' | 'workspace.files.link.get' | 'workspace.files.replace' | 'workspace.files.replace.preview' | 'workspace.files.search' | 'workspace.groups.focus' | 'workspace.groups.maximize' | 'workspace.groups.restore' | 'workspace.resize' | 'workspace.split' | 'workspace.sync.conflict.inspect' | 'workspace.sync.conflict.resolve' | 'workspace.sync.conflicts.list' | 'workspace.sync.relationship.create' | 'workspace.sync.relationship.disable' | 'workspace.sync.relationship.enable' | 'workspace.sync.relationship.flush' | 'workspace.sync.relationship.replace' | 'workspace.sync.relationship.terminate' | 'workspace.sync.relationships.list' | 'workspace.tabs.activate' | 'workspace.tabs.close' | 'workspace.tabs.close_all' | 'workspace.tabs.close_left' | 'workspace.tabs.close_others' | 'workspace.tabs.close_right' | 'workspace.tabs.closed.list' | 'workspace.tabs.list' | 'workspace.tabs.move' | 'workspace.tabs.open' | 'workspace.tabs.pin' | 'workspace.tabs.reopen' | 'workspace.tabs.reorder';
-        inputDigestV1: string;
-        runtimeAccountId: string;
-        sessionId: string;
-        turnId: string;
-        run?: ActionDtoShape_c722f14950b268dc;
-    }
-][0];
 export type ActionDtoShape_66373aa6df830afc = [
     {
         kind: 'credential_access_disclosure';
@@ -20055,18 +19487,6 @@ export type ActionDtoShape_663e0ca35b71d60d = [
 ][0];
 export type ActionDtoShape_66416c848c9efee7 = [
     ActionDtoShape_f4c20c37916a9fb8 | ActionDtoShape_e6f481f820c88582
-][0];
-export type ActionDtoShape_6642057111bd5219 = [
-    {
-        v: 1;
-        basis: ActionDtoShape_57051e57ccf8b9e5;
-        steps: (ActionDtoShape_dbcee8006010ae8b)[];
-        nativeFacts: ActionDtoShape_dcf51ceb6281bd51[];
-        planDigest: string;
-        checks?: ActionDtoShape_cd4f9da7a655f555;
-        checkFacts?: ActionDtoShape_add685ff8c952cde;
-        selectedCheckIds?: string[] | undefined;
-    }
 ][0];
 export type ActionDtoShape_66502e1ce6415529 = [
     ActionDtoShape_5527b1c29545edd0 | ActionDtoShape_ced0351403049665
@@ -20145,28 +19565,6 @@ export type ActionDtoShape_66b728a3d195098f = [
 export type ActionDtoShape_66b7d607d402735d = [
     undefined | ActionDtoShape_453f80457e2b9e28
 ][0];
-export type ActionDtoShape_66d0e22db19fd803 = [
-    {
-        actionDefault?: ActionDtoShape_cb79307c5b1337a7;
-        sessionName?: string | undefined;
-        initialSessionFacts?: ActionDtoShape_74faeb0eb8dcfca5;
-        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
-        prompt?: string | undefined;
-        currentUiContext?: ActionDtoShape_77610871facf93c6;
-        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
-        profileId?: string | undefined;
-        agentTarget?: ActionDtoShape_6ebefebd9fe5f287;
-        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
-        origin?: ActionDtoShape_044d9e3eb6c5f832;
-        checkoutIntent?: 'ask' | 'createWorktree' | 'none' | 'preparedReviewWorkspace' | 'reuseWorkspace' | undefined;
-        placement?: ActionDtoShape_1fe36992dc34c5a4;
-        directoryIntent?: ActionDtoShape_f66eff3baa263ebd;
-        candidates?: ActionDtoShape_d366d67d4446e7e4;
-        attachments?: ActionDtoShape_8081960e91551517;
-        postCreateAction?: ActionDtoShape_fbf20b7c28d72479;
-        creationReview?: ActionDtoShape_d4625408ce047dfe;
-    }
-][0];
 export type ActionDtoShape_66d1e1c512363d52 = [
     {
         status: 'conflict';
@@ -20188,6 +19586,21 @@ export type ActionDtoShape_66dee612b616e4d4 = [
     {
         t: 'attachment';
         attachment: ActionDtoShape_a7da5270eba2627a;
+    }
+][0];
+export type ActionDtoShape_66e028c29f0df0fd = [
+    {
+        homeId: string;
+        machineId: string;
+        sources: unknown[];
+        desiredRevision: number;
+        recipePlans: ActionDtoShape_36173757849f58c9[];
+        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
+        preset?: ActionDtoShape_826f4a35925406ce;
+        exclusions?: ActionDtoShape_c4fdab20d51c76da;
+        removeItemKeys?: string[] | undefined;
+        removalPlans?: ActionDtoShape_5b3e03c4551d2bc3;
+        appChildren?: ActionDtoShape_1c65730133c9ca51;
     }
 ][0];
 export type ActionDtoShape_66f03e132ca93cb5 = [
@@ -20225,15 +19638,6 @@ export type ActionDtoShape_6730b72c763fdb54 = [
         kind: 'fail2ban';
     }
 ][0];
-export type ActionDtoShape_6735340fbbaf410e = [
-    {
-        v: 1;
-        order: string[];
-        hidden: string[];
-        items: (ActionDtoShape_70ac9a9cef1740c5)[];
-        sections?: ActionDtoShape_4ddfa858be018e9d;
-    }
-][0];
 export type ActionDtoShape_673fef6fd83d40b8 = [
     {
         mode: 'events_and_full' | 'full_only';
@@ -20267,6 +19671,14 @@ export type ActionDtoShape_674b0c03d58b3242 = [
     {
         status: 'rejected';
         code: 'attachment_unavailable' | 'model_not_granted' | 'permission_mode_not_granted' | 'session_access_forbidden' | 'session_input_archived' | 'session_input_cancelled' | 'session_input_encryption_mode_mismatch' | 'session_input_idempotency_conflict' | 'session_input_invalid' | 'session_input_machine_binding_unavailable' | 'session_input_muted' | 'session_input_permission_ceiling_rejected' | 'session_input_source_authority_mismatch' | 'session_input_storage_unavailable' | 'session_input_target_unavailable' | 'session_input_target_update_required' | 'session_input_unauthorized' | 'session_input_untrusted_assertion' | 'session_model_transition_apply_failed' | 'session_team_credential_binding_rejected' | 'team_credential_binding_not_current';
+    }
+][0];
+export type ActionDtoShape_6758c03dd0b1b421 = [
+    {
+        references: ActionDtoShape_116442a806287e56[];
+        attachments: ActionDtoShape_70c8949391938083[];
+        text: string;
+        displayText?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_676369f8c0fe4503 = [
@@ -20556,6 +19968,9 @@ export type ActionDtoShape_687ccbfdad73618d = [
         listenerPorts: Record<string, number>;
     }
 ][0];
+export type ActionDtoShape_687d9e7f644f4b8b = [
+    undefined | ActionDtoShape_c4a600f19b29411d[]
+][0];
 export type ActionDtoShape_687f0ce97ed6c1de = [
     null | ActionDtoShape_4872cc8d58510a36
 ][0];
@@ -20601,15 +20016,12 @@ export type ActionDtoShape_68a74d6a8fd2c291 = [
 export type ActionDtoShape_68aa332002a5a156 = [
     undefined | ActionDtoShape_66b0e608772ba2b0 | ActionDtoShape_a1dcfb4d9f2cd388
 ][0];
-export type ActionDtoShape_68b522e34af33121 = [
+export type ActionDtoShape_68ab7e17740cd6e3 = [
     {
-        expectedRevision: number;
-        environmentId: string;
-        requestKey: string;
-        targetLinkId: string;
-        expectedTargetLinkRevision: number;
-        kind: 'domainDns';
-        actionId: 'deployments.domains.verify';
+        text?: string | undefined;
+        attachments?: ActionDtoShape_687d9e7f644f4b8b;
+        structuredInput?: ActionDtoShape_8f847a8ca92dc64e;
+        reviewComments?: ActionDtoShape_9f1193c6719b985d;
     }
 ][0];
 export type ActionDtoShape_68bfc3f32a0e4008 = [
@@ -20724,9 +20136,6 @@ export type ActionDtoShape_6991545ab857dad8 = [
 ][0];
 export type ActionDtoShape_6993abf14a0f523a = [
     undefined | ActionDtoShape_4bbe4195601e3e84
-][0];
-export type ActionDtoShape_699dfc1454a764d0 = [
-    ActionDtoShape_75e47f2b33b01f43 | ActionDtoShape_9c870f84a6eb6827 | ActionDtoShape_28810371f1758a5f
 ][0];
 export type ActionDtoShape_69a0239b295dc161 = [
     {
@@ -20879,8 +20288,12 @@ export type ActionDtoShape_6a0c922ee487a328 = [
 export type ActionDtoShape_6a195dbe20dfc3cd = [
     undefined | ActionDtoShape_c8b2883a507543d5 | ActionDtoShape_726bb6dfa024294d
 ][0];
-export type ActionDtoShape_6a278045e3697e34 = [
-    undefined | ActionDtoShape_343a9f761f8c23e9
+export type ActionDtoShape_6a471c6da37c329b = [
+    {
+        kind: 'updated';
+        record: ActionDtoShape_954b00cd72488c00;
+        omittedPrivateProjectCount?: number | undefined;
+    }
 ][0];
 export type ActionDtoShape_6a4cec98c92ca2c1 = [
     ActionDtoShape_b70f1a5cd280d27c | ActionDtoShape_f19d13aba8323006 | ActionDtoShape_8c800168ab6fc626
@@ -21046,9 +20459,6 @@ export type ActionDtoShape_6b284fd4308cd20b = [
         toMs: number;
     }
 ][0];
-export type ActionDtoShape_6b2bee3c1c25061a = [
-    (ActionDtoShape_3f198a5f29c6eaf1)[] | undefined
-][0];
 export type ActionDtoShape_6b343ba418910222 = [
     {
         status: 'stopped_cleanup_incomplete';
@@ -21094,6 +20504,13 @@ export type ActionDtoShape_6b8b2203281ccb9c = [
         commandId: string;
     } & {
         clientId?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_6b8f1c8e0526261a = [
+    {
+        conversation: 'fresh_agent' | 'same_conversation';
+        input: ActionDtoShape_907b0c34b5d79390;
+        acknowledgeUncertainPriorEffects?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_6b9744a2574c02b2 = [
@@ -21275,9 +20692,6 @@ export type ActionDtoShape_6c7993864521f8a5 = [
         message: string;
     }
 ][0];
-export type ActionDtoShape_6c84be79ea37e890 = [
-    ActionDtoShape_11a7276031491819 | ActionDtoShape_71f21cc6a5b59fae | ActionDtoShape_9deea83df42133c6
-][0];
 export type ActionDtoShape_6c98158cf5781f5f = [
     undefined | ActionDtoShape_78206cbec58a7b60 | ActionDtoShape_8a8554aba671020e
 ][0];
@@ -21416,17 +20830,6 @@ export type ActionDtoShape_6d390f0617c28713 = [
         exclusionReasons?: ActionDtoShape_f4f229805e132697;
     }
 ][0];
-export type ActionDtoShape_6d4714a91f60cba1 = [
-    {
-        expectedRevision: number;
-        environmentId: string;
-        requestKey: string;
-        targetLinkId: string;
-        expectedTargetLinkRevision: number;
-        kind: "domainDns";
-        actionId: "deployments.domains.verify";
-    }
-][0];
 export type ActionDtoShape_6d4b329374770703 = [
     {
         [x: string]: unknown;
@@ -21439,15 +20842,9 @@ export type ActionDtoShape_6d5bb14e2e3a6203 = [
         kind: 'authored';
     }
 ][0];
-export type ActionDtoShape_6d6df751c1504250 = [
+export type ActionDtoShape_6d830fe90563a80c = [
     {
-        kind: 'action';
-        label: ActionDtoShape_008fc4aa50175919;
-        action?: ActionDtoShape_fd218e204d570447;
-        hostAction?: 'account.apiTokens.create' | 'account.apiTokens.list' | 'account.apiTokens.revoke' | 'account.apiTokens.revokeAll' | 'account.apiTokens.update' | 'account.credentials.forgetAll' | 'account.delete' | 'account.devices.approve' | 'account.email.change.request' | 'account.encryption.automationTemplates.recover' | 'account.encryption.historicalKey.forget' | 'account.home_continuation.invoke' | 'account.name.set' | 'account.password.change' | 'account.password.enroll' | 'account.password.remove' | 'account.plan.get' | 'account.plugins.availability.intent.set' | 'account.plugins.data.erase' | 'account.profile.get' | 'account.public_profile.embed.get' | 'account.public_profile.get' | 'account.public_profile.pause' | 'account.public_profile.preview' | 'account.public_profile.publish' | 'account.public_profile.refresh' | 'account.public_profile.report.get' | 'account.public_profile.resume' | 'account.public_profile.unpublish' | 'account.public_profile.update' | 'account.security.get' | 'account.sessions.signOutEverywhere' | 'account.signIns.list' | 'account.signIns.revoke' | 'account.signOut' | 'account.terminals.approve' | 'account.username.check' | 'account.username.release' | 'account.username.set' | 'action.invoke' | 'action.operations.cancel' | 'action.operations.get' | 'action.operations.list' | 'action.operations.task.respond' | 'action.options.resolve' | 'action.spec.get' | 'action.spec.search' | 'actions.policy.get' | 'actions.policy.reset' | 'actions.policy.set' | 'agents.acp.backends.delete' | 'agents.acp.backends.get' | 'agents.acp.backends.installFromRegistry' | 'agents.acp.backends.upsert' | 'agents.backends.list' | 'agents.config_options.list' | 'agents.models.list' | 'agents.session_modes.list' | 'app.icon.list' | 'app.icon.set' | 'app.updates.check' | 'app.updates.get' | 'app.updates.restart' | 'app.updates.retry' | 'app.updates.skip' | 'app.updates.update' | 'appearance.themes.apply' | 'appearance.themes.delete' | 'appearance.themes.duplicate' | 'appearance.themes.export' | 'appearance.themes.get' | 'appearance.themes.import' | 'appearance.themes.install' | 'appearance.themes.keep' | 'appearance.themes.list' | 'appearance.themes.revert' | 'appearance.themes.save' | 'appearance.themes.sharePlugin' | 'appearance.themes.store.get' | 'appearance.themes.tryOn' | 'appearance.themes.undo' | 'appearance.themes.uninstall' | 'approval.request.create' | 'approval.request.decide' | 'approval.request.get' | 'approval.request.list' | 'artifact.access.grants.list' | 'artifact.access.grants.remove' | 'artifact.access.grants.set' | 'artifact.create' | 'artifact.delete' | 'artifact.export' | 'artifact.folder.set' | 'artifact.folders.create' | 'artifact.folders.delete' | 'artifact.folders.list' | 'artifact.folders.move' | 'artifact.folders.read' | 'artifact.folders.rename' | 'artifact.get' | 'artifact.list' | 'artifact.public_link.audit' | 'artifact.public_link.create' | 'artifact.public_link.join' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.publish_from_file' | 'artifact.revisions.list' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.update' | 'automation.conversation.admit' | 'automation.conversation.target.verify' | 'automation.conversation.targets.list' | 'automation.event.admit' | 'automation.event.source.status.report' | 'automation.event.sources.list' | 'automation.run.reply_handoff.retry' | 'automation.run.result.redeliver' | 'billing.checkout.open' | 'billing.manage.open' | 'billing.refresh' | 'billing.restore' | 'boards.apply' | 'boards.list' | 'browser.automation.answerDialog' | 'browser.automation.cancelActive' | 'browser.automation.click' | 'browser.automation.clipboardRead' | 'browser.automation.clipboardWrite' | 'browser.automation.download' | 'browser.automation.drag' | 'browser.automation.focus' | 'browser.automation.getInteractionState' | 'browser.automation.goBack' | 'browser.automation.goForward' | 'browser.automation.hover' | 'browser.automation.navigate' | 'browser.automation.press' | 'browser.automation.queryElements' | 'browser.automation.reload' | 'browser.automation.scroll' | 'browser.automation.secret.fill' | 'browser.automation.select' | 'browser.automation.semanticSnapshot' | 'browser.automation.setValue' | 'browser.automation.snapshot' | 'browser.automation.status' | 'browser.automation.tap' | 'browser.automation.timeline.get' | 'browser.automation.type' | 'browser.automation.upload' | 'browser.automation.waitFor' | 'browser.context.annotation.attachDraft' | 'browser.context.annotation.cancel' | 'browser.context.annotation.setDraftComment' | 'browser.context.annotation.start' | 'browser.context.attachToAgentTurn' | 'browser.context.attachToComposer' | 'browser.context.captureConsoleSummary' | 'browser.context.captureNetworkSummary' | 'browser.context.capturePage' | 'browser.context.captureScreenshot' | 'browser.context.captureSelectedElement' | 'browser.context.clear' | 'browser.control.handBack' | 'browser.control.takeControl' | 'browser.diagnostics.clear' | 'browser.diagnostics.elementPicker.cancel' | 'browser.diagnostics.elementPicker.start' | 'browser.diagnostics.eval' | 'browser.diagnostics.getProperties' | 'browser.diagnostics.pause' | 'browser.diagnostics.releaseObjectGroup' | 'browser.diagnostics.resume' | 'browser.diagnostics.snapshot' | 'browser.extensions.disable' | 'browser.extensions.enable' | 'browser.extensions.install' | 'browser.extensions.list' | 'browser.extensions.openActionPopup' | 'browser.extensions.openOptions' | 'browser.extensions.remove' | 'browser.extensions.update' | 'browser.goBack' | 'browser.goForward' | 'browser.navigate' | 'browser.profile.create' | 'browser.profile.delete' | 'browser.profile.list' | 'browser.profile.logins.import' | 'browser.profile.select' | 'browser.recording.attachToComposer' | 'browser.recording.cancel' | 'browser.recording.cleanupExpired' | 'browser.recording.discard' | 'browser.recording.listForView' | 'browser.recording.start' | 'browser.recording.status' | 'browser.recording.stop' | 'browser.reload' | 'browser.sandbox.install' | 'browser.stop' | 'browser.target.set' | 'browser.view.close' | 'browser.view.focus' | 'browser.view.list' | 'browser.view.open' | 'browser.view.openDevtools' | 'browser.view.openExternal' | 'browser.view.setViewport' | 'browser.workspace.open' | 'bugreport.collectDiagnostics' | 'bugreport.getLogTail' | 'bugreport.submit' | 'bugreport.uploadArtifact' | 'capture.view' | 'clipboard.write' | 'code.callHierarchy.get' | 'code.codeAction.apply' | 'code.codeActions.list' | 'code.completion.list' | 'code.definition.get' | 'code.diagnostics.list' | 'code.file.rename.apply' | 'code.file.rename.preview' | 'code.format.apply' | 'code.hover.get' | 'code.implementation.get' | 'code.imports.organize' | 'code.references.list' | 'code.rename.apply' | 'code.rename.preview' | 'code.restart' | 'code.signature.get' | 'code.symbols.list' | 'code.symbols.workspace' | 'code.typeDefinition.get' | 'collection.space.membership.set' | 'composer.attachments.pick' | 'composer.transaction.apply' | 'computer.capture' | 'computer.clipboard.read' | 'computer.clipboard.write' | 'computer.control.handBack' | 'computer.control.interrupt' | 'computer.control.status' | 'computer.input' | 'computer.permissions.openSettings' | 'computer.query' | 'computer.recording.attachToComposer' | 'computer.recording.cancel' | 'computer.recording.cleanupExpired' | 'computer.recording.discard' | 'computer.recording.listForTarget' | 'computer.recording.start' | 'computer.recording.status' | 'computer.recording.stop' | 'computer.target.close' | 'computer.target.get' | 'computer.target.select' | 'computer.targets.list' | 'connectedServices.accounts.credentials.save' | 'connectedServices.accounts.default.set' | 'connectedServices.accounts.list' | 'connectedServices.accounts.purposeDefault.set' | 'connectedServices.accounts.rename' | 'connectedServices.accounts.revoke' | 'connectedServices.accounts.testConnection' | 'connectedServices.acknowledgements.reset' | 'connectedServices.acknowledgements.set' | 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.beginReconnect' | 'connectedServices.authentication.cancel' | 'connectedServices.authentication.completeOAuth' | 'connectedServices.authentication.continueConnect' | 'connectedServices.authentication.pending.list' | 'connectedServices.authentication.pollDevice' | 'connectedServices.authentication.read' | 'connectedServices.authentication.reconcile' | 'connectedServices.authentication.resumeDevice' | 'connectedServices.authentication.submitManual' | 'connectedServices.billing.open' | 'connectedServices.catalog.list' | 'connectedServices.configuration.get' | 'connectedServices.configuration.replace' | 'connectedServices.identityPrivacy.set' | 'connectedServices.labels.reset' | 'connectedServices.labels.set' | 'connectedServices.pools.create' | 'connectedServices.pools.default.set' | 'connectedServices.pools.delete' | 'connectedServices.pools.get' | 'connectedServices.pools.members.add' | 'connectedServices.pools.members.patch' | 'connectedServices.pools.members.remove' | 'connectedServices.pools.patch' | 'connectedServices.pools.reorder' | 'connectedServices.pools.selection.get' | 'connectedServices.pools.switchNow' | 'connectedServices.purposes.default.set' | 'connectedServices.quota.get' | 'connectedServices.quota.refresh' | 'connectedServices.quota.reset' | 'connectedServices.subscription.price.set' | 'daemon.filesystem.browseDirectory' | 'daemon.filesystem.copy' | 'daemon.filesystem.createDirectory' | 'daemon.filesystem.delete' | 'daemon.filesystem.download' | 'daemon.filesystem.getDirectoryTree' | 'daemon.filesystem.listDirectory' | 'daemon.filesystem.listFiles' | 'daemon.filesystem.listRoots' | 'daemon.filesystem.readFile' | 'daemon.filesystem.rename' | 'daemon.filesystem.transfer.cancel' | 'daemon.filesystem.upload' | 'daemon.filesystem.writeFile' | 'deployments.backups.configure' | 'deployments.backups.history' | 'deployments.backups.inventory' | 'deployments.backups.prune' | 'deployments.backups.restore' | 'deployments.backups.run' | 'deployments.backups.test' | 'deployments.backups.verify' | 'deployments.bindings.set' | 'deployments.cancel' | 'deployments.data.page' | 'deployments.data.size' | 'deployments.deploy' | 'deployments.domains.add' | 'deployments.domains.dns.create' | 'deployments.domains.dns.verify' | 'deployments.domains.get' | 'deployments.domains.list' | 'deployments.domains.page' | 'deployments.domains.remove' | 'deployments.domains.verify' | 'deployments.drift.read' | 'deployments.environments.controller.set' | 'deployments.environments.create' | 'deployments.environments.delete' | 'deployments.environments.get' | 'deployments.environments.list' | 'deployments.environments.maintenance.set' | 'deployments.environments.moveToRepository' | 'deployments.environments.telemetry.set' | 'deployments.environments.update' | 'deployments.health.current' | 'deployments.health.read' | 'deployments.logs.read' | 'deployments.observation.get' | 'deployments.prepare' | 'deployments.promote' | 'deployments.publish.prepare' | 'deployments.receipts.get' | 'deployments.receipts.list' | 'deployments.receipts.observe' | 'deployments.restart' | 'deployments.rollback' | 'deployments.suggestions.catalog' | 'deployments.suggestions.check' | 'deployments.targets.check' | 'deployments.targets.link' | 'deployments.targets.unlink' | 'deployments.teardown' | 'deployments.templates.instantiate' | 'desktop.displays.list' | 'desktop.notch.set' | 'desktop.windows.open' | 'devices.simulator.accessibility.press' | 'devices.simulator.accessibility.snapshot' | 'devices.simulator.app.launch' | 'devices.simulator.app.terminate' | 'devices.simulator.appearance.set' | 'devices.simulator.device.boot' | 'devices.simulator.device.powerOff' | 'devices.simulator.hardware.button' | 'devices.simulator.input.button' | 'devices.simulator.input.key' | 'devices.simulator.input.pinch' | 'devices.simulator.input.rotate' | 'devices.simulator.input.swipe' | 'devices.simulator.input.tap' | 'devices.simulator.input.text' | 'devices.simulator.lease.acquire' | 'devices.simulator.lease.release' | 'devices.simulator.lease.renew' | 'devices.simulator.list' | 'devices.simulator.location.clear' | 'devices.simulator.location.set' | 'devices.simulator.permission.set' | 'devices.simulator.push.send' | 'devices.simulator.rotation.set' | 'devices.simulator.screenshot.capture' | 'devices.simulator.sideband.request' | 'devices.simulator.stream.fps.set' | 'devices.simulator.stream.keyframe' | 'devices.simulator.stream.quality.set' | 'devices.simulator.stream.scale.set' | 'devices.simulator.stream.snapshot' | 'devices.simulator.textSize.set' | 'devices.simulator.url.open' | 'diagnostics.daemons.check' | 'diagnostics.diagnosis.run' | 'diagnostics.status.get' | 'discussion.access.grants.list' | 'discussion.access.grants.remove' | 'discussion.access.grants.set' | 'discussion.archive' | 'discussion.attachment.read' | 'discussion.attachment.remove' | 'discussion.candidates.list' | 'discussion.create' | 'discussion.get' | 'discussion.invite' | 'discussion.leave' | 'discussion.list' | 'discussion.list.view.get' | 'discussion.list.view.reset' | 'discussion.list.view.set' | 'discussion.owner.transfer' | 'discussion.participant.policy.set' | 'discussion.participant.remove' | 'discussion.participants.list' | 'discussion.pass' | 'discussion.post' | 'discussion.read' | 'discussion.read_state.set' | 'discussion.rename' | 'discussion.reply' | 'discussion.restore' | 'discussion.second_opinion.start' | 'discussion.settings.get' | 'discussion.settings.set' | 'doc.comment.reply' | 'doc.edit.accept' | 'doc.edit.decline' | 'doc.edit.propose' | 'doc.read' | 'execution.run.action' | 'execution.run.cancel_turn' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'execution.run.get' | 'execution.run.list' | 'execution.run.permission.respond' | 'execution.run.send' | 'execution.run.start' | 'execution.run.stop' | 'execution.run.stream.cancel' | 'execution.run.stream.read' | 'execution.run.stream.start' | 'execution.run.wait' | 'file.editor.resolve' | 'file.editor.save' | 'file.view.get' | 'file.view.preference.set' | 'file.view.set' | 'files.save' | 'follow.get' | 'follow.list' | 'follow.preferences.get' | 'follow.preferences.set' | 'follow.preview' | 'follow.remove' | 'follow.set' | 'friends.add' | 'friends.remove' | 'github.star.status' | 'home.accounts.delete' | 'home.accounts.disable' | 'home.accounts.enable' | 'home.accounts.get' | 'home.accounts.list' | 'home.accounts.role.set' | 'home.accounts.search' | 'home.accounts.signOutEverywhere' | 'home.audit.list' | 'home.emptiness.get' | 'home.governance.claim' | 'home.governance.eligibility.get' | 'home.governance.get' | 'home.hub.layout.get' | 'home.hub.layout.update' | 'home.identity.connections.create' | 'home.identity.connections.disable' | 'home.identity.connections.enable' | 'home.identity.connections.list' | 'home.identity.connections.remove' | 'home.identity.connections.remove.preview' | 'home.identity.connections.settings.update' | 'home.identity.connections.test.consume' | 'home.identity.connections.test.start' | 'home.identity.workos.adminPortalLink.create' | 'home.identity.workos.connection.create' | 'home.identity.workos.connection.set' | 'home.identity.workos.reconcile' | 'home.mailDelivery.get' | 'home.mailDelivery.test' | 'home.policy.set' | 'home.public_profiles.handle_reclaim' | 'home.public_profiles.restore' | 'home.public_profiles.restrict' | 'home.reachNudge.dismiss' | 'home.reachability.get' | 'home.reachability.iroh.set' | 'home.retention.dryRun' | 'home.runtime.get' | 'home.runtime.restart' | 'home.search.rebuild' | 'home.settings.get' | 'home.settings.set' | 'homes.connect' | 'homes.connect_and_focus' | 'homes.forget' | 'homes.personal.create' | 'homes.reconnect' | 'homes.switch' | 'identity.githubApps.create' | 'identity.githubApps.list' | 'identity.githubApps.manifestSetup.start' | 'identity.githubApps.remove' | 'identity.githubApps.update' | 'identity.githubApps.verifyInstallation' | 'identity.providers.create' | 'identity.providers.disable' | 'identity.providers.enable' | 'identity.providers.list' | 'identity.providers.remove' | 'identity.providers.remove.preview' | 'identity.providers.secret.replace' | 'identity.providers.test.consume' | 'identity.providers.test.start' | 'identity.providers.update' | 'identity.providers.validate' | 'inbox.get' | 'inbox.mark_all_read' | 'inbox.notice.dismiss' | 'inbox.notice.reminder.set' | 'launch_profiles.create' | 'launch_profiles.delete' | 'launch_profiles.draft.discard' | 'launch_profiles.duplicate' | 'launch_profiles.edit' | 'launch_profiles.enabled.set' | 'launch_profiles.favorite.set' | 'launch_profiles.legacy.convert' | 'launch_profiles.legacy.preview' | 'launch_profiles.legacy.resolve_conflict' | 'launch_profiles.prompt_stack.update' | 'launch_profiles.publish' | 'launch_profiles.read' | 'launch_profiles.save' | 'launch_profiles.search' | 'launch_profiles.secrets.select' | 'launch_profiles.select' | 'links.openExternal' | 'localServices.actions.copyUrl' | 'localServices.actions.forget' | 'localServices.actions.openPreview' | 'localServices.actions.restartManaged' | 'localServices.actions.stopManaged' | 'localServices.actions.terminateDetected' | 'localServices.inventory.list' | 'localServices.inventory.refresh' | 'localServices.launcher.history.clear' | 'localServices.launcher.openPreview' | 'localServices.launcher.registerPreview' | 'localServices.launcher.snapshot' | 'localServices.launcher.start' | 'localServices.preview.openOrCreate' | 'localServices.preview.revoke' | 'localServices.preview.status' | 'localServices.publicPreview.copyUrl' | 'localServices.publicPreview.create' | 'localServices.publicPreview.revoke' | 'localServices.publicPreview.status' | 'machines.access.grant.remove' | 'machines.access.grant.set' | 'machines.access.grants.list' | 'machines.access.leave' | 'machines.access.prepareKeys' | 'machines.activity.list' | 'machines.add.command' | 'machines.add.local.cancel' | 'machines.add.local.start' | 'machines.add.ssh.cancel' | 'machines.add.ssh.respond' | 'machines.add.ssh.start' | 'machines.add.ssh.status' | 'machines.agentIsolation.preview' | 'machines.agentIsolation.set' | 'machines.agentIsolation.status' | 'machines.agents.install' | 'machines.agents.install.cancel' | 'machines.agents.install.list' | 'machines.agents.install.status' | 'machines.agents.list' | 'machines.agents.signIn.cancel' | 'machines.agents.signIn.restart' | 'machines.agents.signIn.start' | 'machines.agents.signIn.status' | 'machines.agents.uninstall' | 'machines.capabilities.detect' | 'machines.capabilities.install' | 'machines.cli.update' | 'machines.command.run' | 'machines.daemon.stop' | 'machines.detail' | 'machines.doctor.snapshot' | 'machines.guard.activity.list' | 'machines.guard.activity.undo' | 'machines.guard.get' | 'machines.guard.idleStop.keepRunning' | 'machines.guard.sessionCeiling.set' | 'machines.isolation.get' | 'machines.isolation.set' | 'machines.list' | 'machines.local.service.autostart.set' | 'machines.local.service.cancel' | 'machines.local.service.disconnect' | 'machines.local.service.pathExposure.set' | 'machines.local.service.restart' | 'machines.local.service.start' | 'machines.local.service.status' | 'machines.local.service.stop' | 'machines.local.service.update' | 'machines.managed.acquire' | 'machines.managed.birth.get' | 'machines.managed.bootstrap.respond' | 'machines.managed.bootstrap.retry' | 'machines.managed.cancel' | 'machines.managed.controller.update' | 'machines.managed.credentials.install' | 'machines.managed.delete' | 'machines.managed.exec' | 'machines.managed.get' | 'machines.managed.inspect' | 'machines.managed.list' | 'machines.managed.power.set' | 'machines.managed.rebuild' | 'machines.managed.references.get' | 'machines.managed.resize' | 'machines.managed.retention.update' | 'machines.managed.retire' | 'machines.managed.setup.skip' | 'machines.metadata.update' | 'machines.pairing.cancel' | 'machines.pairing.create' | 'machines.pools.create' | 'machines.pools.delete' | 'machines.pools.get' | 'machines.pools.list' | 'machines.pools.resolve' | 'machines.pools.update' | 'machines.presence.read' | 'machines.presets.archive' | 'machines.presets.create' | 'machines.presets.get' | 'machines.presets.list' | 'machines.presets.prepare' | 'machines.presets.restore' | 'machines.presets.update' | 'machines.processes.check' | 'machines.processes.get' | 'machines.processes.kill' | 'machines.processes.leftBehind.cleanUp' | 'machines.processes.list' | 'machines.processes.startAgain' | 'machines.processes.stop' | 'machines.provisioners.check' | 'machines.provisioners.list' | 'machines.provisioners.options' | 'machines.reachability.configure' | 'machines.reachability.inspect' | 'machines.reboot' | 'machines.remove' | 'machines.replacement.clear' | 'machines.replacement.set' | 'machines.resources.outcomes.read' | 'machines.resources.policy.get' | 'machines.resources.policy.set' | 'machines.roles.get' | 'machines.roles.list' | 'machines.roles.set' | 'machines.runs.list' | 'machines.scheduled.list' | 'machines.scheduled.watch' | 'machines.security.inspect' | 'machines.services.adopt' | 'machines.services.control' | 'machines.services.detail' | 'machines.services.discovery' | 'machines.services.exec' | 'machines.services.list' | 'machines.services.logs.read' | 'machines.services.unwatch' | 'machines.services.watch' | 'machines.setup.adminAccess.inspect' | 'machines.setup.adminAccess.set' | 'machines.setup.apply' | 'machines.setup.plan' | 'machines.setup.remove' | 'machines.setup.updates.apply' | 'machines.setup.updates.rollout' | 'machines.storage.category.list' | 'machines.storage.deleteNow' | 'machines.storage.docker.prune' | 'machines.storage.items.check' | 'machines.storage.path.capacity.get' | 'machines.storage.pile.get' | 'machines.storage.pile.set' | 'machines.storage.protected.add' | 'machines.storage.protected.remove' | 'machines.storage.scan.cancel' | 'machines.storage.scan.get' | 'machines.storage.scan.skip' | 'machines.storage.scan.start' | 'machines.storage.size.refresh' | 'machines.storage.suggestions.decline' | 'machines.storage.suggestions.list' | 'machines.storage.summary.get' | 'machines.storage.trash.empty' | 'machines.storage.trash.move' | 'machines.storage.trash.restore' | 'machines.storage.worktrees.list' | 'machines.terminal.close' | 'machines.terminal.list' | 'machines.terminal.open' | 'machines.terminal.read' | 'machines.terminal.restart' | 'machines.terminal.write' | 'machines.vitals.get' | 'machines.vitals.history.get' | 'machines.vitals.summaries.list' | 'machines.work.summary.get' | 'machines.worker.policy.get' | 'machines.worker.policy.set' | 'mcp.found.adopt' | 'mcp.found.list' | 'mcp.rules.set' | 'mcp.servers.create' | 'mcp.servers.delete' | 'mcp.servers.duplicate' | 'mcp.servers.import' | 'mcp.servers.list' | 'mcp.servers.read' | 'mcp.servers.signIn.start' | 'mcp.servers.test' | 'mcp.servers.tools.list' | 'mcp.servers.tools.set' | 'mcp.servers.update' | 'media.annotation.apply' | 'media.annotation.read' | 'memory.clear_index' | 'memory.decision.save' | 'memory.ensure_up_to_date' | 'memory.forget' | 'memory.get_window' | 'memory.list' | 'memory.read' | 'memory.remember' | 'memory.search' | 'memory.status' | 'memory.update' | 'models.favorite.set' | 'notifications.desktop.permission.read' | 'notifications.desktop.permission.request' | 'notifications.expoPush.update' | 'notifications.notify_me' | 'notifications.push.permission.read' | 'notifications.push.permission.request' | 'notifications.push.register' | 'notifications.push.test' | 'notifications.push.tokens.list' | 'notifications.push.tokens.remove' | 'notifications.sounds.preview' | 'notifications.test' | 'notifications.webhooks.add' | 'notifications.webhooks.list' | 'notifications.webhooks.remove' | 'notifications.webhooks.signingSecret.clear' | 'notifications.webhooks.signingSecret.set' | 'notifications.webhooks.test' | 'notifications.webhooks.update' | 'paths.list_recent' | 'peerMediation.observability.snapshot' | 'peerMediation.observability.subscribe' | 'peerMediation.observability.unsubscribe' | 'pet.delete' | 'pet.import' | 'plugin.webhook.delivery.discard' | 'plugin.webhook.delivery.replay' | 'plugin.webhook.endpoint.checkCorrespondence' | 'plugin.webhook.endpoint.convergeTarget' | 'plugin.webhook.endpoint.credential.configure' | 'plugin.webhook.endpoint.credential.finishRotation' | 'plugin.webhook.endpoint.credential.rotate' | 'plugin.webhook.endpoint.ensure' | 'plugin.webhook.endpoint.read' | 'plugin.webhook.endpoint.retarget' | 'plugin.webhook.endpoint.revoke' | 'plugins.account.cache.clear' | 'plugins.account.hosting.remove' | 'plugins.account.hosting.set' | 'plugins.account.release.select' | 'plugins.change.status' | 'plugins.collections.shared.get' | 'plugins.collections.shared.grants.list' | 'plugins.collections.shared.grants.revoke' | 'plugins.collections.shared.grants.set' | 'plugins.collections.shared.list' | 'plugins.collections.shared.put' | 'plugins.dev.build' | 'plugins.dev.install' | 'plugins.dev.publication.inspect' | 'plugins.dev.publication.prepare' | 'plugins.dev.publication.status' | 'plugins.dev.publish' | 'plugins.dev.submit' | 'plugins.dev.test' | 'plugins.dev.typecheck' | 'plugins.dev.unregister' | 'plugins.disable' | 'plugins.doctor' | 'plugins.enable' | 'plugins.execution_origin.clear' | 'plugins.execution_origin.list' | 'plugins.execution_origin.set' | 'plugins.git.preview' | 'plugins.install' | 'plugins.list' | 'plugins.logs.read' | 'plugins.npm_registry_profiles.add' | 'plugins.npm_registry_profiles.list' | 'plugins.npm_registry_profiles.login' | 'plugins.npm_registry_profiles.logout' | 'plugins.npm_registry_profiles.remove' | 'plugins.npm_registry_profiles.test' | 'plugins.npm_registry_profiles.update' | 'plugins.pack' | 'plugins.permissions.grants.dismissRequest' | 'plugins.permissions.grants.grant' | 'plugins.permissions.grants.list' | 'plugins.permissions.grants.request' | 'plugins.permissions.grants.revoke' | 'plugins.reload' | 'plugins.rollback' | 'plugins.scaffold' | 'plugins.sessionHooks.disable' | 'plugins.sessionHooks.enable' | 'plugins.sessionHooks.install' | 'plugins.sessionHooks.status.get' | 'plugins.sessionHooks.uninstall' | 'plugins.settings.get' | 'plugins.settings.list' | 'plugins.settings.reset' | 'plugins.settings.secret.bind' | 'plugins.settings.secret.delete' | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.set' | 'plugins.trust.forget' | 'plugins.uninstall' | 'plugins.update_policy.set' | 'projects.compute.exec' | 'projects.context.update' | 'projects.deploymentDefaults.read' | 'projects.deploymentDefaults.set' | 'projects.execution.output.copy' | 'projects.execution.output.open' | 'projects.execution.output.read' | 'projects.inspect' | 'projects.list' | 'projects.manifest.update' | 'projects.open' | 'projects.organization.color.set' | 'projects.organization.update' | 'projects.pages.list' | 'projects.prepare' | 'projects.readiness.read' | 'projects.script.run' | 'projects.service.placement.get' | 'projects.service.placement.set' | 'projects.service.relocate' | 'projects.services.pin' | 'projects.sessionDefaults.get' | 'projects.setup.set' | 'projects.sources.create' | 'projects.sources.delete' | 'projects.sources.list' | 'projects.sources.moveToTeam' | 'projects.sources.read' | 'projects.sources.setupRequirements' | 'projects.sources.update' | 'projects.starters.create' | 'projects.trust.list' | 'projects.trust.revoke' | 'projects.visibility.set' | 'projects.worker.copy.inspect' | 'projects.worker.copy.retire' | 'projects.worker.preferences.get' | 'projects.worker.preferences.reset' | 'projects.worker.preferences.set' | 'projects.worker.status' | 'projects.workspace.forget' | 'projects.workspace.update' | 'projects.worktree.ports.reassign' | 'prompt_bundle.update' | 'prompt_doc.create' | 'prompt_doc.favorite.set' | 'prompt_doc.get' | 'prompt_doc.update' | 'prompt_registry.install' | 'prompts.invocation.create' | 'prompts.invocation.delete' | 'prompts.invocation.resolve' | 'prompts.invocation.update' | 'prompts.invocations.list' | 'prompts.library.list' | 'prompts.stack.update' | 'providers.binding.status' | 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.delete' | 'providers.connections.describe' | 'providers.connections.duplicate' | 'providers.connections.enable_detected' | 'providers.connections.enabled.set' | 'providers.connections.endpoint.set' | 'providers.connections.secrets.bind' | 'providers.connections.start_local' | 'providers.connections.update' | 'providers.defaults.set' | 'providers.gateways.choose' | 'providers.legacy.prepare' | 'providers.models.cancel_load' | 'providers.models.experimental.confirm' | 'providers.models.list' | 'providers.models.load' | 'providers.models.manual.add' | 'providers.models.manual.remove' | 'providers.models.projection' | 'providers.models.refresh' | 'providers.models.source_visibility.set' | 'providers.models.visibility.bulk' | 'providers.models.visibility.reset' | 'providers.models.visibility.set' | 'providers.probe' | 'providers.usage.refresh' | 'registries.items.list' | 'registries.items.read' | 'registries.sources.create' | 'registries.sources.delete' | 'registries.sources.detect' | 'registries.sources.list' | 'registries.sources.token.set' | 'registries.sources.update' | 'registries.updates.check' | 'relay.access.configure' | 'relay.access.disable' | 'relay.access.status' | 'relay.runtime.install_or_update' | 'relay.runtime.open_path' | 'relay.runtime.personal_home.backup' | 'relay.runtime.personal_home.choose_archive' | 'relay.runtime.personal_home.choose_backup_destination' | 'relay.runtime.personal_home.claim' | 'relay.runtime.personal_home.erase' | 'relay.runtime.personal_home.inspect' | 'relay.runtime.personal_home.recover_restore' | 'relay.runtime.personal_home.relocate' | 'relay.runtime.personal_home.restore' | 'relay.runtime.personal_home.verify_backup' | 'relay.runtime.restart' | 'relay.runtime.reveal_output' | 'relay.runtime.start' | 'relay.runtime.status' | 'relay.runtime.stop' | 'relay.runtime.task.cancel' | 'relay.runtime.uninstall' | 'remote_hosts.add' | 'remote_hosts.cli.install_or_update' | 'remote_hosts.connect' | 'remote_hosts.credential.change' | 'remote_hosts.daemon.install_or_update' | 'remote_hosts.daemon.restart' | 'remote_hosts.daemon.start' | 'remote_hosts.daemon.stop' | 'remote_hosts.delete' | 'remote_hosts.duplicate' | 'remote_hosts.edit' | 'remote_hosts.list' | 'remote_hosts.personal_home.erase' | 'remote_hosts.read' | 'remote_hosts.relay.access.status' | 'remote_hosts.relay.configure' | 'remote_hosts.relay.install_or_update' | 'remote_hosts.relay.restart' | 'remote_hosts.relay.start' | 'remote_hosts.relay.status' | 'remote_hosts.relay.stop' | 'remote_hosts.relay.test' | 'remote_hosts.relay.use' | 'remote_hosts.save' | 'remote_hosts.setup_as_machine' | 'remote_hosts.ssh.discover' | 'remote_hosts.trusted_keys.clear' | 'remote_hosts.trusted_keys.list' | 'remote_hosts.trusted_keys.remove' | 'remote_hosts.tunnel.list' | 'remote_hosts.tunnel.stop' | 'repository.upload.pick' | 'review.apply' | 'review.engines.list' | 'review.explain_findings' | 'review.get' | 'review.history.list' | 'review.human.get' | 'review.new_round' | 'review.prepare_round' | 'review.reviewers.set' | 'review.settle_round' | 'review.start' | 'review.walkthrough' | 'reviews.comments.attachEvidence' | 'reviews.comments.bulkTransition' | 'reviews.comments.claimPublicationDispatch' | 'reviews.comments.create' | 'reviews.comments.edit' | 'reviews.comments.get' | 'reviews.comments.list' | 'reviews.comments.redact' | 'reviews.comments.reply' | 'reviews.comments.setDisposition' | 'reviews.comments.transition' | 'reviews.list' | 'roles.create' | 'roles.delete' | 'roles.get' | 'roles.list' | 'roles.override.reset' | 'roles.override.set' | 'roles.update' | 'scm.backend.describe' | 'scm.blame.get' | 'scm.branch.checkout' | 'scm.branch.create' | 'scm.branch.list' | 'scm.branch.merge' | 'scm.branch.operation.abort' | 'scm.branch.operation.continue' | 'scm.branch.operation.skip' | 'scm.branch.rebase' | 'scm.change.discard' | 'scm.change.exclude' | 'scm.change.include' | 'scm.commit.backout' | 'scm.commit.create' | 'scm.commit.resolveOutcome' | 'scm.commit.undoLast' | 'scm.conflict.acceptSide' | 'scm.conflict.markResolved' | 'scm.diff.commit' | 'scm.diff.file' | 'scm.diffSummary.addOutputs' | 'scm.diffSummary.capture' | 'scm.diffSummary.commitPlan.accept' | 'scm.diffSummary.commitPlan.cancel' | 'scm.diffSummary.commitPlan.includeHookChanges' | 'scm.diffSummary.commitPlan.recover' | 'scm.diffSummary.commitPlan.stop' | 'scm.diffSummary.discuss' | 'scm.diffSummary.draftPullRequest' | 'scm.diffSummary.generate' | 'scm.diffSummary.refine' | 'scm.diffSummary.result.clear' | 'scm.diffSummary.result.delete' | 'scm.diffSummary.result.edit' | 'scm.diffSummary.result.list' | 'scm.diffSummary.result.read' | 'scm.diffSummary.result.undo' | 'scm.diffSummary.reviewed.mark' | 'scm.diffSummary.reviewed.unmark' | 'scm.file.read' | 'scm.history.entries' | 'scm.hostingRepository.describePublishTargets' | 'scm.hostingRepository.get' | 'scm.hostingRepository.publish' | 'scm.hostingRepository.resolveAddress' | 'scm.log.list' | 'scm.pullRequest.checkout' | 'scm.pullRequest.get' | 'scm.pullRequest.list' | 'scm.pullRequest.openCompose' | 'scm.pullRequest.openOrReuse' | 'scm.pullRequest.prepareWorktree' | 'scm.pullRequest.runStacked' | 'scm.remote.add' | 'scm.remote.fetch' | 'scm.remote.publish' | 'scm.remote.pull' | 'scm.remote.push' | 'scm.remote.remove' | 'scm.remote.setUrl' | 'scm.repository.clone' | 'scm.repository.discover' | 'scm.repository.init' | 'scm.repository.removeIndexLock' | 'scm.reviewWorkspace.materializePrepared' | 'scm.stash.apply' | 'scm.stash.create' | 'scm.stash.drop' | 'scm.stash.list' | 'scm.stash.pop' | 'scm.stash.show' | 'scm.status.snapshot' | 'scm.suggestion.apply' | 'scm.worktree.create' | 'scm.worktree.prune' | 'scm.worktree.remove' | 'scm.worktrees.enrichment' | 'screenCapture.addToDraft' | 'screenCapture.copy' | 'screenCapture.discard' | 'screenCapture.open' | 'screenCapture.permissions.read' | 'screenCapture.permissions.request' | 'screenCapture.privacy.set' | 'screenCapture.recent.list' | 'screenCapture.recording.edit' | 'screenCapture.recording.pause' | 'screenCapture.recording.read' | 'screenCapture.recording.resume' | 'screenCapture.recording.status' | 'screenCapture.recording.stop' | 'screenCapture.send' | 'screenCapture.showInFolder' | 'screenCapture.start' | 'screenCapture.targets.list' | 'screenCapture.windowText.read' | 'search.conversations' | 'search.settings.get' | 'search.settings.set' | 'secrets.create' | 'secrets.delete' | 'secrets.export' | 'secrets.link' | 'secrets.list' | 'secrets.shared.create' | 'secrets.shared.delete' | 'secrets.shared.disclosures.list' | 'secrets.shared.grants.set' | 'secrets.shared.list' | 'secrets.shared.promote' | 'secrets.shared.recipients.list' | 'secrets.shared.repair' | 'secrets.shared.update' | 'secrets.update' | 'secrets.usedBy' | 'servers.list' | 'session.access.accounts.search' | 'session.access.candidates.inspect' | 'session.access.context.set' | 'session.access.encryption.prepare' | 'session.access.encryption.reprepare' | 'session.access.grant.remove' | 'session.access.grant.set' | 'session.access.grants.list' | 'session.access.layout.update' | 'session.access.principals.resolve' | 'session.activity.get' | 'session.agent.transition' | 'session.approval_profile.set' | 'session.approval_reviewer.set' | 'session.archive' | 'session.attention.set' | 'session.authoring.open' | 'session.board.get' | 'session.board.item.remove' | 'session.board.item.upsert' | 'session.board.layout.update' | 'session.bot.face.set' | 'session.bot.set' | 'session.capabilities.get' | 'session.capabilities.set' | 'session.checkpoint' | 'session.checkpoint_code_rollback' | 'session.compact' | 'session.config_option.set' | 'session.connected_services_auth.set' | 'session.context.update' | 'session.continuation.inspect' | 'session.continue_with_replay' | 'session.control.switch' | 'session.coordinator.enable' | 'session.delete' | 'session.delivery.mute.list' | 'session.delivery.mute.remove' | 'session.delivery.mute.set' | 'session.draft.agent.set' | 'session.draft.append' | 'session.draft.delete' | 'session.draft.directory.set' | 'session.draft.model.set' | 'session.draft.open' | 'session.events.get' | 'session.exchange.control' | 'session.export' | 'session.fork' | 'session.goal.clear' | 'session.goal.get' | 'session.goal.set' | 'session.handoff' | 'session.handoff.prepare_target.resume' | 'session.handoff.status.get' | 'session.history.get' | 'session.input.handoff' | 'session.input.result.get' | 'session.instructions.set' | 'session.list' | 'session.list.view.get' | 'session.list.view.reset' | 'session.list.view.set' | 'session.log.tail' | 'session.manager.set' | 'session.memory.set' | 'session.message.reply' | 'session.message.send' | 'session.messages.pins' | 'session.messages.recent.get' | 'session.mode.set' | 'session.model.set' | 'session.model.unarm' | 'session.needs_you.raise' | 'session.notes.set' | 'session.open' | 'session.organization.appearance.set' | 'session.organization.move' | 'session.organization.pin.set' | 'session.pending.action.set' | 'session.pending.dismiss' | 'session.pending.edit' | 'session.pending.markHandled' | 'session.pending.next' | 'session.pending.reorder' | 'session.pending.requeue' | 'session.pending.resetStart.cancel' | 'session.pending.resetStart.set' | 'session.pending.retry' | 'session.pending.sendAsNew' | 'session.pending.sendNow' | 'session.pending.withdraw' | 'session.pendingInput.interruptAndRun' | 'session.permission.remote.grants.list' | 'session.permission.remote.grants.revoke' | 'session.permission.remote.pending.list' | 'session.permission.remote.respond' | 'session.permission.respond' | 'session.permission_mode.set' | 'session.public_link.create' | 'session.public_link.get' | 'session.public_link.remove' | 'session.read_state.set' | 'session.responsibility.candidates.list' | 'session.responsibility.set' | 'session.restore' | 'session.retention.leaving.dismiss' | 'session.retention.leaving.list' | 'session.retention.summary.get' | 'session.role.set' | 'session.roles.add' | 'session.roles.apply_to_reports' | 'session.roles.override.clear' | 'session.roles.override.set' | 'session.roles.remove' | 'session.rollback' | 'session.runtime.refresh' | 'session.section.set' | 'session.sections.archive' | 'session.sections.create' | 'session.sections.delete' | 'session.sections.list' | 'session.sections.reorder' | 'session.sections.update' | 'session.skill_catalog.list' | 'session.space_membership.set' | 'session.spawn_new' | 'session.status.clear' | 'session.status.get' | 'session.status.set_progress' | 'session.status.set_reason' | 'session.stop' | 'session.tags.create' | 'session.tags.delete' | 'session.tags.list' | 'session.tags.rename' | 'session.tags.set' | 'session.target.primary.set' | 'session.target.tracked.set' | 'session.targets.resolve' | 'session.tasks.set' | 'session.terminalComposer.clear' | 'session.terminals.close' | 'session.terminals.close_others' | 'session.terminals.close_tab' | 'session.terminals.detach' | 'session.terminals.focus' | 'session.terminals.list' | 'session.terminals.list_view' | 'session.terminals.open' | 'session.terminals.open_in_details' | 'session.terminals.rename' | 'session.terminals.reorder' | 'session.terminals.resize' | 'session.terminals.restart' | 'session.terminals.run_script' | 'session.terminals.split' | 'session.title.set' | 'session.transcript.get' | 'session.turn.cancel' | 'session.unarchive' | 'session.update.post' | 'session.usageLimit.checkNow' | 'session.usageLimit.consumeResetCredit' | 'session.usageLimit.waitResume.cancel' | 'session.usageLimit.waitResume.enable' | 'session.user_action.answer' | 'session.user_action.remote.answer' | 'session.vendor_plugin_catalog.list' | 'session.voice.preference.set' | 'session.wait.idle' | 'session.work.get' | 'session.work_state.get' | 'session.workspace.return.apply' | 'session.workspace.return.capture' | 'session.workspace.return.prepare' | 'sessions.external.backgroundFollow.set' | 'sessions.external.materialize.start' | 'sessions.external.operation.cancel' | 'sessions.external.operation.discard' | 'sessions.external.operation.resume' | 'sessions.external.operation.retry' | 'sessions.external.operation.status.get' | 'sessions.external.status.get' | 'sessions.spawn.capabilities.preview' | 'sessions.spawn.connected_services.list' | 'sessions.spawn.mcp_servers.preview' | 'sessions.spawn.profiles.list' | 'sessions.subagents.get' | 'sessions.subagents.list' | 'sessions.subagents.watch' | 'settings.column.filter.clear' | 'settings.column.filter.get' | 'settings.column.filter.set' | 'settings.get' | 'settings.invoke' | 'settings.list' | 'settings.reset' | 'settings.set' | 'shell.column.get' | 'shell.column.set' | 'skills.create' | 'skills.delete' | 'skills.duplicate' | 'skills.export' | 'skills.found.adopt' | 'skills.found.list' | 'skills.found.read' | 'skills.install' | 'skills.list' | 'skills.machine.install' | 'skills.machine.uninstall' | 'skills.read' | 'skills.rules.set' | 'skills.update' | 'skills.updates.apply' | 'skills.updates.diff' | 'storage.inventory.read' | 'subagents.delegate.start' | 'subagents.plan.start' | 'supporter.ask.close' | 'supporter.credits.list' | 'supporter.profile.get' | 'supporter.profile.update' | 'supporter.ring.set' | 'tasks.internal.create' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.grants' | 'tasks.internal.labels.clearColor' | 'tasks.internal.labels.setColor' | 'tasks.internal.list' | 'tasks.internal.prepare' | 'tasks.internal.read' | 'tasks.internal.reorder' | 'tasks.internal.session.link' | 'tasks.internal.share' | 'tasks.internal.transition' | 'tasks.internal.unshare' | 'teams.archive' | 'teams.create' | 'teams.credentials.activity.list' | 'teams.credentials.audience.set' | 'teams.credentials.create' | 'teams.credentials.delete' | 'teams.credentials.entitled.list' | 'teams.credentials.externalKeys.authorize' | 'teams.credentials.externalKeys.create' | 'teams.credentials.externalKeys.list' | 'teams.credentials.externalKeys.revoke' | 'teams.credentials.externalKeys.revokeAll' | 'teams.credentials.get' | 'teams.credentials.limits.delete' | 'teams.credentials.limits.list' | 'teams.credentials.limits.upsert' | 'teams.credentials.list' | 'teams.credentials.preparation.get' | 'teams.credentials.requestPolicySupport.get' | 'teams.credentials.sourceResources.list' | 'teams.credentials.sources.list' | 'teams.credentials.test' | 'teams.credentials.update' | 'teams.credentials.usage.export' | 'teams.credentials.usage.query' | 'teams.directory.groups.list' | 'teams.directory.people.list' | 'teams.directory.sourceSetup.list' | 'teams.directory.sources.create' | 'teams.directory.sources.get' | 'teams.directory.sources.list' | 'teams.directory.sources.pause' | 'teams.directory.sources.remove' | 'teams.directory.sources.remove.preview' | 'teams.directory.sources.resume' | 'teams.directory.sources.sync' | 'teams.externalGroupBindings.list' | 'teams.externalGroupBindings.remove' | 'teams.externalGroupBindings.set' | 'teams.get' | 'teams.groups.archive' | 'teams.groups.create' | 'teams.groups.get' | 'teams.groups.list' | 'teams.groups.members.add' | 'teams.groups.members.list' | 'teams.groups.members.remove' | 'teams.groups.restore' | 'teams.groups.update' | 'teams.identity.connections.create' | 'teams.identity.connections.disable' | 'teams.identity.connections.enable' | 'teams.identity.connections.list' | 'teams.identity.connections.remove' | 'teams.identity.connections.remove.preview' | 'teams.identity.connections.settings.update' | 'teams.identity.connections.test.consume' | 'teams.identity.connections.test.start' | 'teams.identity.workos.adminPortalLink.create' | 'teams.identity.workos.connection.create' | 'teams.identity.workos.connection.set' | 'teams.identity.workos.reconcile' | 'teams.invitations.accept' | 'teams.invitations.create' | 'teams.invitations.list' | 'teams.invitations.preview' | 'teams.invitations.reissue' | 'teams.invitations.revoke' | 'teams.list' | 'teams.logo.remove' | 'teams.logo.set' | 'teams.members.add' | 'teams.members.get' | 'teams.members.groups.list' | 'teams.members.history.preparation.get' | 'teams.members.history.prepare' | 'teams.members.leave' | 'teams.members.list' | 'teams.members.management.set' | 'teams.members.reactivate' | 'teams.members.remove' | 'teams.members.role.set' | 'teams.members.suspend' | 'teams.policy.set' | 'teams.restore' | 'teams.seats.get' | 'teams.setup.run' | 'teams.sharedResources.summary' | 'teams.update' | 'template.draft' | 'template.export_file' | 'template.follow.stop' | 'template.instantiate' | 'template.open' | 'template.preview' | 'template.release' | 'template.updates.apply' | 'template.updates.diff' | 'template.updates.skip' | 'tools.call' | 'tools.describe' | 'tools.search' | 'transcript.follow' | 'transcript.import' | 'transcript.page' | 'transcript.readAfter' | 'transcript.search' | 'transcript.unfollow' | 'ui.command_palette.invoke' | 'ui.command_palette.list' | 'ui.current_context.command.invoke' | 'ui.current_context.read' | 'ui.find' | 'ui.pet.choose' | 'ui.prompts.history' | 'ui.prompts.picker.apply' | 'ui.prompts.picker.open' | 'ui.prompts.picker.select' | 'ui.voice_agent.teleport' | 'ui.voice_global.brief.close' | 'ui.voice_global.brief.request' | 'ui.voice_global.brief.retry' | 'ui.voice_global.brief.stop' | 'ui.voice_global.companion.reveal' | 'ui.voice_global.continue_conversation' | 'ui.voice_global.conversations.list' | 'ui.voice_global.conversations.open' | 'ui.voice_global.dictation.cancel' | 'ui.voice_global.dictation.dismiss' | 'ui.voice_global.dictation.finish' | 'ui.voice_global.dictation.retry' | 'ui.voice_global.dictation.start' | 'ui.voice_global.dismiss' | 'ui.voice_global.end' | 'ui.voice_global.get' | 'ui.voice_global.glance.close' | 'ui.voice_global.glance.open' | 'ui.voice_global.history.clear' | 'ui.voice_global.history.export' | 'ui.voice_global.history.load_older' | 'ui.voice_global.history.search' | 'ui.voice_global.hold_begin' | 'ui.voice_global.hold_cancel' | 'ui.voice_global.hold_release' | 'ui.voice_global.new_conversation' | 'ui.voice_global.open_conversation' | 'ui.voice_global.position.set' | 'ui.voice_global.recover' | 'ui.voice_global.reset' | 'ui.voice_global.say.start' | 'ui.voice_global.say.stop' | 'ui.voice_global.set_muted' | 'ui.voice_global.setup.close' | 'ui.voice_global.setup.microphone.permission.request' | 'ui.voice_global.setup.open' | 'ui.voice_global.setup.system_settings.open' | 'ui.voice_global.start' | 'ui.voice_global.transcript.set_visible' | 'ui.voice_global.turn_control' | 'updates.batch.start' | 'updates.batch.stop' | 'updates.check' | 'updates.get' | 'usage.calendar.export' | 'usage.coach.apply' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.undo' | 'usage.export' | 'usage.history.read' | 'usage.prices.get' | 'usage.prices.refresh' | 'usage.query' | 'usage.recap.compose' | 'usage.recap.deliver' | 'usage.recap.export' | 'usage.recap.private.compose' | 'usage.recap.private.deliver' | 'usage.recap.private.export' | 'usage.sources.consent.set' | 'usage.sources.discover' | 'usage.sources.dismiss' | 'usage.sources.get' | 'usage.sources.history.delete' | 'usage.sources.root.set' | 'usage.sources.stop' | 'voice_agent.start' | 'wait' | 'webhooks.call' | 'widgets.area.layout.create' | 'widgets.area.layout.delete' | 'widgets.area.layout.list' | 'widgets.area.layout.rename' | 'widgets.area.layout.reorder' | 'widgets.area.layout.reset' | 'widgets.area.layout.select' | 'widgets.area.layout.undo' | 'widgets.catalog.list' | 'widgets.definition.create' | 'widgets.definition.delete' | 'widgets.definition.duplicate' | 'widgets.definition.get' | 'widgets.definition.list' | 'widgets.definition.saveFromSession' | 'widgets.definition.update' | 'widgets.fragment.create' | 'widgets.fragment.delete' | 'widgets.fragment.duplicate' | 'widgets.fragment.get' | 'widgets.fragment.list' | 'widgets.fragment.update' | 'widgets.group.add' | 'widgets.group.create' | 'widgets.group.inputs.set' | 'widgets.group.set' | 'widgets.group.ungroup' | 'widgets.item.add' | 'widgets.item.frame.set' | 'widgets.item.inputs.get' | 'widgets.item.inputs.reset' | 'widgets.item.inputs.set' | 'widgets.item.inputs.validate' | 'widgets.item.list' | 'widgets.item.move' | 'widgets.item.network.set' | 'widgets.item.refresh' | 'widgets.item.remove' | 'widgets.item.rename' | 'widgets.item.size.set' | 'widgets.snapshot.post' | 'workflow.activity.list' | 'workflow.authoring.conversation.bind' | 'workflow.authoring.draft.discard' | 'workflow.authoring.draft.edit' | 'workflow.authoring.draft.get' | 'workflow.authoring.draft.redo' | 'workflow.authoring.draft.save' | 'workflow.authoring.draft.undo' | 'workflow.definition.capture' | 'workflow.definition.create' | 'workflow.definition.delete' | 'workflow.definition.edit' | 'workflow.definition.export' | 'workflow.definition.get' | 'workflow.definition.import' | 'workflow.definition.list' | 'workflow.definition.update' | 'workflow.discussion.round.project' | 'workflow.events.list' | 'workflow.library.view.get' | 'workflow.library.view.reset' | 'workflow.library.view.set' | 'workflow.run.cancel' | 'workflow.run.delete' | 'workflow.run.get' | 'workflow.run.invocations.complete_review' | 'workflow.run.invocations.get' | 'workflow.run.invocations.list' | 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.retry' | 'workflow.run.list' | 'workflow.run.pause' | 'workflow.run.read_state.set' | 'workflow.run.resume' | 'workflow.run.review.draft.set' | 'workflow.run.start' | 'workflow.run.summaries' | 'workflow.run.view.get' | 'workflow.run.view.reset' | 'workflow.run.view.set' | 'workflow.run.wait' | 'workflow.starters.list' | 'workflow.starters.resolve' | 'workflow.subjects.list' | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.remove' | 'workflow.trigger.run_now' | 'workflow.trigger.test' | 'workflow.trigger.update' | 'workflow.validate' | 'workspace.files.link.get' | 'workspace.files.replace' | 'workspace.files.replace.preview' | 'workspace.files.search' | 'workspace.groups.focus' | 'workspace.groups.maximize' | 'workspace.groups.restore' | 'workspace.resize' | 'workspace.split' | 'workspace.sync.conflict.inspect' | 'workspace.sync.conflict.resolve' | 'workspace.sync.conflicts.list' | 'workspace.sync.relationship.create' | 'workspace.sync.relationship.disable' | 'workspace.sync.relationship.enable' | 'workspace.sync.relationship.flush' | 'workspace.sync.relationship.replace' | 'workspace.sync.relationship.terminate' | 'workspace.sync.relationships.list' | 'workspace.tabs.activate' | 'workspace.tabs.close' | 'workspace.tabs.close_all' | 'workspace.tabs.close_left' | 'workspace.tabs.close_others' | 'workspace.tabs.close_right' | 'workspace.tabs.closed.list' | 'workspace.tabs.list' | 'workspace.tabs.move' | 'workspace.tabs.open' | 'workspace.tabs.pin' | 'workspace.tabs.reopen' | 'workspace.tabs.reorder' | undefined;
-        effect?: ActionDtoShape_775190f810296690;
-        variant?: 'destructive' | 'primary' | 'secondary' | undefined;
-        input?: PluginJsonValueV2 | undefined;
+        fragment: ActionDtoShape_42fdfa280e8fab52;
     }
 ][0];
 export type ActionDtoShape_6d9c1f12feb98769 = [
@@ -21570,6 +20967,9 @@ export type ActionDtoShape_6e46aceaa7c5a9a3 = [
         isComplete?: boolean | undefined;
     }
 ][0];
+export type ActionDtoShape_6e52765a8a56759c = [
+    undefined | ActionDtoShape_5283af0339826c25[]
+][0];
 export type ActionDtoShape_6e543d3658e43735 = [
     {
         alpha: ActionDtoShape_ffc2367141372281;
@@ -21612,9 +21012,6 @@ export type ActionDtoShape_6e8ce08df2aa8095 = [
 export type ActionDtoShape_6e8d90b5774cf9bc = [
     undefined | ActionDtoShape_90cc9898e2ad1604 | ActionDtoShape_e63a62edfc7f7b12
 ][0];
-export type ActionDtoShape_6e9179ab7a5fa610 = [
-    'account.apiTokens.create' | 'account.apiTokens.list' | 'account.apiTokens.revoke' | 'account.apiTokens.revokeAll' | 'account.apiTokens.update' | 'account.credentials.forgetAll' | 'account.delete' | 'account.devices.approve' | 'account.email.change.request' | 'account.encryption.automationTemplates.recover' | 'account.encryption.historicalKey.forget' | 'account.home_continuation.invoke' | 'account.name.set' | 'account.password.change' | 'account.password.enroll' | 'account.password.remove' | 'account.plan.get' | 'account.plugins.availability.intent.set' | 'account.plugins.data.erase' | 'account.profile.get' | 'account.public_profile.embed.get' | 'account.public_profile.get' | 'account.public_profile.pause' | 'account.public_profile.preview' | 'account.public_profile.publish' | 'account.public_profile.refresh' | 'account.public_profile.report.get' | 'account.public_profile.resume' | 'account.public_profile.unpublish' | 'account.public_profile.update' | 'account.security.get' | 'account.sessions.signOutEverywhere' | 'account.signIns.list' | 'account.signIns.revoke' | 'account.signOut' | 'account.terminals.approve' | 'account.username.check' | 'account.username.release' | 'account.username.set' | 'action.invoke' | 'action.operations.cancel' | 'action.operations.get' | 'action.operations.list' | 'action.operations.task.respond' | 'action.options.resolve' | 'action.spec.get' | 'action.spec.search' | 'actions.policy.get' | 'actions.policy.reset' | 'actions.policy.set' | 'agents.acp.backends.delete' | 'agents.acp.backends.get' | 'agents.acp.backends.installFromRegistry' | 'agents.acp.backends.upsert' | 'agents.backends.list' | 'agents.config_options.list' | 'agents.models.list' | 'agents.session_modes.list' | 'app.icon.list' | 'app.icon.set' | 'app.updates.check' | 'app.updates.get' | 'app.updates.restart' | 'app.updates.retry' | 'app.updates.skip' | 'app.updates.update' | 'appearance.themes.apply' | 'appearance.themes.delete' | 'appearance.themes.duplicate' | 'appearance.themes.export' | 'appearance.themes.get' | 'appearance.themes.import' | 'appearance.themes.install' | 'appearance.themes.keep' | 'appearance.themes.list' | 'appearance.themes.revert' | 'appearance.themes.save' | 'appearance.themes.sharePlugin' | 'appearance.themes.store.get' | 'appearance.themes.tryOn' | 'appearance.themes.undo' | 'appearance.themes.uninstall' | 'approval.request.create' | 'approval.request.decide' | 'approval.request.get' | 'approval.request.list' | 'artifact.access.grants.list' | 'artifact.access.grants.remove' | 'artifact.access.grants.set' | 'artifact.create' | 'artifact.delete' | 'artifact.export' | 'artifact.folder.set' | 'artifact.folders.create' | 'artifact.folders.delete' | 'artifact.folders.list' | 'artifact.folders.move' | 'artifact.folders.read' | 'artifact.folders.rename' | 'artifact.get' | 'artifact.list' | 'artifact.public_link.audit' | 'artifact.public_link.create' | 'artifact.public_link.join' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.publish_from_file' | 'artifact.revisions.list' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.update' | 'automation.conversation.admit' | 'automation.conversation.target.verify' | 'automation.conversation.targets.list' | 'automation.event.admit' | 'automation.event.source.status.report' | 'automation.event.sources.list' | 'automation.run.reply_handoff.retry' | 'automation.run.result.redeliver' | 'billing.checkout.open' | 'billing.manage.open' | 'billing.refresh' | 'billing.restore' | 'boards.apply' | 'boards.list' | 'browser.automation.answerDialog' | 'browser.automation.cancelActive' | 'browser.automation.click' | 'browser.automation.clipboardRead' | 'browser.automation.clipboardWrite' | 'browser.automation.download' | 'browser.automation.drag' | 'browser.automation.focus' | 'browser.automation.getInteractionState' | 'browser.automation.goBack' | 'browser.automation.goForward' | 'browser.automation.hover' | 'browser.automation.navigate' | 'browser.automation.press' | 'browser.automation.queryElements' | 'browser.automation.reload' | 'browser.automation.scroll' | 'browser.automation.secret.fill' | 'browser.automation.select' | 'browser.automation.semanticSnapshot' | 'browser.automation.setValue' | 'browser.automation.snapshot' | 'browser.automation.status' | 'browser.automation.tap' | 'browser.automation.timeline.get' | 'browser.automation.type' | 'browser.automation.upload' | 'browser.automation.waitFor' | 'browser.context.annotation.attachDraft' | 'browser.context.annotation.cancel' | 'browser.context.annotation.setDraftComment' | 'browser.context.annotation.start' | 'browser.context.attachToAgentTurn' | 'browser.context.attachToComposer' | 'browser.context.captureConsoleSummary' | 'browser.context.captureNetworkSummary' | 'browser.context.capturePage' | 'browser.context.captureScreenshot' | 'browser.context.captureSelectedElement' | 'browser.context.clear' | 'browser.control.handBack' | 'browser.control.takeControl' | 'browser.diagnostics.clear' | 'browser.diagnostics.elementPicker.cancel' | 'browser.diagnostics.elementPicker.start' | 'browser.diagnostics.eval' | 'browser.diagnostics.getProperties' | 'browser.diagnostics.pause' | 'browser.diagnostics.releaseObjectGroup' | 'browser.diagnostics.resume' | 'browser.diagnostics.snapshot' | 'browser.extensions.disable' | 'browser.extensions.enable' | 'browser.extensions.install' | 'browser.extensions.list' | 'browser.extensions.openActionPopup' | 'browser.extensions.openOptions' | 'browser.extensions.remove' | 'browser.extensions.update' | 'browser.goBack' | 'browser.goForward' | 'browser.navigate' | 'browser.profile.create' | 'browser.profile.delete' | 'browser.profile.list' | 'browser.profile.logins.import' | 'browser.profile.select' | 'browser.recording.attachToComposer' | 'browser.recording.cancel' | 'browser.recording.cleanupExpired' | 'browser.recording.discard' | 'browser.recording.listForView' | 'browser.recording.start' | 'browser.recording.status' | 'browser.recording.stop' | 'browser.reload' | 'browser.sandbox.install' | 'browser.stop' | 'browser.target.set' | 'browser.view.close' | 'browser.view.focus' | 'browser.view.list' | 'browser.view.open' | 'browser.view.openDevtools' | 'browser.view.openExternal' | 'browser.view.setViewport' | 'browser.workspace.open' | 'bugreport.collectDiagnostics' | 'bugreport.getLogTail' | 'bugreport.submit' | 'bugreport.uploadArtifact' | 'capture.view' | 'clipboard.write' | 'code.callHierarchy.get' | 'code.codeAction.apply' | 'code.codeActions.list' | 'code.completion.list' | 'code.definition.get' | 'code.diagnostics.list' | 'code.file.rename.apply' | 'code.file.rename.preview' | 'code.format.apply' | 'code.hover.get' | 'code.implementation.get' | 'code.imports.organize' | 'code.references.list' | 'code.rename.apply' | 'code.rename.preview' | 'code.restart' | 'code.signature.get' | 'code.symbols.list' | 'code.symbols.workspace' | 'code.typeDefinition.get' | 'collection.space.membership.set' | 'composer.attachments.pick' | 'composer.transaction.apply' | 'computer.capture' | 'computer.clipboard.read' | 'computer.clipboard.write' | 'computer.control.handBack' | 'computer.control.interrupt' | 'computer.control.status' | 'computer.input' | 'computer.permissions.openSettings' | 'computer.query' | 'computer.recording.attachToComposer' | 'computer.recording.cancel' | 'computer.recording.cleanupExpired' | 'computer.recording.discard' | 'computer.recording.listForTarget' | 'computer.recording.start' | 'computer.recording.status' | 'computer.recording.stop' | 'computer.secret.fill' | 'computer.target.close' | 'computer.target.get' | 'computer.target.select' | 'computer.targets.list' | 'connectedServices.accounts.credentials.save' | 'connectedServices.accounts.default.set' | 'connectedServices.accounts.list' | 'connectedServices.accounts.purposeDefault.set' | 'connectedServices.accounts.rename' | 'connectedServices.accounts.revoke' | 'connectedServices.accounts.testConnection' | 'connectedServices.acknowledgements.reset' | 'connectedServices.acknowledgements.set' | 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.beginReconnect' | 'connectedServices.authentication.cancel' | 'connectedServices.authentication.completeOAuth' | 'connectedServices.authentication.continueConnect' | 'connectedServices.authentication.pending.list' | 'connectedServices.authentication.pollDevice' | 'connectedServices.authentication.read' | 'connectedServices.authentication.reconcile' | 'connectedServices.authentication.resumeDevice' | 'connectedServices.authentication.submitManual' | 'connectedServices.billing.open' | 'connectedServices.catalog.list' | 'connectedServices.configuration.get' | 'connectedServices.configuration.replace' | 'connectedServices.identityPrivacy.set' | 'connectedServices.labels.reset' | 'connectedServices.labels.set' | 'connectedServices.pools.create' | 'connectedServices.pools.default.set' | 'connectedServices.pools.delete' | 'connectedServices.pools.get' | 'connectedServices.pools.members.add' | 'connectedServices.pools.members.patch' | 'connectedServices.pools.members.remove' | 'connectedServices.pools.patch' | 'connectedServices.pools.reorder' | 'connectedServices.pools.selection.get' | 'connectedServices.pools.switchNow' | 'connectedServices.purposes.default.set' | 'connectedServices.quota.get' | 'connectedServices.quota.refresh' | 'connectedServices.quota.reset' | 'connectedServices.subscription.price.set' | 'daemon.filesystem.browseDirectory' | 'daemon.filesystem.copy' | 'daemon.filesystem.createDirectory' | 'daemon.filesystem.delete' | 'daemon.filesystem.download' | 'daemon.filesystem.getDirectoryTree' | 'daemon.filesystem.listDirectory' | 'daemon.filesystem.listFiles' | 'daemon.filesystem.listRoots' | 'daemon.filesystem.readFile' | 'daemon.filesystem.rename' | 'daemon.filesystem.transfer.cancel' | 'daemon.filesystem.upload' | 'daemon.filesystem.writeFile' | 'deployments.backups.configure' | 'deployments.backups.history' | 'deployments.backups.inventory' | 'deployments.backups.prune' | 'deployments.backups.restore' | 'deployments.backups.run' | 'deployments.backups.test' | 'deployments.backups.verify' | 'deployments.bindings.set' | 'deployments.cancel' | 'deployments.data.page' | 'deployments.data.size' | 'deployments.deploy' | 'deployments.domains.add' | 'deployments.domains.dns.create' | 'deployments.domains.dns.verify' | 'deployments.domains.get' | 'deployments.domains.list' | 'deployments.domains.page' | 'deployments.domains.remove' | 'deployments.domains.verify' | 'deployments.drift.read' | 'deployments.environments.controller.set' | 'deployments.environments.create' | 'deployments.environments.delete' | 'deployments.environments.get' | 'deployments.environments.list' | 'deployments.environments.maintenance.set' | 'deployments.environments.moveToRepository' | 'deployments.environments.telemetry.set' | 'deployments.environments.update' | 'deployments.health.current' | 'deployments.health.read' | 'deployments.logs.read' | 'deployments.observation.get' | 'deployments.prepare' | 'deployments.promote' | 'deployments.publish.prepare' | 'deployments.receipts.get' | 'deployments.receipts.list' | 'deployments.receipts.observe' | 'deployments.restart' | 'deployments.rollback' | 'deployments.suggestions.catalog' | 'deployments.suggestions.check' | 'deployments.targets.check' | 'deployments.targets.link' | 'deployments.targets.unlink' | 'deployments.teardown' | 'deployments.templates.instantiate' | 'desktop.displays.list' | 'desktop.notch.set' | 'desktop.windows.open' | 'devices.simulator.accessibility.press' | 'devices.simulator.accessibility.snapshot' | 'devices.simulator.app.launch' | 'devices.simulator.app.terminate' | 'devices.simulator.appearance.set' | 'devices.simulator.device.boot' | 'devices.simulator.device.powerOff' | 'devices.simulator.hardware.button' | 'devices.simulator.input.button' | 'devices.simulator.input.key' | 'devices.simulator.input.orientation' | 'devices.simulator.input.pinch' | 'devices.simulator.input.rotate' | 'devices.simulator.input.swipe' | 'devices.simulator.input.tap' | 'devices.simulator.input.text' | 'devices.simulator.lease.acquire' | 'devices.simulator.lease.release' | 'devices.simulator.lease.renew' | 'devices.simulator.list' | 'devices.simulator.location.clear' | 'devices.simulator.location.set' | 'devices.simulator.permission.set' | 'devices.simulator.push.send' | 'devices.simulator.rotation.set' | 'devices.simulator.screenshot.capture' | 'devices.simulator.sideband.request' | 'devices.simulator.stream.fps.set' | 'devices.simulator.stream.keyframe' | 'devices.simulator.stream.quality.set' | 'devices.simulator.stream.scale.set' | 'devices.simulator.stream.snapshot' | 'devices.simulator.textSize.set' | 'devices.simulator.url.open' | 'diagnostics.daemons.check' | 'diagnostics.diagnosis.run' | 'diagnostics.status.get' | 'discussion.access.grants.list' | 'discussion.access.grants.remove' | 'discussion.access.grants.set' | 'discussion.archive' | 'discussion.attachment.read' | 'discussion.attachment.remove' | 'discussion.candidates.list' | 'discussion.create' | 'discussion.get' | 'discussion.invite' | 'discussion.leave' | 'discussion.list' | 'discussion.list.view.get' | 'discussion.list.view.reset' | 'discussion.list.view.set' | 'discussion.owner.transfer' | 'discussion.participant.policy.set' | 'discussion.participant.remove' | 'discussion.participants.list' | 'discussion.pass' | 'discussion.post' | 'discussion.read' | 'discussion.read_state.set' | 'discussion.rename' | 'discussion.reply' | 'discussion.restore' | 'discussion.second_opinion.start' | 'discussion.settings.get' | 'discussion.settings.set' | 'doc.comment.reply' | 'doc.edit.accept' | 'doc.edit.decline' | 'doc.edit.propose' | 'doc.read' | 'execution.run.action' | 'execution.run.cancel_turn' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'execution.run.get' | 'execution.run.list' | 'execution.run.permission.respond' | 'execution.run.send' | 'execution.run.start' | 'execution.run.stop' | 'execution.run.stream.cancel' | 'execution.run.stream.read' | 'execution.run.stream.start' | 'execution.run.wait' | 'file.editor.resolve' | 'file.editor.save' | 'file.view.get' | 'file.view.preference.set' | 'file.view.set' | 'files.save' | 'follow.get' | 'follow.list' | 'follow.preferences.get' | 'follow.preferences.set' | 'follow.preview' | 'follow.remove' | 'follow.set' | 'friends.add' | 'friends.remove' | 'github.star' | 'github.star.status' | 'home.accounts.delete' | 'home.accounts.disable' | 'home.accounts.enable' | 'home.accounts.get' | 'home.accounts.list' | 'home.accounts.role.set' | 'home.accounts.search' | 'home.accounts.signOutEverywhere' | 'home.audit.list' | 'home.emptiness.get' | 'home.governance.claim' | 'home.governance.eligibility.get' | 'home.governance.get' | 'home.hub.layout.get' | 'home.hub.layout.update' | 'home.identity.connections.create' | 'home.identity.connections.disable' | 'home.identity.connections.enable' | 'home.identity.connections.list' | 'home.identity.connections.remove' | 'home.identity.connections.remove.preview' | 'home.identity.connections.settings.update' | 'home.identity.connections.test.consume' | 'home.identity.connections.test.start' | 'home.identity.workos.adminPortalLink.create' | 'home.identity.workos.connection.create' | 'home.identity.workos.connection.set' | 'home.identity.workos.reconcile' | 'home.mailDelivery.get' | 'home.mailDelivery.test' | 'home.policy.set' | 'home.public_profiles.handle_reclaim' | 'home.public_profiles.restore' | 'home.public_profiles.restrict' | 'home.reachNudge.dismiss' | 'home.reachability.get' | 'home.reachability.iroh.set' | 'home.retention.dryRun' | 'home.runtime.get' | 'home.runtime.restart' | 'home.search.rebuild' | 'home.settings.get' | 'home.settings.set' | 'homes.connect' | 'homes.connect_and_focus' | 'homes.forget' | 'homes.personal.create' | 'homes.reconnect' | 'homes.switch' | 'identity.githubApps.create' | 'identity.githubApps.list' | 'identity.githubApps.manifestSetup.start' | 'identity.githubApps.remove' | 'identity.githubApps.update' | 'identity.githubApps.verifyInstallation' | 'identity.providers.create' | 'identity.providers.disable' | 'identity.providers.enable' | 'identity.providers.list' | 'identity.providers.remove' | 'identity.providers.remove.preview' | 'identity.providers.secret.replace' | 'identity.providers.test.consume' | 'identity.providers.test.start' | 'identity.providers.update' | 'identity.providers.validate' | 'inbox.get' | 'inbox.mark_all_read' | 'inbox.notice.dismiss' | 'inbox.notice.reminder.set' | 'launch_profiles.create' | 'launch_profiles.delete' | 'launch_profiles.draft.discard' | 'launch_profiles.duplicate' | 'launch_profiles.edit' | 'launch_profiles.enabled.set' | 'launch_profiles.favorite.set' | 'launch_profiles.legacy.convert' | 'launch_profiles.legacy.preview' | 'launch_profiles.legacy.resolve_conflict' | 'launch_profiles.prompt_stack.update' | 'launch_profiles.publish' | 'launch_profiles.read' | 'launch_profiles.save' | 'launch_profiles.search' | 'launch_profiles.secrets.select' | 'launch_profiles.select' | 'links.openExternal' | 'localServices.actions.copyUrl' | 'localServices.actions.forget' | 'localServices.actions.openPreview' | 'localServices.actions.restartManaged' | 'localServices.actions.stopManaged' | 'localServices.actions.terminateDetected' | 'localServices.inventory.list' | 'localServices.inventory.refresh' | 'localServices.launcher.history.clear' | 'localServices.launcher.openPreview' | 'localServices.launcher.registerPreview' | 'localServices.launcher.snapshot' | 'localServices.launcher.start' | 'localServices.preview.openOrCreate' | 'localServices.preview.revoke' | 'localServices.preview.status' | 'localServices.publicPreview.copyUrl' | 'localServices.publicPreview.create' | 'localServices.publicPreview.revoke' | 'localServices.publicPreview.status' | 'machines.access.grant.remove' | 'machines.access.grant.set' | 'machines.access.grants.list' | 'machines.access.leave' | 'machines.access.prepareKeys' | 'machines.activity.list' | 'machines.add.command' | 'machines.add.local.cancel' | 'machines.add.local.start' | 'machines.add.ssh.cancel' | 'machines.add.ssh.respond' | 'machines.add.ssh.start' | 'machines.add.ssh.status' | 'machines.agentIsolation.preview' | 'machines.agentIsolation.set' | 'machines.agentIsolation.status' | 'machines.agents.install' | 'machines.agents.install.cancel' | 'machines.agents.install.list' | 'machines.agents.install.status' | 'machines.agents.list' | 'machines.agents.signIn.cancel' | 'machines.agents.signIn.restart' | 'machines.agents.signIn.start' | 'machines.agents.signIn.status' | 'machines.agents.uninstall' | 'machines.capabilities.detect' | 'machines.capabilities.install' | 'machines.cli.update' | 'machines.command.run' | 'machines.daemon.stop' | 'machines.detail' | 'machines.doctor.snapshot' | 'machines.guard.activity.list' | 'machines.guard.activity.undo' | 'machines.guard.get' | 'machines.guard.idleStop.keepRunning' | 'machines.guard.sessionCeiling.set' | 'machines.isolation.get' | 'machines.isolation.set' | 'machines.list' | 'machines.local.service.autostart.set' | 'machines.local.service.cancel' | 'machines.local.service.disconnect' | 'machines.local.service.pathExposure.set' | 'machines.local.service.restart' | 'machines.local.service.start' | 'machines.local.service.status' | 'machines.local.service.stop' | 'machines.local.service.update' | 'machines.managed.acquire' | 'machines.managed.birth.get' | 'machines.managed.bootstrap.respond' | 'machines.managed.bootstrap.retry' | 'machines.managed.cancel' | 'machines.managed.controller.update' | 'machines.managed.credentials.install' | 'machines.managed.delete' | 'machines.managed.exec' | 'machines.managed.get' | 'machines.managed.inspect' | 'machines.managed.list' | 'machines.managed.power.set' | 'machines.managed.rebuild' | 'machines.managed.references.get' | 'machines.managed.resize' | 'machines.managed.retention.update' | 'machines.managed.retire' | 'machines.managed.setup.skip' | 'machines.metadata.update' | 'machines.pairing.cancel' | 'machines.pairing.create' | 'machines.pools.create' | 'machines.pools.delete' | 'machines.pools.get' | 'machines.pools.list' | 'machines.pools.resolve' | 'machines.pools.update' | 'machines.presence.read' | 'machines.presets.archive' | 'machines.presets.create' | 'machines.presets.get' | 'machines.presets.list' | 'machines.presets.prepare' | 'machines.presets.restore' | 'machines.presets.update' | 'machines.processes.check' | 'machines.processes.get' | 'machines.processes.kill' | 'machines.processes.leftBehind.cleanUp' | 'machines.processes.list' | 'machines.processes.startAgain' | 'machines.processes.stop' | 'machines.provisioners.check' | 'machines.provisioners.list' | 'machines.provisioners.options' | 'machines.reachability.configure' | 'machines.reachability.inspect' | 'machines.reboot' | 'machines.remove' | 'machines.replacement.clear' | 'machines.replacement.set' | 'machines.resources.outcomes.read' | 'machines.resources.policy.get' | 'machines.resources.policy.set' | 'machines.roles.get' | 'machines.roles.list' | 'machines.roles.set' | 'machines.runs.list' | 'machines.scheduled.list' | 'machines.scheduled.watch' | 'machines.security.inspect' | 'machines.services.adopt' | 'machines.services.control' | 'machines.services.detail' | 'machines.services.discovery' | 'machines.services.exec' | 'machines.services.list' | 'machines.services.logs.read' | 'machines.services.unwatch' | 'machines.services.watch' | 'machines.setup.adminAccess.inspect' | 'machines.setup.adminAccess.set' | 'machines.setup.apply' | 'machines.setup.plan' | 'machines.setup.remove' | 'machines.setup.updates.apply' | 'machines.setup.updates.rollout' | 'machines.storage.category.list' | 'machines.storage.deleteNow' | 'machines.storage.docker.prune' | 'machines.storage.items.check' | 'machines.storage.path.capacity.get' | 'machines.storage.pile.get' | 'machines.storage.pile.set' | 'machines.storage.protected.add' | 'machines.storage.protected.remove' | 'machines.storage.scan.cancel' | 'machines.storage.scan.get' | 'machines.storage.scan.skip' | 'machines.storage.scan.start' | 'machines.storage.size.refresh' | 'machines.storage.suggestions.decline' | 'machines.storage.suggestions.list' | 'machines.storage.summary.get' | 'machines.storage.trash.empty' | 'machines.storage.trash.move' | 'machines.storage.trash.restore' | 'machines.storage.worktrees.list' | 'machines.terminal.close' | 'machines.terminal.list' | 'machines.terminal.open' | 'machines.terminal.read' | 'machines.terminal.restart' | 'machines.terminal.write' | 'machines.vitals.get' | 'machines.vitals.history.get' | 'machines.vitals.summaries.list' | 'machines.work.summary.get' | 'machines.worker.policy.get' | 'machines.worker.policy.set' | 'mcp.found.adopt' | 'mcp.found.list' | 'mcp.rules.set' | 'mcp.servers.create' | 'mcp.servers.delete' | 'mcp.servers.duplicate' | 'mcp.servers.import' | 'mcp.servers.list' | 'mcp.servers.read' | 'mcp.servers.signIn.start' | 'mcp.servers.test' | 'mcp.servers.tools.list' | 'mcp.servers.tools.set' | 'mcp.servers.update' | 'media.annotation.apply' | 'media.annotation.read' | 'memory.clear_index' | 'memory.decision.save' | 'memory.ensure_up_to_date' | 'memory.forget' | 'memory.get_window' | 'memory.list' | 'memory.read' | 'memory.remember' | 'memory.search' | 'memory.status' | 'memory.update' | 'models.favorite.set' | 'notifications.desktop.permission.read' | 'notifications.desktop.permission.request' | 'notifications.expoPush.update' | 'notifications.notify_me' | 'notifications.push.permission.read' | 'notifications.push.permission.request' | 'notifications.push.register' | 'notifications.push.test' | 'notifications.push.tokens.list' | 'notifications.push.tokens.remove' | 'notifications.sounds.preview' | 'notifications.test' | 'notifications.webhooks.add' | 'notifications.webhooks.list' | 'notifications.webhooks.remove' | 'notifications.webhooks.signingSecret.clear' | 'notifications.webhooks.signingSecret.set' | 'notifications.webhooks.test' | 'notifications.webhooks.update' | 'paths.list_recent' | 'peerMediation.observability.snapshot' | 'peerMediation.observability.subscribe' | 'peerMediation.observability.unsubscribe' | 'pet.delete' | 'pet.import' | 'plugin.webhook.delivery.discard' | 'plugin.webhook.delivery.movePending' | 'plugin.webhook.delivery.replay' | 'plugin.webhook.endpoint.checkCorrespondence' | 'plugin.webhook.endpoint.convergeTarget' | 'plugin.webhook.endpoint.credential.configure' | 'plugin.webhook.endpoint.credential.finishRotation' | 'plugin.webhook.endpoint.credential.rotate' | 'plugin.webhook.endpoint.ensure' | 'plugin.webhook.endpoint.read' | 'plugin.webhook.endpoint.retarget' | 'plugin.webhook.endpoint.revoke' | 'plugins.account.cache.clear' | 'plugins.account.hosting.remove' | 'plugins.account.hosting.set' | 'plugins.account.release.select' | 'plugins.change.status' | 'plugins.collections.shared.get' | 'plugins.collections.shared.grants.list' | 'plugins.collections.shared.grants.revoke' | 'plugins.collections.shared.grants.set' | 'plugins.collections.shared.list' | 'plugins.collections.shared.put' | 'plugins.dev.build' | 'plugins.dev.install' | 'plugins.dev.publication.inspect' | 'plugins.dev.publication.prepare' | 'plugins.dev.publication.status' | 'plugins.dev.publish' | 'plugins.dev.submit' | 'plugins.dev.test' | 'plugins.dev.typecheck' | 'plugins.dev.unregister' | 'plugins.disable' | 'plugins.doctor' | 'plugins.enable' | 'plugins.execution_origin.clear' | 'plugins.execution_origin.list' | 'plugins.execution_origin.set' | 'plugins.git.preview' | 'plugins.install' | 'plugins.list' | 'plugins.logs.read' | 'plugins.npm_registry_profiles.add' | 'plugins.npm_registry_profiles.list' | 'plugins.npm_registry_profiles.login' | 'plugins.npm_registry_profiles.logout' | 'plugins.npm_registry_profiles.remove' | 'plugins.npm_registry_profiles.test' | 'plugins.npm_registry_profiles.update' | 'plugins.pack' | 'plugins.permissions.grants.dismissRequest' | 'plugins.permissions.grants.grant' | 'plugins.permissions.grants.list' | 'plugins.permissions.grants.request' | 'plugins.permissions.grants.revoke' | 'plugins.reload' | 'plugins.rollback' | 'plugins.scaffold' | 'plugins.sessionHooks.disable' | 'plugins.sessionHooks.enable' | 'plugins.sessionHooks.install' | 'plugins.sessionHooks.status.get' | 'plugins.sessionHooks.uninstall' | 'plugins.settings.get' | 'plugins.settings.list' | 'plugins.settings.reset' | 'plugins.settings.secret.bind' | 'plugins.settings.secret.delete' | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.set' | 'plugins.trust.forget' | 'plugins.uninstall' | 'plugins.update_policy.set' | 'projects.compute.exec' | 'projects.context.update' | 'projects.deploymentDefaults.read' | 'projects.deploymentDefaults.set' | 'projects.execution.output.copy' | 'projects.execution.output.open' | 'projects.execution.output.read' | 'projects.inspect' | 'projects.list' | 'projects.manifest.update' | 'projects.open' | 'projects.organization.color.set' | 'projects.organization.update' | 'projects.pages.list' | 'projects.prepare' | 'projects.readiness.read' | 'projects.script.run' | 'projects.service.placement.get' | 'projects.service.placement.set' | 'projects.service.relocate' | 'projects.services.pin' | 'projects.sessionDefaults.get' | 'projects.setup.set' | 'projects.sources.create' | 'projects.sources.delete' | 'projects.sources.list' | 'projects.sources.moveToTeam' | 'projects.sources.read' | 'projects.sources.setupRequirements' | 'projects.sources.update' | 'projects.starters.create' | 'projects.trust.list' | 'projects.trust.revoke' | 'projects.visibility.set' | 'projects.worker.copy.inspect' | 'projects.worker.copy.retire' | 'projects.worker.preferences.get' | 'projects.worker.preferences.reset' | 'projects.worker.preferences.set' | 'projects.worker.status' | 'projects.workspace.forget' | 'projects.workspace.update' | 'projects.worktree.ports.reassign' | 'prompt_bundle.update' | 'prompt_doc.create' | 'prompt_doc.favorite.set' | 'prompt_doc.get' | 'prompt_doc.update' | 'prompt_registry.install' | 'prompts.invocation.create' | 'prompts.invocation.delete' | 'prompts.invocation.resolve' | 'prompts.invocation.update' | 'prompts.invocations.list' | 'prompts.library.list' | 'prompts.stack.update' | 'providers.binding.status' | 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.delete' | 'providers.connections.describe' | 'providers.connections.duplicate' | 'providers.connections.enable_detected' | 'providers.connections.enabled.set' | 'providers.connections.endpoint.set' | 'providers.connections.secrets.bind' | 'providers.connections.start_local' | 'providers.connections.update' | 'providers.defaults.set' | 'providers.gateways.choose' | 'providers.legacy.prepare' | 'providers.models.cancel_load' | 'providers.models.experimental.confirm' | 'providers.models.list' | 'providers.models.load' | 'providers.models.manual.add' | 'providers.models.manual.remove' | 'providers.models.projection' | 'providers.models.refresh' | 'providers.models.source_visibility.set' | 'providers.models.visibility.bulk' | 'providers.models.visibility.reset' | 'providers.models.visibility.set' | 'providers.probe' | 'providers.usage.refresh' | 'registries.items.list' | 'registries.items.read' | 'registries.sources.create' | 'registries.sources.delete' | 'registries.sources.detect' | 'registries.sources.list' | 'registries.sources.token.set' | 'registries.sources.update' | 'registries.updates.check' | 'relay.access.configure' | 'relay.access.disable' | 'relay.access.status' | 'relay.runtime.install_or_update' | 'relay.runtime.open_path' | 'relay.runtime.personal_home.backup' | 'relay.runtime.personal_home.choose_archive' | 'relay.runtime.personal_home.choose_backup_destination' | 'relay.runtime.personal_home.claim' | 'relay.runtime.personal_home.erase' | 'relay.runtime.personal_home.inspect' | 'relay.runtime.personal_home.recover_restore' | 'relay.runtime.personal_home.relocate' | 'relay.runtime.personal_home.restore' | 'relay.runtime.personal_home.verify_backup' | 'relay.runtime.restart' | 'relay.runtime.reveal_output' | 'relay.runtime.start' | 'relay.runtime.status' | 'relay.runtime.stop' | 'relay.runtime.task.cancel' | 'relay.runtime.uninstall' | 'remote_hosts.add' | 'remote_hosts.cli.install_or_update' | 'remote_hosts.connect' | 'remote_hosts.credential.change' | 'remote_hosts.daemon.install_or_update' | 'remote_hosts.daemon.restart' | 'remote_hosts.daemon.start' | 'remote_hosts.daemon.stop' | 'remote_hosts.delete' | 'remote_hosts.duplicate' | 'remote_hosts.edit' | 'remote_hosts.list' | 'remote_hosts.personal_home.erase' | 'remote_hosts.read' | 'remote_hosts.relay.access.status' | 'remote_hosts.relay.configure' | 'remote_hosts.relay.install_or_update' | 'remote_hosts.relay.restart' | 'remote_hosts.relay.start' | 'remote_hosts.relay.status' | 'remote_hosts.relay.stop' | 'remote_hosts.relay.test' | 'remote_hosts.relay.use' | 'remote_hosts.save' | 'remote_hosts.setup_as_machine' | 'remote_hosts.ssh.discover' | 'remote_hosts.trusted_keys.clear' | 'remote_hosts.trusted_keys.list' | 'remote_hosts.trusted_keys.remove' | 'remote_hosts.tunnel.list' | 'remote_hosts.tunnel.stop' | 'repository.upload.pick' | 'review.apply' | 'review.engines.list' | 'review.explain_findings' | 'review.get' | 'review.history.list' | 'review.human.get' | 'review.new_round' | 'review.prepare_round' | 'review.reviewers.set' | 'review.settle_round' | 'review.start' | 'review.verdict.submit' | 'review.walkthrough' | 'reviews.comments.attachEvidence' | 'reviews.comments.bulkTransition' | 'reviews.comments.claimPublicationDispatch' | 'reviews.comments.create' | 'reviews.comments.edit' | 'reviews.comments.get' | 'reviews.comments.list' | 'reviews.comments.redact' | 'reviews.comments.reply' | 'reviews.comments.setDisposition' | 'reviews.comments.transition' | 'reviews.list' | 'roles.create' | 'roles.delete' | 'roles.get' | 'roles.list' | 'roles.override.reset' | 'roles.override.set' | 'roles.update' | 'scm.backend.describe' | 'scm.blame.get' | 'scm.branch.checkout' | 'scm.branch.create' | 'scm.branch.list' | 'scm.branch.merge' | 'scm.branch.operation.abort' | 'scm.branch.operation.continue' | 'scm.branch.operation.skip' | 'scm.branch.rebase' | 'scm.change.discard' | 'scm.change.exclude' | 'scm.change.include' | 'scm.commit.backout' | 'scm.commit.create' | 'scm.commit.resolveOutcome' | 'scm.commit.undoLast' | 'scm.conflict.acceptSide' | 'scm.conflict.markResolved' | 'scm.diff.commit' | 'scm.diff.file' | 'scm.diffSummary.addOutputs' | 'scm.diffSummary.capture' | 'scm.diffSummary.commitPlan.accept' | 'scm.diffSummary.commitPlan.cancel' | 'scm.diffSummary.commitPlan.includeHookChanges' | 'scm.diffSummary.commitPlan.recover' | 'scm.diffSummary.commitPlan.stop' | 'scm.diffSummary.discuss' | 'scm.diffSummary.draftPullRequest' | 'scm.diffSummary.generate' | 'scm.diffSummary.refine' | 'scm.diffSummary.result.clear' | 'scm.diffSummary.result.delete' | 'scm.diffSummary.result.edit' | 'scm.diffSummary.result.list' | 'scm.diffSummary.result.read' | 'scm.diffSummary.result.undo' | 'scm.diffSummary.reviewed.mark' | 'scm.diffSummary.reviewed.unmark' | 'scm.file.read' | 'scm.history.entries' | 'scm.hostingRepository.describePublishTargets' | 'scm.hostingRepository.get' | 'scm.hostingRepository.publish' | 'scm.hostingRepository.resolveAddress' | 'scm.log.list' | 'scm.pullRequest.checkout' | 'scm.pullRequest.get' | 'scm.pullRequest.list' | 'scm.pullRequest.openCompose' | 'scm.pullRequest.openOrReuse' | 'scm.pullRequest.prepareWorktree' | 'scm.pullRequest.runStacked' | 'scm.remote.add' | 'scm.remote.fetch' | 'scm.remote.publish' | 'scm.remote.pull' | 'scm.remote.push' | 'scm.remote.remove' | 'scm.remote.setUrl' | 'scm.repository.clone' | 'scm.repository.discover' | 'scm.repository.init' | 'scm.repository.removeIndexLock' | 'scm.reviewWorkspace.materializePrepared' | 'scm.stash.apply' | 'scm.stash.create' | 'scm.stash.drop' | 'scm.stash.list' | 'scm.stash.pop' | 'scm.stash.show' | 'scm.status.snapshot' | 'scm.suggestion.apply' | 'scm.worktree.create' | 'scm.worktree.prune' | 'scm.worktree.remove' | 'scm.worktrees.enrichment' | 'screenCapture.addToDraft' | 'screenCapture.copy' | 'screenCapture.discard' | 'screenCapture.open' | 'screenCapture.permissions.read' | 'screenCapture.permissions.request' | 'screenCapture.privacy.set' | 'screenCapture.recent.list' | 'screenCapture.recording.edit' | 'screenCapture.recording.pause' | 'screenCapture.recording.read' | 'screenCapture.recording.resume' | 'screenCapture.recording.status' | 'screenCapture.recording.stop' | 'screenCapture.send' | 'screenCapture.showInFolder' | 'screenCapture.start' | 'screenCapture.targets.list' | 'screenCapture.windowText.read' | 'search.conversations' | 'search.settings.get' | 'search.settings.set' | 'secrets.create' | 'secrets.delete' | 'secrets.export' | 'secrets.link' | 'secrets.list' | 'secrets.shared.create' | 'secrets.shared.delete' | 'secrets.shared.disclosures.list' | 'secrets.shared.grants.set' | 'secrets.shared.list' | 'secrets.shared.promote' | 'secrets.shared.recipients.list' | 'secrets.shared.repair' | 'secrets.shared.reveal' | 'secrets.shared.update' | 'secrets.update' | 'secrets.usedBy' | 'servers.list' | 'session.access.accounts.search' | 'session.access.candidates.inspect' | 'session.access.context.set' | 'session.access.encryption.prepare' | 'session.access.encryption.reprepare' | 'session.access.grant.remove' | 'session.access.grant.set' | 'session.access.grants.list' | 'session.access.layout.update' | 'session.access.principals.resolve' | 'session.activity.get' | 'session.agent.transition' | 'session.approval_profile.set' | 'session.approval_reviewer.set' | 'session.archive' | 'session.attention.set' | 'session.authoring.open' | 'session.board.get' | 'session.board.item.remove' | 'session.board.item.upsert' | 'session.board.layout.update' | 'session.bot.face.set' | 'session.bot.set' | 'session.capabilities.get' | 'session.capabilities.set' | 'session.checkpoint' | 'session.checkpoint_code_rollback' | 'session.compact' | 'session.config_option.set' | 'session.connected_services_auth.set' | 'session.context.update' | 'session.continuation.inspect' | 'session.continue_with_replay' | 'session.control.switch' | 'session.coordinator.enable' | 'session.delete' | 'session.delivery.mute.list' | 'session.delivery.mute.remove' | 'session.delivery.mute.set' | 'session.draft.agent.set' | 'session.draft.append' | 'session.draft.delete' | 'session.draft.directory.set' | 'session.draft.model.set' | 'session.draft.open' | 'session.events.get' | 'session.exchange.control' | 'session.export' | 'session.fork' | 'session.goal.clear' | 'session.goal.get' | 'session.goal.set' | 'session.handoff' | 'session.handoff.abort' | 'session.handoff.commit' | 'session.handoff.prepare_target' | 'session.handoff.prepare_target.resume' | 'session.handoff.prepare_target_result.get' | 'session.handoff.status.get' | 'session.history.get' | 'session.input.handoff' | 'session.input.result.get' | 'session.instructions.set' | 'session.list' | 'session.list.view.get' | 'session.list.view.reset' | 'session.list.view.set' | 'session.log.tail' | 'session.manager.set' | 'session.memory.set' | 'session.message.reply' | 'session.message.send' | 'session.messages.pins' | 'session.messages.recent.get' | 'session.mode.set' | 'session.model.set' | 'session.model.unarm' | 'session.needs_you.raise' | 'session.notes.set' | 'session.open' | 'session.organization.appearance.set' | 'session.organization.move' | 'session.organization.pin.set' | 'session.pending.action.set' | 'session.pending.dismiss' | 'session.pending.edit' | 'session.pending.markHandled' | 'session.pending.next' | 'session.pending.reorder' | 'session.pending.requeue' | 'session.pending.resetStart.cancel' | 'session.pending.resetStart.set' | 'session.pending.retry' | 'session.pending.sendAsNew' | 'session.pending.sendNow' | 'session.pending.withdraw' | 'session.pendingInput.interruptAndRun' | 'session.permission.remote.grants.list' | 'session.permission.remote.grants.revoke' | 'session.permission.remote.pending.list' | 'session.permission.remote.respond' | 'session.permission.respond' | 'session.permission_mode.set' | 'session.presentation.apply' | 'session.public_link.create' | 'session.public_link.get' | 'session.public_link.remove' | 'session.read_state.set' | 'session.responsibility.candidates.list' | 'session.responsibility.set' | 'session.restore' | 'session.retention.leaving.dismiss' | 'session.retention.leaving.list' | 'session.retention.summary.get' | 'session.role.set' | 'session.roles.add' | 'session.roles.apply_to_reports' | 'session.roles.override.clear' | 'session.roles.override.set' | 'session.roles.remove' | 'session.rollback' | 'session.runtime.refresh' | 'session.section.set' | 'session.sections.archive' | 'session.sections.create' | 'session.sections.delete' | 'session.sections.list' | 'session.sections.reorder' | 'session.sections.update' | 'session.skill_catalog.list' | 'session.space_membership.set' | 'session.spawn_new' | 'session.status.clear' | 'session.status.get' | 'session.status.set_progress' | 'session.status.set_reason' | 'session.stop' | 'session.tags.create' | 'session.tags.delete' | 'session.tags.list' | 'session.tags.rename' | 'session.tags.set' | 'session.target.primary.set' | 'session.target.tracked.set' | 'session.targets.resolve' | 'session.tasks.set' | 'session.terminalComposer.clear' | 'session.terminals.close' | 'session.terminals.close_others' | 'session.terminals.close_tab' | 'session.terminals.detach' | 'session.terminals.focus' | 'session.terminals.list' | 'session.terminals.list_view' | 'session.terminals.open' | 'session.terminals.open_in_details' | 'session.terminals.rename' | 'session.terminals.reorder' | 'session.terminals.resize' | 'session.terminals.restart' | 'session.terminals.run_script' | 'session.terminals.split' | 'session.title.set' | 'session.transcript.get' | 'session.turn.cancel' | 'session.unarchive' | 'session.update.post' | 'session.usageLimit.checkNow' | 'session.usageLimit.consumeResetCredit' | 'session.usageLimit.waitResume.cancel' | 'session.usageLimit.waitResume.enable' | 'session.user_action.answer' | 'session.user_action.remote.answer' | 'session.vendor_plugin_catalog.list' | 'session.view.toolCalls.set' | 'session.voice.preference.set' | 'session.wait.idle' | 'session.work.get' | 'session.work_state.get' | 'session.workspace.return.apply' | 'session.workspace.return.capture' | 'session.workspace.return.prepare' | 'sessions.external.backgroundFollow.set' | 'sessions.external.candidate.delete' | 'sessions.external.candidates.list' | 'sessions.external.follow' | 'sessions.external.link.ensure' | 'sessions.external.materialize.start' | 'sessions.external.operation.cancel' | 'sessions.external.operation.discard' | 'sessions.external.operation.resume' | 'sessions.external.operation.retry' | 'sessions.external.operation.status.get' | 'sessions.external.status.get' | 'sessions.external.takeover' | 'sessions.external.takeover.start' | 'sessions.external.transcript.page' | 'sessions.external.transcript.readAfter' | 'sessions.external.unfollow' | 'sessions.runner.activation.cancel' | 'sessions.runner.activation.create' | 'sessions.runner.activation.get' | 'sessions.spawn.capabilities.preview' | 'sessions.spawn.connected_services.list' | 'sessions.spawn.mcp_servers.preview' | 'sessions.spawn.profiles.list' | 'sessions.subagents.complete' | 'sessions.subagents.get' | 'sessions.subagents.list' | 'sessions.subagents.updateStatus' | 'sessions.subagents.upsert' | 'sessions.subagents.watch' | 'settings.column.filter.clear' | 'settings.column.filter.get' | 'settings.column.filter.set' | 'settings.get' | 'settings.invoke' | 'settings.list' | 'settings.reset' | 'settings.set' | 'shell.column.get' | 'shell.column.set' | 'skills.create' | 'skills.delete' | 'skills.duplicate' | 'skills.export' | 'skills.found.adopt' | 'skills.found.list' | 'skills.found.read' | 'skills.install' | 'skills.list' | 'skills.machine.install' | 'skills.machine.uninstall' | 'skills.read' | 'skills.rules.set' | 'skills.update' | 'skills.updates.apply' | 'skills.updates.diff' | 'storage.inventory.read' | 'subagents.delegate.start' | 'subagents.plan.start' | 'supporter.ask.close' | 'supporter.code.apply' | 'supporter.credits.list' | 'supporter.github.link' | 'supporter.profile.get' | 'supporter.profile.update' | 'supporter.ring.set' | 'tasks.internal.create' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.grants' | 'tasks.internal.labels.clearColor' | 'tasks.internal.labels.setColor' | 'tasks.internal.list' | 'tasks.internal.prepare' | 'tasks.internal.read' | 'tasks.internal.reorder' | 'tasks.internal.session.link' | 'tasks.internal.share' | 'tasks.internal.transition' | 'tasks.internal.unshare' | 'teams.archive' | 'teams.create' | 'teams.credentials.activity.list' | 'teams.credentials.audience.set' | 'teams.credentials.create' | 'teams.credentials.delete' | 'teams.credentials.entitled.list' | 'teams.credentials.externalKeys.authorize' | 'teams.credentials.externalKeys.create' | 'teams.credentials.externalKeys.list' | 'teams.credentials.externalKeys.revoke' | 'teams.credentials.externalKeys.revokeAll' | 'teams.credentials.get' | 'teams.credentials.limits.delete' | 'teams.credentials.limits.list' | 'teams.credentials.limits.upsert' | 'teams.credentials.list' | 'teams.credentials.preparation.get' | 'teams.credentials.requestPolicySupport.get' | 'teams.credentials.sourceResources.list' | 'teams.credentials.sources.list' | 'teams.credentials.test' | 'teams.credentials.update' | 'teams.credentials.usage.export' | 'teams.credentials.usage.query' | 'teams.directory.groups.list' | 'teams.directory.people.list' | 'teams.directory.sourceSetup.list' | 'teams.directory.sources.create' | 'teams.directory.sources.get' | 'teams.directory.sources.list' | 'teams.directory.sources.pause' | 'teams.directory.sources.remove' | 'teams.directory.sources.remove.preview' | 'teams.directory.sources.resume' | 'teams.directory.sources.sync' | 'teams.externalGroupBindings.list' | 'teams.externalGroupBindings.remove' | 'teams.externalGroupBindings.set' | 'teams.get' | 'teams.groups.archive' | 'teams.groups.create' | 'teams.groups.get' | 'teams.groups.list' | 'teams.groups.members.add' | 'teams.groups.members.list' | 'teams.groups.members.remove' | 'teams.groups.restore' | 'teams.groups.update' | 'teams.identity.connections.create' | 'teams.identity.connections.disable' | 'teams.identity.connections.enable' | 'teams.identity.connections.list' | 'teams.identity.connections.remove' | 'teams.identity.connections.remove.preview' | 'teams.identity.connections.settings.update' | 'teams.identity.connections.test.consume' | 'teams.identity.connections.test.start' | 'teams.identity.workos.adminPortalLink.create' | 'teams.identity.workos.connection.create' | 'teams.identity.workos.connection.set' | 'teams.identity.workos.reconcile' | 'teams.invitations.accept' | 'teams.invitations.accept.prepareApproval' | 'teams.invitations.create' | 'teams.invitations.list' | 'teams.invitations.preview' | 'teams.invitations.reissue' | 'teams.invitations.revoke' | 'teams.list' | 'teams.logo.remove' | 'teams.logo.set' | 'teams.members.add' | 'teams.members.get' | 'teams.members.groups.list' | 'teams.members.history.preparation.get' | 'teams.members.history.prepare' | 'teams.members.leave' | 'teams.members.list' | 'teams.members.management.set' | 'teams.members.reactivate' | 'teams.members.remove' | 'teams.members.role.set' | 'teams.members.suspend' | 'teams.policy.set' | 'teams.restore' | 'teams.seats.get' | 'teams.setup.run' | 'teams.sharedResources.summary' | 'teams.update' | 'template.draft' | 'template.export_file' | 'template.follow.stop' | 'template.instantiate' | 'template.open' | 'template.preview' | 'template.release' | 'template.updates.apply' | 'template.updates.diff' | 'template.updates.skip' | 'tools.call' | 'tools.describe' | 'tools.search' | 'transcript.follow' | 'transcript.import' | 'transcript.page' | 'transcript.readAfter' | 'transcript.search' | 'transcript.unfollow' | 'ui.command_palette.invoke' | 'ui.command_palette.list' | 'ui.current_context.command.invoke' | 'ui.current_context.read' | 'ui.find' | 'ui.pet.choose' | 'ui.prompts.history' | 'ui.prompts.picker.apply' | 'ui.prompts.picker.open' | 'ui.prompts.picker.select' | 'ui.voice_agent.teleport' | 'ui.voice_global.brief.close' | 'ui.voice_global.brief.request' | 'ui.voice_global.brief.retry' | 'ui.voice_global.brief.stop' | 'ui.voice_global.companion.reveal' | 'ui.voice_global.continue_conversation' | 'ui.voice_global.conversations.list' | 'ui.voice_global.conversations.open' | 'ui.voice_global.dictation.cancel' | 'ui.voice_global.dictation.dismiss' | 'ui.voice_global.dictation.finish' | 'ui.voice_global.dictation.retry' | 'ui.voice_global.dictation.start' | 'ui.voice_global.dismiss' | 'ui.voice_global.end' | 'ui.voice_global.get' | 'ui.voice_global.glance.close' | 'ui.voice_global.glance.open' | 'ui.voice_global.history.clear' | 'ui.voice_global.history.export' | 'ui.voice_global.history.load_older' | 'ui.voice_global.history.search' | 'ui.voice_global.hold_begin' | 'ui.voice_global.hold_cancel' | 'ui.voice_global.hold_release' | 'ui.voice_global.new_conversation' | 'ui.voice_global.open_conversation' | 'ui.voice_global.position.set' | 'ui.voice_global.recover' | 'ui.voice_global.reset' | 'ui.voice_global.say.start' | 'ui.voice_global.say.stop' | 'ui.voice_global.set_muted' | 'ui.voice_global.setup.close' | 'ui.voice_global.setup.microphone.permission.request' | 'ui.voice_global.setup.open' | 'ui.voice_global.setup.system_settings.open' | 'ui.voice_global.start' | 'ui.voice_global.transcript.set_visible' | 'ui.voice_global.turn_control' | 'updates.batch.start' | 'updates.batch.stop' | 'updates.check' | 'updates.get' | 'usage.calendar.export' | 'usage.coach.apply' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.undo' | 'usage.export' | 'usage.history.read' | 'usage.prices.get' | 'usage.prices.refresh' | 'usage.query' | 'usage.recap.compose' | 'usage.recap.deliver' | 'usage.recap.export' | 'usage.recap.private.compose' | 'usage.recap.private.deliver' | 'usage.recap.private.export' | 'usage.sources.consent.set' | 'usage.sources.discover' | 'usage.sources.dismiss' | 'usage.sources.get' | 'usage.sources.history.delete' | 'usage.sources.root.set' | 'usage.sources.stop' | 'voice_agent.start' | 'wait' | 'webhooks.call' | 'widgets.area.layout.create' | 'widgets.area.layout.delete' | 'widgets.area.layout.list' | 'widgets.area.layout.rename' | 'widgets.area.layout.reorder' | 'widgets.area.layout.reset' | 'widgets.area.layout.select' | 'widgets.area.layout.undo' | 'widgets.catalog.list' | 'widgets.definition.create' | 'widgets.definition.delete' | 'widgets.definition.duplicate' | 'widgets.definition.get' | 'widgets.definition.list' | 'widgets.definition.saveFromSession' | 'widgets.definition.update' | 'widgets.fragment.create' | 'widgets.fragment.delete' | 'widgets.fragment.duplicate' | 'widgets.fragment.get' | 'widgets.fragment.list' | 'widgets.fragment.update' | 'widgets.group.add' | 'widgets.group.create' | 'widgets.group.inputs.set' | 'widgets.group.set' | 'widgets.group.ungroup' | 'widgets.item.add' | 'widgets.item.frame.set' | 'widgets.item.inputs.get' | 'widgets.item.inputs.reset' | 'widgets.item.inputs.set' | 'widgets.item.inputs.validate' | 'widgets.item.list' | 'widgets.item.move' | 'widgets.item.network.set' | 'widgets.item.refresh' | 'widgets.item.remove' | 'widgets.item.rename' | 'widgets.item.size.set' | 'widgets.snapshot.post' | 'workflow.activity.list' | 'workflow.authoring.conversation.bind' | 'workflow.authoring.draft.discard' | 'workflow.authoring.draft.edit' | 'workflow.authoring.draft.get' | 'workflow.authoring.draft.redo' | 'workflow.authoring.draft.save' | 'workflow.authoring.draft.undo' | 'workflow.definition.capture' | 'workflow.definition.create' | 'workflow.definition.delete' | 'workflow.definition.edit' | 'workflow.definition.export' | 'workflow.definition.get' | 'workflow.definition.import' | 'workflow.definition.list' | 'workflow.definition.update' | 'workflow.discussion.round.project' | 'workflow.events.list' | 'workflow.library.view.get' | 'workflow.library.view.reset' | 'workflow.library.view.set' | 'workflow.run.cancel' | 'workflow.run.delete' | 'workflow.run.get' | 'workflow.run.invocations.complete_review' | 'workflow.run.invocations.get' | 'workflow.run.invocations.list' | 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.retry' | 'workflow.run.list' | 'workflow.run.pause' | 'workflow.run.read_state.set' | 'workflow.run.resume' | 'workflow.run.review.draft.set' | 'workflow.run.start' | 'workflow.run.summaries' | 'workflow.run.view.get' | 'workflow.run.view.reset' | 'workflow.run.view.set' | 'workflow.run.wait' | 'workflow.starters.list' | 'workflow.starters.resolve' | 'workflow.subjects.list' | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.remove' | 'workflow.trigger.run_now' | 'workflow.trigger.test' | 'workflow.trigger.update' | 'workflow.validate' | 'workspace.files.link.get' | 'workspace.files.replace' | 'workspace.files.replace.preview' | 'workspace.files.search' | 'workspace.groups.focus' | 'workspace.groups.maximize' | 'workspace.groups.restore' | 'workspace.resize' | 'workspace.split' | 'workspace.sync.conflict.inspect' | 'workspace.sync.conflict.resolve' | 'workspace.sync.conflicts.list' | 'workspace.sync.relationship.create' | 'workspace.sync.relationship.disable' | 'workspace.sync.relationship.enable' | 'workspace.sync.relationship.flush' | 'workspace.sync.relationship.replace' | 'workspace.sync.relationship.terminate' | 'workspace.sync.relationships.list' | 'workspace.tabs.activate' | 'workspace.tabs.close' | 'workspace.tabs.close_all' | 'workspace.tabs.close_left' | 'workspace.tabs.close_others' | 'workspace.tabs.close_right' | 'workspace.tabs.closed.list' | 'workspace.tabs.list' | 'workspace.tabs.move' | 'workspace.tabs.open' | 'workspace.tabs.pin' | 'workspace.tabs.reopen' | 'workspace.tabs.reorder' | ActionDtoShape_ced0351403049665
-][0];
 export type ActionDtoShape_6e9ca587a80f6caa = [
     {
         active: null | string;
@@ -21623,6 +21020,37 @@ export type ActionDtoShape_6e9ca587a80f6caa = [
 ][0];
 export type ActionDtoShape_6e9f87b2223ae833 = [
     undefined | ActionDtoShape_16a6962202cdba9d
+][0];
+export type ActionDtoShape_6ea13fabdb7789bc = [
+    {
+        v: 1;
+        recordId: string;
+        resolution: 'accepted_observations';
+        range: ActionDtoShape_d52a3ad02377c2be;
+        encoding: 'meter_readings_runs_v1';
+        bases: ActionDtoShape_bf167ef42d6fb972[];
+        meterDefinitions: ActionDtoShape_61447d97c193244d[];
+        meters: [
+            number,
+            null | number,
+            null | number,
+            null | number,
+            null | number,
+            ActionDtoShape_97c57411e63bdaa3
+        ][];
+        subscriptions: ActionDtoShape_168c340dbba6c7e0[];
+        observations: [
+            number,
+            number[],
+            null | number,
+            [
+                string,
+                number,
+                number,
+                null | number
+            ][]
+        ][];
+    }
 ][0];
 export type ActionDtoShape_6ea5395eb7bfa696 = [
     undefined | ActionDtoShape_b380b9a7967adb10
@@ -21665,6 +21093,17 @@ export type ActionDtoShape_6ecb8ccbd5317322 = [
     {
         path: string;
         code: 'both_changed';
+    }
+][0];
+export type ActionDtoShape_6eddaa743ec34f4f = [
+    {
+        width: 'full' | 'half';
+        frameStyle: 'card' | 'plain';
+        dividers: 'hairline' | 'none';
+        children: ActionDtoShape_a33b2d606d1937e7[];
+        title?: string | undefined;
+        titleKey?: string | undefined;
+        context?: ActionDtoShape_3c18fe90e8d54245;
     }
 ][0];
 export type ActionDtoShape_6ef34bc4a1decd44 = [
@@ -21761,9 +21200,6 @@ export type ActionDtoShape_6f5420b123f17007 = [
         kind: 'bundled';
     } | ActionDtoShape_89b364460f8e3e48
 ][0];
-export type ActionDtoShape_6f601897606057e4 = [
-    undefined | ActionDtoShape_336ada4d9867b3ce
-][0];
 export type ActionDtoShape_6f831cc84cc05522 = [
     {
         kind: 'element';
@@ -21771,6 +21207,15 @@ export type ActionDtoShape_6f831cc84cc05522 = [
         label: string;
         color: 'blue' | 'green' | 'ink' | 'orange' | 'purple' | 'red' | 'yellow';
         id: string;
+    }
+][0];
+export type ActionDtoShape_6f874c63a56e725b = [
+    {
+        sourceArtifactId: string;
+        lastRun: ActionDtoShape_379df86c086a1c7b;
+        recent: ActionDtoShape_1e810c5ba36568cd[];
+        needsYouCount: number;
+        needsYouRunId: null | string;
     }
 ][0];
 export type ActionDtoShape_6f8f816b6b171316 = [
@@ -21826,9 +21271,6 @@ export type ActionDtoShape_6fd4ae5085bdc1e8 = [
         purpose: 'dataRole';
         role: 'readOnlyPassword' | 'write';
     }
-][0];
-export type ActionDtoShape_6fdd161b37e118b9 = [
-    ActionDtoShape_4d8255ffe0ea9285 | ActionDtoShape_1678e23f2b89e35e | ActionDtoShape_9f81aad826a4b436 | ActionDtoShape_66904497a188eb92 | ActionDtoShape_18c33582c849d2c8 | ActionDtoShape_92320791fb7d7033 | ActionDtoShape_ed45c2e93e2bd33b | ActionDtoShape_61c5d70839c5181f | ActionDtoShape_a519d5b96b9f9c3d | ActionDtoShape_f2cd5b0ec49edffe | ActionDtoShape_5e8afe7d2fa51eff | ActionDtoShape_c75ba876b8bde078 | ActionDtoShape_c5762e9898975fd1 | ActionDtoShape_3b4713882f5038c4 | ActionDtoShape_5b9dea1c96221b02 | ActionDtoShape_38599ebaa581cfdb
 ][0];
 export type ActionDtoShape_6fe253ae7b6186c4 = [
     {
@@ -21987,22 +21429,21 @@ export type ActionDtoShape_70aae4f25a85091f = [
         text: string;
     }
 ][0];
-export type ActionDtoShape_70ac9a9cef1740c5 = [
-    ActionDtoShape_a135f6e5a6fe10c8 | ActionDtoShape_6014883241aa02d2
-][0];
 export type ActionDtoShape_70bf3d5366c9c13f = [
     {
         resource: ActionDtoShape_ced0351403049665;
         accessibilityLabel?: ActionDtoShape_ec3d938d82ac1079;
     }
 ][0];
-export type ActionDtoShape_70d7df5acc856601 = [
+export type ActionDtoShape_70c8949391938083 = [
     {
-        actionId: string;
-        role: string;
-        inputDigest: string;
-        environmentId?: string | undefined;
-        deploymentNativeAdmission?: ActionDtoShape_4f3473f4520be2fd;
+        v: 1;
+        instanceId: string;
+        attachment: ActionDtoShape_ced0351403049665;
+        key: string;
+        value: PluginJsonValueV2;
+        presentation: ActionDtoShape_b2642e0bfa90805c;
+        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
     }
 ][0];
 export type ActionDtoShape_70da693e109cbec5 = [
@@ -22011,16 +21452,13 @@ export type ActionDtoShape_70da693e109cbec5 = [
         participant: ActionDtoShape_af3ef4f1fc093169;
     }
 ][0];
-export type ActionDtoShape_70eb14acafd9db99 = [
+export type ActionDtoShape_70e8273ba1b99a30 = [
     {
-        v: 1;
-        instanceId: string;
-        attachment: ActionDtoShape_ced0351403049665;
-        key: string;
-        value: unknown;
-        presentation: ActionDtoShape_2875f66625552911;
-        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
-        content?: ActionDtoShape_5228407ad52f3d2a;
+        kind: 'widget';
+        ref: ActionDtoShape_7649e7969ae154cc;
+        instance: ActionDtoShape_f6953c3d019b7242;
+        size: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide';
+        frameStyle?: 'card' | 'plain' | undefined;
     }
 ][0];
 export type ActionDtoShape_70f90261b0c76ffe = [
@@ -22226,9 +21664,6 @@ export type ActionDtoShape_72257f86a4e28f06 = [
         coverage: ActionDtoShape_e0b2ffacd8421b65;
     }
 ][0];
-export type ActionDtoShape_723bbb8826b4ba70 = [
-    ActionDtoShape_a327190d2edb3e10 | ActionDtoShape_4a9caf38e119a5ee | ActionDtoShape_d10f6fd39cf2da87
-][0];
 export type ActionDtoShape_723efee9c8f6b26d = [
     {
         period: ActionDtoShape_02f435f375cd5c3d;
@@ -22391,6 +21826,24 @@ export type ActionDtoShape_72bcfcc4a90a44d6 = [
 ][0];
 export type ActionDtoShape_72c108cd08944e69 = [
     undefined | ActionDtoShape_c69b58dce5448155[]
+][0];
+export type ActionDtoShape_72cebb7fb08f9f39 = [
+    {
+        runs: ActionDtoShape_e49d5976b44dbb7d[];
+        metadataByRunId: Record<string, ActionDtoShape_854f4f73e2dfc6d4>;
+        projection?: 'activity' | 'machine_control' | 'membership' | undefined;
+        machineRuns?: ActionDtoShape_0d99ab709e96a338;
+        supportsAnotherRoundByRunId?: Record<string, boolean> | undefined;
+        callerAccessByRunId?: ActionDtoShape_066fbdf66c0e153d;
+        invocationProvenance?: ActionDtoShape_c03385d299739cf5;
+        nextCursor?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_72d415a7df3e6ee3 = [
+    {
+        resources: ActionDtoShape_a5706262ad722d0e[];
+        nextCursor: null | string;
+    }
 ][0];
 export type ActionDtoShape_72e066d62a670093 = [
     undefined | ActionDtoShape_ce2c89a92d92ee8f
@@ -22565,6 +22018,24 @@ export type ActionDtoShape_73d9fde0e9bac5bd = [
         purpose: any;
     }
 ][0];
+export type ActionDtoShape_73ebdc2627e51d2c = [
+    {
+        state: 'draft' | 'paused' | 'published';
+        policy: ActionDtoShape_18ed497b2b91be00;
+        metadata: ActionDtoShape_e41c7bdf0ed255df;
+        projectSelections: ActionDtoShape_261926f8b8fe02dd[];
+        query: ActionDtoShape_db83d81a70bdc610;
+        snapshot: ActionDtoShape_359d30abffd54b91;
+        layout: ActionDtoShape_0bd34540390aaf2c;
+        appearance: ActionDtoShape_ef06268cbc8d7049;
+        updatedAtMs: number;
+        publishedAtMs: null | number;
+        restriction: ActionDtoShape_ebc122b7b6940ef2;
+    }
+][0];
+export type ActionDtoShape_73eeed90ac0a6683 = [
+    undefined | ActionDtoShape_b06b8c18b7e7895d | ActionDtoShape_51bd389344ce0141
+][0];
 export type ActionDtoShape_73f21eb2a7d8db26 = [
     {
         durationMs: number;
@@ -22585,21 +22056,6 @@ export type ActionDtoShape_7422862546408acd = [
     undefined | {
         kind: 'machine_pool';
         poolId: string;
-    }
-][0];
-export type ActionDtoShape_742cacc408425eca = [
-    {
-        state: 'draft' | 'paused' | 'published';
-        policy: ActionDtoShape_18ed497b2b91be00;
-        metadata: ActionDtoShape_e41c7bdf0ed255df;
-        projectSelections: ActionDtoShape_261926f8b8fe02dd[];
-        query: ActionDtoShape_db83d81a70bdc610;
-        snapshot: ActionDtoShape_359d30abffd54b91;
-        layout: ActionDtoShape_0bd34540390aaf2c;
-        appearance: ActionDtoShape_816c9bd7611603d3;
-        updatedAtMs: number;
-        publishedAtMs: null | number;
-        restriction: ActionDtoShape_ebc122b7b6940ef2;
     }
 ][0];
 export type ActionDtoShape_74491a9f8cbe783b = [
@@ -22683,6 +22139,13 @@ export type ActionDtoShape_74d3a635cbffd04d = [
         url: string;
         sourceKind: 'price_catalog' | 'research_paper' | 'vendor_changelog' | 'vendor_docs';
         asOf: string;
+    }
+][0];
+export type ActionDtoShape_74d4dda1da8af142 = [
+    {
+        status: 'applied';
+        scope: ActionDtoShape_e1f335a6ed747447;
+        todo: ActionDtoShape_3603816600d6a120;
     }
 ][0];
 export type ActionDtoShape_74d5f20c44b7ff84 = [
@@ -22811,37 +22274,6 @@ export type ActionDtoShape_75668abb634f0113 = [
         event: ActionDtoShape_fa6fbef6c0ee9498;
     }
 ][0];
-export type ActionDtoShape_7582905df5159bef = [
-    {
-        path: string;
-        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
-        title: string;
-        inputType?: ActionDtoShape_1b2eb3767de35ee2;
-        contextMode?: 'follow' | 'own' | undefined;
-        required?: boolean | undefined;
-        requireExplicitSelection?: boolean | undefined;
-        allowCustomValue?: boolean | undefined;
-        listSeparator?: 'comma' | 'newline' | undefined;
-        maxSelections?: number | undefined;
-        defaultValue?: JsonValue | undefined;
-        unit?: 'bytes' | undefined;
-        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
-        visibleWhen?: InputPredicate | undefined;
-        visibleWhenContextSlot?: string | undefined;
-        requiredWhen?: InputPredicate | undefined;
-        disabledWhen?: InputPredicate | undefined;
-        createNew?: ActionDtoShape_b5298d929130e88e;
-        optionsDraftDependencies?: readonly string[] | undefined;
-        optionsSourceId?: string | undefined;
-        connectedAccountOptions?: true | undefined;
-        resolvedEmptyConnectedAccountOptions?: true | undefined;
-        prompt?: string | undefined;
-        description?: string | undefined;
-        placeholder?: string | undefined;
-        unsetLabel?: string | undefined;
-        options?: ActionDtoShape_f1d692cc645218ae;
-    }
-][0];
 export type ActionDtoShape_7586a2ec15da3942 = [
     {
         kind: 'managedControllerRequest';
@@ -22880,6 +22312,37 @@ export type ActionDtoShape_759d1dc543d09d22 = [
 export type ActionDtoShape_75a8c920181cbc43 = [
     undefined | ActionDtoShape_9df28d9780eb31ac
 ][0];
+export type ActionDtoShape_75aa223959c59d56 = [
+    {
+        path: string;
+        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
+        title: string;
+        inputType?: ActionDtoShape_1b2eb3767de35ee2;
+        contextMode?: 'follow' | 'own' | undefined;
+        required?: boolean | undefined;
+        requireExplicitSelection?: boolean | undefined;
+        allowCustomValue?: boolean | undefined;
+        listSeparator?: 'comma' | 'newline' | undefined;
+        maxSelections?: number | undefined;
+        defaultValue?: unknown;
+        unit?: 'bytes' | undefined;
+        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
+        visibleWhen?: unknown;
+        visibleWhenContextSlot?: string | undefined;
+        requiredWhen?: unknown;
+        disabledWhen?: unknown;
+        createNew?: ActionDtoShape_fcc0f79ecf5c4e4e;
+        optionsDraftDependencies?: readonly string[] | undefined;
+        optionsSourceId?: string | undefined;
+        connectedAccountOptions?: true | undefined;
+        resolvedEmptyConnectedAccountOptions?: true | undefined;
+        prompt?: string | undefined;
+        description?: string | undefined;
+        placeholder?: string | undefined;
+        unsetLabel?: string | undefined;
+        options?: ActionDtoShape_e23588a6654bda18;
+    }
+][0];
 export type ActionDtoShape_75ac923dfecd7fd9 = [
     {
         source: Readonly<ActionDtoShape_ced0351403049665>;
@@ -22912,61 +22375,6 @@ export type ActionDtoShape_75bff449ccc20807 = [
         factId: string;
     }
 ][0];
-export type ActionDtoShape_75cef14c000bccfd = [
-    {
-        directory: ActionDtoShape_57f4261280d9de66;
-        executionTarget?: ActionDtoShape_66b7d607d402735d;
-        agentTarget?: ActionDtoShape_6ebefebd9fe5f287;
-        spokenModelName?: string | undefined;
-        modelSelectionInput?: ActionDtoShape_622d801bd6acefad;
-        connectedServicesAuthIntent?: ActionDtoShape_8050ec56507e3323;
-        organizationPlacement?: ActionDtoShape_82cfb7a7e2529ccc;
-        agentArgs?: string[] | undefined;
-        creationKey?: string | undefined;
-        machineSetupPlanInput?: ActionDtoShape_d62ae25875fcd603;
-        managedTargetPlacement?: ActionDtoShape_498da68fc2cd5f82;
-        isolationOverride?: 'directly' | undefined;
-        sessionPlacement?: ActionDtoShape_5dcbcb939adbb853;
-        agentInstallConsent?: ActionDtoShape_28f5caca79d022c7;
-        observeSessionCommit?: true | undefined;
-        authoringOrigin?: ActionDtoShape_044d9e3eb6c5f832;
-        identity?: ActionDtoShape_74faeb0eb8dcfca5;
-        attestedContext?: ActionDtoShape_fc379d57973b412c;
-        managedCreation?: ActionDtoShape_abab25127a501f0b;
-        discussionParticipant?: ActionDtoShape_5e01244afb866c77;
-        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
-        initialInput?: ActionDtoShape_bd1fcde7bb3eb359;
-        initialTriggers?: ActionDtoShape_3eadf714c83b274b;
-        initialAccess?: ActionDtoShape_b7855f48544cb6c4;
-        manager?: undefined | {
-            sessionId: string;
-        };
-        agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
-        sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
-        environmentVariables?: Record<string, string> | undefined;
-        placementOrigin?: ActionDtoShape_7422862546408acd;
-        projectContext?: ActionDtoShape_332d7bf5230aed05;
-        roleId?: string | undefined;
-        modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
-        profileId?: string | undefined;
-        approvalProfileId?: null | string | undefined;
-        secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
-        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
-        agentModeId?: string | undefined;
-        configuration?: unknown;
-        connectedServices?: ActionDtoShape_e29cc244f1469c58;
-        capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
-        transcriptStorage?: 'direct' | 'persisted' | undefined;
-        terminal?: ActionDtoShape_377a87c7d2376dcb;
-        checkoutCreationDraft?: ActionDtoShape_90ee717bf4ea6a6e;
-        title?: string | undefined;
-        memoryEnabled?: boolean | undefined;
-        primaryTeamId?: null | string | undefined;
-        teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
-        allowedTools?: string[] | undefined;
-        unlistedTools?: 'ask' | 'deny' | undefined;
-    }
-][0];
 export type ActionDtoShape_75cf77225796f4b8 = [
     undefined | ActionDtoShape_97d454fc315bcf62 | ActionDtoShape_8e0915c949c1d95c
 ][0];
@@ -22977,18 +22385,6 @@ export type ActionDtoShape_75d60449a6358807 = [
         reviewerId: string;
         machineId?: string | undefined;
         sessionId?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_75e47f2b33b01f43 = [
-    {
-        kind: 'item';
-        title: ActionDtoShape_008fc4aa50175919;
-        subtitle?: ActionDtoShape_ec3d938d82ac1079;
-        detail?: ActionDtoShape_ec3d938d82ac1079;
-        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
-        tone?: 'danger' | 'default' | 'muted' | 'success' | 'warning' | undefined;
-        action?: ActionDtoShape_fd218e204d570447;
-        input?: PluginJsonValueV2 | undefined;
     }
 ][0];
 export type ActionDtoShape_75f2be2d7dec5a32 = [
@@ -23279,9 +22675,6 @@ export type ActionDtoShape_773c3fef11f3b8fa = [
         status: 'failed' | 'not_configured' | 'passed';
     }
 ][0];
-export type ActionDtoShape_775190f810296690 = [
-    undefined | ActionDtoShape_3e9f6e0fe0ac0804
-][0];
 export type ActionDtoShape_77534bf5345eec2d = [
     ActionDtoShape_33cef3c58f4a2610 | {
         kind: 'host';
@@ -23394,6 +22787,14 @@ export type ActionDtoShape_77e8dea0541f6034 = [
         providerPurpose?: ActionDtoShape_9c5a8a95784359ae;
     }
 ][0];
+export type ActionDtoShape_77e960c24028b3b5 = [
+    {
+        v: 1;
+        surface: ActionDtoShape_964ce6373ebb5217;
+        items: (ActionDtoShape_5de7fd19f92617d5)[];
+        name?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_77f1a56e00473af2 = [
     {
         kind: 'browser_sidecar';
@@ -23443,6 +22844,12 @@ export type ActionDtoShape_78206cbec58a7b60 = [
     {
         kind: 'configure_admin_access';
         mode: 'preauthorized';
+    }
+][0];
+export type ActionDtoShape_78207aea6676638e = [
+    {
+        atmosphere: ActionDtoShape_46301bfb0ac397d2;
+        theme: 'auto' | 'dark' | 'light';
     }
 ][0];
 export type ActionDtoShape_784295016f2e42b9 = [
@@ -23616,17 +23023,6 @@ export type ActionDtoShape_78d229abdfbf1eab = [
         details?: ActionDtoShape_5fea39ef8a4b5138;
     }
 ][0];
-export type ActionDtoShape_78e4a1666658a992 = [
-    {
-        kind: 'action';
-        label: ActionDtoShape_008fc4aa50175919;
-        action?: ActionDtoShape_fd218e204d570447;
-        hostAction?: 'account.apiTokens.create' | 'account.apiTokens.list' | 'account.apiTokens.revoke' | 'account.apiTokens.revokeAll' | 'account.apiTokens.update' | 'account.credentials.forgetAll' | 'account.delete' | 'account.devices.approve' | 'account.email.change.request' | 'account.encryption.automationTemplates.recover' | 'account.encryption.historicalKey.forget' | 'account.home_continuation.invoke' | 'account.name.set' | 'account.password.change' | 'account.password.enroll' | 'account.password.remove' | 'account.plan.get' | 'account.plugins.availability.intent.set' | 'account.plugins.data.erase' | 'account.profile.get' | 'account.public_profile.embed.get' | 'account.public_profile.get' | 'account.public_profile.pause' | 'account.public_profile.preview' | 'account.public_profile.publish' | 'account.public_profile.refresh' | 'account.public_profile.report.get' | 'account.public_profile.resume' | 'account.public_profile.unpublish' | 'account.public_profile.update' | 'account.security.get' | 'account.sessions.signOutEverywhere' | 'account.signIns.list' | 'account.signIns.revoke' | 'account.signOut' | 'account.terminals.approve' | 'account.username.check' | 'account.username.release' | 'account.username.set' | 'action.invoke' | 'action.operations.cancel' | 'action.operations.get' | 'action.operations.list' | 'action.operations.task.respond' | 'action.options.resolve' | 'action.spec.get' | 'action.spec.search' | 'actions.policy.get' | 'actions.policy.reset' | 'actions.policy.set' | 'agents.acp.backends.delete' | 'agents.acp.backends.get' | 'agents.acp.backends.installFromRegistry' | 'agents.acp.backends.upsert' | 'agents.backends.list' | 'agents.config_options.list' | 'agents.models.list' | 'agents.session_modes.list' | 'app.icon.list' | 'app.icon.set' | 'app.updates.check' | 'app.updates.get' | 'app.updates.restart' | 'app.updates.retry' | 'app.updates.skip' | 'app.updates.update' | 'appearance.themes.apply' | 'appearance.themes.delete' | 'appearance.themes.duplicate' | 'appearance.themes.export' | 'appearance.themes.get' | 'appearance.themes.import' | 'appearance.themes.install' | 'appearance.themes.keep' | 'appearance.themes.list' | 'appearance.themes.revert' | 'appearance.themes.save' | 'appearance.themes.sharePlugin' | 'appearance.themes.store.get' | 'appearance.themes.tryOn' | 'appearance.themes.undo' | 'appearance.themes.uninstall' | 'approval.request.create' | 'approval.request.decide' | 'approval.request.get' | 'approval.request.list' | 'artifact.access.grants.list' | 'artifact.access.grants.remove' | 'artifact.access.grants.set' | 'artifact.create' | 'artifact.delete' | 'artifact.export' | 'artifact.folder.set' | 'artifact.folders.create' | 'artifact.folders.delete' | 'artifact.folders.list' | 'artifact.folders.move' | 'artifact.folders.read' | 'artifact.folders.rename' | 'artifact.get' | 'artifact.list' | 'artifact.public_link.audit' | 'artifact.public_link.create' | 'artifact.public_link.join' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.publish_from_file' | 'artifact.revisions.list' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.update' | 'automation.conversation.admit' | 'automation.conversation.target.verify' | 'automation.conversation.targets.list' | 'automation.event.admit' | 'automation.event.source.status.report' | 'automation.event.sources.list' | 'automation.run.reply_handoff.retry' | 'automation.run.result.redeliver' | 'billing.checkout.open' | 'billing.manage.open' | 'billing.refresh' | 'billing.restore' | 'boards.apply' | 'boards.list' | 'browser.automation.answerDialog' | 'browser.automation.cancelActive' | 'browser.automation.click' | 'browser.automation.clipboardRead' | 'browser.automation.clipboardWrite' | 'browser.automation.download' | 'browser.automation.drag' | 'browser.automation.focus' | 'browser.automation.getInteractionState' | 'browser.automation.goBack' | 'browser.automation.goForward' | 'browser.automation.hover' | 'browser.automation.navigate' | 'browser.automation.press' | 'browser.automation.queryElements' | 'browser.automation.reload' | 'browser.automation.scroll' | 'browser.automation.secret.fill' | 'browser.automation.select' | 'browser.automation.semanticSnapshot' | 'browser.automation.setValue' | 'browser.automation.snapshot' | 'browser.automation.status' | 'browser.automation.tap' | 'browser.automation.timeline.get' | 'browser.automation.type' | 'browser.automation.upload' | 'browser.automation.waitFor' | 'browser.context.annotation.attachDraft' | 'browser.context.annotation.cancel' | 'browser.context.annotation.setDraftComment' | 'browser.context.annotation.start' | 'browser.context.attachToAgentTurn' | 'browser.context.attachToComposer' | 'browser.context.captureConsoleSummary' | 'browser.context.captureNetworkSummary' | 'browser.context.capturePage' | 'browser.context.captureScreenshot' | 'browser.context.captureSelectedElement' | 'browser.context.clear' | 'browser.control.handBack' | 'browser.control.takeControl' | 'browser.diagnostics.clear' | 'browser.diagnostics.elementPicker.cancel' | 'browser.diagnostics.elementPicker.start' | 'browser.diagnostics.eval' | 'browser.diagnostics.getProperties' | 'browser.diagnostics.pause' | 'browser.diagnostics.releaseObjectGroup' | 'browser.diagnostics.resume' | 'browser.diagnostics.snapshot' | 'browser.extensions.disable' | 'browser.extensions.enable' | 'browser.extensions.install' | 'browser.extensions.list' | 'browser.extensions.openActionPopup' | 'browser.extensions.openOptions' | 'browser.extensions.remove' | 'browser.extensions.update' | 'browser.goBack' | 'browser.goForward' | 'browser.navigate' | 'browser.profile.create' | 'browser.profile.delete' | 'browser.profile.list' | 'browser.profile.logins.import' | 'browser.profile.select' | 'browser.recording.attachToComposer' | 'browser.recording.cancel' | 'browser.recording.cleanupExpired' | 'browser.recording.discard' | 'browser.recording.listForView' | 'browser.recording.start' | 'browser.recording.status' | 'browser.recording.stop' | 'browser.reload' | 'browser.sandbox.install' | 'browser.stop' | 'browser.target.set' | 'browser.view.close' | 'browser.view.focus' | 'browser.view.list' | 'browser.view.open' | 'browser.view.openDevtools' | 'browser.view.openExternal' | 'browser.view.setViewport' | 'browser.workspace.open' | 'bugreport.collectDiagnostics' | 'bugreport.getLogTail' | 'bugreport.submit' | 'bugreport.uploadArtifact' | 'capture.view' | 'clipboard.write' | 'code.callHierarchy.get' | 'code.codeAction.apply' | 'code.codeActions.list' | 'code.completion.list' | 'code.definition.get' | 'code.diagnostics.list' | 'code.file.rename.apply' | 'code.file.rename.preview' | 'code.format.apply' | 'code.hover.get' | 'code.implementation.get' | 'code.imports.organize' | 'code.references.list' | 'code.rename.apply' | 'code.rename.preview' | 'code.restart' | 'code.signature.get' | 'code.symbols.list' | 'code.symbols.workspace' | 'code.typeDefinition.get' | 'collection.space.membership.set' | 'composer.attachments.pick' | 'composer.transaction.apply' | 'computer.capture' | 'computer.clipboard.read' | 'computer.clipboard.write' | 'computer.control.handBack' | 'computer.control.interrupt' | 'computer.control.status' | 'computer.input' | 'computer.permissions.openSettings' | 'computer.query' | 'computer.recording.attachToComposer' | 'computer.recording.cancel' | 'computer.recording.cleanupExpired' | 'computer.recording.discard' | 'computer.recording.listForTarget' | 'computer.recording.start' | 'computer.recording.status' | 'computer.recording.stop' | 'computer.target.close' | 'computer.target.get' | 'computer.target.select' | 'computer.targets.list' | 'connectedServices.accounts.credentials.save' | 'connectedServices.accounts.default.set' | 'connectedServices.accounts.list' | 'connectedServices.accounts.purposeDefault.set' | 'connectedServices.accounts.rename' | 'connectedServices.accounts.revoke' | 'connectedServices.accounts.testConnection' | 'connectedServices.acknowledgements.reset' | 'connectedServices.acknowledgements.set' | 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.beginReconnect' | 'connectedServices.authentication.cancel' | 'connectedServices.authentication.completeOAuth' | 'connectedServices.authentication.continueConnect' | 'connectedServices.authentication.pending.list' | 'connectedServices.authentication.pollDevice' | 'connectedServices.authentication.read' | 'connectedServices.authentication.reconcile' | 'connectedServices.authentication.resumeDevice' | 'connectedServices.authentication.submitManual' | 'connectedServices.billing.open' | 'connectedServices.catalog.list' | 'connectedServices.configuration.get' | 'connectedServices.configuration.replace' | 'connectedServices.identityPrivacy.set' | 'connectedServices.labels.reset' | 'connectedServices.labels.set' | 'connectedServices.pools.create' | 'connectedServices.pools.default.set' | 'connectedServices.pools.delete' | 'connectedServices.pools.get' | 'connectedServices.pools.members.add' | 'connectedServices.pools.members.patch' | 'connectedServices.pools.members.remove' | 'connectedServices.pools.patch' | 'connectedServices.pools.reorder' | 'connectedServices.pools.selection.get' | 'connectedServices.pools.switchNow' | 'connectedServices.purposes.default.set' | 'connectedServices.quota.get' | 'connectedServices.quota.refresh' | 'connectedServices.quota.reset' | 'connectedServices.subscription.price.set' | 'daemon.filesystem.browseDirectory' | 'daemon.filesystem.copy' | 'daemon.filesystem.createDirectory' | 'daemon.filesystem.delete' | 'daemon.filesystem.download' | 'daemon.filesystem.getDirectoryTree' | 'daemon.filesystem.listDirectory' | 'daemon.filesystem.listFiles' | 'daemon.filesystem.listRoots' | 'daemon.filesystem.readFile' | 'daemon.filesystem.rename' | 'daemon.filesystem.transfer.cancel' | 'daemon.filesystem.upload' | 'daemon.filesystem.writeFile' | 'deployments.backups.configure' | 'deployments.backups.history' | 'deployments.backups.inventory' | 'deployments.backups.prune' | 'deployments.backups.restore' | 'deployments.backups.run' | 'deployments.backups.test' | 'deployments.backups.verify' | 'deployments.bindings.set' | 'deployments.cancel' | 'deployments.data.page' | 'deployments.data.size' | 'deployments.deploy' | 'deployments.domains.add' | 'deployments.domains.dns.create' | 'deployments.domains.dns.verify' | 'deployments.domains.get' | 'deployments.domains.list' | 'deployments.domains.page' | 'deployments.domains.remove' | 'deployments.domains.verify' | 'deployments.drift.read' | 'deployments.environments.controller.set' | 'deployments.environments.create' | 'deployments.environments.delete' | 'deployments.environments.get' | 'deployments.environments.list' | 'deployments.environments.maintenance.set' | 'deployments.environments.moveToRepository' | 'deployments.environments.telemetry.set' | 'deployments.environments.update' | 'deployments.health.current' | 'deployments.health.read' | 'deployments.logs.read' | 'deployments.observation.get' | 'deployments.prepare' | 'deployments.promote' | 'deployments.publish.prepare' | 'deployments.receipts.get' | 'deployments.receipts.list' | 'deployments.receipts.observe' | 'deployments.restart' | 'deployments.rollback' | 'deployments.suggestions.catalog' | 'deployments.suggestions.check' | 'deployments.targets.check' | 'deployments.targets.link' | 'deployments.targets.unlink' | 'deployments.teardown' | 'deployments.templates.instantiate' | 'desktop.displays.list' | 'desktop.notch.set' | 'desktop.windows.open' | 'devices.simulator.accessibility.press' | 'devices.simulator.accessibility.snapshot' | 'devices.simulator.app.launch' | 'devices.simulator.app.terminate' | 'devices.simulator.appearance.set' | 'devices.simulator.device.boot' | 'devices.simulator.device.powerOff' | 'devices.simulator.hardware.button' | 'devices.simulator.input.button' | 'devices.simulator.input.key' | 'devices.simulator.input.pinch' | 'devices.simulator.input.rotate' | 'devices.simulator.input.swipe' | 'devices.simulator.input.tap' | 'devices.simulator.input.text' | 'devices.simulator.lease.acquire' | 'devices.simulator.lease.release' | 'devices.simulator.lease.renew' | 'devices.simulator.list' | 'devices.simulator.location.clear' | 'devices.simulator.location.set' | 'devices.simulator.permission.set' | 'devices.simulator.push.send' | 'devices.simulator.rotation.set' | 'devices.simulator.screenshot.capture' | 'devices.simulator.sideband.request' | 'devices.simulator.stream.fps.set' | 'devices.simulator.stream.keyframe' | 'devices.simulator.stream.quality.set' | 'devices.simulator.stream.scale.set' | 'devices.simulator.stream.snapshot' | 'devices.simulator.textSize.set' | 'devices.simulator.url.open' | 'diagnostics.daemons.check' | 'diagnostics.diagnosis.run' | 'diagnostics.status.get' | 'discussion.access.grants.list' | 'discussion.access.grants.remove' | 'discussion.access.grants.set' | 'discussion.archive' | 'discussion.attachment.read' | 'discussion.attachment.remove' | 'discussion.candidates.list' | 'discussion.create' | 'discussion.get' | 'discussion.invite' | 'discussion.leave' | 'discussion.list' | 'discussion.list.view.get' | 'discussion.list.view.reset' | 'discussion.list.view.set' | 'discussion.owner.transfer' | 'discussion.participant.policy.set' | 'discussion.participant.remove' | 'discussion.participants.list' | 'discussion.pass' | 'discussion.post' | 'discussion.read' | 'discussion.read_state.set' | 'discussion.rename' | 'discussion.reply' | 'discussion.restore' | 'discussion.second_opinion.start' | 'discussion.settings.get' | 'discussion.settings.set' | 'doc.comment.reply' | 'doc.edit.accept' | 'doc.edit.decline' | 'doc.edit.propose' | 'doc.read' | 'execution.run.action' | 'execution.run.cancel_turn' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'execution.run.get' | 'execution.run.list' | 'execution.run.permission.respond' | 'execution.run.send' | 'execution.run.start' | 'execution.run.stop' | 'execution.run.stream.cancel' | 'execution.run.stream.read' | 'execution.run.stream.start' | 'execution.run.wait' | 'file.editor.resolve' | 'file.editor.save' | 'file.view.get' | 'file.view.preference.set' | 'file.view.set' | 'files.save' | 'follow.get' | 'follow.list' | 'follow.preferences.get' | 'follow.preferences.set' | 'follow.preview' | 'follow.remove' | 'follow.set' | 'friends.add' | 'friends.remove' | 'github.star.status' | 'home.accounts.delete' | 'home.accounts.disable' | 'home.accounts.enable' | 'home.accounts.get' | 'home.accounts.list' | 'home.accounts.role.set' | 'home.accounts.search' | 'home.accounts.signOutEverywhere' | 'home.audit.list' | 'home.emptiness.get' | 'home.governance.claim' | 'home.governance.eligibility.get' | 'home.governance.get' | 'home.hub.layout.get' | 'home.hub.layout.update' | 'home.identity.connections.create' | 'home.identity.connections.disable' | 'home.identity.connections.enable' | 'home.identity.connections.list' | 'home.identity.connections.remove' | 'home.identity.connections.remove.preview' | 'home.identity.connections.settings.update' | 'home.identity.connections.test.consume' | 'home.identity.connections.test.start' | 'home.identity.workos.adminPortalLink.create' | 'home.identity.workos.connection.create' | 'home.identity.workos.connection.set' | 'home.identity.workos.reconcile' | 'home.mailDelivery.get' | 'home.mailDelivery.test' | 'home.policy.set' | 'home.public_profiles.handle_reclaim' | 'home.public_profiles.restore' | 'home.public_profiles.restrict' | 'home.reachNudge.dismiss' | 'home.reachability.get' | 'home.reachability.iroh.set' | 'home.retention.dryRun' | 'home.runtime.get' | 'home.runtime.restart' | 'home.search.rebuild' | 'home.settings.get' | 'home.settings.set' | 'homes.connect' | 'homes.connect_and_focus' | 'homes.forget' | 'homes.personal.create' | 'homes.reconnect' | 'homes.switch' | 'identity.githubApps.create' | 'identity.githubApps.list' | 'identity.githubApps.manifestSetup.start' | 'identity.githubApps.remove' | 'identity.githubApps.update' | 'identity.githubApps.verifyInstallation' | 'identity.providers.create' | 'identity.providers.disable' | 'identity.providers.enable' | 'identity.providers.list' | 'identity.providers.remove' | 'identity.providers.remove.preview' | 'identity.providers.secret.replace' | 'identity.providers.test.consume' | 'identity.providers.test.start' | 'identity.providers.update' | 'identity.providers.validate' | 'inbox.get' | 'inbox.mark_all_read' | 'inbox.notice.dismiss' | 'inbox.notice.reminder.set' | 'launch_profiles.create' | 'launch_profiles.delete' | 'launch_profiles.draft.discard' | 'launch_profiles.duplicate' | 'launch_profiles.edit' | 'launch_profiles.enabled.set' | 'launch_profiles.favorite.set' | 'launch_profiles.legacy.convert' | 'launch_profiles.legacy.preview' | 'launch_profiles.legacy.resolve_conflict' | 'launch_profiles.prompt_stack.update' | 'launch_profiles.publish' | 'launch_profiles.read' | 'launch_profiles.save' | 'launch_profiles.search' | 'launch_profiles.secrets.select' | 'launch_profiles.select' | 'links.openExternal' | 'localServices.actions.copyUrl' | 'localServices.actions.forget' | 'localServices.actions.openPreview' | 'localServices.actions.restartManaged' | 'localServices.actions.stopManaged' | 'localServices.actions.terminateDetected' | 'localServices.inventory.list' | 'localServices.inventory.refresh' | 'localServices.launcher.history.clear' | 'localServices.launcher.openPreview' | 'localServices.launcher.registerPreview' | 'localServices.launcher.snapshot' | 'localServices.launcher.start' | 'localServices.preview.openOrCreate' | 'localServices.preview.revoke' | 'localServices.preview.status' | 'localServices.publicPreview.copyUrl' | 'localServices.publicPreview.create' | 'localServices.publicPreview.revoke' | 'localServices.publicPreview.status' | 'machines.access.grant.remove' | 'machines.access.grant.set' | 'machines.access.grants.list' | 'machines.access.leave' | 'machines.access.prepareKeys' | 'machines.activity.list' | 'machines.add.command' | 'machines.add.local.cancel' | 'machines.add.local.start' | 'machines.add.ssh.cancel' | 'machines.add.ssh.respond' | 'machines.add.ssh.start' | 'machines.add.ssh.status' | 'machines.agentIsolation.preview' | 'machines.agentIsolation.set' | 'machines.agentIsolation.status' | 'machines.agents.install' | 'machines.agents.install.cancel' | 'machines.agents.install.list' | 'machines.agents.install.status' | 'machines.agents.list' | 'machines.agents.signIn.cancel' | 'machines.agents.signIn.restart' | 'machines.agents.signIn.start' | 'machines.agents.signIn.status' | 'machines.agents.uninstall' | 'machines.capabilities.detect' | 'machines.capabilities.install' | 'machines.cli.update' | 'machines.command.run' | 'machines.daemon.stop' | 'machines.detail' | 'machines.doctor.snapshot' | 'machines.guard.activity.list' | 'machines.guard.activity.undo' | 'machines.guard.get' | 'machines.guard.idleStop.keepRunning' | 'machines.guard.sessionCeiling.set' | 'machines.isolation.get' | 'machines.isolation.set' | 'machines.list' | 'machines.local.service.autostart.set' | 'machines.local.service.cancel' | 'machines.local.service.disconnect' | 'machines.local.service.pathExposure.set' | 'machines.local.service.restart' | 'machines.local.service.start' | 'machines.local.service.status' | 'machines.local.service.stop' | 'machines.local.service.update' | 'machines.managed.acquire' | 'machines.managed.birth.get' | 'machines.managed.bootstrap.respond' | 'machines.managed.bootstrap.retry' | 'machines.managed.cancel' | 'machines.managed.controller.update' | 'machines.managed.credentials.install' | 'machines.managed.delete' | 'machines.managed.exec' | 'machines.managed.get' | 'machines.managed.inspect' | 'machines.managed.list' | 'machines.managed.power.set' | 'machines.managed.rebuild' | 'machines.managed.references.get' | 'machines.managed.resize' | 'machines.managed.retention.update' | 'machines.managed.retire' | 'machines.managed.setup.skip' | 'machines.metadata.update' | 'machines.pairing.cancel' | 'machines.pairing.create' | 'machines.pools.create' | 'machines.pools.delete' | 'machines.pools.get' | 'machines.pools.list' | 'machines.pools.resolve' | 'machines.pools.update' | 'machines.presence.read' | 'machines.presets.archive' | 'machines.presets.create' | 'machines.presets.get' | 'machines.presets.list' | 'machines.presets.prepare' | 'machines.presets.restore' | 'machines.presets.update' | 'machines.processes.check' | 'machines.processes.get' | 'machines.processes.kill' | 'machines.processes.leftBehind.cleanUp' | 'machines.processes.list' | 'machines.processes.startAgain' | 'machines.processes.stop' | 'machines.provisioners.check' | 'machines.provisioners.list' | 'machines.provisioners.options' | 'machines.reachability.configure' | 'machines.reachability.inspect' | 'machines.reboot' | 'machines.remove' | 'machines.replacement.clear' | 'machines.replacement.set' | 'machines.resources.outcomes.read' | 'machines.resources.policy.get' | 'machines.resources.policy.set' | 'machines.roles.get' | 'machines.roles.list' | 'machines.roles.set' | 'machines.runs.list' | 'machines.scheduled.list' | 'machines.scheduled.watch' | 'machines.security.inspect' | 'machines.services.adopt' | 'machines.services.control' | 'machines.services.detail' | 'machines.services.discovery' | 'machines.services.exec' | 'machines.services.list' | 'machines.services.logs.read' | 'machines.services.unwatch' | 'machines.services.watch' | 'machines.setup.adminAccess.inspect' | 'machines.setup.adminAccess.set' | 'machines.setup.apply' | 'machines.setup.plan' | 'machines.setup.remove' | 'machines.setup.updates.apply' | 'machines.setup.updates.rollout' | 'machines.storage.category.list' | 'machines.storage.deleteNow' | 'machines.storage.docker.prune' | 'machines.storage.items.check' | 'machines.storage.path.capacity.get' | 'machines.storage.pile.get' | 'machines.storage.pile.set' | 'machines.storage.protected.add' | 'machines.storage.protected.remove' | 'machines.storage.scan.cancel' | 'machines.storage.scan.get' | 'machines.storage.scan.skip' | 'machines.storage.scan.start' | 'machines.storage.size.refresh' | 'machines.storage.suggestions.decline' | 'machines.storage.suggestions.list' | 'machines.storage.summary.get' | 'machines.storage.trash.empty' | 'machines.storage.trash.move' | 'machines.storage.trash.restore' | 'machines.storage.worktrees.list' | 'machines.terminal.close' | 'machines.terminal.list' | 'machines.terminal.open' | 'machines.terminal.read' | 'machines.terminal.restart' | 'machines.terminal.write' | 'machines.vitals.get' | 'machines.vitals.history.get' | 'machines.vitals.summaries.list' | 'machines.work.summary.get' | 'machines.worker.policy.get' | 'machines.worker.policy.set' | 'mcp.found.adopt' | 'mcp.found.list' | 'mcp.rules.set' | 'mcp.servers.create' | 'mcp.servers.delete' | 'mcp.servers.duplicate' | 'mcp.servers.import' | 'mcp.servers.list' | 'mcp.servers.read' | 'mcp.servers.signIn.start' | 'mcp.servers.test' | 'mcp.servers.tools.list' | 'mcp.servers.tools.set' | 'mcp.servers.update' | 'media.annotation.apply' | 'media.annotation.read' | 'memory.clear_index' | 'memory.decision.save' | 'memory.ensure_up_to_date' | 'memory.forget' | 'memory.get_window' | 'memory.list' | 'memory.read' | 'memory.remember' | 'memory.search' | 'memory.status' | 'memory.update' | 'models.favorite.set' | 'notifications.desktop.permission.read' | 'notifications.desktop.permission.request' | 'notifications.expoPush.update' | 'notifications.notify_me' | 'notifications.push.permission.read' | 'notifications.push.permission.request' | 'notifications.push.register' | 'notifications.push.test' | 'notifications.push.tokens.list' | 'notifications.push.tokens.remove' | 'notifications.sounds.preview' | 'notifications.test' | 'notifications.webhooks.add' | 'notifications.webhooks.list' | 'notifications.webhooks.remove' | 'notifications.webhooks.signingSecret.clear' | 'notifications.webhooks.signingSecret.set' | 'notifications.webhooks.test' | 'notifications.webhooks.update' | 'paths.list_recent' | 'peerMediation.observability.snapshot' | 'peerMediation.observability.subscribe' | 'peerMediation.observability.unsubscribe' | 'pet.delete' | 'pet.import' | 'plugin.webhook.delivery.discard' | 'plugin.webhook.delivery.replay' | 'plugin.webhook.endpoint.checkCorrespondence' | 'plugin.webhook.endpoint.convergeTarget' | 'plugin.webhook.endpoint.credential.configure' | 'plugin.webhook.endpoint.credential.finishRotation' | 'plugin.webhook.endpoint.credential.rotate' | 'plugin.webhook.endpoint.ensure' | 'plugin.webhook.endpoint.read' | 'plugin.webhook.endpoint.retarget' | 'plugin.webhook.endpoint.revoke' | 'plugins.account.cache.clear' | 'plugins.account.hosting.remove' | 'plugins.account.hosting.set' | 'plugins.account.release.select' | 'plugins.change.status' | 'plugins.collections.shared.get' | 'plugins.collections.shared.grants.list' | 'plugins.collections.shared.grants.revoke' | 'plugins.collections.shared.grants.set' | 'plugins.collections.shared.list' | 'plugins.collections.shared.put' | 'plugins.dev.build' | 'plugins.dev.install' | 'plugins.dev.publication.inspect' | 'plugins.dev.publication.prepare' | 'plugins.dev.publication.status' | 'plugins.dev.publish' | 'plugins.dev.submit' | 'plugins.dev.test' | 'plugins.dev.typecheck' | 'plugins.dev.unregister' | 'plugins.disable' | 'plugins.doctor' | 'plugins.enable' | 'plugins.execution_origin.clear' | 'plugins.execution_origin.list' | 'plugins.execution_origin.set' | 'plugins.git.preview' | 'plugins.install' | 'plugins.list' | 'plugins.logs.read' | 'plugins.npm_registry_profiles.add' | 'plugins.npm_registry_profiles.list' | 'plugins.npm_registry_profiles.login' | 'plugins.npm_registry_profiles.logout' | 'plugins.npm_registry_profiles.remove' | 'plugins.npm_registry_profiles.test' | 'plugins.npm_registry_profiles.update' | 'plugins.pack' | 'plugins.permissions.grants.dismissRequest' | 'plugins.permissions.grants.grant' | 'plugins.permissions.grants.list' | 'plugins.permissions.grants.request' | 'plugins.permissions.grants.revoke' | 'plugins.reload' | 'plugins.rollback' | 'plugins.scaffold' | 'plugins.sessionHooks.disable' | 'plugins.sessionHooks.enable' | 'plugins.sessionHooks.install' | 'plugins.sessionHooks.status.get' | 'plugins.sessionHooks.uninstall' | 'plugins.settings.get' | 'plugins.settings.list' | 'plugins.settings.reset' | 'plugins.settings.secret.bind' | 'plugins.settings.secret.delete' | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.set' | 'plugins.trust.forget' | 'plugins.uninstall' | 'plugins.update_policy.set' | 'projects.compute.exec' | 'projects.context.update' | 'projects.deploymentDefaults.read' | 'projects.deploymentDefaults.set' | 'projects.execution.output.copy' | 'projects.execution.output.open' | 'projects.execution.output.read' | 'projects.inspect' | 'projects.list' | 'projects.manifest.update' | 'projects.open' | 'projects.organization.color.set' | 'projects.organization.update' | 'projects.pages.list' | 'projects.prepare' | 'projects.readiness.read' | 'projects.script.run' | 'projects.service.placement.get' | 'projects.service.placement.set' | 'projects.service.relocate' | 'projects.services.pin' | 'projects.sessionDefaults.get' | 'projects.setup.set' | 'projects.sources.create' | 'projects.sources.delete' | 'projects.sources.list' | 'projects.sources.moveToTeam' | 'projects.sources.read' | 'projects.sources.setupRequirements' | 'projects.sources.update' | 'projects.starters.create' | 'projects.trust.list' | 'projects.trust.revoke' | 'projects.visibility.set' | 'projects.worker.copy.inspect' | 'projects.worker.copy.retire' | 'projects.worker.preferences.get' | 'projects.worker.preferences.reset' | 'projects.worker.preferences.set' | 'projects.worker.status' | 'projects.workspace.forget' | 'projects.workspace.update' | 'projects.worktree.ports.reassign' | 'prompt_bundle.update' | 'prompt_doc.create' | 'prompt_doc.favorite.set' | 'prompt_doc.get' | 'prompt_doc.update' | 'prompt_registry.install' | 'prompts.invocation.create' | 'prompts.invocation.delete' | 'prompts.invocation.resolve' | 'prompts.invocation.update' | 'prompts.invocations.list' | 'prompts.library.list' | 'prompts.stack.update' | 'providers.binding.status' | 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.delete' | 'providers.connections.describe' | 'providers.connections.duplicate' | 'providers.connections.enable_detected' | 'providers.connections.enabled.set' | 'providers.connections.endpoint.set' | 'providers.connections.secrets.bind' | 'providers.connections.start_local' | 'providers.connections.update' | 'providers.defaults.set' | 'providers.gateways.choose' | 'providers.legacy.prepare' | 'providers.models.cancel_load' | 'providers.models.experimental.confirm' | 'providers.models.list' | 'providers.models.load' | 'providers.models.manual.add' | 'providers.models.manual.remove' | 'providers.models.projection' | 'providers.models.refresh' | 'providers.models.source_visibility.set' | 'providers.models.visibility.bulk' | 'providers.models.visibility.reset' | 'providers.models.visibility.set' | 'providers.probe' | 'providers.usage.refresh' | 'registries.items.list' | 'registries.items.read' | 'registries.sources.create' | 'registries.sources.delete' | 'registries.sources.detect' | 'registries.sources.list' | 'registries.sources.token.set' | 'registries.sources.update' | 'registries.updates.check' | 'relay.access.configure' | 'relay.access.disable' | 'relay.access.status' | 'relay.runtime.install_or_update' | 'relay.runtime.open_path' | 'relay.runtime.personal_home.backup' | 'relay.runtime.personal_home.choose_archive' | 'relay.runtime.personal_home.choose_backup_destination' | 'relay.runtime.personal_home.claim' | 'relay.runtime.personal_home.erase' | 'relay.runtime.personal_home.inspect' | 'relay.runtime.personal_home.recover_restore' | 'relay.runtime.personal_home.relocate' | 'relay.runtime.personal_home.restore' | 'relay.runtime.personal_home.verify_backup' | 'relay.runtime.restart' | 'relay.runtime.reveal_output' | 'relay.runtime.start' | 'relay.runtime.status' | 'relay.runtime.stop' | 'relay.runtime.task.cancel' | 'relay.runtime.uninstall' | 'remote_hosts.add' | 'remote_hosts.cli.install_or_update' | 'remote_hosts.connect' | 'remote_hosts.credential.change' | 'remote_hosts.daemon.install_or_update' | 'remote_hosts.daemon.restart' | 'remote_hosts.daemon.start' | 'remote_hosts.daemon.stop' | 'remote_hosts.delete' | 'remote_hosts.duplicate' | 'remote_hosts.edit' | 'remote_hosts.list' | 'remote_hosts.personal_home.erase' | 'remote_hosts.read' | 'remote_hosts.relay.access.status' | 'remote_hosts.relay.configure' | 'remote_hosts.relay.install_or_update' | 'remote_hosts.relay.restart' | 'remote_hosts.relay.start' | 'remote_hosts.relay.status' | 'remote_hosts.relay.stop' | 'remote_hosts.relay.test' | 'remote_hosts.relay.use' | 'remote_hosts.save' | 'remote_hosts.setup_as_machine' | 'remote_hosts.ssh.discover' | 'remote_hosts.trusted_keys.clear' | 'remote_hosts.trusted_keys.list' | 'remote_hosts.trusted_keys.remove' | 'remote_hosts.tunnel.list' | 'remote_hosts.tunnel.stop' | 'repository.upload.pick' | 'review.apply' | 'review.engines.list' | 'review.explain_findings' | 'review.get' | 'review.history.list' | 'review.human.get' | 'review.new_round' | 'review.prepare_round' | 'review.reviewers.set' | 'review.settle_round' | 'review.start' | 'review.walkthrough' | 'reviews.comments.attachEvidence' | 'reviews.comments.bulkTransition' | 'reviews.comments.claimPublicationDispatch' | 'reviews.comments.create' | 'reviews.comments.edit' | 'reviews.comments.get' | 'reviews.comments.list' | 'reviews.comments.redact' | 'reviews.comments.reply' | 'reviews.comments.setDisposition' | 'reviews.comments.transition' | 'reviews.list' | 'roles.create' | 'roles.delete' | 'roles.get' | 'roles.list' | 'roles.override.reset' | 'roles.override.set' | 'roles.update' | 'scm.backend.describe' | 'scm.blame.get' | 'scm.branch.checkout' | 'scm.branch.create' | 'scm.branch.list' | 'scm.branch.merge' | 'scm.branch.operation.abort' | 'scm.branch.operation.continue' | 'scm.branch.operation.skip' | 'scm.branch.rebase' | 'scm.change.discard' | 'scm.change.exclude' | 'scm.change.include' | 'scm.commit.backout' | 'scm.commit.create' | 'scm.commit.resolveOutcome' | 'scm.commit.undoLast' | 'scm.conflict.acceptSide' | 'scm.conflict.markResolved' | 'scm.diff.commit' | 'scm.diff.file' | 'scm.diffSummary.addOutputs' | 'scm.diffSummary.capture' | 'scm.diffSummary.commitPlan.accept' | 'scm.diffSummary.commitPlan.cancel' | 'scm.diffSummary.commitPlan.includeHookChanges' | 'scm.diffSummary.commitPlan.recover' | 'scm.diffSummary.commitPlan.stop' | 'scm.diffSummary.discuss' | 'scm.diffSummary.draftPullRequest' | 'scm.diffSummary.generate' | 'scm.diffSummary.refine' | 'scm.diffSummary.result.clear' | 'scm.diffSummary.result.delete' | 'scm.diffSummary.result.edit' | 'scm.diffSummary.result.list' | 'scm.diffSummary.result.read' | 'scm.diffSummary.result.undo' | 'scm.diffSummary.reviewed.mark' | 'scm.diffSummary.reviewed.unmark' | 'scm.file.read' | 'scm.history.entries' | 'scm.hostingRepository.describePublishTargets' | 'scm.hostingRepository.get' | 'scm.hostingRepository.publish' | 'scm.hostingRepository.resolveAddress' | 'scm.log.list' | 'scm.pullRequest.checkout' | 'scm.pullRequest.get' | 'scm.pullRequest.list' | 'scm.pullRequest.openCompose' | 'scm.pullRequest.openOrReuse' | 'scm.pullRequest.prepareWorktree' | 'scm.pullRequest.runStacked' | 'scm.remote.add' | 'scm.remote.fetch' | 'scm.remote.publish' | 'scm.remote.pull' | 'scm.remote.push' | 'scm.remote.remove' | 'scm.remote.setUrl' | 'scm.repository.clone' | 'scm.repository.discover' | 'scm.repository.init' | 'scm.repository.removeIndexLock' | 'scm.reviewWorkspace.materializePrepared' | 'scm.stash.apply' | 'scm.stash.create' | 'scm.stash.drop' | 'scm.stash.list' | 'scm.stash.pop' | 'scm.stash.show' | 'scm.status.snapshot' | 'scm.suggestion.apply' | 'scm.worktree.create' | 'scm.worktree.prune' | 'scm.worktree.remove' | 'scm.worktrees.enrichment' | 'screenCapture.addToDraft' | 'screenCapture.copy' | 'screenCapture.discard' | 'screenCapture.open' | 'screenCapture.permissions.read' | 'screenCapture.permissions.request' | 'screenCapture.privacy.set' | 'screenCapture.recent.list' | 'screenCapture.recording.edit' | 'screenCapture.recording.pause' | 'screenCapture.recording.read' | 'screenCapture.recording.resume' | 'screenCapture.recording.status' | 'screenCapture.recording.stop' | 'screenCapture.send' | 'screenCapture.showInFolder' | 'screenCapture.start' | 'screenCapture.targets.list' | 'screenCapture.windowText.read' | 'search.conversations' | 'search.settings.get' | 'search.settings.set' | 'secrets.create' | 'secrets.delete' | 'secrets.export' | 'secrets.link' | 'secrets.list' | 'secrets.shared.create' | 'secrets.shared.delete' | 'secrets.shared.disclosures.list' | 'secrets.shared.grants.set' | 'secrets.shared.list' | 'secrets.shared.promote' | 'secrets.shared.recipients.list' | 'secrets.shared.repair' | 'secrets.shared.update' | 'secrets.update' | 'secrets.usedBy' | 'servers.list' | 'session.access.accounts.search' | 'session.access.candidates.inspect' | 'session.access.context.set' | 'session.access.encryption.prepare' | 'session.access.encryption.reprepare' | 'session.access.grant.remove' | 'session.access.grant.set' | 'session.access.grants.list' | 'session.access.layout.update' | 'session.access.principals.resolve' | 'session.activity.get' | 'session.agent.transition' | 'session.approval_profile.set' | 'session.approval_reviewer.set' | 'session.archive' | 'session.attention.set' | 'session.authoring.open' | 'session.board.get' | 'session.board.item.remove' | 'session.board.item.upsert' | 'session.board.layout.update' | 'session.bot.face.set' | 'session.bot.set' | 'session.capabilities.get' | 'session.capabilities.set' | 'session.checkpoint' | 'session.checkpoint_code_rollback' | 'session.compact' | 'session.config_option.set' | 'session.connected_services_auth.set' | 'session.context.update' | 'session.continuation.inspect' | 'session.continue_with_replay' | 'session.control.switch' | 'session.coordinator.enable' | 'session.delete' | 'session.delivery.mute.list' | 'session.delivery.mute.remove' | 'session.delivery.mute.set' | 'session.draft.agent.set' | 'session.draft.append' | 'session.draft.delete' | 'session.draft.directory.set' | 'session.draft.model.set' | 'session.draft.open' | 'session.events.get' | 'session.exchange.control' | 'session.export' | 'session.fork' | 'session.goal.clear' | 'session.goal.get' | 'session.goal.set' | 'session.handoff' | 'session.handoff.prepare_target.resume' | 'session.handoff.status.get' | 'session.history.get' | 'session.input.handoff' | 'session.input.result.get' | 'session.instructions.set' | 'session.list' | 'session.list.view.get' | 'session.list.view.reset' | 'session.list.view.set' | 'session.log.tail' | 'session.manager.set' | 'session.memory.set' | 'session.message.reply' | 'session.message.send' | 'session.messages.pins' | 'session.messages.recent.get' | 'session.mode.set' | 'session.model.set' | 'session.model.unarm' | 'session.needs_you.raise' | 'session.notes.set' | 'session.open' | 'session.organization.appearance.set' | 'session.organization.move' | 'session.organization.pin.set' | 'session.pending.action.set' | 'session.pending.dismiss' | 'session.pending.edit' | 'session.pending.markHandled' | 'session.pending.next' | 'session.pending.reorder' | 'session.pending.requeue' | 'session.pending.resetStart.cancel' | 'session.pending.resetStart.set' | 'session.pending.retry' | 'session.pending.sendAsNew' | 'session.pending.sendNow' | 'session.pending.withdraw' | 'session.pendingInput.interruptAndRun' | 'session.permission.remote.grants.list' | 'session.permission.remote.grants.revoke' | 'session.permission.remote.pending.list' | 'session.permission.remote.respond' | 'session.permission.respond' | 'session.permission_mode.set' | 'session.public_link.create' | 'session.public_link.get' | 'session.public_link.remove' | 'session.read_state.set' | 'session.responsibility.candidates.list' | 'session.responsibility.set' | 'session.restore' | 'session.retention.leaving.dismiss' | 'session.retention.leaving.list' | 'session.retention.summary.get' | 'session.role.set' | 'session.roles.add' | 'session.roles.apply_to_reports' | 'session.roles.override.clear' | 'session.roles.override.set' | 'session.roles.remove' | 'session.rollback' | 'session.runtime.refresh' | 'session.section.set' | 'session.sections.archive' | 'session.sections.create' | 'session.sections.delete' | 'session.sections.list' | 'session.sections.reorder' | 'session.sections.update' | 'session.skill_catalog.list' | 'session.space_membership.set' | 'session.spawn_new' | 'session.status.clear' | 'session.status.get' | 'session.status.set_progress' | 'session.status.set_reason' | 'session.stop' | 'session.tags.create' | 'session.tags.delete' | 'session.tags.list' | 'session.tags.rename' | 'session.tags.set' | 'session.target.primary.set' | 'session.target.tracked.set' | 'session.targets.resolve' | 'session.tasks.set' | 'session.terminalComposer.clear' | 'session.terminals.close' | 'session.terminals.close_others' | 'session.terminals.close_tab' | 'session.terminals.detach' | 'session.terminals.focus' | 'session.terminals.list' | 'session.terminals.list_view' | 'session.terminals.open' | 'session.terminals.open_in_details' | 'session.terminals.rename' | 'session.terminals.reorder' | 'session.terminals.resize' | 'session.terminals.restart' | 'session.terminals.run_script' | 'session.terminals.split' | 'session.title.set' | 'session.transcript.get' | 'session.turn.cancel' | 'session.unarchive' | 'session.update.post' | 'session.usageLimit.checkNow' | 'session.usageLimit.consumeResetCredit' | 'session.usageLimit.waitResume.cancel' | 'session.usageLimit.waitResume.enable' | 'session.user_action.answer' | 'session.user_action.remote.answer' | 'session.vendor_plugin_catalog.list' | 'session.voice.preference.set' | 'session.wait.idle' | 'session.work.get' | 'session.work_state.get' | 'session.workspace.return.apply' | 'session.workspace.return.capture' | 'session.workspace.return.prepare' | 'sessions.external.backgroundFollow.set' | 'sessions.external.materialize.start' | 'sessions.external.operation.cancel' | 'sessions.external.operation.discard' | 'sessions.external.operation.resume' | 'sessions.external.operation.retry' | 'sessions.external.operation.status.get' | 'sessions.external.status.get' | 'sessions.spawn.capabilities.preview' | 'sessions.spawn.connected_services.list' | 'sessions.spawn.mcp_servers.preview' | 'sessions.spawn.profiles.list' | 'sessions.subagents.get' | 'sessions.subagents.list' | 'sessions.subagents.watch' | 'settings.column.filter.clear' | 'settings.column.filter.get' | 'settings.column.filter.set' | 'settings.get' | 'settings.invoke' | 'settings.list' | 'settings.reset' | 'settings.set' | 'shell.column.get' | 'shell.column.set' | 'skills.create' | 'skills.delete' | 'skills.duplicate' | 'skills.export' | 'skills.found.adopt' | 'skills.found.list' | 'skills.found.read' | 'skills.install' | 'skills.list' | 'skills.machine.install' | 'skills.machine.uninstall' | 'skills.read' | 'skills.rules.set' | 'skills.update' | 'skills.updates.apply' | 'skills.updates.diff' | 'storage.inventory.read' | 'subagents.delegate.start' | 'subagents.plan.start' | 'subagents.side_question.start' | 'supporter.ask.close' | 'supporter.credits.list' | 'supporter.profile.get' | 'supporter.profile.update' | 'supporter.ring.set' | 'tasks.internal.create' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.grants' | 'tasks.internal.labels.clearColor' | 'tasks.internal.labels.setColor' | 'tasks.internal.list' | 'tasks.internal.prepare' | 'tasks.internal.read' | 'tasks.internal.reorder' | 'tasks.internal.session.link' | 'tasks.internal.share' | 'tasks.internal.transition' | 'tasks.internal.unshare' | 'teams.archive' | 'teams.create' | 'teams.credentials.activity.list' | 'teams.credentials.audience.set' | 'teams.credentials.create' | 'teams.credentials.delete' | 'teams.credentials.entitled.list' | 'teams.credentials.externalKeys.authorize' | 'teams.credentials.externalKeys.create' | 'teams.credentials.externalKeys.list' | 'teams.credentials.externalKeys.revoke' | 'teams.credentials.externalKeys.revokeAll' | 'teams.credentials.get' | 'teams.credentials.limits.delete' | 'teams.credentials.limits.list' | 'teams.credentials.limits.upsert' | 'teams.credentials.list' | 'teams.credentials.preparation.get' | 'teams.credentials.requestPolicySupport.get' | 'teams.credentials.sourceResources.list' | 'teams.credentials.sources.list' | 'teams.credentials.test' | 'teams.credentials.update' | 'teams.credentials.usage.export' | 'teams.credentials.usage.query' | 'teams.directory.groups.list' | 'teams.directory.people.list' | 'teams.directory.sourceSetup.list' | 'teams.directory.sources.create' | 'teams.directory.sources.get' | 'teams.directory.sources.list' | 'teams.directory.sources.pause' | 'teams.directory.sources.remove' | 'teams.directory.sources.remove.preview' | 'teams.directory.sources.resume' | 'teams.directory.sources.sync' | 'teams.externalGroupBindings.list' | 'teams.externalGroupBindings.remove' | 'teams.externalGroupBindings.set' | 'teams.get' | 'teams.groups.archive' | 'teams.groups.create' | 'teams.groups.get' | 'teams.groups.list' | 'teams.groups.members.add' | 'teams.groups.members.list' | 'teams.groups.members.remove' | 'teams.groups.restore' | 'teams.groups.update' | 'teams.identity.connections.create' | 'teams.identity.connections.disable' | 'teams.identity.connections.enable' | 'teams.identity.connections.list' | 'teams.identity.connections.remove' | 'teams.identity.connections.remove.preview' | 'teams.identity.connections.settings.update' | 'teams.identity.connections.test.consume' | 'teams.identity.connections.test.start' | 'teams.identity.workos.adminPortalLink.create' | 'teams.identity.workos.connection.create' | 'teams.identity.workos.connection.set' | 'teams.identity.workos.reconcile' | 'teams.invitations.accept' | 'teams.invitations.create' | 'teams.invitations.list' | 'teams.invitations.preview' | 'teams.invitations.reissue' | 'teams.invitations.revoke' | 'teams.list' | 'teams.logo.remove' | 'teams.logo.set' | 'teams.members.add' | 'teams.members.get' | 'teams.members.groups.list' | 'teams.members.history.preparation.get' | 'teams.members.history.prepare' | 'teams.members.leave' | 'teams.members.list' | 'teams.members.management.set' | 'teams.members.reactivate' | 'teams.members.remove' | 'teams.members.role.set' | 'teams.members.suspend' | 'teams.policy.set' | 'teams.restore' | 'teams.seats.get' | 'teams.setup.run' | 'teams.sharedResources.summary' | 'teams.update' | 'template.draft' | 'template.export_file' | 'template.follow.stop' | 'template.instantiate' | 'template.open' | 'template.preview' | 'template.release' | 'template.updates.apply' | 'template.updates.diff' | 'template.updates.skip' | 'tools.call' | 'tools.describe' | 'tools.search' | 'transcript.follow' | 'transcript.import' | 'transcript.page' | 'transcript.readAfter' | 'transcript.search' | 'transcript.unfollow' | 'ui.command_palette.invoke' | 'ui.command_palette.list' | 'ui.current_context.command.invoke' | 'ui.current_context.read' | 'ui.find' | 'ui.pet.choose' | 'ui.prompts.history' | 'ui.prompts.picker.apply' | 'ui.prompts.picker.open' | 'ui.prompts.picker.select' | 'ui.voice_agent.teleport' | 'ui.voice_global.brief.close' | 'ui.voice_global.brief.request' | 'ui.voice_global.brief.retry' | 'ui.voice_global.brief.stop' | 'ui.voice_global.companion.reveal' | 'ui.voice_global.continue_conversation' | 'ui.voice_global.conversations.list' | 'ui.voice_global.conversations.open' | 'ui.voice_global.dictation.cancel' | 'ui.voice_global.dictation.dismiss' | 'ui.voice_global.dictation.finish' | 'ui.voice_global.dictation.retry' | 'ui.voice_global.dictation.start' | 'ui.voice_global.dismiss' | 'ui.voice_global.end' | 'ui.voice_global.get' | 'ui.voice_global.glance.close' | 'ui.voice_global.glance.open' | 'ui.voice_global.history.clear' | 'ui.voice_global.history.export' | 'ui.voice_global.history.load_older' | 'ui.voice_global.history.search' | 'ui.voice_global.hold_begin' | 'ui.voice_global.hold_cancel' | 'ui.voice_global.hold_release' | 'ui.voice_global.new_conversation' | 'ui.voice_global.open_conversation' | 'ui.voice_global.position.set' | 'ui.voice_global.recover' | 'ui.voice_global.reset' | 'ui.voice_global.say.start' | 'ui.voice_global.say.stop' | 'ui.voice_global.set_muted' | 'ui.voice_global.setup.close' | 'ui.voice_global.setup.microphone.permission.request' | 'ui.voice_global.setup.open' | 'ui.voice_global.setup.system_settings.open' | 'ui.voice_global.start' | 'ui.voice_global.transcript.set_visible' | 'ui.voice_global.turn_control' | 'updates.batch.start' | 'updates.batch.stop' | 'updates.check' | 'updates.get' | 'usage.calendar.export' | 'usage.coach.apply' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.undo' | 'usage.export' | 'usage.history.read' | 'usage.prices.get' | 'usage.prices.refresh' | 'usage.query' | 'usage.recap.compose' | 'usage.recap.deliver' | 'usage.recap.export' | 'usage.recap.private.compose' | 'usage.recap.private.deliver' | 'usage.recap.private.export' | 'usage.sources.consent.set' | 'usage.sources.discover' | 'usage.sources.dismiss' | 'usage.sources.get' | 'usage.sources.history.delete' | 'usage.sources.root.set' | 'usage.sources.stop' | 'voice_agent.start' | 'wait' | 'webhooks.call' | 'widgets.area.layout.create' | 'widgets.area.layout.delete' | 'widgets.area.layout.list' | 'widgets.area.layout.rename' | 'widgets.area.layout.reorder' | 'widgets.area.layout.reset' | 'widgets.area.layout.select' | 'widgets.area.layout.undo' | 'widgets.catalog.list' | 'widgets.definition.create' | 'widgets.definition.delete' | 'widgets.definition.duplicate' | 'widgets.definition.get' | 'widgets.definition.list' | 'widgets.definition.saveFromSession' | 'widgets.definition.update' | 'widgets.fragment.create' | 'widgets.fragment.delete' | 'widgets.fragment.duplicate' | 'widgets.fragment.get' | 'widgets.fragment.list' | 'widgets.fragment.update' | 'widgets.group.add' | 'widgets.group.create' | 'widgets.group.inputs.set' | 'widgets.group.set' | 'widgets.group.ungroup' | 'widgets.item.add' | 'widgets.item.frame.set' | 'widgets.item.inputs.get' | 'widgets.item.inputs.reset' | 'widgets.item.inputs.set' | 'widgets.item.inputs.validate' | 'widgets.item.list' | 'widgets.item.move' | 'widgets.item.network.set' | 'widgets.item.refresh' | 'widgets.item.remove' | 'widgets.item.rename' | 'widgets.item.size.set' | 'widgets.snapshot.post' | 'workflow.activity.list' | 'workflow.authoring.conversation.bind' | 'workflow.authoring.draft.discard' | 'workflow.authoring.draft.edit' | 'workflow.authoring.draft.get' | 'workflow.authoring.draft.redo' | 'workflow.authoring.draft.save' | 'workflow.authoring.draft.undo' | 'workflow.definition.capture' | 'workflow.definition.create' | 'workflow.definition.delete' | 'workflow.definition.edit' | 'workflow.definition.export' | 'workflow.definition.get' | 'workflow.definition.import' | 'workflow.definition.list' | 'workflow.definition.update' | 'workflow.discussion.round.project' | 'workflow.events.list' | 'workflow.library.view.get' | 'workflow.library.view.reset' | 'workflow.library.view.set' | 'workflow.run.cancel' | 'workflow.run.delete' | 'workflow.run.get' | 'workflow.run.invocations.complete_review' | 'workflow.run.invocations.get' | 'workflow.run.invocations.list' | 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.retry' | 'workflow.run.list' | 'workflow.run.pause' | 'workflow.run.read_state.set' | 'workflow.run.resume' | 'workflow.run.review.draft.set' | 'workflow.run.start' | 'workflow.run.summaries' | 'workflow.run.view.get' | 'workflow.run.view.reset' | 'workflow.run.view.set' | 'workflow.run.wait' | 'workflow.starters.list' | 'workflow.starters.resolve' | 'workflow.subjects.list' | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.remove' | 'workflow.trigger.run_now' | 'workflow.trigger.test' | 'workflow.trigger.update' | 'workflow.validate' | 'workspace.files.link.get' | 'workspace.files.replace' | 'workspace.files.replace.preview' | 'workspace.files.search' | 'workspace.groups.focus' | 'workspace.groups.maximize' | 'workspace.groups.restore' | 'workspace.resize' | 'workspace.split' | 'workspace.sync.conflict.inspect' | 'workspace.sync.conflict.resolve' | 'workspace.sync.conflicts.list' | 'workspace.sync.relationship.create' | 'workspace.sync.relationship.disable' | 'workspace.sync.relationship.enable' | 'workspace.sync.relationship.flush' | 'workspace.sync.relationship.replace' | 'workspace.sync.relationship.terminate' | 'workspace.sync.relationships.list' | 'workspace.tabs.activate' | 'workspace.tabs.close' | 'workspace.tabs.close_all' | 'workspace.tabs.close_left' | 'workspace.tabs.close_others' | 'workspace.tabs.close_right' | 'workspace.tabs.closed.list' | 'workspace.tabs.list' | 'workspace.tabs.move' | 'workspace.tabs.open' | 'workspace.tabs.pin' | 'workspace.tabs.reopen' | 'workspace.tabs.reorder' | undefined;
-        effect?: ActionDtoShape_775190f810296690;
-        variant?: 'destructive' | 'primary' | 'secondary' | undefined;
-        input?: PluginJsonValueV2 | undefined;
-    }
-][0];
 export type ActionDtoShape_78f14ecd45adc1d4 = [
     undefined | ActionDtoShape_2892c40d04f80a29 | ActionDtoShape_cb093b4d1273fee9 | ActionDtoShape_68668dea06b25b83 | ActionDtoShape_0bb05bd5352e18b4 | ActionDtoShape_03d19e54a2d72af4 | ActionDtoShape_a233fd0f947c8472
 ][0];
@@ -23710,41 +23106,6 @@ export type ActionDtoShape_798dbbedd877d5ca = [
         pluginDisplayName?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_79b5b60377ea1dd7 = [
-    {
-        id: string;
-        createdAt: number;
-        updatedAt: number;
-        title: string;
-        done: boolean;
-        state: 'backlog' | 'canceled' | 'completed' | 'ready_for_review' | 'started' | 'unstarted';
-        owner?: string | undefined;
-        branch?: string | undefined;
-        parentId?: string | undefined;
-        completedAt?: number | undefined;
-        handoff?: ActionDtoShape_721c5ba431acb1cd;
-        labels?: string[] | undefined;
-        links?: ActionDtoShape_336af619c05f47b1;
-        claimedAt?: number | undefined;
-        dueAt?: number | undefined;
-        report?: string | undefined;
-        notes?: string | undefined;
-        createdBy?: string | undefined;
-        blockedBy?: ActionDtoShape_e7d0ed57472e3919;
-        assignee?: ActionDtoShape_91ca059c427acc11;
-        linkedSessions?: ActionDtoShape_fa33be6a228a7b83;
-        attemptBinding?: ActionDtoShape_eb8c7681a786de10;
-        runLink?: ActionDtoShape_eff5d5b69990c816;
-        planWorker?: ActionDtoShape_4a81b52229a906a2;
-        labelChange?: ActionDtoShape_3de214d22fde2746;
-        version?: number | undefined;
-        readiness?: ActionDtoShape_ec34082c772c1175;
-        ownerAccountId?: string | undefined;
-        access?: 'admin' | 'edit' | 'owner' | 'view' | undefined;
-        ownerDisplayName?: null | string | undefined;
-        labelColors?: ActionDtoShape_56ea0bf7fe3dfee6;
-    }
-][0];
 export type ActionDtoShape_79b76eb945e7296c = [
     ActionDtoShape_a66a0d16f309e8b7 | ActionDtoShape_25630c857d91b041
 ][0];
@@ -23816,16 +23177,6 @@ export type ActionDtoShape_79e85118380710dd = [
     {
         kind: 'primary';
     } | ActionDtoShape_729243b3c20eaee3
-][0];
-export type ActionDtoShape_79f8121f03ab61ec = [
-    {
-        accountId: string;
-        revision: number;
-        roundOrdinal: number;
-        verdict: 'approve' | 'comment' | 'request_changes';
-        submittedAt: number;
-        body?: string | undefined;
-    }
 ][0];
 export type ActionDtoShape_79fdaf8457d5d6e5 = [
     ActionDtoShape_f15ef0003d6b167d & {
@@ -23935,6 +23286,11 @@ export type ActionDtoShape_7a7d31407837b212 = [
         sourceTurn?: undefined;
     }
 ][0];
+export type ActionDtoShape_7a7d5a64aca66db3 = [
+    {
+        source: 'none';
+    } | ActionDtoShape_29f757c90c30dcab | ActionDtoShape_8411b169623d7a51
+][0];
 export type ActionDtoShape_7a7e54d0cd9e4115 = [
     {
         status: 'access';
@@ -24037,9 +23393,6 @@ export type ActionDtoShape_7ad0da9387df302c = [
 export type ActionDtoShape_7ad373cd8db159f2 = [
     undefined | ActionDtoShape_89cff6e02b5c854e | ActionDtoShape_cb242e31a5b42257
 ][0];
-export type ActionDtoShape_7ada80478c0a47b3 = [
-    readonly ActionDtoShape_f361fb3999dedbca[] | undefined
-][0];
 export type ActionDtoShape_7afede0f7d5c02e9 = [
     {
         implementationIdentity: ActionDtoShape_ced0351403049665;
@@ -24101,15 +23454,15 @@ export type ActionDtoShape_7b71b422c9e68f7f = [
         placements?: ActionDtoShape_98d118f997de1207;
     }
 ][0];
+export type ActionDtoShape_7b766b8cc2246ed4 = [
+    readonly ActionDtoShape_b1b2f2e698ef7dd9[] | undefined
+][0];
 export type ActionDtoShape_7b7ca8a139f0d623 = [
     {
         source: 'probe';
         manualModelPolicy: 'allowed' | 'catalog-only';
         probes: ActionDtoShape_3170cb27dc7f7fff[];
     }
-][0];
-export type ActionDtoShape_7b86907524a1c774 = [
-    ActionDtoShape_2c165cb87cb8afd4 | ActionDtoShape_c57f20dbbb516222
 ][0];
 export type ActionDtoShape_7b8d58970a0ad7f1 = [
     {
@@ -24260,9 +23613,6 @@ export type ActionDtoShape_7c2b6ed616987bf5 = [
 export type ActionDtoShape_7c32ccf1bd310fe9 = [
     null | undefined | ActionDtoShape_20645ff160059435
 ][0];
-export type ActionDtoShape_7c35b9da429154ae = [
-    undefined | ActionDtoShape_8f2219330e332e42[]
-][0];
 export type ActionDtoShape_7c3d8b3ad01c7fec = [
     {
         name: string;
@@ -24279,11 +23629,6 @@ export type ActionDtoShape_7c41bc71ce25b7f6 = [
         localId: string;
         turnId?: string | undefined;
     }
-][0];
-export type ActionDtoShape_7c44251bc8819c70 = [
-    WorkflowSelectionEdit<'set_default', ActionDtoShape_dae657725bbd3fb8, object, true> | WorkflowSelectionEdit<'set_step_setting', ActionDtoShape_dae657725bbd3fb8, {
-        blockId: string;
-    }, true> | ActionDtoShape_af62bf7e162dcc81 | ActionDtoShape_2c941ec0c6bd478d | ActionDtoShape_8ae1e43240ca2e52 | ActionDtoShape_0752bd259abbe1c4 | ActionDtoShape_cbcfce19889f231c | ActionDtoShape_24c948366ee942b7 | ActionDtoShape_fff0826606817a57 | ActionDtoShape_c8c7bfc7b695dc3f | ActionDtoShape_9e4ab06d9872447c | ActionDtoShape_de47cb2497f44f30 | ActionDtoShape_116eb0ab4c006c8d | ActionDtoShape_c2f94a82ce479bec | ActionDtoShape_d20668d5054814c8
 ][0];
 export type ActionDtoShape_7c49a1ad87d696fe = [
     {
@@ -24529,11 +23874,6 @@ export type ActionDtoShape_7d52015d799cb244 = [
 export type ActionDtoShape_7d592242db7307b8 = [
     string | undefined | ActionDtoShape_b54bd103b90a2233
 ][0];
-export type ActionDtoShape_7d5a4caa69fa7305 = [
-    undefined | ActionDtoShape_c0f30dc2f2a9b7af | {
-        environmentId: string;
-    } | ActionDtoShape_6daa805cfd80056e | ActionDtoShape_6d4714a91f60cba1 | ActionDtoShape_f3e8fced33179ff4 | ActionDtoShape_5a29887d95abc1b5 | ActionDtoShape_c8f6e8eac1973c29 | ActionDtoShape_3f4143ff167e13e8 | ActionDtoShape_c549c2c988b4c6b1 | ActionDtoShape_ea9950279fbfa2f9 | ActionDtoShape_2bb4e41ab3f6ae69 | ActionDtoShape_a9f437102c514a4b | ActionDtoShape_725a550a614cbdcc | ActionDtoShape_e5a1410adcd366b5 | ActionDtoShape_7b8d58970a0ad7f1 | ActionDtoShape_e93ae087e39f6383 | ActionDtoShape_922280943ef2dd77
-][0];
 export type ActionDtoShape_7d5b3e78197031c1 = [
     {
         observation: ActionDtoShape_babd38950fcc407b;
@@ -24654,6 +23994,20 @@ export type ActionDtoShape_7ddbb053a3edb833 = [
 ][0];
 export type ActionDtoShape_7ddf0921909c9823 = [
     undefined | ActionDtoShape_adf7347502784c31
+][0];
+export type ActionDtoShape_7de6e91b8fa6f339 = [
+    {
+        kind: 'group';
+        id: string;
+        children: ActionDtoShape_b9f4fed6b6f85d06[];
+        width: 'full' | 'half';
+        frameStyle: 'card' | 'plain';
+        dividers: 'hairline' | 'none';
+        title?: string | undefined;
+        titleKey?: string | undefined;
+        context?: ActionDtoShape_3c18fe90e8d54245;
+        area?: 'aside' | 'main' | undefined;
+    }
 ][0];
 export type ActionDtoShape_7df4012d2f27631c = [
     {
@@ -24819,9 +24173,6 @@ export type ActionDtoShape_7eae43e4542ccf87 = [
         plan?: null | string | string[] | undefined;
     }
 ][0];
-export type ActionDtoShape_7eafa794e0aff2c1 = [
-    undefined | ActionDtoShape_5118684ad1c0e0a2
-][0];
 export type ActionDtoShape_7ec1b564c5b9d3e3 = [
     {
         width: number;
@@ -24877,6 +24228,12 @@ export type ActionDtoShape_7ee8abae57ab2872 = [
 export type ActionDtoShape_7ef0a48c40fc1903 = [
     undefined | ActionDtoShape_324d01ec27b461a6
 ][0];
+export type ActionDtoShape_7ef706064e3ec1ec = [
+    {
+        kind: 'inline';
+        definition: ActionDtoShape_cc83804c14cee6c4;
+    }
+][0];
 export type ActionDtoShape_7efac3261d96dd09 = [
     {
         ref: ActionDtoShape_1db69210fb83189a;
@@ -24895,6 +24252,11 @@ export type ActionDtoShape_7f011b6119901aa6 = [
         version?: number | undefined;
         generation?: string | undefined;
     }
+][0];
+export type ActionDtoShape_7f0236c62ebcf2c7 = [
+    {
+        kind: 'original';
+    } | ActionDtoShape_062c2d99f03f29cc
 ][0];
 export type ActionDtoShape_7f033369ea2903da = [
     {
@@ -24948,13 +24310,6 @@ export type ActionDtoShape_7f33705b516832c7 = [
         workerTag?: string | undefined;
         scriptName?: string | undefined;
         pages?: ActionDtoShape_dd6511be2ff56d5a;
-    }
-][0];
-export type ActionDtoShape_7f37c70823c6586f = [
-    {
-        kind: 'hostedHtml';
-        source: ActionDtoShape_c94e2d5942a0b22e;
-        requestedCapabilities?: ActionDtoShape_49b7a3bc99efa4af;
     }
 ][0];
 export type ActionDtoShape_7f392cad60511f43 = [
@@ -25056,28 +24411,6 @@ export type ActionDtoShape_7f9e1ad29076f42a = [
         agentId: null | string;
         metrics: ActionDtoShape_ee68802e5c6ba8f4;
         coverage: ActionDtoShape_e0b2ffacd8421b65;
-    }
-][0];
-export type ActionDtoShape_7faac9799029c14d = [
-    {
-        desiredRevision: number;
-        sources: (ActionDtoShape_0b3e18e82689dfa4)[];
-        exclusions: ActionDtoShape_95f51ce6e9e2be07[];
-        support: ActionDtoShape_9fa112ae9288c13b[];
-        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
-        resolvedSources?: ActionDtoShape_3c8c41891af08e3e;
-        sourceFacts?: MachineSetupSourceFactsMapV1 | undefined;
-        appOrigins?: ActionDtoShape_8407d0671b010c4a;
-        removeItemKeys?: string[] | undefined;
-        removalOffers?: ActionDtoShape_52f4fbf2656509a5;
-        removalPlans?: ActionDtoShape_3cf0a2e74d208c2f;
-        recipeTitles?: ActionDtoShape_1ac71f668c5b6967;
-        recipePlans?: ActionDtoShape_491dd795624a8cc9;
-        backupReceivers?: ActionDtoShape_801d84e818c8ba9a;
-        appChildren?: ActionDtoShape_a98a424a9d58f7f9;
-        appReviews?: ActionDtoShape_2b9c33463dcf7298;
-        review?: ActionDtoShape_184ef554dfae8a3a;
-        updates?: ActionDtoShape_6915f8e4e36edca7;
     }
 ][0];
 export type ActionDtoShape_7fb1a0c93e79d2cf = [
@@ -25225,6 +24558,20 @@ export type ActionDtoShape_806b28a38d1b4331 = [
         value: ActionDtoShape_2b200e7974f8da7e;
     }
 ][0];
+export type ActionDtoShape_8070129aa8a3b128 = [
+    {
+        [x: string]: unknown;
+        v?: 1 | undefined;
+        mentions?: ActionDtoShape_8a6dd87f548ab095;
+        vendorPluginMentions?: ActionDtoShape_d423c925b609ca34;
+        skillMentions?: ActionDtoShape_0740d593ab133c2f;
+        imageInputs?: ActionDtoShape_c7d967da9f167d31;
+        browserContext?: ActionDtoShape_89cbb17e8c4f8202;
+        composerAttachments?: ActionDtoShape_ec75494e7a5fe4a0;
+        executionRunCompletion?: ActionDtoShape_0abd41569e68a993;
+        discussionSelectionSourceV1?: ActionDtoShape_d1b0a544a0fd4210;
+    }
+][0];
 export type ActionDtoShape_807be63537dbf946 = [
     ActionDtoShape_66dee612b616e4d4 | ActionDtoShape_70da693e109cbec5 | ActionDtoShape_cd715a55998e798f | ActionDtoShape_d021dae9f4631ab8 | ActionDtoShape_c76430597335611c
 ][0];
@@ -25233,9 +24580,6 @@ export type ActionDtoShape_808093bd75f150b8 = [
         sinceMonthMs: number;
         months: number;
     }
-][0];
-export type ActionDtoShape_8081960e91551517 = [
-    readonly ActionDtoShape_395e83f343ae1921[] | undefined
 ][0];
 export type ActionDtoShape_808eadd797a9979a = [
     {
@@ -25287,9 +24631,6 @@ export type ActionDtoShape_80b170c9aab4dbff = [
 ][0];
 export type ActionDtoShape_80b493d86946cdc7 = [
     undefined | ActionDtoShape_90a7b1adc92457bd[]
-][0];
-export type ActionDtoShape_80b83b834cbc987b = [
-    undefined | ActionDtoShape_f780be58ea140cca
 ][0];
 export type ActionDtoShape_80baa885b70cbfcc = [
     ActionDtoShape_e55dd9c9a7f7fb63 | ActionDtoShape_11e5b200abbb8136 | ActionDtoShape_2e44e22ca9d04524 | ActionDtoShape_12a69ba02ca95a1e | ActionDtoShape_40264aa754cc74ae | ActionDtoShape_ebbde0c5fdbcab70
@@ -25358,9 +24699,6 @@ export type ActionDtoShape_814e84e42d0e4e57 = [
         kind: 'built-in';
         presetId: 'catppuccinFrappe' | 'catppuccinLatte' | 'catppuccinMacchiato' | 'catppuccinMocha' | 'classicDark' | 'darkModern' | 'githubDark' | 'githubLight' | 'graphiteDark' | 'monokaiPro' | 'nightDark' | 'oneDarkPro' | 'paperLight' | 'pitchDark' | 'premiumDark' | 'premiumLight' | 'sunsetDark' | 'tokyoNight';
     }
-][0];
-export type ActionDtoShape_816c9bd7611603d3 = [
-    null | ActionDtoShape_3ec33056e60d0fc9
 ][0];
 export type ActionDtoShape_8171e68496d57e76 = [
     undefined | ActionDtoShape_b8ae9e3aa7b45236[]
@@ -25500,11 +24838,6 @@ export type ActionDtoShape_81ea8407be0c3fc5 = [
 export type ActionDtoShape_81f35dc2fddd004e = [
     undefined | ActionDtoShape_9f840c5e826ef585
 ][0];
-export type ActionDtoShape_82044ba547fcdb16 = [
-    {
-        reason: 'access_removed' | 'authentication_required' | 'authentication_unavailable' | 'broker_unavailable' | 'connected_service_credential_reconnect_required' | 'disabled' | 'feature_disabled' | 'invalid_input' | 'resource_changed' | 'resource_corrupt' | 'resource_missing' | 'session_missing' | 'session_owner_mismatch' | 'source_owner_required' | 'source_replaced_or_missing' | 'team_context_required' | 'team_visibility_required' | 'update_required';
-    }
-][0];
 export type ActionDtoShape_820bb3a6877ed290 = [
     {
         pluginId: string;
@@ -25520,6 +24853,17 @@ export type ActionDtoShape_820ee20fc35554de = [
 ][0];
 export type ActionDtoShape_8214d1b7a39928a7 = [
     undefined | ActionDtoShape_e46cd10c45835371
+][0];
+export type ActionDtoShape_821e8f42dc1f08fe = [
+    {
+        children: ActionDtoShape_ff37848eba886f0a[];
+        title?: string | undefined;
+        width?: 'full' | 'half' | undefined;
+        titleKey?: string | undefined;
+        context?: ActionDtoShape_b6a31c080bf4e0cf;
+        frameStyle?: 'card' | 'plain' | undefined;
+        dividers?: 'hairline' | 'none' | undefined;
+    }
 ][0];
 export type ActionDtoShape_822368cb523e7768 = [
     undefined | ActionDtoShape_85316db60e185352
@@ -25537,15 +24881,18 @@ export type ActionDtoShape_82384b7f783dfec7 = [
         status: 'unreadable';
     }
 ][0];
-export type ActionDtoShape_82393f334cc65423 = [
+export type ActionDtoShape_8240b645b6f7144f = [
     {
+        kind: 'group';
         id: string;
-        kind: 'widget';
-        hidden: boolean;
-        hideable: true;
-        instance: ActionDtoShape_b39b280144710bd8;
-        size: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide';
-        frameStyle?: 'card' | 'plain' | undefined;
+        children: ActionDtoShape_e0f80bbea2bc7e36[];
+        width: 'full' | 'half';
+        frameStyle: 'card' | 'plain';
+        dividers: 'hairline' | 'none';
+        title?: string | undefined;
+        titleKey?: string | undefined;
+        context?: ActionDtoShape_3c18fe90e8d54245;
+        area?: 'aside' | 'main' | undefined;
     }
 ][0];
 export type ActionDtoShape_825056b0ab2989a8 = [
@@ -25608,13 +24955,6 @@ export type ActionDtoShape_82aab1a52260e2d0 = [
 export type ActionDtoShape_82b3d6767eb20151 = [
     null | ActionDtoShape_1bdf870e08448e1a
 ][0];
-export type ActionDtoShape_82bbf7b682027a8a = [
-    {
-        actionId: 'machines.managed.acquire';
-        input: ActionDtoShape_460831986291b00d;
-        continuationPresent: boolean;
-    }
-][0];
 export type ActionDtoShape_82c1f12e66fa82da = [
     ActionDtoShape_c22f4ccffa2bf265 | ActionDtoShape_749c629347e77e5d | ActionDtoShape_e74c5ed8987b3cb6 | ActionDtoShape_758ae39500b57f37
 ][0];
@@ -25623,6 +24963,9 @@ export type ActionDtoShape_82cbfbae38e1a213 = [
 ][0];
 export type ActionDtoShape_82cfb7a7e2529ccc = [
     undefined | ActionDtoShape_1ad0845cb2b47b36
+][0];
+export type ActionDtoShape_82e44ab60e8fddad = [
+    ActionDtoShape_e232fe13a0a58aba | ActionDtoShape_93b7f4edcca728c6 | ActionDtoShape_1f8c100acb0b0f1c | ActionDtoShape_a50733d1e621ff72 | ActionDtoShape_e287b214bf27c8e1 | ActionDtoShape_e8b0e59cca780fe2 | ActionDtoShape_685fc6afad1d2ee4 | ActionDtoShape_cf625ae56713addb | ActionDtoShape_f7dca6371eba0fb7 | ActionDtoShape_99acfe730ae09918 | ActionDtoShape_40652a594e6310a0 | ActionDtoShape_1b69c990366a02cf | ActionDtoShape_a0665dd655b6f601 | ActionDtoShape_21ed3538b3c990b7 | ActionDtoShape_9d25f570db41bd55
 ][0];
 export type ActionDtoShape_82f40e6f0e8e2370 = [
     {
@@ -25645,6 +24988,14 @@ export type ActionDtoShape_8300b9a71b35c331 = [
         secret: true;
         title?: string | undefined;
         description?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_830f74a6dfdac9d0 = [
+    {
+        ref: ActionDtoShape_7649e7969ae154cc;
+        instance: ActionDtoShape_04c03006a7efc568;
+        item?: ActionDtoShape_ee8e294361060d28;
+        area?: 'aside' | 'main' | undefined;
     }
 ][0];
 export type ActionDtoShape_8317651afc5c6be9 = [
@@ -25733,6 +25084,15 @@ export type ActionDtoShape_83a892710770d363 = [
         artifactLaunchPath: string;
         actions: ActionDtoShape_20e9e2000a0513d2;
         cliPayloadDelivery?: 'guest-download' | undefined;
+    }
+][0];
+export type ActionDtoShape_83dc529dbeda3a52 = [
+    {
+        v: 1;
+        order: string[];
+        hidden: string[];
+        items: (ActionDtoShape_02a1cbd027ea59e4)[];
+        sections?: ActionDtoShape_4ddfa858be018e9d;
     }
 ][0];
 export type ActionDtoShape_83e989a19a276473 = [
@@ -25923,13 +25283,6 @@ export type ActionDtoShape_84c6092a7c9a66a3 = [
         endMs: number;
     }
 ][0];
-export type ActionDtoShape_84c76cca0b029bd7 = [
-    {
-        document: ActionDtoShape_9bc9644860c1197b;
-        input: JsonValue[];
-        renderedText?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_84c9f94eba9c5b68 = [
     {
         id: string;
@@ -26032,6 +25385,9 @@ export type ActionDtoShape_8539b5164cd85b57 = [
         kind: 'targetFact';
         fact: 'daemon.primaryGroup' | 'daemon.username' | 'invocation.credentialFile' | 'os.automaticUpdatesPackage' | 'os.automaticUpdatesTimer' | 'os.packageManager' | 'os.securityOrigins';
     }
+][0];
+export type ActionDtoShape_854f4f73e2dfc6d4 = [
+    ActionDtoShape_b382d8c977494a09 | ActionDtoShape_b257e578a009dd1a
 ][0];
 export type ActionDtoShape_8556d1a8acefd0c3 = [
     {
@@ -26192,9 +25548,6 @@ export type ActionDtoShape_8635684b77c6e6ea = [
         storagePolicy?: 'optional' | 'plaintext_only' | 'required_e2ee' | null | undefined;
     }
 ][0];
-export type ActionDtoShape_863d1cb5e9a08001 = [
-    undefined | ActionDtoShape_01c5938d436aa23b[]
-][0];
 export type ActionDtoShape_86453719ed763513 = [
     {
         v?: 1 | undefined;
@@ -26221,13 +25574,6 @@ export type ActionDtoShape_86555ad768438ede = [
         kind: 'unavailable';
         compose: ActionDtoShape_79b76eb945e7296c;
         reason: 'clipboard_unavailable' | 'compose_unavailable' | 'delivery_target_unavailable' | 'render_failed' | 'render_target_unavailable';
-    }
-][0];
-export type ActionDtoShape_865bb5073528968f = [
-    {
-        kind: 'new';
-        seed: ActionDtoShape_66d0e22db19fd803;
-        spawn?: ActionDtoShape_bd95db2f7e397488;
     }
 ][0];
 export type ActionDtoShape_86613349bbbbe90c = [
@@ -26291,16 +25637,6 @@ export type ActionDtoShape_868860ccdce895e8 = [
         name: string;
         kind?: 'config' | 'secret' | undefined;
         required?: boolean | undefined;
-    }
-][0];
-export type ActionDtoShape_86917608c5b52130 = [
-    {
-        contributionCount: number;
-        coverage: ActionDtoShape_a9f461b4d928988a;
-        facts: ActionDtoShape_ddf2b9ad8b2f2e15;
-        days: ActionDtoShape_732c33fcf7421e70[];
-        agentMethods: ActionDtoShape_50be02e498361ab8[];
-        calendar: ActionDtoShape_6af7e4ad15232077;
     }
 ][0];
 export type ActionDtoShape_8692ab24c23c5dd6 = [
@@ -26400,6 +25736,16 @@ export type ActionDtoShape_86ed06c1bc9563f7 = [
 export type ActionDtoShape_86ed5e2346cd9314 = [
     ActionDtoShape_04faba575be6512e | ActionDtoShape_5f2d551f057e102e | ActionDtoShape_3094124ff073c15a
 ][0];
+export type ActionDtoShape_86ed95531654b1b6 = [
+    {
+        v: 1;
+        id: string;
+        definition: ActionDtoShape_0adb50a63326c71b;
+        bindings: Record<string, ActionDtoShape_a21539b6fc70aac1>;
+        displayName?: string | undefined;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
+][0];
 export type ActionDtoShape_86f720abcbc4b128 = [
     {
         v: 1;
@@ -26491,9 +25837,6 @@ export type ActionDtoShape_875f03d430916282 = [
         targetLinkId: string;
     }
 ][0];
-export type ActionDtoShape_875f945b72f785e4 = [
-    null | ActionDtoShape_a645e2e25860b32e
-][0];
 export type ActionDtoShape_8760d25be4598fbe = [
     undefined | ActionDtoShape_a52de409a955d201
 ][0];
@@ -26511,9 +25854,6 @@ export type ActionDtoShape_87708dc2213d24ce = [
 ][0];
 export type ActionDtoShape_877e0471ec27b1fa = [
     undefined | ActionDtoShape_5276ac1b02894947
-][0];
-export type ActionDtoShape_87987154a2d3887f = [
-    ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_da40231faba74776 | ActionDtoShape_c85c89a63a9bf288
 ][0];
 export type ActionDtoShape_87b1839cb7556a28 = [
     {
@@ -26539,13 +25879,18 @@ export type ActionDtoShape_87c800c4993c84e9 = [
         embeddingWeight: number;
     }
 ][0];
-export type ActionDtoShape_87c9d511c30473d0 = [
-    ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_451f0ed11e865b11 | ActionDtoShape_c85c89a63a9bf288
-][0];
 export type ActionDtoShape_87ca2e09d4d81704 = [
     {
         t: 'literal';
         v: string;
+    }
+][0];
+export type ActionDtoShape_87cc0e53d34cdcb9 = [
+    {
+        sourceIndex: number;
+        itemIndex: number;
+        actionId: 'deployments.templates.instantiate';
+        input: ActionDtoShape_f042aea33a8787c3;
     }
 ][0];
 export type ActionDtoShape_87db9eb3e6a4cd4b = [
@@ -26841,6 +26186,16 @@ export type ActionDtoShape_897c323d1371a736 = [
         checkedAt: string;
     }
 ][0];
+export type ActionDtoShape_897e51a178ce0d3d = [
+    {
+        contributionCount: number;
+        coverage: ActionDtoShape_a9f461b4d928988a;
+        facts: ActionDtoShape_1ecfdd3e6eab6eba;
+        days: ActionDtoShape_732c33fcf7421e70[];
+        agentMethods: ActionDtoShape_50be02e498361ab8[];
+        calendar: ActionDtoShape_6af7e4ad15232077;
+    }
+][0];
 export type ActionDtoShape_899a8fcbab11db8f = [
     {
         kind: 'none';
@@ -26875,9 +26230,6 @@ export type ActionDtoShape_89b364460f8e3e48 = [
         machineId: string;
         installationId: string;
     }
-][0];
-export type ActionDtoShape_89b7d4308a5dfa90 = [
-    ActionDtoShape_ebfb0cac8db63b38 | ActionDtoShape_289bed48b9265fbc
 ][0];
 export type ActionDtoShape_89c166f610e161e4 = [
     {
@@ -26987,6 +26339,61 @@ export type ActionDtoShape_8a096dc8e118ec6a = [
         title?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_8a1cb6005d5ee6c2 = [
+    {
+        directory: ActionDtoShape_57f4261280d9de66;
+        executionTarget?: ActionDtoShape_66b7d607d402735d;
+        agentTarget?: ActionDtoShape_6ebefebd9fe5f287;
+        spokenModelName?: string | undefined;
+        modelSelectionInput?: ActionDtoShape_622d801bd6acefad;
+        connectedServicesAuthIntent?: ActionDtoShape_8050ec56507e3323;
+        organizationPlacement?: ActionDtoShape_82cfb7a7e2529ccc;
+        agentArgs?: string[] | undefined;
+        creationKey?: string | undefined;
+        machineSetupPlanInput?: ActionDtoShape_d62ae25875fcd603;
+        managedTargetPlacement?: ActionDtoShape_498da68fc2cd5f82;
+        isolationOverride?: 'directly' | undefined;
+        sessionPlacement?: ActionDtoShape_5dcbcb939adbb853;
+        agentInstallConsent?: ActionDtoShape_28f5caca79d022c7;
+        observeSessionCommit?: true | undefined;
+        authoringOrigin?: ActionDtoShape_044d9e3eb6c5f832;
+        identity?: ActionDtoShape_74faeb0eb8dcfca5;
+        attestedContext?: ActionDtoShape_fc379d57973b412c;
+        managedCreation?: ActionDtoShape_abab25127a501f0b;
+        discussionParticipant?: ActionDtoShape_5e01244afb866c77;
+        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
+        initialInput?: ActionDtoShape_92b6f0623ce421c2;
+        initialTriggers?: ActionDtoShape_3eadf714c83b274b;
+        initialAccess?: ActionDtoShape_b7855f48544cb6c4;
+        manager?: undefined | {
+            sessionId: string;
+        };
+        agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
+        sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
+        environmentVariables?: Record<string, string> | undefined;
+        placementOrigin?: ActionDtoShape_7422862546408acd;
+        projectContext?: ActionDtoShape_332d7bf5230aed05;
+        roleId?: string | undefined;
+        modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
+        profileId?: string | undefined;
+        approvalProfileId?: null | string | undefined;
+        secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
+        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
+        agentModeId?: string | undefined;
+        configuration?: unknown;
+        connectedServices?: ActionDtoShape_e29cc244f1469c58;
+        capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
+        transcriptStorage?: 'direct' | 'persisted' | undefined;
+        terminal?: ActionDtoShape_377a87c7d2376dcb;
+        checkoutCreationDraft?: ActionDtoShape_90ee717bf4ea6a6e;
+        title?: string | undefined;
+        memoryEnabled?: boolean | undefined;
+        primaryTeamId?: null | string | undefined;
+        teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
+        allowedTools?: string[] | undefined;
+        unlistedTools?: 'ask' | 'deny' | undefined;
+    }
+][0];
 export type ActionDtoShape_8a2682d28a8186ff = [
     {
         kind: 'hover';
@@ -26999,15 +26406,6 @@ export type ActionDtoShape_8a2682d28a8186ff = [
 ][0];
 export type ActionDtoShape_8a269c631a51960e = [
     undefined | ActionDtoShape_2e77a9e69456fd38
-][0];
-export type ActionDtoShape_8a2b04466dba6cc0 = [
-    {
-        kind: 'widget';
-        instance: ActionDtoShape_aaed83a3fbe58985;
-        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
-        frameStyle?: 'card' | 'plain' | undefined;
-        area?: 'aside' | 'main' | undefined;
-    }
 ][0];
 export type ActionDtoShape_8a38464082810d9b = [
     undefined | {
@@ -27060,6 +26458,9 @@ export type ActionDtoShape_8a67f28a381523a8 = [
 ][0];
 export type ActionDtoShape_8a6dd87f548ab095 = [
     undefined | ActionDtoShape_116442a806287e56[]
+][0];
+export type ActionDtoShape_8a74a9c7ead2ca15 = [
+    undefined | ActionDtoShape_f1f03bba40344327 | ActionDtoShape_0ef20dfc781f4010
 ][0];
 export type ActionDtoShape_8a7981c617264be8 = [
     {
@@ -27153,12 +26554,17 @@ export type ActionDtoShape_8ae433ff80aa2726 = [
         avatarUrl: null | string;
     }
 ][0];
-export type ActionDtoShape_8b146c6aedd9d78c = [
+export type ActionDtoShape_8b089eb9e70f995b = [
     {
-        actionId: 'account.apiTokens.create' | 'account.apiTokens.list' | 'account.apiTokens.revoke' | 'account.apiTokens.revokeAll' | 'account.apiTokens.update' | 'account.credentials.forgetAll' | 'account.delete' | 'account.devices.approve' | 'account.email.change.request' | 'account.encryption.automationTemplates.recover' | 'account.encryption.historicalKey.forget' | 'account.home_continuation.invoke' | 'account.name.set' | 'account.password.change' | 'account.password.enroll' | 'account.password.remove' | 'account.plan.get' | 'account.plugins.availability.intent.set' | 'account.plugins.data.erase' | 'account.profile.get' | 'account.public_profile.embed.get' | 'account.public_profile.get' | 'account.public_profile.pause' | 'account.public_profile.preview' | 'account.public_profile.publish' | 'account.public_profile.refresh' | 'account.public_profile.report.get' | 'account.public_profile.resume' | 'account.public_profile.unpublish' | 'account.public_profile.update' | 'account.security.get' | 'account.sessions.signOutEverywhere' | 'account.signIns.list' | 'account.signIns.revoke' | 'account.signOut' | 'account.terminals.approve' | 'account.username.check' | 'account.username.release' | 'account.username.set' | 'action.invoke' | 'action.operations.cancel' | 'action.operations.get' | 'action.operations.list' | 'action.operations.task.respond' | 'action.options.resolve' | 'action.spec.get' | 'action.spec.search' | 'actions.policy.get' | 'actions.policy.reset' | 'actions.policy.set' | 'agents.acp.backends.delete' | 'agents.acp.backends.get' | 'agents.acp.backends.installFromRegistry' | 'agents.acp.backends.upsert' | 'agents.backends.list' | 'agents.config_options.list' | 'agents.models.list' | 'agents.session_modes.list' | 'app.icon.list' | 'app.icon.set' | 'app.updates.check' | 'app.updates.get' | 'app.updates.restart' | 'app.updates.retry' | 'app.updates.skip' | 'app.updates.update' | 'appearance.themes.apply' | 'appearance.themes.delete' | 'appearance.themes.duplicate' | 'appearance.themes.export' | 'appearance.themes.get' | 'appearance.themes.import' | 'appearance.themes.install' | 'appearance.themes.keep' | 'appearance.themes.list' | 'appearance.themes.revert' | 'appearance.themes.save' | 'appearance.themes.sharePlugin' | 'appearance.themes.store.get' | 'appearance.themes.tryOn' | 'appearance.themes.undo' | 'appearance.themes.uninstall' | 'approval.request.create' | 'approval.request.decide' | 'approval.request.get' | 'approval.request.list' | 'artifact.access.grants.list' | 'artifact.access.grants.remove' | 'artifact.access.grants.set' | 'artifact.create' | 'artifact.delete' | 'artifact.export' | 'artifact.folder.set' | 'artifact.folders.create' | 'artifact.folders.delete' | 'artifact.folders.list' | 'artifact.folders.move' | 'artifact.folders.read' | 'artifact.folders.rename' | 'artifact.get' | 'artifact.list' | 'artifact.public_link.audit' | 'artifact.public_link.create' | 'artifact.public_link.join' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.publish_from_file' | 'artifact.revisions.list' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.update' | 'automation.conversation.admit' | 'automation.conversation.target.verify' | 'automation.conversation.targets.list' | 'automation.event.admit' | 'automation.event.source.status.report' | 'automation.event.sources.list' | 'automation.run.reply_handoff.retry' | 'automation.run.result.redeliver' | 'billing.checkout.open' | 'billing.manage.open' | 'billing.refresh' | 'billing.restore' | 'boards.apply' | 'boards.list' | 'browser.automation.answerDialog' | 'browser.automation.cancelActive' | 'browser.automation.click' | 'browser.automation.clipboardRead' | 'browser.automation.clipboardWrite' | 'browser.automation.download' | 'browser.automation.drag' | 'browser.automation.focus' | 'browser.automation.getInteractionState' | 'browser.automation.goBack' | 'browser.automation.goForward' | 'browser.automation.hover' | 'browser.automation.navigate' | 'browser.automation.press' | 'browser.automation.queryElements' | 'browser.automation.reload' | 'browser.automation.scroll' | 'browser.automation.secret.fill' | 'browser.automation.select' | 'browser.automation.semanticSnapshot' | 'browser.automation.setValue' | 'browser.automation.snapshot' | 'browser.automation.status' | 'browser.automation.tap' | 'browser.automation.timeline.get' | 'browser.automation.type' | 'browser.automation.upload' | 'browser.automation.waitFor' | 'browser.context.annotation.attachDraft' | 'browser.context.annotation.cancel' | 'browser.context.annotation.setDraftComment' | 'browser.context.annotation.start' | 'browser.context.attachToAgentTurn' | 'browser.context.attachToComposer' | 'browser.context.captureConsoleSummary' | 'browser.context.captureNetworkSummary' | 'browser.context.capturePage' | 'browser.context.captureScreenshot' | 'browser.context.captureSelectedElement' | 'browser.context.clear' | 'browser.control.handBack' | 'browser.control.takeControl' | 'browser.diagnostics.clear' | 'browser.diagnostics.elementPicker.cancel' | 'browser.diagnostics.elementPicker.start' | 'browser.diagnostics.eval' | 'browser.diagnostics.getProperties' | 'browser.diagnostics.pause' | 'browser.diagnostics.releaseObjectGroup' | 'browser.diagnostics.resume' | 'browser.diagnostics.snapshot' | 'browser.extensions.disable' | 'browser.extensions.enable' | 'browser.extensions.install' | 'browser.extensions.list' | 'browser.extensions.openActionPopup' | 'browser.extensions.openOptions' | 'browser.extensions.remove' | 'browser.extensions.update' | 'browser.goBack' | 'browser.goForward' | 'browser.navigate' | 'browser.profile.create' | 'browser.profile.delete' | 'browser.profile.list' | 'browser.profile.logins.import' | 'browser.profile.select' | 'browser.recording.attachToComposer' | 'browser.recording.cancel' | 'browser.recording.cleanupExpired' | 'browser.recording.discard' | 'browser.recording.listForView' | 'browser.recording.start' | 'browser.recording.status' | 'browser.recording.stop' | 'browser.reload' | 'browser.sandbox.install' | 'browser.stop' | 'browser.target.set' | 'browser.view.close' | 'browser.view.focus' | 'browser.view.list' | 'browser.view.open' | 'browser.view.openDevtools' | 'browser.view.openExternal' | 'browser.view.setViewport' | 'browser.workspace.open' | 'bugreport.collectDiagnostics' | 'bugreport.getLogTail' | 'bugreport.submit' | 'bugreport.uploadArtifact' | 'capture.view' | 'clipboard.write' | 'code.callHierarchy.get' | 'code.codeAction.apply' | 'code.codeActions.list' | 'code.completion.list' | 'code.definition.get' | 'code.diagnostics.list' | 'code.file.rename.apply' | 'code.file.rename.preview' | 'code.format.apply' | 'code.hover.get' | 'code.implementation.get' | 'code.imports.organize' | 'code.references.list' | 'code.rename.apply' | 'code.rename.preview' | 'code.restart' | 'code.signature.get' | 'code.symbols.list' | 'code.symbols.workspace' | 'code.typeDefinition.get' | 'collection.space.membership.set' | 'composer.attachments.pick' | 'composer.transaction.apply' | 'computer.capture' | 'computer.clipboard.read' | 'computer.clipboard.write' | 'computer.control.handBack' | 'computer.control.interrupt' | 'computer.control.status' | 'computer.input' | 'computer.permissions.openSettings' | 'computer.query' | 'computer.recording.attachToComposer' | 'computer.recording.cancel' | 'computer.recording.cleanupExpired' | 'computer.recording.discard' | 'computer.recording.listForTarget' | 'computer.recording.start' | 'computer.recording.status' | 'computer.recording.stop' | 'computer.secret.fill' | 'computer.target.close' | 'computer.target.get' | 'computer.target.select' | 'computer.targets.list' | 'connectedServices.accounts.credentials.save' | 'connectedServices.accounts.default.set' | 'connectedServices.accounts.list' | 'connectedServices.accounts.purposeDefault.set' | 'connectedServices.accounts.rename' | 'connectedServices.accounts.revoke' | 'connectedServices.accounts.testConnection' | 'connectedServices.acknowledgements.reset' | 'connectedServices.acknowledgements.set' | 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.beginReconnect' | 'connectedServices.authentication.cancel' | 'connectedServices.authentication.completeOAuth' | 'connectedServices.authentication.continueConnect' | 'connectedServices.authentication.pending.list' | 'connectedServices.authentication.pollDevice' | 'connectedServices.authentication.read' | 'connectedServices.authentication.reconcile' | 'connectedServices.authentication.resumeDevice' | 'connectedServices.authentication.submitManual' | 'connectedServices.billing.open' | 'connectedServices.catalog.list' | 'connectedServices.configuration.get' | 'connectedServices.configuration.replace' | 'connectedServices.identityPrivacy.set' | 'connectedServices.labels.reset' | 'connectedServices.labels.set' | 'connectedServices.pools.create' | 'connectedServices.pools.default.set' | 'connectedServices.pools.delete' | 'connectedServices.pools.get' | 'connectedServices.pools.members.add' | 'connectedServices.pools.members.patch' | 'connectedServices.pools.members.remove' | 'connectedServices.pools.patch' | 'connectedServices.pools.reorder' | 'connectedServices.pools.selection.get' | 'connectedServices.pools.switchNow' | 'connectedServices.purposes.default.set' | 'connectedServices.quota.get' | 'connectedServices.quota.refresh' | 'connectedServices.quota.reset' | 'connectedServices.subscription.price.set' | 'daemon.filesystem.browseDirectory' | 'daemon.filesystem.copy' | 'daemon.filesystem.createDirectory' | 'daemon.filesystem.delete' | 'daemon.filesystem.download' | 'daemon.filesystem.getDirectoryTree' | 'daemon.filesystem.listDirectory' | 'daemon.filesystem.listFiles' | 'daemon.filesystem.listRoots' | 'daemon.filesystem.readFile' | 'daemon.filesystem.rename' | 'daemon.filesystem.transfer.cancel' | 'daemon.filesystem.upload' | 'daemon.filesystem.writeFile' | 'deployments.backups.configure' | 'deployments.backups.history' | 'deployments.backups.inventory' | 'deployments.backups.prune' | 'deployments.backups.restore' | 'deployments.backups.run' | 'deployments.backups.test' | 'deployments.backups.verify' | 'deployments.bindings.set' | 'deployments.cancel' | 'deployments.data.page' | 'deployments.data.size' | 'deployments.deploy' | 'deployments.domains.add' | 'deployments.domains.dns.create' | 'deployments.domains.dns.verify' | 'deployments.domains.get' | 'deployments.domains.list' | 'deployments.domains.page' | 'deployments.domains.remove' | 'deployments.domains.verify' | 'deployments.drift.read' | 'deployments.environments.controller.set' | 'deployments.environments.create' | 'deployments.environments.delete' | 'deployments.environments.get' | 'deployments.environments.list' | 'deployments.environments.maintenance.set' | 'deployments.environments.moveToRepository' | 'deployments.environments.telemetry.set' | 'deployments.environments.update' | 'deployments.health.current' | 'deployments.health.read' | 'deployments.logs.read' | 'deployments.observation.get' | 'deployments.prepare' | 'deployments.promote' | 'deployments.publish.prepare' | 'deployments.receipts.get' | 'deployments.receipts.list' | 'deployments.receipts.observe' | 'deployments.restart' | 'deployments.rollback' | 'deployments.suggestions.catalog' | 'deployments.suggestions.check' | 'deployments.targets.check' | 'deployments.targets.link' | 'deployments.targets.unlink' | 'deployments.teardown' | 'deployments.templates.instantiate' | 'desktop.displays.list' | 'desktop.notch.set' | 'desktop.windows.open' | 'devices.simulator.accessibility.press' | 'devices.simulator.accessibility.snapshot' | 'devices.simulator.app.launch' | 'devices.simulator.app.terminate' | 'devices.simulator.appearance.set' | 'devices.simulator.device.boot' | 'devices.simulator.device.powerOff' | 'devices.simulator.hardware.button' | 'devices.simulator.input.button' | 'devices.simulator.input.key' | 'devices.simulator.input.orientation' | 'devices.simulator.input.pinch' | 'devices.simulator.input.rotate' | 'devices.simulator.input.swipe' | 'devices.simulator.input.tap' | 'devices.simulator.input.text' | 'devices.simulator.lease.acquire' | 'devices.simulator.lease.release' | 'devices.simulator.lease.renew' | 'devices.simulator.list' | 'devices.simulator.location.clear' | 'devices.simulator.location.set' | 'devices.simulator.permission.set' | 'devices.simulator.push.send' | 'devices.simulator.rotation.set' | 'devices.simulator.screenshot.capture' | 'devices.simulator.sideband.request' | 'devices.simulator.stream.fps.set' | 'devices.simulator.stream.keyframe' | 'devices.simulator.stream.quality.set' | 'devices.simulator.stream.scale.set' | 'devices.simulator.stream.snapshot' | 'devices.simulator.textSize.set' | 'devices.simulator.url.open' | 'diagnostics.daemons.check' | 'diagnostics.diagnosis.run' | 'diagnostics.status.get' | 'discussion.access.grants.list' | 'discussion.access.grants.remove' | 'discussion.access.grants.set' | 'discussion.archive' | 'discussion.attachment.read' | 'discussion.attachment.remove' | 'discussion.candidates.list' | 'discussion.create' | 'discussion.get' | 'discussion.invite' | 'discussion.leave' | 'discussion.list' | 'discussion.list.view.get' | 'discussion.list.view.reset' | 'discussion.list.view.set' | 'discussion.owner.transfer' | 'discussion.participant.policy.set' | 'discussion.participant.remove' | 'discussion.participants.list' | 'discussion.pass' | 'discussion.post' | 'discussion.read' | 'discussion.read_state.set' | 'discussion.rename' | 'discussion.reply' | 'discussion.restore' | 'discussion.second_opinion.start' | 'discussion.settings.get' | 'discussion.settings.set' | 'doc.comment.reply' | 'doc.edit.accept' | 'doc.edit.decline' | 'doc.edit.propose' | 'doc.read' | 'execution.run.action' | 'execution.run.cancel_turn' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'execution.run.get' | 'execution.run.list' | 'execution.run.permission.respond' | 'execution.run.send' | 'execution.run.start' | 'execution.run.stop' | 'execution.run.stream.cancel' | 'execution.run.stream.read' | 'execution.run.stream.start' | 'execution.run.wait' | 'file.editor.resolve' | 'file.editor.save' | 'file.view.get' | 'file.view.preference.set' | 'file.view.set' | 'files.save' | 'follow.get' | 'follow.list' | 'follow.preferences.get' | 'follow.preferences.set' | 'follow.preview' | 'follow.remove' | 'follow.set' | 'friends.add' | 'friends.remove' | 'github.star' | 'github.star.status' | 'home.accounts.delete' | 'home.accounts.disable' | 'home.accounts.enable' | 'home.accounts.get' | 'home.accounts.list' | 'home.accounts.role.set' | 'home.accounts.search' | 'home.accounts.signOutEverywhere' | 'home.audit.list' | 'home.emptiness.get' | 'home.governance.claim' | 'home.governance.eligibility.get' | 'home.governance.get' | 'home.hub.layout.get' | 'home.hub.layout.update' | 'home.identity.connections.create' | 'home.identity.connections.disable' | 'home.identity.connections.enable' | 'home.identity.connections.list' | 'home.identity.connections.remove' | 'home.identity.connections.remove.preview' | 'home.identity.connections.settings.update' | 'home.identity.connections.test.consume' | 'home.identity.connections.test.start' | 'home.identity.workos.adminPortalLink.create' | 'home.identity.workos.connection.create' | 'home.identity.workos.connection.set' | 'home.identity.workos.reconcile' | 'home.mailDelivery.get' | 'home.mailDelivery.test' | 'home.policy.set' | 'home.public_profiles.handle_reclaim' | 'home.public_profiles.restore' | 'home.public_profiles.restrict' | 'home.reachNudge.dismiss' | 'home.reachability.get' | 'home.reachability.iroh.set' | 'home.retention.dryRun' | 'home.runtime.get' | 'home.runtime.restart' | 'home.search.rebuild' | 'home.settings.get' | 'home.settings.set' | 'homes.connect' | 'homes.connect_and_focus' | 'homes.forget' | 'homes.personal.create' | 'homes.reconnect' | 'homes.switch' | 'identity.githubApps.create' | 'identity.githubApps.list' | 'identity.githubApps.manifestSetup.start' | 'identity.githubApps.remove' | 'identity.githubApps.update' | 'identity.githubApps.verifyInstallation' | 'identity.providers.create' | 'identity.providers.disable' | 'identity.providers.enable' | 'identity.providers.list' | 'identity.providers.remove' | 'identity.providers.remove.preview' | 'identity.providers.secret.replace' | 'identity.providers.test.consume' | 'identity.providers.test.start' | 'identity.providers.update' | 'identity.providers.validate' | 'inbox.get' | 'inbox.mark_all_read' | 'inbox.notice.dismiss' | 'inbox.notice.reminder.set' | 'launch_profiles.create' | 'launch_profiles.delete' | 'launch_profiles.draft.discard' | 'launch_profiles.duplicate' | 'launch_profiles.edit' | 'launch_profiles.enabled.set' | 'launch_profiles.favorite.set' | 'launch_profiles.legacy.convert' | 'launch_profiles.legacy.preview' | 'launch_profiles.legacy.resolve_conflict' | 'launch_profiles.prompt_stack.update' | 'launch_profiles.publish' | 'launch_profiles.read' | 'launch_profiles.save' | 'launch_profiles.search' | 'launch_profiles.secrets.select' | 'launch_profiles.select' | 'links.openExternal' | 'localServices.actions.copyUrl' | 'localServices.actions.forget' | 'localServices.actions.openPreview' | 'localServices.actions.restartManaged' | 'localServices.actions.stopManaged' | 'localServices.actions.terminateDetected' | 'localServices.inventory.list' | 'localServices.inventory.refresh' | 'localServices.launcher.history.clear' | 'localServices.launcher.openPreview' | 'localServices.launcher.registerPreview' | 'localServices.launcher.snapshot' | 'localServices.launcher.start' | 'localServices.preview.openOrCreate' | 'localServices.preview.revoke' | 'localServices.preview.status' | 'localServices.publicPreview.copyUrl' | 'localServices.publicPreview.create' | 'localServices.publicPreview.revoke' | 'localServices.publicPreview.status' | 'machines.access.grant.remove' | 'machines.access.grant.set' | 'machines.access.grants.list' | 'machines.access.leave' | 'machines.access.prepareKeys' | 'machines.activity.list' | 'machines.add.command' | 'machines.add.local.cancel' | 'machines.add.local.start' | 'machines.add.ssh.cancel' | 'machines.add.ssh.respond' | 'machines.add.ssh.start' | 'machines.add.ssh.status' | 'machines.agentIsolation.preview' | 'machines.agentIsolation.set' | 'machines.agentIsolation.status' | 'machines.agents.install' | 'machines.agents.install.cancel' | 'machines.agents.install.list' | 'machines.agents.install.status' | 'machines.agents.list' | 'machines.agents.signIn.cancel' | 'machines.agents.signIn.restart' | 'machines.agents.signIn.start' | 'machines.agents.signIn.status' | 'machines.agents.uninstall' | 'machines.capabilities.detect' | 'machines.capabilities.install' | 'machines.cli.update' | 'machines.command.run' | 'machines.daemon.stop' | 'machines.detail' | 'machines.doctor.snapshot' | 'machines.guard.activity.list' | 'machines.guard.activity.undo' | 'machines.guard.get' | 'machines.guard.idleStop.keepRunning' | 'machines.guard.sessionCeiling.set' | 'machines.isolation.get' | 'machines.isolation.set' | 'machines.list' | 'machines.local.service.autostart.set' | 'machines.local.service.cancel' | 'machines.local.service.disconnect' | 'machines.local.service.pathExposure.set' | 'machines.local.service.restart' | 'machines.local.service.start' | 'machines.local.service.status' | 'machines.local.service.stop' | 'machines.local.service.update' | 'machines.managed.acquire' | 'machines.managed.birth.get' | 'machines.managed.bootstrap.respond' | 'machines.managed.bootstrap.retry' | 'machines.managed.cancel' | 'machines.managed.controller.update' | 'machines.managed.credentials.install' | 'machines.managed.delete' | 'machines.managed.exec' | 'machines.managed.get' | 'machines.managed.inspect' | 'machines.managed.list' | 'machines.managed.power.set' | 'machines.managed.rebuild' | 'machines.managed.references.get' | 'machines.managed.resize' | 'machines.managed.retention.update' | 'machines.managed.retire' | 'machines.managed.setup.skip' | 'machines.metadata.update' | 'machines.pairing.cancel' | 'machines.pairing.create' | 'machines.pools.create' | 'machines.pools.delete' | 'machines.pools.get' | 'machines.pools.list' | 'machines.pools.resolve' | 'machines.pools.update' | 'machines.presence.read' | 'machines.presets.archive' | 'machines.presets.create' | 'machines.presets.get' | 'machines.presets.list' | 'machines.presets.prepare' | 'machines.presets.restore' | 'machines.presets.update' | 'machines.processes.check' | 'machines.processes.get' | 'machines.processes.kill' | 'machines.processes.leftBehind.cleanUp' | 'machines.processes.list' | 'machines.processes.startAgain' | 'machines.processes.stop' | 'machines.provisioners.check' | 'machines.provisioners.list' | 'machines.provisioners.options' | 'machines.reachability.configure' | 'machines.reachability.inspect' | 'machines.reboot' | 'machines.remove' | 'machines.replacement.clear' | 'machines.replacement.set' | 'machines.resources.outcomes.read' | 'machines.resources.policy.get' | 'machines.resources.policy.set' | 'machines.roles.get' | 'machines.roles.list' | 'machines.roles.set' | 'machines.runs.list' | 'machines.scheduled.list' | 'machines.scheduled.watch' | 'machines.security.inspect' | 'machines.services.adopt' | 'machines.services.control' | 'machines.services.detail' | 'machines.services.discovery' | 'machines.services.exec' | 'machines.services.list' | 'machines.services.logs.read' | 'machines.services.unwatch' | 'machines.services.watch' | 'machines.setup.adminAccess.inspect' | 'machines.setup.adminAccess.set' | 'machines.setup.apply' | 'machines.setup.plan' | 'machines.setup.remove' | 'machines.setup.updates.apply' | 'machines.setup.updates.rollout' | 'machines.storage.category.list' | 'machines.storage.deleteNow' | 'machines.storage.docker.prune' | 'machines.storage.items.check' | 'machines.storage.path.capacity.get' | 'machines.storage.pile.get' | 'machines.storage.pile.set' | 'machines.storage.protected.add' | 'machines.storage.protected.remove' | 'machines.storage.scan.cancel' | 'machines.storage.scan.get' | 'machines.storage.scan.skip' | 'machines.storage.scan.start' | 'machines.storage.size.refresh' | 'machines.storage.suggestions.decline' | 'machines.storage.suggestions.list' | 'machines.storage.summary.get' | 'machines.storage.trash.empty' | 'machines.storage.trash.move' | 'machines.storage.trash.restore' | 'machines.storage.worktrees.list' | 'machines.terminal.close' | 'machines.terminal.list' | 'machines.terminal.open' | 'machines.terminal.read' | 'machines.terminal.restart' | 'machines.terminal.write' | 'machines.vitals.get' | 'machines.vitals.history.get' | 'machines.vitals.summaries.list' | 'machines.work.summary.get' | 'machines.worker.policy.get' | 'machines.worker.policy.set' | 'mcp.found.adopt' | 'mcp.found.list' | 'mcp.rules.set' | 'mcp.servers.create' | 'mcp.servers.delete' | 'mcp.servers.duplicate' | 'mcp.servers.import' | 'mcp.servers.list' | 'mcp.servers.read' | 'mcp.servers.signIn.start' | 'mcp.servers.test' | 'mcp.servers.tools.list' | 'mcp.servers.tools.set' | 'mcp.servers.update' | 'media.annotation.apply' | 'media.annotation.read' | 'memory.clear_index' | 'memory.decision.save' | 'memory.ensure_up_to_date' | 'memory.forget' | 'memory.get_window' | 'memory.list' | 'memory.read' | 'memory.remember' | 'memory.search' | 'memory.status' | 'memory.update' | 'models.favorite.set' | 'notifications.desktop.permission.read' | 'notifications.desktop.permission.request' | 'notifications.expoPush.update' | 'notifications.notify_me' | 'notifications.push.permission.read' | 'notifications.push.permission.request' | 'notifications.push.register' | 'notifications.push.test' | 'notifications.push.tokens.list' | 'notifications.push.tokens.remove' | 'notifications.sounds.preview' | 'notifications.test' | 'notifications.webhooks.add' | 'notifications.webhooks.list' | 'notifications.webhooks.remove' | 'notifications.webhooks.signingSecret.clear' | 'notifications.webhooks.signingSecret.set' | 'notifications.webhooks.test' | 'notifications.webhooks.update' | 'paths.list_recent' | 'peerMediation.observability.snapshot' | 'peerMediation.observability.subscribe' | 'peerMediation.observability.unsubscribe' | 'pet.delete' | 'pet.import' | 'plugin.webhook.delivery.discard' | 'plugin.webhook.delivery.movePending' | 'plugin.webhook.delivery.replay' | 'plugin.webhook.endpoint.checkCorrespondence' | 'plugin.webhook.endpoint.convergeTarget' | 'plugin.webhook.endpoint.credential.configure' | 'plugin.webhook.endpoint.credential.finishRotation' | 'plugin.webhook.endpoint.credential.rotate' | 'plugin.webhook.endpoint.ensure' | 'plugin.webhook.endpoint.read' | 'plugin.webhook.endpoint.retarget' | 'plugin.webhook.endpoint.revoke' | 'plugins.account.cache.clear' | 'plugins.account.hosting.remove' | 'plugins.account.hosting.set' | 'plugins.account.release.select' | 'plugins.change.status' | 'plugins.collections.shared.get' | 'plugins.collections.shared.grants.list' | 'plugins.collections.shared.grants.revoke' | 'plugins.collections.shared.grants.set' | 'plugins.collections.shared.list' | 'plugins.collections.shared.put' | 'plugins.dev.build' | 'plugins.dev.install' | 'plugins.dev.publication.inspect' | 'plugins.dev.publication.prepare' | 'plugins.dev.publication.status' | 'plugins.dev.publish' | 'plugins.dev.submit' | 'plugins.dev.test' | 'plugins.dev.typecheck' | 'plugins.dev.unregister' | 'plugins.disable' | 'plugins.doctor' | 'plugins.enable' | 'plugins.execution_origin.clear' | 'plugins.execution_origin.list' | 'plugins.execution_origin.set' | 'plugins.git.preview' | 'plugins.install' | 'plugins.list' | 'plugins.logs.read' | 'plugins.npm_registry_profiles.add' | 'plugins.npm_registry_profiles.list' | 'plugins.npm_registry_profiles.login' | 'plugins.npm_registry_profiles.logout' | 'plugins.npm_registry_profiles.remove' | 'plugins.npm_registry_profiles.test' | 'plugins.npm_registry_profiles.update' | 'plugins.pack' | 'plugins.permissions.grants.dismissRequest' | 'plugins.permissions.grants.grant' | 'plugins.permissions.grants.list' | 'plugins.permissions.grants.request' | 'plugins.permissions.grants.revoke' | 'plugins.reload' | 'plugins.rollback' | 'plugins.scaffold' | 'plugins.sessionHooks.disable' | 'plugins.sessionHooks.enable' | 'plugins.sessionHooks.install' | 'plugins.sessionHooks.status.get' | 'plugins.sessionHooks.uninstall' | 'plugins.settings.get' | 'plugins.settings.list' | 'plugins.settings.reset' | 'plugins.settings.secret.bind' | 'plugins.settings.secret.delete' | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.set' | 'plugins.trust.forget' | 'plugins.uninstall' | 'plugins.update_policy.set' | 'projects.compute.exec' | 'projects.context.update' | 'projects.deploymentDefaults.read' | 'projects.deploymentDefaults.set' | 'projects.execution.output.copy' | 'projects.execution.output.open' | 'projects.execution.output.read' | 'projects.inspect' | 'projects.list' | 'projects.manifest.update' | 'projects.open' | 'projects.organization.color.set' | 'projects.organization.update' | 'projects.pages.list' | 'projects.prepare' | 'projects.readiness.read' | 'projects.script.run' | 'projects.service.placement.get' | 'projects.service.placement.set' | 'projects.service.relocate' | 'projects.services.pin' | 'projects.sessionDefaults.get' | 'projects.setup.set' | 'projects.sources.create' | 'projects.sources.delete' | 'projects.sources.list' | 'projects.sources.moveToTeam' | 'projects.sources.read' | 'projects.sources.setupRequirements' | 'projects.sources.update' | 'projects.starters.create' | 'projects.trust.list' | 'projects.trust.revoke' | 'projects.visibility.set' | 'projects.worker.copy.inspect' | 'projects.worker.copy.retire' | 'projects.worker.preferences.get' | 'projects.worker.preferences.reset' | 'projects.worker.preferences.set' | 'projects.worker.status' | 'projects.workspace.forget' | 'projects.workspace.update' | 'projects.worktree.ports.reassign' | 'prompt_bundle.update' | 'prompt_doc.create' | 'prompt_doc.favorite.set' | 'prompt_doc.get' | 'prompt_doc.update' | 'prompt_registry.install' | 'prompts.invocation.create' | 'prompts.invocation.delete' | 'prompts.invocation.resolve' | 'prompts.invocation.update' | 'prompts.invocations.list' | 'prompts.library.list' | 'prompts.stack.update' | 'providers.binding.status' | 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.delete' | 'providers.connections.describe' | 'providers.connections.duplicate' | 'providers.connections.enable_detected' | 'providers.connections.enabled.set' | 'providers.connections.endpoint.set' | 'providers.connections.secrets.bind' | 'providers.connections.start_local' | 'providers.connections.update' | 'providers.defaults.set' | 'providers.gateways.choose' | 'providers.legacy.prepare' | 'providers.models.cancel_load' | 'providers.models.experimental.confirm' | 'providers.models.list' | 'providers.models.load' | 'providers.models.manual.add' | 'providers.models.manual.remove' | 'providers.models.projection' | 'providers.models.refresh' | 'providers.models.source_visibility.set' | 'providers.models.visibility.bulk' | 'providers.models.visibility.reset' | 'providers.models.visibility.set' | 'providers.probe' | 'providers.usage.refresh' | 'registries.items.list' | 'registries.items.read' | 'registries.sources.create' | 'registries.sources.delete' | 'registries.sources.detect' | 'registries.sources.list' | 'registries.sources.token.set' | 'registries.sources.update' | 'registries.updates.check' | 'relay.access.configure' | 'relay.access.disable' | 'relay.access.status' | 'relay.runtime.install_or_update' | 'relay.runtime.open_path' | 'relay.runtime.personal_home.backup' | 'relay.runtime.personal_home.choose_archive' | 'relay.runtime.personal_home.choose_backup_destination' | 'relay.runtime.personal_home.claim' | 'relay.runtime.personal_home.erase' | 'relay.runtime.personal_home.inspect' | 'relay.runtime.personal_home.recover_restore' | 'relay.runtime.personal_home.relocate' | 'relay.runtime.personal_home.restore' | 'relay.runtime.personal_home.verify_backup' | 'relay.runtime.restart' | 'relay.runtime.reveal_output' | 'relay.runtime.start' | 'relay.runtime.status' | 'relay.runtime.stop' | 'relay.runtime.task.cancel' | 'relay.runtime.uninstall' | 'remote_hosts.add' | 'remote_hosts.cli.install_or_update' | 'remote_hosts.connect' | 'remote_hosts.credential.change' | 'remote_hosts.daemon.install_or_update' | 'remote_hosts.daemon.restart' | 'remote_hosts.daemon.start' | 'remote_hosts.daemon.stop' | 'remote_hosts.delete' | 'remote_hosts.duplicate' | 'remote_hosts.edit' | 'remote_hosts.list' | 'remote_hosts.personal_home.erase' | 'remote_hosts.read' | 'remote_hosts.relay.access.status' | 'remote_hosts.relay.configure' | 'remote_hosts.relay.install_or_update' | 'remote_hosts.relay.restart' | 'remote_hosts.relay.start' | 'remote_hosts.relay.status' | 'remote_hosts.relay.stop' | 'remote_hosts.relay.test' | 'remote_hosts.relay.use' | 'remote_hosts.save' | 'remote_hosts.setup_as_machine' | 'remote_hosts.ssh.discover' | 'remote_hosts.trusted_keys.clear' | 'remote_hosts.trusted_keys.list' | 'remote_hosts.trusted_keys.remove' | 'remote_hosts.tunnel.list' | 'remote_hosts.tunnel.stop' | 'repository.upload.pick' | 'review.apply' | 'review.engines.list' | 'review.explain_findings' | 'review.get' | 'review.history.list' | 'review.human.get' | 'review.new_round' | 'review.prepare_round' | 'review.reviewers.set' | 'review.settle_round' | 'review.start' | 'review.verdict.submit' | 'review.walkthrough' | 'reviews.comments.attachEvidence' | 'reviews.comments.bulkTransition' | 'reviews.comments.claimPublicationDispatch' | 'reviews.comments.create' | 'reviews.comments.edit' | 'reviews.comments.get' | 'reviews.comments.list' | 'reviews.comments.redact' | 'reviews.comments.reply' | 'reviews.comments.setDisposition' | 'reviews.comments.transition' | 'reviews.list' | 'roles.create' | 'roles.delete' | 'roles.get' | 'roles.list' | 'roles.override.reset' | 'roles.override.set' | 'roles.update' | 'scm.backend.describe' | 'scm.blame.get' | 'scm.branch.checkout' | 'scm.branch.create' | 'scm.branch.list' | 'scm.branch.merge' | 'scm.branch.operation.abort' | 'scm.branch.operation.continue' | 'scm.branch.operation.skip' | 'scm.branch.rebase' | 'scm.change.discard' | 'scm.change.exclude' | 'scm.change.include' | 'scm.commit.backout' | 'scm.commit.create' | 'scm.commit.resolveOutcome' | 'scm.commit.undoLast' | 'scm.conflict.acceptSide' | 'scm.conflict.markResolved' | 'scm.diff.commit' | 'scm.diff.file' | 'scm.diffSummary.addOutputs' | 'scm.diffSummary.capture' | 'scm.diffSummary.commitPlan.accept' | 'scm.diffSummary.commitPlan.cancel' | 'scm.diffSummary.commitPlan.includeHookChanges' | 'scm.diffSummary.commitPlan.recover' | 'scm.diffSummary.commitPlan.stop' | 'scm.diffSummary.discuss' | 'scm.diffSummary.draftPullRequest' | 'scm.diffSummary.generate' | 'scm.diffSummary.refine' | 'scm.diffSummary.result.clear' | 'scm.diffSummary.result.delete' | 'scm.diffSummary.result.edit' | 'scm.diffSummary.result.list' | 'scm.diffSummary.result.read' | 'scm.diffSummary.result.undo' | 'scm.diffSummary.reviewed.mark' | 'scm.diffSummary.reviewed.unmark' | 'scm.file.read' | 'scm.history.entries' | 'scm.hostingRepository.describePublishTargets' | 'scm.hostingRepository.get' | 'scm.hostingRepository.publish' | 'scm.hostingRepository.resolveAddress' | 'scm.log.list' | 'scm.pullRequest.checkout' | 'scm.pullRequest.get' | 'scm.pullRequest.list' | 'scm.pullRequest.openCompose' | 'scm.pullRequest.openOrReuse' | 'scm.pullRequest.prepareWorktree' | 'scm.pullRequest.runStacked' | 'scm.remote.add' | 'scm.remote.fetch' | 'scm.remote.publish' | 'scm.remote.pull' | 'scm.remote.push' | 'scm.remote.remove' | 'scm.remote.setUrl' | 'scm.repository.clone' | 'scm.repository.discover' | 'scm.repository.init' | 'scm.repository.removeIndexLock' | 'scm.reviewWorkspace.materializePrepared' | 'scm.stash.apply' | 'scm.stash.create' | 'scm.stash.drop' | 'scm.stash.list' | 'scm.stash.pop' | 'scm.stash.show' | 'scm.status.snapshot' | 'scm.suggestion.apply' | 'scm.worktree.create' | 'scm.worktree.prune' | 'scm.worktree.remove' | 'scm.worktrees.enrichment' | 'screenCapture.addToDraft' | 'screenCapture.copy' | 'screenCapture.discard' | 'screenCapture.open' | 'screenCapture.permissions.read' | 'screenCapture.permissions.request' | 'screenCapture.privacy.set' | 'screenCapture.recent.list' | 'screenCapture.recording.edit' | 'screenCapture.recording.pause' | 'screenCapture.recording.read' | 'screenCapture.recording.resume' | 'screenCapture.recording.status' | 'screenCapture.recording.stop' | 'screenCapture.send' | 'screenCapture.showInFolder' | 'screenCapture.start' | 'screenCapture.targets.list' | 'screenCapture.windowText.read' | 'search.conversations' | 'search.settings.get' | 'search.settings.set' | 'secrets.create' | 'secrets.delete' | 'secrets.export' | 'secrets.link' | 'secrets.list' | 'secrets.shared.create' | 'secrets.shared.delete' | 'secrets.shared.disclosures.list' | 'secrets.shared.grants.set' | 'secrets.shared.list' | 'secrets.shared.promote' | 'secrets.shared.recipients.list' | 'secrets.shared.repair' | 'secrets.shared.reveal' | 'secrets.shared.update' | 'secrets.update' | 'secrets.usedBy' | 'servers.list' | 'session.access.accounts.search' | 'session.access.candidates.inspect' | 'session.access.context.set' | 'session.access.encryption.prepare' | 'session.access.encryption.reprepare' | 'session.access.grant.remove' | 'session.access.grant.set' | 'session.access.grants.list' | 'session.access.layout.update' | 'session.access.principals.resolve' | 'session.activity.get' | 'session.agent.transition' | 'session.approval_profile.set' | 'session.approval_reviewer.set' | 'session.archive' | 'session.attention.set' | 'session.authoring.open' | 'session.board.get' | 'session.board.item.remove' | 'session.board.item.upsert' | 'session.board.layout.update' | 'session.bot.face.set' | 'session.bot.set' | 'session.capabilities.get' | 'session.capabilities.set' | 'session.checkpoint' | 'session.checkpoint_code_rollback' | 'session.compact' | 'session.config_option.set' | 'session.connected_services_auth.set' | 'session.context.update' | 'session.continuation.inspect' | 'session.continue_with_replay' | 'session.control.switch' | 'session.coordinator.enable' | 'session.delete' | 'session.delivery.mute.list' | 'session.delivery.mute.remove' | 'session.delivery.mute.set' | 'session.draft.agent.set' | 'session.draft.append' | 'session.draft.delete' | 'session.draft.directory.set' | 'session.draft.model.set' | 'session.draft.open' | 'session.events.get' | 'session.exchange.control' | 'session.export' | 'session.fork' | 'session.goal.clear' | 'session.goal.get' | 'session.goal.set' | 'session.handoff' | 'session.handoff.abort' | 'session.handoff.commit' | 'session.handoff.prepare_target' | 'session.handoff.prepare_target.resume' | 'session.handoff.prepare_target_result.get' | 'session.handoff.status.get' | 'session.history.get' | 'session.input.handoff' | 'session.input.result.get' | 'session.instructions.set' | 'session.list' | 'session.list.view.get' | 'session.list.view.reset' | 'session.list.view.set' | 'session.log.tail' | 'session.manager.set' | 'session.memory.set' | 'session.message.reply' | 'session.message.send' | 'session.messages.pins' | 'session.messages.recent.get' | 'session.mode.set' | 'session.model.set' | 'session.model.unarm' | 'session.needs_you.raise' | 'session.notes.set' | 'session.open' | 'session.organization.appearance.set' | 'session.organization.move' | 'session.organization.pin.set' | 'session.pending.action.set' | 'session.pending.dismiss' | 'session.pending.edit' | 'session.pending.markHandled' | 'session.pending.next' | 'session.pending.reorder' | 'session.pending.requeue' | 'session.pending.resetStart.cancel' | 'session.pending.resetStart.set' | 'session.pending.retry' | 'session.pending.sendAsNew' | 'session.pending.sendNow' | 'session.pending.withdraw' | 'session.pendingInput.interruptAndRun' | 'session.permission.remote.grants.list' | 'session.permission.remote.grants.revoke' | 'session.permission.remote.pending.list' | 'session.permission.remote.respond' | 'session.permission.respond' | 'session.permission_mode.set' | 'session.presentation.apply' | 'session.public_link.create' | 'session.public_link.get' | 'session.public_link.remove' | 'session.read_state.set' | 'session.responsibility.candidates.list' | 'session.responsibility.set' | 'session.restore' | 'session.retention.leaving.dismiss' | 'session.retention.leaving.list' | 'session.retention.summary.get' | 'session.role.set' | 'session.roles.add' | 'session.roles.apply_to_reports' | 'session.roles.override.clear' | 'session.roles.override.set' | 'session.roles.remove' | 'session.rollback' | 'session.runtime.refresh' | 'session.section.set' | 'session.sections.archive' | 'session.sections.create' | 'session.sections.delete' | 'session.sections.list' | 'session.sections.reorder' | 'session.sections.update' | 'session.skill_catalog.list' | 'session.space_membership.set' | 'session.spawn_new' | 'session.status.clear' | 'session.status.get' | 'session.status.set_progress' | 'session.status.set_reason' | 'session.stop' | 'session.tags.create' | 'session.tags.delete' | 'session.tags.list' | 'session.tags.rename' | 'session.tags.set' | 'session.target.primary.set' | 'session.target.tracked.set' | 'session.targets.resolve' | 'session.tasks.set' | 'session.terminalComposer.clear' | 'session.terminals.close' | 'session.terminals.close_others' | 'session.terminals.close_tab' | 'session.terminals.detach' | 'session.terminals.focus' | 'session.terminals.list' | 'session.terminals.list_view' | 'session.terminals.open' | 'session.terminals.open_in_details' | 'session.terminals.rename' | 'session.terminals.reorder' | 'session.terminals.resize' | 'session.terminals.restart' | 'session.terminals.run_script' | 'session.terminals.split' | 'session.title.set' | 'session.transcript.get' | 'session.turn.cancel' | 'session.unarchive' | 'session.update.post' | 'session.usageLimit.checkNow' | 'session.usageLimit.consumeResetCredit' | 'session.usageLimit.waitResume.cancel' | 'session.usageLimit.waitResume.enable' | 'session.user_action.answer' | 'session.user_action.remote.answer' | 'session.vendor_plugin_catalog.list' | 'session.view.toolCalls.set' | 'session.voice.preference.set' | 'session.wait.idle' | 'session.work.get' | 'session.work_state.get' | 'session.workspace.return.apply' | 'session.workspace.return.capture' | 'session.workspace.return.prepare' | 'sessions.external.backgroundFollow.set' | 'sessions.external.candidate.delete' | 'sessions.external.candidates.list' | 'sessions.external.follow' | 'sessions.external.link.ensure' | 'sessions.external.materialize.start' | 'sessions.external.operation.cancel' | 'sessions.external.operation.discard' | 'sessions.external.operation.resume' | 'sessions.external.operation.retry' | 'sessions.external.operation.status.get' | 'sessions.external.status.get' | 'sessions.external.takeover' | 'sessions.external.takeover.start' | 'sessions.external.transcript.page' | 'sessions.external.transcript.readAfter' | 'sessions.external.unfollow' | 'sessions.runner.activation.cancel' | 'sessions.runner.activation.create' | 'sessions.runner.activation.get' | 'sessions.spawn.capabilities.preview' | 'sessions.spawn.connected_services.list' | 'sessions.spawn.mcp_servers.preview' | 'sessions.spawn.profiles.list' | 'sessions.subagents.complete' | 'sessions.subagents.get' | 'sessions.subagents.list' | 'sessions.subagents.updateStatus' | 'sessions.subagents.upsert' | 'sessions.subagents.watch' | 'settings.column.filter.clear' | 'settings.column.filter.get' | 'settings.column.filter.set' | 'settings.get' | 'settings.invoke' | 'settings.list' | 'settings.reset' | 'settings.set' | 'shell.column.get' | 'shell.column.set' | 'skills.create' | 'skills.delete' | 'skills.duplicate' | 'skills.export' | 'skills.found.adopt' | 'skills.found.list' | 'skills.found.read' | 'skills.install' | 'skills.list' | 'skills.machine.install' | 'skills.machine.uninstall' | 'skills.read' | 'skills.rules.set' | 'skills.update' | 'skills.updates.apply' | 'skills.updates.diff' | 'storage.inventory.read' | 'subagents.delegate.start' | 'subagents.plan.start' | 'supporter.ask.close' | 'supporter.code.apply' | 'supporter.credits.list' | 'supporter.github.link' | 'supporter.profile.get' | 'supporter.profile.update' | 'supporter.ring.set' | 'tasks.internal.create' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.grants' | 'tasks.internal.labels.clearColor' | 'tasks.internal.labels.setColor' | 'tasks.internal.list' | 'tasks.internal.prepare' | 'tasks.internal.read' | 'tasks.internal.reorder' | 'tasks.internal.session.link' | 'tasks.internal.share' | 'tasks.internal.transition' | 'tasks.internal.unshare' | 'teams.archive' | 'teams.create' | 'teams.credentials.activity.list' | 'teams.credentials.audience.set' | 'teams.credentials.create' | 'teams.credentials.delete' | 'teams.credentials.entitled.list' | 'teams.credentials.externalKeys.authorize' | 'teams.credentials.externalKeys.create' | 'teams.credentials.externalKeys.list' | 'teams.credentials.externalKeys.revoke' | 'teams.credentials.externalKeys.revokeAll' | 'teams.credentials.get' | 'teams.credentials.limits.delete' | 'teams.credentials.limits.list' | 'teams.credentials.limits.upsert' | 'teams.credentials.list' | 'teams.credentials.preparation.get' | 'teams.credentials.requestPolicySupport.get' | 'teams.credentials.sourceResources.list' | 'teams.credentials.sources.list' | 'teams.credentials.test' | 'teams.credentials.update' | 'teams.credentials.usage.export' | 'teams.credentials.usage.query' | 'teams.directory.groups.list' | 'teams.directory.people.list' | 'teams.directory.sourceSetup.list' | 'teams.directory.sources.create' | 'teams.directory.sources.get' | 'teams.directory.sources.list' | 'teams.directory.sources.pause' | 'teams.directory.sources.remove' | 'teams.directory.sources.remove.preview' | 'teams.directory.sources.resume' | 'teams.directory.sources.sync' | 'teams.externalGroupBindings.list' | 'teams.externalGroupBindings.remove' | 'teams.externalGroupBindings.set' | 'teams.get' | 'teams.groups.archive' | 'teams.groups.create' | 'teams.groups.get' | 'teams.groups.list' | 'teams.groups.members.add' | 'teams.groups.members.list' | 'teams.groups.members.remove' | 'teams.groups.restore' | 'teams.groups.update' | 'teams.identity.connections.create' | 'teams.identity.connections.disable' | 'teams.identity.connections.enable' | 'teams.identity.connections.list' | 'teams.identity.connections.remove' | 'teams.identity.connections.remove.preview' | 'teams.identity.connections.settings.update' | 'teams.identity.connections.test.consume' | 'teams.identity.connections.test.start' | 'teams.identity.workos.adminPortalLink.create' | 'teams.identity.workos.connection.create' | 'teams.identity.workos.connection.set' | 'teams.identity.workos.reconcile' | 'teams.invitations.accept' | 'teams.invitations.accept.prepareApproval' | 'teams.invitations.create' | 'teams.invitations.list' | 'teams.invitations.preview' | 'teams.invitations.reissue' | 'teams.invitations.revoke' | 'teams.list' | 'teams.logo.remove' | 'teams.logo.set' | 'teams.members.add' | 'teams.members.get' | 'teams.members.groups.list' | 'teams.members.history.preparation.get' | 'teams.members.history.prepare' | 'teams.members.leave' | 'teams.members.list' | 'teams.members.management.set' | 'teams.members.reactivate' | 'teams.members.remove' | 'teams.members.role.set' | 'teams.members.suspend' | 'teams.policy.set' | 'teams.restore' | 'teams.seats.get' | 'teams.setup.run' | 'teams.sharedResources.summary' | 'teams.update' | 'template.draft' | 'template.export_file' | 'template.follow.stop' | 'template.instantiate' | 'template.open' | 'template.preview' | 'template.release' | 'template.updates.apply' | 'template.updates.diff' | 'template.updates.skip' | 'tools.call' | 'tools.describe' | 'tools.search' | 'transcript.follow' | 'transcript.import' | 'transcript.page' | 'transcript.readAfter' | 'transcript.search' | 'transcript.unfollow' | 'ui.command_palette.invoke' | 'ui.command_palette.list' | 'ui.current_context.command.invoke' | 'ui.current_context.read' | 'ui.find' | 'ui.pet.choose' | 'ui.prompts.history' | 'ui.prompts.picker.apply' | 'ui.prompts.picker.open' | 'ui.prompts.picker.select' | 'ui.voice_agent.teleport' | 'ui.voice_global.brief.close' | 'ui.voice_global.brief.request' | 'ui.voice_global.brief.retry' | 'ui.voice_global.brief.stop' | 'ui.voice_global.companion.reveal' | 'ui.voice_global.continue_conversation' | 'ui.voice_global.conversations.list' | 'ui.voice_global.conversations.open' | 'ui.voice_global.dictation.cancel' | 'ui.voice_global.dictation.dismiss' | 'ui.voice_global.dictation.finish' | 'ui.voice_global.dictation.retry' | 'ui.voice_global.dictation.start' | 'ui.voice_global.dismiss' | 'ui.voice_global.end' | 'ui.voice_global.get' | 'ui.voice_global.glance.close' | 'ui.voice_global.glance.open' | 'ui.voice_global.history.clear' | 'ui.voice_global.history.export' | 'ui.voice_global.history.load_older' | 'ui.voice_global.history.search' | 'ui.voice_global.hold_begin' | 'ui.voice_global.hold_cancel' | 'ui.voice_global.hold_release' | 'ui.voice_global.new_conversation' | 'ui.voice_global.open_conversation' | 'ui.voice_global.position.set' | 'ui.voice_global.recover' | 'ui.voice_global.reset' | 'ui.voice_global.say.start' | 'ui.voice_global.say.stop' | 'ui.voice_global.set_muted' | 'ui.voice_global.setup.close' | 'ui.voice_global.setup.microphone.permission.request' | 'ui.voice_global.setup.open' | 'ui.voice_global.setup.system_settings.open' | 'ui.voice_global.start' | 'ui.voice_global.transcript.set_visible' | 'ui.voice_global.turn_control' | 'updates.batch.start' | 'updates.batch.stop' | 'updates.check' | 'updates.get' | 'usage.calendar.export' | 'usage.coach.apply' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.undo' | 'usage.export' | 'usage.history.read' | 'usage.prices.get' | 'usage.prices.refresh' | 'usage.query' | 'usage.recap.compose' | 'usage.recap.deliver' | 'usage.recap.export' | 'usage.recap.private.compose' | 'usage.recap.private.deliver' | 'usage.recap.private.export' | 'usage.sources.consent.set' | 'usage.sources.discover' | 'usage.sources.dismiss' | 'usage.sources.get' | 'usage.sources.history.delete' | 'usage.sources.root.set' | 'usage.sources.stop' | 'voice_agent.start' | 'wait' | 'webhooks.call' | 'widgets.area.layout.create' | 'widgets.area.layout.delete' | 'widgets.area.layout.list' | 'widgets.area.layout.rename' | 'widgets.area.layout.reorder' | 'widgets.area.layout.reset' | 'widgets.area.layout.select' | 'widgets.area.layout.undo' | 'widgets.catalog.list' | 'widgets.definition.create' | 'widgets.definition.delete' | 'widgets.definition.duplicate' | 'widgets.definition.get' | 'widgets.definition.list' | 'widgets.definition.saveFromSession' | 'widgets.definition.update' | 'widgets.fragment.create' | 'widgets.fragment.delete' | 'widgets.fragment.duplicate' | 'widgets.fragment.get' | 'widgets.fragment.list' | 'widgets.fragment.update' | 'widgets.group.add' | 'widgets.group.create' | 'widgets.group.inputs.set' | 'widgets.group.set' | 'widgets.group.ungroup' | 'widgets.item.add' | 'widgets.item.frame.set' | 'widgets.item.inputs.get' | 'widgets.item.inputs.reset' | 'widgets.item.inputs.set' | 'widgets.item.inputs.validate' | 'widgets.item.list' | 'widgets.item.move' | 'widgets.item.network.set' | 'widgets.item.refresh' | 'widgets.item.remove' | 'widgets.item.rename' | 'widgets.item.size.set' | 'widgets.snapshot.post' | 'workflow.activity.list' | 'workflow.authoring.conversation.bind' | 'workflow.authoring.draft.discard' | 'workflow.authoring.draft.edit' | 'workflow.authoring.draft.get' | 'workflow.authoring.draft.redo' | 'workflow.authoring.draft.save' | 'workflow.authoring.draft.undo' | 'workflow.definition.capture' | 'workflow.definition.create' | 'workflow.definition.delete' | 'workflow.definition.edit' | 'workflow.definition.export' | 'workflow.definition.get' | 'workflow.definition.import' | 'workflow.definition.list' | 'workflow.definition.update' | 'workflow.discussion.round.project' | 'workflow.events.list' | 'workflow.library.view.get' | 'workflow.library.view.reset' | 'workflow.library.view.set' | 'workflow.run.cancel' | 'workflow.run.delete' | 'workflow.run.get' | 'workflow.run.invocations.complete_review' | 'workflow.run.invocations.get' | 'workflow.run.invocations.list' | 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.retry' | 'workflow.run.list' | 'workflow.run.pause' | 'workflow.run.read_state.set' | 'workflow.run.resume' | 'workflow.run.review.draft.set' | 'workflow.run.start' | 'workflow.run.summaries' | 'workflow.run.view.get' | 'workflow.run.view.reset' | 'workflow.run.view.set' | 'workflow.run.wait' | 'workflow.starters.list' | 'workflow.starters.resolve' | 'workflow.subjects.list' | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.remove' | 'workflow.trigger.run_now' | 'workflow.trigger.test' | 'workflow.trigger.update' | 'workflow.validate' | 'workspace.files.link.get' | 'workspace.files.replace' | 'workspace.files.replace.preview' | 'workspace.files.search' | 'workspace.groups.focus' | 'workspace.groups.maximize' | 'workspace.groups.restore' | 'workspace.resize' | 'workspace.split' | 'workspace.sync.conflict.inspect' | 'workspace.sync.conflict.resolve' | 'workspace.sync.conflicts.list' | 'workspace.sync.relationship.create' | 'workspace.sync.relationship.disable' | 'workspace.sync.relationship.enable' | 'workspace.sync.relationship.flush' | 'workspace.sync.relationship.replace' | 'workspace.sync.relationship.terminate' | 'workspace.sync.relationships.list' | 'workspace.tabs.activate' | 'workspace.tabs.close' | 'workspace.tabs.close_all' | 'workspace.tabs.close_left' | 'workspace.tabs.close_others' | 'workspace.tabs.close_right' | 'workspace.tabs.closed.list' | 'workspace.tabs.list' | 'workspace.tabs.move' | 'workspace.tabs.open' | 'workspace.tabs.pin' | 'workspace.tabs.reopen' | 'workspace.tabs.reorder';
-        preview: JsonValue;
-        sessionId: string;
-        turnId: string;
+        source: ActionDtoShape_2e9a0a8ddaa5d989;
+        current: ActionDtoShape_4c5f8259ba6c0fbc;
+        pace: ActionDtoShape_806b28a38d1b4331[];
+        targets: ActionDtoShape_5816a372775d940d[];
+        waitingWork: ActionDtoShape_142fb77383507641;
+        history?: ActionDtoShape_ae74a78c8ca28f90;
+        pageProjection?: ActionDtoShape_17337717a18e4aba;
+        pageFacts?: ActionDtoShape_3990e50f2bb224f1;
+        unusedCapacity?: ActionDtoShape_801ce362343b1806;
     }
 ][0];
 export type ActionDtoShape_8b152de63205e514 = [
@@ -27196,14 +26602,6 @@ export type ActionDtoShape_8b3bf8457fab3ab9 = [
         name: string;
         path: string;
         state: 'applied' | 'unsupported';
-    }
-][0];
-export type ActionDtoShape_8b4c6a41dd250691 = [
-    {
-        selection: ActionDtoShape_ab9e971d32f7f76a;
-        enrollmentIdentity: ActionDtoShape_430d5748beec83c8;
-        reviewedFacts?: ActionDtoShape_31f0150082840ee3;
-        creationScopeRetention?: ActionDtoShape_5cc701669781097a;
     }
 ][0];
 export type ActionDtoShape_8b5422440f2b1537 = [
@@ -27376,12 +26774,6 @@ export type ActionDtoShape_8c0c603973fd3a78 = [
         approval?: ActionDtoShape_b02f0141a87c6379;
     }
 ][0];
-export type ActionDtoShape_8c103ad5799bc77e = [
-    {
-        instance: ActionDtoShape_30bf7565efa31c72;
-        changed: boolean;
-    }
-][0];
 export type ActionDtoShape_8c1335723e8e9c73 = [
     {
         operation: 'catalog';
@@ -27389,17 +26781,6 @@ export type ActionDtoShape_8c1335723e8e9c73 = [
         installationId: string;
         source?: ActionDtoShape_1fd1489517cd9c62;
         newProject?: ActionDtoShape_3a36fe2ea7327f3b;
-    }
-][0];
-export type ActionDtoShape_8c19baa44a2c4acf = [
-    {
-        source: ActionDtoShape_cbc32bbb4e36ea24;
-        title: string;
-        v: 1;
-        height: ActionDtoShape_d62b66984af9a439;
-        frame: 'card' | 'frameless' | 'full_bleed';
-        input?: JsonValue | undefined;
-        destination?: 'board' | 'both' | 'transcript' | undefined;
     }
 ][0];
 export type ActionDtoShape_8c1c6e19f143fab5 = [
@@ -27429,18 +26810,6 @@ export type ActionDtoShape_8c4a9450af28a2f8 = [
 ][0];
 export type ActionDtoShape_8c5cb7cc563d3cbd = [
     undefined | ActionDtoShape_55ecdda5aad31590
-][0];
-export type ActionDtoShape_8c6995cdb094fa7c = [
-    {
-        runs: ActionDtoShape_e49d5976b44dbb7d[];
-        metadataByRunId: Record<string, ActionDtoShape_066250946f9f5057>;
-        projection?: 'activity' | 'machine_control' | 'membership' | undefined;
-        machineRuns?: ActionDtoShape_0d99ab709e96a338;
-        supportsAnotherRoundByRunId?: Record<string, boolean> | undefined;
-        callerAccessByRunId?: ActionDtoShape_066fbdf66c0e153d;
-        invocationProvenance?: ActionDtoShape_c03385d299739cf5;
-        nextCursor?: string | undefined;
-    }
 ][0];
 export type ActionDtoShape_8c6be228097b0f8c = [
     {
@@ -27551,23 +26920,6 @@ export type ActionDtoShape_8cd567fae6694f21 = [
 export type ActionDtoShape_8cd57edc7896dbe8 = [
     undefined | ActionDtoShape_4f583d0566479d18 | ActionDtoShape_8f32e883af819650 | ActionDtoShape_9b32ed795a718c52
 ][0];
-export type ActionDtoShape_8cd9da0ba07c23e5 = [
-    {
-        v: 1;
-        identity: ActionDtoShape_882fb3a7fab1a7a3;
-        instructions: {
-            markdown: string;
-        };
-        memoryRules: ActionDtoShape_fd8483a5e4799f8c[];
-        skills: ActionDtoShape_8ddd32b3c748ec59[];
-        needs: ActionDtoShape_eda692caa2e893c1;
-        pet?: ActionDtoShape_f8c7184c04fb1d8b;
-        pausedWorkflows?: ActionDtoShape_13b2f202460caad1;
-        workedExample?: ActionDtoShape_fa2705f9cc36233f;
-        suggestedAgent?: ActionDtoShape_433bcd6e9005f6d0;
-        firstTask?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_8cdb6e87305ab907 = [
     {
         state: 'cancelled' | 'complete' | 'failed' | 'partial' | 'pending' | 'writing';
@@ -27649,13 +27001,6 @@ export type ActionDtoShape_8d8acaefc964f850 = [
 export type ActionDtoShape_8d9b79f2db5af747 = [
     undefined | ActionDtoShape_3ae54daf95c95d90
 ][0];
-export type ActionDtoShape_8d9e29d66dd2971e = [
-    {
-        kind: 'attachment.update';
-        instanceId: string;
-        update: ActionDtoShape_ada8de5fc1a28c4e;
-    }
-][0];
 export type ActionDtoShape_8dafb4cd7d7cbe2b = [
     {
         kind: 'agent';
@@ -27695,37 +27040,6 @@ export type ActionDtoShape_8de638e0ea1f08f8 = [
         localId: string;
     }
 ][0];
-export type ActionDtoShape_8de76e1942e30a95 = [
-    {
-        path: string;
-        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
-        title: string;
-        inputType?: ActionDtoShape_1b2eb3767de35ee2;
-        contextMode?: 'follow' | 'own' | undefined;
-        required?: boolean | undefined;
-        requireExplicitSelection?: boolean | undefined;
-        allowCustomValue?: boolean | undefined;
-        listSeparator?: 'comma' | 'newline' | undefined;
-        maxSelections?: number | undefined;
-        defaultValue?: JsonValue | undefined;
-        unit?: 'bytes' | undefined;
-        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
-        visibleWhen?: InputPredicate | undefined;
-        visibleWhenContextSlot?: string | undefined;
-        requiredWhen?: InputPredicate | undefined;
-        disabledWhen?: InputPredicate | undefined;
-        createNew?: ActionDtoShape_fcc0f79ecf5c4e4e;
-        optionsDraftDependencies?: readonly string[] | undefined;
-        optionsSourceId?: string | undefined;
-        connectedAccountOptions?: true | undefined;
-        resolvedEmptyConnectedAccountOptions?: true | undefined;
-        prompt?: string | undefined;
-        description?: string | undefined;
-        placeholder?: string | undefined;
-        unsetLabel?: string | undefined;
-        options?: ActionDtoShape_f1d692cc645218ae;
-    }
-][0];
 export type ActionDtoShape_8deb271ccf017ac4 = [
     {
         registration: ActionDtoShape_be8e2ffae15e5989;
@@ -27748,6 +27062,12 @@ export type ActionDtoShape_8e0915c949c1d95c = [
         expectedRevision: ActionDtoShape_968a7793d24a089b;
     }
 ][0];
+export type ActionDtoShape_8e0d190017bfe971 = [
+    {
+        value: PluginJsonValueV2;
+        presentation?: ActionDtoShape_c6aa77e17538dad6;
+    }
+][0];
 export type ActionDtoShape_8e124a1cc130c17c = [
     {
         providerAccountId: string;
@@ -27759,22 +27079,6 @@ export type ActionDtoShape_8e1c9d259e3a1d62 = [
     {
         from: 'catalogApp';
         templateRef: ActionDtoShape_3fe64c47497afbd8;
-    }
-][0];
-export type ActionDtoShape_8e212fa007afb651 = [
-    {
-        name: string;
-        instructions: string;
-        runsAs: ActionDtoShape_057c343b6afad5cb;
-        workspaceWrites: 'allow' | 'deny';
-        secondOpinion: 'encouraged' | 'off';
-        enabled: boolean;
-        roleId: string;
-        engine?: ActionDtoShape_cb63c0a65e12e3d7;
-        profileId?: string | undefined;
-        canDelegateToOtherRoles?: boolean | undefined;
-        changedAt?: 'run' | 'session' | 'settings' | 'workflow' | undefined;
-        profileUnavailable?: boolean | undefined;
     }
 ][0];
 export type ActionDtoShape_8e258693dccfe286 = [
@@ -27801,12 +27105,6 @@ export type ActionDtoShape_8e288c95f9b588a2 = [
         subjectKey?: string | undefined;
         mode?: 'notify' | 'wait' | undefined;
         onFailure?: 'ask' | 'refuse' | undefined;
-    }
-][0];
-export type ActionDtoShape_8e2dfe6719b5e0a0 = [
-    {
-        kind: 'inline';
-        definition: ActionDtoShape_3e37e75917ca630a;
     }
 ][0];
 export type ActionDtoShape_8e2e7aaa725aa751 = [
@@ -27910,6 +27208,15 @@ export type ActionDtoShape_8e5913fa5767cfcf = [
         candidateResponseSource?: ActionDtoShape_77be42f831cbd6ca;
     }
 ][0];
+export type ActionDtoShape_8e641da312ac54e9 = [
+    {
+        kind: 'state';
+        state: 'empty' | 'error' | 'loading';
+        title: ActionDtoShape_008fc4aa50175919;
+        description?: ActionDtoShape_ec3d938d82ac1079;
+        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
+    }
+][0];
 export type ActionDtoShape_8e644b24e2a3034d = [
     {
         status: 'error';
@@ -27956,6 +27263,18 @@ export type ActionDtoShape_8ead0f96e16ee807 = [
     {
         original: ActionDtoShape_df93c5de7dbe8bf1;
         event: ActionDtoShape_153cf5af835bf048;
+    }
+][0];
+export type ActionDtoShape_8ebc4005acd13719 = [
+    {
+        expectedRevision: number;
+        environmentId: string;
+        requestKey: string;
+        targetLinkId: string;
+        expectedTargetLinkRevision: number;
+        kind: 'domainDns';
+        actionId: 'deployments.domains.verify';
+        temporaryOriginMachineId?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_8ebd967ecb55882b = [
@@ -28031,17 +27350,6 @@ export type ActionDtoShape_8f0586186466346e = [
 export type ActionDtoShape_8f1ece6b1fb31a44 = [
     undefined | ActionDtoShape_3b64af51688906e2
 ][0];
-export type ActionDtoShape_8f2219330e332e42 = [
-    {
-        roleId: string;
-        engine?: ActionDtoShape_cb63c0a65e12e3d7;
-        runsAs?: ActionDtoShape_3679da8beae1163b;
-        profileId?: string | undefined;
-        workspaceWrites?: 'allow' | 'deny' | undefined;
-        secondOpinion?: 'encouraged' | 'off' | undefined;
-        canDelegateToOtherRoles?: boolean | undefined;
-    }
-][0];
 export type ActionDtoShape_8f32e883af819650 = [
     {
         kind: 'external';
@@ -28066,14 +27374,6 @@ export type ActionDtoShape_8f3e283fd53be389 = [
         machineId?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_8f41800440964048 = [
-    {
-        fields: readonly ActionDtoShape_582e5d18614095b6[];
-        title?: string | undefined;
-        description?: string | undefined;
-        submitLabel?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_8f54ef00e89bac3d = [
     {
         action: ActionDtoShape_ced0351403049665;
@@ -28092,6 +27392,9 @@ export type ActionDtoShape_8f6e5b019fcb45de = [
         kind: 'resolved';
         selector: ActionDtoShape_261926f8b8fe02dd;
     }
+][0];
+export type ActionDtoShape_8f847a8ca92dc64e = [
+    undefined | ActionDtoShape_32a0ba77782d79ce
 ][0];
 export type ActionDtoShape_8f879dce80db6151 = [
     Readonly<ActionDtoShape_300839709891874a> | undefined
@@ -28160,9 +27463,6 @@ export type ActionDtoShape_8fddc14fb68cc18b = [
         review: ActionDtoShape_6cb574fd1e34262b;
     }
 ][0];
-export type ActionDtoShape_8fec768270765a19 = [
-    undefined | ActionDtoShape_354a58244c1f52a7[]
-][0];
 export type ActionDtoShape_8ff43e0e44977d01 = [
     undefined | ActionDtoShape_58923060484088e1 | ActionDtoShape_4a89729035c3d8f4
 ][0];
@@ -28222,6 +27522,9 @@ export type ActionDtoShape_9068d6f9c4cc3552 = [
 ][0];
 export type ActionDtoShape_90709eeea7dcf513 = [
     undefined | ActionDtoShape_b8bce6882fd5d98e
+][0];
+export type ActionDtoShape_907b0c34b5d79390 = [
+    ActionDtoShape_ec01039cd399e6c2 | ActionDtoShape_20a9bf9035650f8c
 ][0];
 export type ActionDtoShape_90820b5748cf41ff = [
     ActionDtoShape_491bfee265ca6bde | ActionDtoShape_4586fc9af6f1ee68 | ActionDtoShape_6f831cc84cc05522 | ActionDtoShape_305696cfb5253fc1 | ActionDtoShape_5c305c968d31b3ab | ActionDtoShape_ab4c4d449c60e49b | ActionDtoShape_56434946155b8aa5 | ActionDtoShape_827f8834dfef9232 | ActionDtoShape_4b8d0fb032f8c758
@@ -28286,6 +27589,12 @@ export type ActionDtoShape_90b1ab24ffb68e4b = [
 ][0];
 export type ActionDtoShape_90b861d015d745ac = [
     undefined | ActionDtoShape_feada395e461128e
+][0];
+export type ActionDtoShape_90bbafd81b5bf5d4 = [
+    {
+        source: 'picture';
+        picture: ActionDtoShape_99c50573fb5bf879;
+    }
 ][0];
 export type ActionDtoShape_90cba93f270fbecf = [
     {
@@ -28603,11 +27912,17 @@ export type ActionDtoShape_925300af87d4d555 = [
         providerErrorMessage?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_9260021670cfea29 = [
+    readonly ActionDtoShape_75aa223959c59d56[] | undefined
+][0];
 export type ActionDtoShape_9269c27a1a72ddfd = [
     {
         templateDomainId: string;
         hostname: string;
     }
+][0];
+export type ActionDtoShape_927e856ce4ab07e3 = [
+    null | ActionDtoShape_9a3545bdf0c5078f
 ][0];
 export type ActionDtoShape_9284dcf2599c68e2 = [
     undefined | ActionDtoShape_d189a45dbe91ef8e | ActionDtoShape_e8693fb7828ec0ac
@@ -28633,6 +27948,9 @@ export type ActionDtoShape_92a784468b06a9c3 = [
     undefined | ActionDtoShape_8449b7f5a5da5a37 | ActionDtoShape_f065018d3b14e2a1 | {
         status: 'ready';
     }
+][0];
+export type ActionDtoShape_92b6f0623ce421c2 = [
+    undefined | ActionDtoShape_68ab7e17740cd6e3
 ][0];
 export type ActionDtoShape_92b9726d1694dcdc = [
     {
@@ -28698,9 +28016,6 @@ export type ActionDtoShape_93197f6410c04de8 = [
         setupSources?: ActionDtoShape_afc08e6248cc1016;
         repairAction?: ActionDtoShape_15f0d85c5bd14255;
     }
-][0];
-export type ActionDtoShape_931fa5dedc9e8b55 = [
-    undefined | ActionDtoShape_cdde07cd5527918b[]
 ][0];
 export type ActionDtoShape_9337855572229c58 = [
     null | ActionDtoShape_9a9f4bd8ae8d597d
@@ -28769,28 +28084,6 @@ export type ActionDtoShape_937e1a5861ef4e01 = [
 export type ActionDtoShape_9382b96c703c6ba7 = [
     ActionDtoShape_6ef34bc4a1decd44 | ActionDtoShape_527a15307c3fd651 | ActionDtoShape_3ec49e72cb55aba1
 ][0];
-export type ActionDtoShape_938ac515d4e5dd3b = [
-    {
-        text: string;
-        displayText?: string | undefined;
-        references?: ActionDtoShape_8a6dd87f548ab095;
-        attachments?: ActionDtoShape_931fa5dedc9e8b55;
-    }
-][0];
-export type ActionDtoShape_939a63707c69f2fc = [
-    ActionDtoShape_13ea6bb7f309bc7c | {
-        status: 'failed';
-        reason: string;
-    } | {
-        status: 'refused';
-        reason: string;
-    } | {
-        status: 'unavailable';
-    } | {
-        status: 'uncertain';
-        reason: string;
-    }
-][0];
 export type ActionDtoShape_939ab27759f94f2d = [
     undefined | ActionDtoShape_afcf83bf40985ffa
 ][0];
@@ -28810,6 +28103,16 @@ export type ActionDtoShape_93b2c7566272337a = [
         itemId: string;
         itemRevision: string;
         sourceAddress: ActionDtoShape_b380b9a7967adb10;
+    }
+][0];
+export type ActionDtoShape_93b7f4edcca728c6 = [
+    {
+        kind: 'cloudflaredArchive';
+        version: string;
+        id: string;
+        requiredFacts?: ActionDtoShape_96c45db62f01ff0c;
+        review?: ActionDtoShape_b3f991d747f9b23e;
+        when?: ActionDtoShape_6ade01a5392bf464;
     }
 ][0];
 export type ActionDtoShape_93cc89cc176672b8 = [
@@ -29046,6 +28349,9 @@ export type ActionDtoShape_953a65914d307a86 = [
         providerLabel?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_954b00cd72488c00 = [
+    null | ActionDtoShape_73ebdc2627e51d2c
+][0];
 export type ActionDtoShape_9556bd2727f86a2a = [
     {
         authorizeUrl: string;
@@ -29070,19 +28376,6 @@ export type ActionDtoShape_9582e77549c5fb03 = [
 export type ActionDtoShape_958c9c2e852402be = [
     {
         afterTurns: null | number;
-    }
-][0];
-export type ActionDtoShape_959e8d333103191d = [
-    {
-        id: string;
-        name: string;
-        source: Readonly<ActionDtoShape_a68cdb42e6946eff>;
-        mode: 'by_status' | 'canvas';
-        snap: boolean;
-        positionsByItemRef: Readonly<Record<string, Readonly<ActionDtoShape_0ae590b8e36ac85e>>>;
-        pinnedInSessions: boolean;
-        widgets?: ActionDtoShape_f7c44ec44d29e98e;
-        itemOrder?: readonly string[] | undefined;
     }
 ][0];
 export type ActionDtoShape_95a575180786952a = [
@@ -29127,9 +28420,6 @@ export type ActionDtoShape_95db00421a7fa48b = [
         digest: string;
         publishedDigest?: string | undefined;
     }
-][0];
-export type ActionDtoShape_95ead0a7efb98a0b = [
-    ActionDtoShape_75e47f2b33b01f43 | ActionDtoShape_28810371f1758a5f
 ][0];
 export type ActionDtoShape_95eee743473815dd = [
     undefined | ActionDtoShape_74d9a60daafe0974[]
@@ -29293,21 +28583,6 @@ export type ActionDtoShape_96587ce245cf1664 = [
         terminalView?: ActionDtoShape_a5ddfe3ec5b1668c;
     }
 ][0];
-export type ActionDtoShape_966711f7d8f4d952 = [
-    {
-        kind: 'action';
-        phase: 'after' | 'before';
-        actionIds: string[];
-        mode?: 'notify' | 'wait' | undefined;
-        subjectKind?: string | undefined;
-        onFailure?: 'ask' | 'refuse' | undefined;
-        subjectKey?: string | undefined;
-        automationId?: string | undefined;
-        triggerId?: string | undefined;
-        enabled?: boolean | undefined;
-        setUpBy?: ActionDtoShape_f457a8f14d6ae5ee;
-    }
-][0];
 export type ActionDtoShape_96739a77832aed71 = [
     {
         screen: 'denied' | 'granted' | 'not_required' | 'per_request' | 'request_required' | 'restart_required' | 'unavailable' | 'unknown';
@@ -29367,6 +28642,14 @@ export type ActionDtoShape_968a7793d24a089b = [
         bodyVersion: number;
     }
 ][0];
+export type ActionDtoShape_968f60e7bb716587 = [
+    {
+        text: string;
+        displayText?: string | undefined;
+        references?: ActionDtoShape_8a6dd87f548ab095;
+        attachments?: ActionDtoShape_6e52765a8a56759c;
+    }
+][0];
 export type ActionDtoShape_969963a5c473d329 = [
     undefined | ActionDtoShape_0a6941323b4a128d
 ][0];
@@ -29398,19 +28681,6 @@ export type ActionDtoShape_96c9e2fd17ff29e4 = [
         role: 'anon' | 'service_role';
         iss: 'supabase';
         exp: number;
-    }
-][0];
-export type ActionDtoShape_96db6bb5ea80a7be = [
-    {
-        value: JsonValue;
-        label: string;
-        labelKey?: string | undefined;
-        description?: string | undefined;
-        disabled?: boolean | undefined;
-        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
-        brand?: ActionDtoShape_6c3d9b3193aa8afd;
-        source?: ActionDtoShape_5f3dbf3d6ccd0479;
-        version?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_96ebc6af868b7a43 = [
@@ -29608,9 +28878,6 @@ export type ActionDtoShape_97f1ba819a272c38 = [
 export type ActionDtoShape_9800027b0454c2e6 = [
     undefined | ActionDtoShape_d05b0176488e1e91
 ][0];
-export type ActionDtoShape_981524228eaac888 = [
-    ActionDtoShape_10c4922c204973aa | ActionDtoShape_289bed48b9265fbc
-][0];
 export type ActionDtoShape_981ab3624f9ab950 = [
     {
         refKind: 'browserDiagnosticsBundle';
@@ -29627,6 +28894,11 @@ export type ActionDtoShape_981e3bc4926cc150 = [
 ][0];
 export type ActionDtoShape_9824ba84f0f8a4e3 = [
     undefined | ActionDtoShape_04faba575be6512e | ActionDtoShape_5f2d551f057e102e | ActionDtoShape_3094124ff073c15a
+][0];
+export type ActionDtoShape_983e5fa3b4b70f6e = [
+    undefined | ActionDtoShape_c0f30dc2f2a9b7af | {
+        environmentId: string;
+    } | ActionDtoShape_6daa805cfd80056e | ActionDtoShape_fbc2e44275763d2d | ActionDtoShape_f3e8fced33179ff4 | ActionDtoShape_5a29887d95abc1b5 | ActionDtoShape_c8f6e8eac1973c29 | ActionDtoShape_3f4143ff167e13e8 | ActionDtoShape_c549c2c988b4c6b1 | ActionDtoShape_ea9950279fbfa2f9 | ActionDtoShape_2bb4e41ab3f6ae69 | ActionDtoShape_0525a3a41a1a7a37 | ActionDtoShape_725a550a614cbdcc | ActionDtoShape_e5a1410adcd366b5 | ActionDtoShape_7b8d58970a0ad7f1 | ActionDtoShape_e93ae087e39f6383 | ActionDtoShape_922280943ef2dd77
 ][0];
 export type ActionDtoShape_9852c7ab811ba929 = [
     undefined | ActionDtoShape_a24c876f66cae8b9 | {
@@ -29786,16 +29058,6 @@ export type ActionDtoShape_996fbd746f291344 = [
         tokensFromParts?: true | undefined;
     }
 ][0];
-export type ActionDtoShape_99706e9ecf66c138 = [
-    {
-        v: 1;
-        id: string;
-        definition: ActionDtoShape_87987154a2d3887f;
-        bindings: Record<string, ActionDtoShape_6a4cec98c92ca2c1>;
-        displayName?: string | undefined;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
-    }
-][0];
 export type ActionDtoShape_99766ec0c9524038 = [
     {
         principal: ActionDtoShape_b72d4ec032684819;
@@ -29846,6 +29108,11 @@ export type ActionDtoShape_99b7452c0b3fa9bd = [
         candidates: ActionDtoShape_c94aff47ff8d4136[];
     }
 ][0];
+export type ActionDtoShape_99b9b28bfc576f1d = [
+    {
+        comment: ActionDtoShape_bed9bbaa18b668cd;
+    }
+][0];
 export type ActionDtoShape_99bd65bd1fa2394f = [
     {
         [x: string]: unknown;
@@ -29870,6 +29137,13 @@ export type ActionDtoShape_99c336afbe675790 = [
         recordDigest: string;
         witnessDigest: string;
         mutationDigest: string;
+    }
+][0];
+export type ActionDtoShape_99c50573fb5bf879 = [
+    {
+        content: ActionDtoShape_e789ab2e8ddbef99;
+        layout: 'horizon' | 'wallpaper';
+        descriptor: ActionDtoShape_ff8b680a018eff2c;
     }
 ][0];
 export type ActionDtoShape_99c7d3807f32a8cc = [
@@ -29904,6 +29178,9 @@ export type ActionDtoShape_99f0d6a1c0f55a38 = [
         dark: ActionDtoShape_a1dc76c1ec8e8b26;
     }
 ][0];
+export type ActionDtoShape_99f14d2c9a1df1e8 = [
+    readonly ActionDtoShape_a8c4ed1ea2d744db[] | undefined
+][0];
 export type ActionDtoShape_99f4c1285bb4bdfd = [
     {
         feature: ActionDtoShape_008fc4aa50175919;
@@ -29912,6 +29189,9 @@ export type ActionDtoShape_99f4c1285bb4bdfd = [
 ][0];
 export type ActionDtoShape_99f6df1e10ff768f = [
     ActionDtoShape_a3fbbd3215cf6af2 | ActionDtoShape_d94ff3b04b3f9275
+][0];
+export type ActionDtoShape_99f7333ea3e1f8ac = [
+    undefined | ActionDtoShape_dd94c626fabd6c43
 ][0];
 export type ActionDtoShape_99fc2ecfa2916bf7 = [
     {
@@ -30264,14 +29544,6 @@ export type ActionDtoShape_9ba5810c19572377 = [
         inputs: unknown;
     }
 ][0];
-export type ActionDtoShape_9bc9644860c1197b = [
-    {
-        text: string;
-        references: ActionDtoShape_116442a806287e56[];
-        attachments: ActionDtoShape_d4f895fc51267c2d[];
-        displayText?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_9bd47d394c843ef5 = [
     undefined | ActionDtoShape_cb7372b11559f8b9
 ][0];
@@ -30406,14 +29678,6 @@ export type ActionDtoShape_9c6766c376bcbef5 = [
 export type ActionDtoShape_9c7a964eee393e52 = [
     ActionDtoShape_2e9ff5b125192bee | ActionDtoShape_4b14909fff008046
 ][0];
-export type ActionDtoShape_9c870f84a6eb6827 = [
-    {
-        kind: 'section';
-        children: (ActionDtoShape_95ead0a7efb98a0b)[];
-        title?: ActionDtoShape_ec3d938d82ac1079;
-        footer?: ActionDtoShape_ec3d938d82ac1079;
-    }
-][0];
 export type ActionDtoShape_9c8db31580153b65 = [
     {
         ok: true;
@@ -30462,6 +29726,13 @@ export type ActionDtoShape_9cdba00146d9098d = [
         mediaKind: 'image' | 'video';
         mimeType: string;
         sizeBytes: number;
+    }
+][0];
+export type ActionDtoShape_9cdd33ea28ced7e4 = [
+    {
+        surface: ActionDtoShape_964ce6373ebb5217;
+        previousLayout: ActionDtoShape_f84ec917b194bb0e;
+        expectedRevision: ActionDtoShape_968a7793d24a089b;
     }
 ][0];
 export type ActionDtoShape_9cdfdeb3c50094c0 = [
@@ -30603,15 +29874,6 @@ export type ActionDtoShape_9deaaf0b48dd542b = [
         generation?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_9deea83df42133c6 = [
-    {
-        kind: 'sourceBound';
-        key: string;
-        title: string;
-        definition: Readonly<ActionDtoShape_2c857c00c40137fc>;
-        source: ActionDtoShape_637a9228af3577ea;
-    }
-][0];
 export type ActionDtoShape_9df28d9780eb31ac = [
     {
         phase: 'ownership_view' | 'tree_capture';
@@ -30625,6 +29887,29 @@ export type ActionDtoShape_9e0bdab34034ddf3 = [
         triggerId: string;
         actorConsent?: ActionDtoShape_8e43b44c6d8f605c;
         review?: ActionDtoShape_803a7ee0eef2bcc7;
+    }
+][0];
+export type ActionDtoShape_9e0c98be3dfdc61d = [
+    {
+        desiredRevision: number;
+        sources: (ActionDtoShape_0b3e18e82689dfa4)[];
+        exclusions: ActionDtoShape_95f51ce6e9e2be07[];
+        support: ActionDtoShape_9fa112ae9288c13b[];
+        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
+        resolvedSources?: ActionDtoShape_3c8c41891af08e3e;
+        sourceFacts?: MachineSetupSourceFactsMapV1 | undefined;
+        appOrigins?: ActionDtoShape_8407d0671b010c4a;
+        removeItemKeys?: string[] | undefined;
+        removalOffers?: ActionDtoShape_52f4fbf2656509a5;
+        removalPlans?: ActionDtoShape_3cf0a2e74d208c2f;
+        recipeTitles?: ActionDtoShape_1ac71f668c5b6967;
+        candidateCheckSupport?: ActionDtoShape_bdcabe998f4387bf;
+        recipePlans?: ActionDtoShape_491dd795624a8cc9;
+        backupReceivers?: ActionDtoShape_801d84e818c8ba9a;
+        appChildren?: ActionDtoShape_a29e2dbff87b9e3e;
+        appReviews?: ActionDtoShape_2b9c33463dcf7298;
+        review?: ActionDtoShape_184ef554dfae8a3a;
+        updates?: ActionDtoShape_6915f8e4e36edca7;
     }
 ][0];
 export type ActionDtoShape_9e168a669c0aef58 = [
@@ -30842,9 +30127,6 @@ export type ActionDtoShape_9efe30be308bffde = [
         error: ActionDtoShape_df6ad0cec98e3a81;
     }
 ][0];
-export type ActionDtoShape_9f0606c662e20979 = [
-    null | undefined | ActionDtoShape_d798921236d4f95f | ActionDtoShape_6014883241aa02d2
-][0];
 export type ActionDtoShape_9f077b6f91b1d855 = [
     {
         sourceId: string;
@@ -31030,6 +30312,15 @@ export type ActionDtoShape_9fba3d65240a2a88 = [
         id: string;
     }
 ][0];
+export type ActionDtoShape_9fc1936eb33c3c98 = [
+    {
+        reviewId: string;
+        roundOrdinal: number;
+        requests: ActionDtoShape_c535a400a83ed9c4[];
+        needsYou: ActionDtoShape_2219cfa4aed010db;
+        verdicts: ActionDtoShape_b2d464a400529ef3[];
+    }
+][0];
 export type ActionDtoShape_9fdc4b822fc79197 = [
     {
         roleId: string;
@@ -31157,6 +30448,14 @@ export type ActionDtoShape_a0c490a5bc463445 = [
         id: ActionDtoShape_31a4d057fadca612;
     }
 ][0];
+export type ActionDtoShape_a0cbc836df2ab2ea = [
+    {
+        message: ActionDtoShape_f10cfe5104a7ea90;
+        messageSeq: number;
+        v: 1;
+        serverId: string;
+    }
+][0];
 export type ActionDtoShape_a0cc94502dfc5464 = [
     {
         surface: string;
@@ -31186,12 +30485,14 @@ export type ActionDtoShape_a0ccff357e94b1a7 = [
         presentation?: ActionDtoShape_760e957ea0467a0d;
     }
 ][0];
-export type ActionDtoShape_a0e7ab9f94f2274b = [
+export type ActionDtoShape_a0d064627bba9a29 = [
     {
-        kind: 'widget';
-        instance: ActionDtoShape_347e042931f1af92;
-        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
-        frameStyle?: 'card' | 'plain' | undefined;
+        peakParallel?: number | undefined;
+        weeklyPeakParallel?: ActionDtoShape_bb076644bc0ea832;
+        dayNightActivity?: ActionDtoShape_5006bf75bd65dc8f;
+        agentTimeMs?: number | undefined;
+        mergedPrs?: number | undefined;
+        sessionDurations?: ActionDtoShape_7bd68bbed4e9afcc;
     }
 ][0];
 export type ActionDtoShape_a0ee2b9b1544f1f1 = [
@@ -31242,20 +30543,6 @@ export type ActionDtoShape_a120d029233cef74 = [
         selection?: 'profile' | undefined;
     }
 ][0];
-export type ActionDtoShape_a135f6e5a6fe10c8 = [
-    {
-        kind: 'group';
-        id: string;
-        children: ActionDtoShape_8a2b04466dba6cc0[];
-        width: 'full' | 'half';
-        frameStyle: 'card' | 'plain';
-        dividers: 'hairline' | 'none';
-        title?: string | undefined;
-        titleKey?: string | undefined;
-        context?: ActionDtoShape_3c18fe90e8d54245;
-        area?: 'aside' | 'main' | undefined;
-    }
-][0];
 export type ActionDtoShape_a13e8b64a9860540 = [
     {
         turnId: string;
@@ -31288,9 +30575,6 @@ export type ActionDtoShape_a16688d3544b8299 = [
 ][0];
 export type ActionDtoShape_a16b4dc19f58cd42 = [
     undefined | ActionDtoShape_808093bd75f150b8
-][0];
-export type ActionDtoShape_a170557f0a449faa = [
-    ActionDtoShape_e0f86360307a6c74 | ActionDtoShape_8a2b04466dba6cc0
 ][0];
 export type ActionDtoShape_a172612beecb340c = [
     undefined | ActionDtoShape_b933ed885641c848
@@ -31473,6 +30757,9 @@ export type ActionDtoShape_a289ea18a001bba7 = [
 export type ActionDtoShape_a29c093705cdf153 = [
     ActionDtoShape_8de56685c7e342cf | ActionDtoShape_110fc1ab0a08bd47 | ActionDtoShape_9883d3309726b826 | ActionDtoShape_9a34634bacd26a2c | ActionDtoShape_37e339baf0db7cce | ActionDtoShape_003dab5beb740c1e | ActionDtoShape_369caad48354631e | ActionDtoShape_2fe114a2cbbc6cee | ActionDtoShape_df69c1d75eea19a8 | ActionDtoShape_bb233471b882a81e | ActionDtoShape_bfb786cce9363b99 | ActionDtoShape_f0bd9a3976d0fcfd | ActionDtoShape_ae4ab6f647fdf0a8 | ActionDtoShape_b597199d3676d52d | ActionDtoShape_cf570336f73c0adc | ActionDtoShape_59a0d88607deb693 | ActionDtoShape_c8b4f1b61fa6272b | ActionDtoShape_fe984c219254ce13 | ActionDtoShape_ea08c41841726fa2 | ActionDtoShape_855ee9a00fe96bb2 | ActionDtoShape_e446cc6e624eab03
 ][0];
+export type ActionDtoShape_a29e2dbff87b9e3e = [
+    (ActionDtoShape_b889b9f36b35bb4f)[] | undefined
+][0];
 export type ActionDtoShape_a2a61e4110bd97f1 = [
     {
         kind: 'checkpoint' | 'commit' | 'executionRun' | 'external' | 'pullRequest' | 'session';
@@ -31485,6 +30772,20 @@ export type ActionDtoShape_a2bf457be291b23a = [
 ][0];
 export type ActionDtoShape_a2c66c8c529398c9 = [
     undefined | ActionDtoShape_5007d0e830b2e012
+][0];
+export type ActionDtoShape_a2c741cbc5d77f75 = [
+    {
+        kind: 'group';
+        id: string;
+        children: ActionDtoShape_35919ab67638b9d2[];
+        width: 'full' | 'half';
+        frameStyle: 'card' | 'plain';
+        dividers: 'hairline' | 'none';
+        title?: string | undefined;
+        titleKey?: string | undefined;
+        context?: ActionDtoShape_3c18fe90e8d54245;
+        area?: 'aside' | 'main' | undefined;
+    }
 ][0];
 export type ActionDtoShape_a2cb31db8fb78659 = [
     undefined | ActionDtoShape_6b058d6dc8e3bfca[]
@@ -31518,17 +30819,18 @@ export type ActionDtoShape_a3213d20de7deb9a = [
         setupRevision?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_a327190d2edb3e10 = [
-    {
-        participantSessionId: string;
-        disposition: 'failed';
-        failure: ActionDtoShape_02848ec9101133cf;
-    }
-][0];
 export type ActionDtoShape_a33308bbb37d57c5 = [
     {
         kind: 'unavailable';
         reason: 'client_unavailable';
+    }
+][0];
+export type ActionDtoShape_a33b2d606d1937e7 = [
+    {
+        kind: 'widget';
+        instance: ActionDtoShape_eb3005cb8880fbb9;
+        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
+        frameStyle?: 'card' | 'plain' | undefined;
     }
 ][0];
 export type ActionDtoShape_a347b795f49728fc = [
@@ -31550,6 +30852,18 @@ export type ActionDtoShape_a35631fc5dead8de = [
 ][0];
 export type ActionDtoShape_a36420c312e9e30c = [
     undefined | ActionDtoShape_32bc18debb2e792f
+][0];
+export type ActionDtoShape_a3658d8bf1db8ee4 = [
+    {
+        v: 1;
+        instanceId: string;
+        attachment: ActionDtoShape_ced0351403049665;
+        key: string;
+        value: unknown;
+        presentation: ActionDtoShape_b2642e0bfa90805c;
+        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
+        content?: ActionDtoShape_5228407ad52f3d2a;
+    }
 ][0];
 export type ActionDtoShape_a37395d51bac0a8a = [
     ActionDtoShape_25b0dda58cd44063 | ActionDtoShape_da32bdd92fc8f227
@@ -31707,6 +31021,14 @@ export type ActionDtoShape_a42d6312b24130f4 = [
         revision: string;
     }
 ][0];
+export type ActionDtoShape_a431e48994f95bae = [
+    {
+        title?: string | undefined;
+        description?: string | undefined;
+        submitLabel?: string | undefined;
+        fields?: ActionDtoShape_7b766b8cc2246ed4;
+    }
+][0];
 export type ActionDtoShape_a4365b8a63d2d73b = [
     {
         capabilityScope: 'local-backend';
@@ -31846,9 +31168,6 @@ export type ActionDtoShape_a48aafa4767a3177 = [
 export type ActionDtoShape_a49413f2203331f5 = [
     null | ActionDtoShape_c8bd44e680fbfd84
 ][0];
-export type ActionDtoShape_a49c815cbb8b59ac = [
-    undefined | ActionDtoShape_b43c4914f29f4293[]
-][0];
 export type ActionDtoShape_a4a0a871c184eba2 = [
     undefined | ActionDtoShape_00ca140c24de8326
 ][0];
@@ -31907,9 +31226,6 @@ export type ActionDtoShape_a4beca121f3f9aae = [
         text: string;
     }
 ][0];
-export type ActionDtoShape_a4c10a5aa72c0d12 = [
-    ActionDtoShape_96fe3a05397a54be | ActionDtoShape_406d77db3f4238b7
-][0];
 export type ActionDtoShape_a4c8a79bfef27c20 = [
     {
         kind: 'systemTask';
@@ -31963,16 +31279,6 @@ export type ActionDtoShape_a5252967e87af8a3 = [
         code: 'data_key_not_required' | 'invalid_cursor' | 'invalid_request' | 'recipient_envelope_required' | 'recipient_key_unavailable' | 'session_access_authentication_required' | 'session_access_authentication_unavailable' | 'session_access_external_sharing_disabled' | 'session_access_external_sharing_requires_team_admin' | 'session_access_forbidden' | 'session_access_invalid_recipient_envelope' | 'session_access_owner_grant_invalid' | 'session_access_permission_delegation_forbidden' | 'session_access_permission_delegation_requires_edit' | 'session_access_self_grant_invalid' | 'session_access_session_not_found' | 'session_access_sharing_unavailable' | 'session_access_subject_ineligible' | 'session_access_subject_not_found' | 'session_access_team_policy_required' | 'session_initial_access_creator_mismatch' | 'session_responsibility_assignee_unavailable';
     }
 ][0];
-export type ActionDtoShape_a5270a32d3c6b447 = [
-    {
-        version: 1;
-        inputs: readonly ActionDtoShape_e14103be195407fb[];
-        defaults: ActionDtoShape_8509d374864aa17b;
-        roles?: ActionDtoShape_a553b470b391203a;
-        blocks: readonly PluginActionWorkflowBlockV1<true>[];
-        finalOutput?: ActionDtoShape_f745c123e53ced94;
-    }
-][0];
 export type ActionDtoShape_a52de409a955d201 = [
     {
         engine: string;
@@ -31996,9 +31302,6 @@ export type ActionDtoShape_a53fd485dcd1f866 = [
         kind: 'apply';
         files: ActionDtoShape_01342636afc90668[];
     }
-][0];
-export type ActionDtoShape_a553b470b391203a = [
-    readonly (ActionDtoShape_5224bc5954fc6cf7)[] | undefined
 ][0];
 export type ActionDtoShape_a559cb351e0e2e91 = [
     {
@@ -32072,13 +31375,6 @@ export type ActionDtoShape_a58e97f78d46925c = [
         environmentId: string;
     }
 ][0];
-export type ActionDtoShape_a591f5b8abdf5d84 = [
-    {
-        surface: ActionDtoShape_964ce6373ebb5217;
-        previousLayout: ActionDtoShape_034662a017a80fb9;
-        expectedRevision: ActionDtoShape_968a7793d24a089b;
-    }
-][0];
 export type ActionDtoShape_a5a52940336a2253 = [
     {
         kind: 'remote-host-ssh';
@@ -32092,9 +31388,6 @@ export type ActionDtoShape_a5a902c756663cb2 = [
             kind: 'oauth';
         };
     }
-][0];
-export type ActionDtoShape_a5af9f09bf2f1976 = [
-    undefined | ActionDtoShape_c5fe4aa957b82f88
 ][0];
 export type ActionDtoShape_a5b3e3b1a29352c6 = [
     undefined | ActionDtoShape_0125094db1b2f885
@@ -32156,6 +31449,14 @@ export type ActionDtoShape_a5ff57f9fa5b927b = [
         kind: 'current';
         reviewedEffectDigest: string;
         completedAtMs: number;
+    }
+][0];
+export type ActionDtoShape_a60742fcb938ada7 = [
+    {
+        selection: ActionDtoShape_ab9e971d32f7f76a;
+        enrollmentIdentity: ActionDtoShape_430d5748beec83c8;
+        creationScopeRetention?: ActionDtoShape_5cc701669781097a;
+        reviewedFacts?: ActionDtoShape_31f0150082840ee3;
     }
 ][0];
 export type ActionDtoShape_a6095fceb4ae325f = [
@@ -32223,14 +31524,6 @@ export type ActionDtoShape_a6407da128593681 = [
         copyFrom?: ActionDtoShape_94fdc28f49d53c4a;
         copyPlan?: ActionDtoShape_b3ab0ebea672fec1;
         copyIntentCommitment?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_a645e2e25860b32e = [
-    {
-        fields: readonly ActionDtoShape_8de76e1942e30a95[];
-        title?: string | undefined;
-        description?: string | undefined;
-        submitLabel?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_a64e14e21990e6ca = [
@@ -32440,6 +31733,16 @@ export type ActionDtoShape_a7821fada013429c = [
 export type ActionDtoShape_a78e39f51028fd41 = [
     ActionDtoShape_f7961537ab4e89ee & ActionDtoShape_0a542be32d842c8a
 ][0];
+export type ActionDtoShape_a7a2f3ec6a573a01 = [
+    {
+        v: 1;
+        id: string;
+        definition: ActionDtoShape_057d7d67d93cf700;
+        bindings: Record<string, ActionDtoShape_a21539b6fc70aac1>;
+        displayName?: string | undefined;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
+][0];
 export type ActionDtoShape_a7adc49c3c46d868 = [
     undefined | ActionDtoShape_4245d41d49be30f1
 ][0];
@@ -32554,15 +31857,25 @@ export type ActionDtoShape_a8ac2af893e94771 = [
         providerConnectionId: string;
     }
 ][0];
-export type ActionDtoShape_a8b185892d84c928 = [
-    undefined | ActionDtoShape_b06b8c18b7e7895d | ActionDtoShape_237395e0ac99b57e
-][0];
 export type ActionDtoShape_a8bbd057217e9b0c = [
     {
         status: 'defaultKept';
         branch: string;
         requestedBranch: string;
         failureCause: ActionFailureCauseV1;
+    }
+][0];
+export type ActionDtoShape_a8c4ed1ea2d744db = [
+    {
+        value: JsonValue;
+        label: string;
+        labelKey?: string | undefined;
+        description?: string | undefined;
+        disabled?: boolean | undefined;
+        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
+        brand?: any | any | undefined;
+        source?: any | undefined;
+        version?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_a8c606d7c61f2aad = [
@@ -32602,32 +31915,10 @@ export type ActionDtoShape_a8f400d6a882b4fc = [
         reasoningEffortValues?: string[] | undefined;
     }
 ][0];
-export type ActionDtoShape_a919c14f29f103f3 = [
-    {
-        document: ActionDtoShape_938ac515d4e5dd3b;
-        input?: undefined | unknown[];
-        renderedText?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_a91a9ba351b12ceb = [
     {
         status: 'ended' | 'failed' | 'partial' | 'refused';
         outcomes: ActionDtoShape_cd76343dea4471c4[];
-    }
-][0];
-export type ActionDtoShape_a91fc83645fa7a1c = [
-    {
-        title?: string | undefined;
-        description?: string | undefined;
-        submitLabel?: string | undefined;
-        fields?: ActionDtoShape_1219c63d0fe5be2a;
-    }
-][0];
-export type ActionDtoShape_a9202cd2d40d3c35 = [
-    {
-        draftArtifactId: string;
-        expectedRevision: ActionDtoShape_968a7793d24a089b;
-        release: ActionDtoShape_5d3bb026a39c5081;
     }
 ][0];
 export type ActionDtoShape_a92e995ed3da9c6e = [
@@ -32652,19 +31943,13 @@ export type ActionDtoShape_a93c3373d3f3b7bf = [
         timeZoneOffsetMinutes: number;
     }
 ][0];
-export type ActionDtoShape_a93d225f4096cade = [
-    {
-        label: string;
-        description?: string | undefined;
-        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
-        tone?: 'danger' | 'info' | 'neutral' | 'success' | 'warning' | undefined;
-        source?: ActionDtoShape_2671802692acc1d9;
-    }
-][0];
 export type ActionDtoShape_a948daa06eade748 = [
     ActionDtoShape_a41534691f30f71a & {
         clientId?: string | undefined;
     }
+][0];
+export type ActionDtoShape_a95aa0dd95dade05 = [
+    ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_deb073edff308f73 | ActionDtoShape_c85c89a63a9bf288
 ][0];
 export type ActionDtoShape_a95b3990535dd8b9 = [
     {
@@ -32694,9 +31979,6 @@ export type ActionDtoShape_a97fe12de19847a5 = [
 ][0];
 export type ActionDtoShape_a98174637df3bdbe = [
     undefined | ActionDtoShape_b00802869916b4f8
-][0];
-export type ActionDtoShape_a98a424a9d58f7f9 = [
-    (ActionDtoShape_0c64facb1684ef0b)[] | undefined
 ][0];
 export type ActionDtoShape_a996694cf5cc36ac = [
     {
@@ -32786,17 +32068,6 @@ export type ActionDtoShape_a9f3a659eb948418 = [
 ][0];
 export type ActionDtoShape_a9f3c7541076caec = [
     null | ActionDtoShape_3e0d333c38119d5b
-][0];
-export type ActionDtoShape_a9f437102c514a4b = [
-    {
-        kind: "domain";
-        actionId: "deployments.domains.add" | "deployments.domains.remove" | "deployments.domains.verify";
-        environmentId: string;
-        domainId: string;
-        inputDigest: string;
-        authoredMetadataDigest?: string | undefined;
-        maintenanceSource?: ActionDtoShape_e7a512a290e2d233;
-    }
 ][0];
 export type ActionDtoShape_a9f461b4d928988a = [
     {
@@ -32926,16 +32197,6 @@ export type ActionDtoShape_aae8062c7e9e0c2a = [
         night: number;
     }
 ][0];
-export type ActionDtoShape_aaed83a3fbe58985 = [
-    {
-        v: 1;
-        id: string;
-        definition: ActionDtoShape_b861aba2668077a7;
-        bindings: Record<string, ActionDtoShape_a21539b6fc70aac1>;
-        displayName?: string | undefined;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
-    }
-][0];
 export type ActionDtoShape_aaf12f969d3c5bf3 = [
     ActionDtoShape_5bf4c9da2c0de03c | ActionDtoShape_35bfab9d58a2e6fb | ActionDtoShape_50d0b94ed2c6b531
 ][0];
@@ -32956,6 +32217,9 @@ export type ActionDtoShape_ab074588e68894b2 = [
         dismissedSources?: ActionDtoShape_b2e02ffc5e3aeeac;
         summary?: ActionDtoShape_77da99117ac5c349;
     }
+][0];
+export type ActionDtoShape_ab09a706a04e516a = [
+    ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_7ef706064e3ec1ec | ActionDtoShape_c85c89a63a9bf288
 ][0];
 export type ActionDtoShape_ab0fd3147b429df5 = [
     undefined | ActionDtoShape_750cf237ff38eaeb
@@ -33093,9 +32357,6 @@ export type ActionDtoShape_abbcdbcb594753ec = [
         remedy: 'select_current_machine';
     }
 ][0];
-export type ActionDtoShape_abc2dc223e6a2cf8 = [
-    null | undefined | ActionDtoShape_cd2738c71313b6f2
-][0];
 export type ActionDtoShape_abca10d15b8a8601 = [
     undefined | ActionDtoShape_d72b408fa9c94ef6
 ][0];
@@ -33225,6 +32486,14 @@ export type ActionDtoShape_acc724fe302f77ab = [
         addressLabel: string;
         host?: string | undefined;
         port?: number | undefined;
+    }
+][0];
+export type ActionDtoShape_ace499c46c5eeb47 = [
+    {
+        fields: readonly ActionDtoShape_4e914a3536eff49b[];
+        title?: string | undefined;
+        description?: string | undefined;
+        submitLabel?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_ace812ad40af4c26 = [
@@ -33370,12 +32639,6 @@ export type ActionDtoShape_ada07d5e41881a4c = [
         artifactId: string;
     }
 ][0];
-export type ActionDtoShape_ada8de5fc1a28c4e = [
-    {
-        value: PluginJsonValueV2;
-        presentation?: ActionDtoShape_017a2f45ed9c909a;
-    }
-][0];
 export type ActionDtoShape_ada9ab3417586a3d = [
     undefined | ActionDtoShape_18b4c228269153f7 | ActionDtoShape_dabcd2e86bd6b818 | ActionDtoShape_54d555baf9385aec | ActionDtoShape_d1c2a92dbc7310c5 | ActionDtoShape_61683c0e76200319 | ActionDtoShape_087961bb9c181b43 | ActionDtoShape_738eebef992966cb
 ][0];
@@ -33440,26 +32703,39 @@ export type ActionDtoShape_add31be918bc349f = [
 export type ActionDtoShape_add685ff8c952cde = [
     undefined | ActionDtoShape_dcf51ceb6281bd51[]
 ][0];
+export type ActionDtoShape_addf655e32965ec9 = [
+    {
+        path: string;
+        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
+        title: string;
+        inputType?: ActionDtoShape_1b2eb3767de35ee2;
+        contextMode?: 'follow' | 'own' | undefined;
+        required?: boolean | undefined;
+        requireExplicitSelection?: boolean | undefined;
+        allowCustomValue?: boolean | undefined;
+        listSeparator?: 'comma' | 'newline' | undefined;
+        maxSelections?: number | undefined;
+        defaultValue?: JsonValue | undefined;
+        unit?: 'bytes' | undefined;
+        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
+        visibleWhen?: InputPredicate | undefined;
+        visibleWhenContextSlot?: string | undefined;
+        requiredWhen?: InputPredicate | undefined;
+        disabledWhen?: InputPredicate | undefined;
+        createNew?: ActionDtoShape_b5298d929130e88e;
+        optionsDraftDependencies?: readonly string[] | undefined;
+        optionsSourceId?: string | undefined;
+        connectedAccountOptions?: true | undefined;
+        resolvedEmptyConnectedAccountOptions?: true | undefined;
+        prompt?: string | undefined;
+        description?: string | undefined;
+        placeholder?: string | undefined;
+        unsetLabel?: string | undefined;
+        options?: ActionDtoShape_e078a5eca585be59;
+    }
+][0];
 export type ActionDtoShape_ade6fc410bb08f3c = [
     undefined | ActionDtoShape_2c70750182f12496
-][0];
-export type ActionDtoShape_adec878dd053155d = [
-    {
-        v: 1;
-        mode: 'return' | 'wait';
-        disposition: 'inline' | 'observing' | 'released' | 'return_pending' | 'returned';
-        sourceSession?: ActionDtoShape_7071d317dccc0b09;
-        humanOrigin?: undefined | {
-            sessionId: string;
-        };
-        discussion?: ActionDtoShape_23bde96ca4d5f1b8;
-        workflow?: ActionDtoShape_fc89ed9165fbb09e;
-        actionRequestAttributionV1?: ActionDtoShape_40d8ebd4cc6422ed;
-        acceptedTurnId?: string | undefined;
-        outcome?: ActionDtoShape_10d5b1a3a5516332;
-        returnPublication?: ActionDtoShape_a8b185892d84c928;
-        returnedInputLocalId?: string | undefined;
-    }
 ][0];
 export type ActionDtoShape_adecf4db51bce23a = [
     ActionDtoShape_cc12ffe673645b72 | ActionDtoShape_5c8f2196296f2e91 | ActionDtoShape_c33bcd3035753a90
@@ -33507,33 +32783,10 @@ export type ActionDtoShape_ae0f4b7cfbca4d38 = [
         networkIdentity: null | string;
     }
 ][0];
-export type ActionDtoShape_ae13c495866a7a1d = [
-    {
-        roleId: string;
-        engine?: ActionDtoShape_8cf7d919ace0869d;
-        runsAs?: ActionDtoShape_3679da8beae1163b;
-        profileId?: string | undefined;
-        workspaceWrites?: 'allow' | 'deny' | undefined;
-        secondOpinion?: 'encouraged' | 'off' | undefined;
-        canDelegateToOtherRoles?: boolean | undefined;
-        instructionsOverride?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_ae1552dbd09fcc3d = [
     {
         kind: 'stop_condition';
         arm?: number | undefined;
-    }
-][0];
-export type ActionDtoShape_ae163aca67526689 = [
-    {
-        kind: 'domain';
-        actionId: 'deployments.domains.add' | 'deployments.domains.remove' | 'deployments.domains.verify';
-        environmentId: string;
-        domainId: string;
-        inputDigest: string;
-        authoredMetadataDigest?: string | undefined;
-        maintenanceSource?: ActionDtoShape_e7a512a290e2d233;
     }
 ][0];
 export type ActionDtoShape_ae1ae2236409683b = [
@@ -33674,8 +32927,19 @@ export type ActionDtoShape_ae93d66fa6d9f539 = [
         reason: 'cancelled' | 'history-incomplete' | 'source-conflict' | 'source-unavailable';
     }
 ][0];
-export type ActionDtoShape_ae94bf6791ac8ddb = [
-    Readonly<ActionDtoShape_2c857c00c40137fc> | undefined
+export type ActionDtoShape_aea5968dd15aef95 = [
+    ActionDtoShape_74d4dda1da8af142 | {
+        status: 'failed';
+        reason: string;
+    } | {
+        status: 'refused';
+        reason: string;
+    } | {
+        status: 'unavailable';
+    } | {
+        status: 'uncertain';
+        reason: string;
+    }
 ][0];
 export type ActionDtoShape_aea9d52e7a3798a2 = [
     undefined | ActionDtoShape_d5fdeee79f4223ff
@@ -33766,11 +33030,6 @@ export type ActionDtoShape_aef39fa7b91d9000 = [
 ][0];
 export type ActionDtoShape_aefb82a5e8e69c99 = [
     undefined | ActionDtoShape_c54c67c4b61e9dcc
-][0];
-export type ActionDtoShape_aeffa8247b4345c5 = [
-    {
-        source: 'none';
-    } | ActionDtoShape_0ae58f6055569a31 | ActionDtoShape_8411b169623d7a51
 ][0];
 export type ActionDtoShape_af07c00d816018b6 = [
     {
@@ -34166,6 +33425,37 @@ export type ActionDtoShape_b1a476af65206235 = [
         argsExample?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_b1b2f2e698ef7dd9 = [
+    {
+        path: string;
+        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
+        title: string;
+        inputType?: ActionDtoShape_1b2eb3767de35ee2;
+        contextMode?: 'follow' | 'own' | undefined;
+        required?: boolean | undefined;
+        requireExplicitSelection?: boolean | undefined;
+        allowCustomValue?: boolean | undefined;
+        listSeparator?: 'comma' | 'newline' | undefined;
+        maxSelections?: number | undefined;
+        defaultValue?: unknown;
+        unit?: 'bytes' | undefined;
+        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
+        visibleWhen?: unknown;
+        visibleWhenContextSlot?: string | undefined;
+        requiredWhen?: unknown;
+        disabledWhen?: unknown;
+        createNew?: ActionDtoShape_b5298d929130e88e;
+        optionsDraftDependencies?: readonly string[] | undefined;
+        optionsSourceId?: string | undefined;
+        connectedAccountOptions?: true | undefined;
+        resolvedEmptyConnectedAccountOptions?: true | undefined;
+        prompt?: string | undefined;
+        description?: string | undefined;
+        placeholder?: string | undefined;
+        unsetLabel?: string | undefined;
+        options?: ActionDtoShape_e23588a6654bda18;
+    }
+][0];
 export type ActionDtoShape_b1b8b84d0804180f = [
     undefined | ActionDtoShape_f51c191c8d709c53[]
 ][0];
@@ -34297,6 +33587,12 @@ export type ActionDtoShape_b24fe9335db5785e = [
         total: number;
     }
 ][0];
+export type ActionDtoShape_b257e578a009dd1a = [
+    {
+        kind: 'unavailable';
+        reason: 'admission_unavailable' | 'approval_required' | 'bot_paused' | 'content_unavailable' | 'continuation_unavailable' | 'currentness_conflict' | 'custody_pending' | 'definition_exceeds_authority' | 'encryption_setup_required' | 'event_watcher_not_current' | 'event_watcher_not_owned' | 'github_webhook_home_unreachable' | 'history_not_readable' | 'ineligible_state' | 'invalid_input' | 'invalid_reference_scope' | 'invalid_token' | 'legacy_conversion_unsupported' | 'missing_reference' | 'native_goal_owner' | 'not_authenticated' | 'permission_exceeds_ceiling' | 'policy_denied_field' | 'present_user_required' | 'pull_request_link_required' | 'requester_custody_unavailable' | 'review_reviewer_retry_unavailable' | 'role_policy_unenforceable' | 'role_runs_as_mismatch' | 'role_target_unavailable' | 'run_access_denied' | 'run_not_found' | 'session_already_started' | 'source_unavailable' | 'storage_unavailable' | 'subtree_denied' | 'target_unavailable' | 'visible_team_not_granted' | 'waiting_for_keys' | 'work_depth_exceeded' | 'workflow_conversation_unavailable' | 'workflow_http_error' | 'workflow_input_too_large' | 'workflow_interaction_capacity_exceeded' | 'workflow_outcome_unresolved' | 'workflow_step_preparation_failed' | 'workflow_wait_self_dependency' | 'workflow_workspace_restore_failed' | 'workflow_workspace_restore_unavailable';
+    }
+][0];
 export type ActionDtoShape_b25d5ad2fe9301ef = [
     undefined | ActionDtoShape_37fd3482be554f46
 ][0];
@@ -34306,6 +33602,28 @@ export type ActionDtoShape_b261e67c1d520b44 = [
     } | {
         kind: 'global';
     } | ActionDtoShape_bc9acad5ada2fbd7
+][0];
+export type ActionDtoShape_b2642e0bfa90805c = [
+    {
+        label: string;
+        typeLabel: string;
+        description?: string | undefined;
+        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
+        tone?: 'danger' | 'info' | 'neutral' | 'success' | 'warning' | undefined;
+        source?: ActionDtoShape_2671802692acc1d9;
+    }
+][0];
+export type ActionDtoShape_b266109d897e2002 = [
+    {
+        v: 1;
+        instanceId: string;
+        attachment: ActionDtoShape_ced0351403049665;
+        key: string;
+        value: unknown;
+        presentation: ActionDtoShape_b2642e0bfa90805c;
+        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
+        content?: ActionDtoShape_0ccf312465a25499;
+    }
 ][0];
 export type ActionDtoShape_b267722ba454aa46 = [
     {
@@ -34349,9 +33667,6 @@ export type ActionDtoShape_b2ad8d752d98bed4 = [
         reason: 'distribution' | 'package_type' | 'submodule' | 'symlink';
     }
 ][0];
-export type ActionDtoShape_b2af8f8df7c2ec23 = [
-    undefined | ActionDtoShape_bba63e1850be0e76
-][0];
 export type ActionDtoShape_b2bdc32e1e5ce0ae = [
     {
         v: 1;
@@ -34392,6 +33707,16 @@ export type ActionDtoShape_b2d1aca7c41e0dab = [
         callbackUrl?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_b2d464a400529ef3 = [
+    {
+        accountId: string;
+        revision: number;
+        verdict: 'approve' | 'comment' | 'request_changes';
+        roundOrdinal: number;
+        submittedAt: number;
+        body?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_b2d57571aca66cd5 = [
     {
         v: 1;
@@ -34407,6 +33732,9 @@ export type ActionDtoShape_b2d83647ef870baf = [
 ][0];
 export type ActionDtoShape_b2e02ffc5e3aeeac = [
     undefined | ActionDtoShape_20269ef46d2e7ac2[]
+][0];
+export type ActionDtoShape_b2f8a775031f1cf7 = [
+    ActionDtoShape_a2c741cbc5d77f75 | ActionDtoShape_e0f80bbea2bc7e36
 ][0];
 export type ActionDtoShape_b300b2d481955ca9 = [
     undefined | ActionDtoShape_bc923c82b8af4725 | ActionDtoShape_89e9f7dcd1f7b972
@@ -34504,16 +33832,6 @@ export type ActionDtoShape_b38e6a90553ab2dc = [
         protocol: null | string;
     }
 ][0];
-export type ActionDtoShape_b39b280144710bd8 = [
-    {
-        v: 1;
-        id: string;
-        definition: ActionDtoShape_87c9d511c30473d0;
-        bindings: Record<string, ActionDtoShape_a21539b6fc70aac1>;
-        displayName?: string | undefined;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
-    }
-][0];
 export type ActionDtoShape_b3a1b96df2408226 = [
     {
         kind: 'folder';
@@ -34561,13 +33879,6 @@ export type ActionDtoShape_b3bd1f1b8a722e4c = [
 export type ActionDtoShape_b3e88769d2b42ccf = [
     undefined | ActionDtoShape_928e14e17f2332a2
 ][0];
-export type ActionDtoShape_b3f8b7bde95b00a9 = [
-    {
-        kind: 'new';
-        seed: ActionDtoShape_66d0e22db19fd803;
-        spawn?: ActionDtoShape_35137b34cf814894;
-    }
-][0];
 export type ActionDtoShape_b3f991d747f9b23e = [
     undefined | ActionDtoShape_ac8bf3593bbf6f45
 ][0];
@@ -34610,13 +33921,6 @@ export type ActionDtoShape_b43b030df98066e9 = [
         roleOverrides?: ActionDtoShape_881d5012b6a4fb1d;
         postSummaryToSource?: boolean | undefined;
         onComplete?: ActionDtoShape_14ebf96cff2efd0c;
-    }
-][0];
-export type ActionDtoShape_b43c4914f29f4293 = [
-    {
-        label: 'empty_now' | 'raise_ceiling' | 'reopen' | 'resume' | 'review_processes' | 'start_again' | 'undo';
-        actionId: 'account.apiTokens.create' | 'account.apiTokens.list' | 'account.apiTokens.revoke' | 'account.apiTokens.revokeAll' | 'account.apiTokens.update' | 'account.credentials.forgetAll' | 'account.delete' | 'account.devices.approve' | 'account.email.change.request' | 'account.encryption.automationTemplates.recover' | 'account.encryption.historicalKey.forget' | 'account.home_continuation.invoke' | 'account.name.set' | 'account.password.change' | 'account.password.enroll' | 'account.password.remove' | 'account.plan.get' | 'account.plugins.availability.intent.set' | 'account.plugins.data.erase' | 'account.profile.get' | 'account.public_profile.embed.get' | 'account.public_profile.get' | 'account.public_profile.pause' | 'account.public_profile.preview' | 'account.public_profile.publish' | 'account.public_profile.refresh' | 'account.public_profile.report.get' | 'account.public_profile.resume' | 'account.public_profile.unpublish' | 'account.public_profile.update' | 'account.security.get' | 'account.sessions.signOutEverywhere' | 'account.signIns.list' | 'account.signIns.revoke' | 'account.signOut' | 'account.terminals.approve' | 'account.username.check' | 'account.username.release' | 'account.username.set' | 'action.invoke' | 'action.operations.cancel' | 'action.operations.get' | 'action.operations.list' | 'action.operations.task.respond' | 'action.options.resolve' | 'action.spec.get' | 'action.spec.search' | 'actions.policy.get' | 'actions.policy.reset' | 'actions.policy.set' | 'agents.acp.backends.delete' | 'agents.acp.backends.get' | 'agents.acp.backends.installFromRegistry' | 'agents.acp.backends.upsert' | 'agents.backends.list' | 'agents.config_options.list' | 'agents.models.list' | 'agents.session_modes.list' | 'app.icon.list' | 'app.icon.set' | 'app.updates.check' | 'app.updates.get' | 'app.updates.restart' | 'app.updates.retry' | 'app.updates.skip' | 'app.updates.update' | 'appearance.themes.apply' | 'appearance.themes.delete' | 'appearance.themes.duplicate' | 'appearance.themes.export' | 'appearance.themes.get' | 'appearance.themes.import' | 'appearance.themes.install' | 'appearance.themes.keep' | 'appearance.themes.list' | 'appearance.themes.revert' | 'appearance.themes.save' | 'appearance.themes.sharePlugin' | 'appearance.themes.store.get' | 'appearance.themes.tryOn' | 'appearance.themes.undo' | 'appearance.themes.uninstall' | 'approval.request.create' | 'approval.request.decide' | 'approval.request.get' | 'approval.request.list' | 'artifact.access.grants.list' | 'artifact.access.grants.remove' | 'artifact.access.grants.set' | 'artifact.create' | 'artifact.delete' | 'artifact.export' | 'artifact.folder.set' | 'artifact.folders.create' | 'artifact.folders.delete' | 'artifact.folders.list' | 'artifact.folders.move' | 'artifact.folders.read' | 'artifact.folders.rename' | 'artifact.get' | 'artifact.list' | 'artifact.public_link.audit' | 'artifact.public_link.create' | 'artifact.public_link.join' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.publish_from_file' | 'artifact.revisions.list' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.update' | 'automation.conversation.admit' | 'automation.conversation.target.verify' | 'automation.conversation.targets.list' | 'automation.event.admit' | 'automation.event.source.status.report' | 'automation.event.sources.list' | 'automation.run.reply_handoff.retry' | 'automation.run.result.redeliver' | 'billing.checkout.open' | 'billing.manage.open' | 'billing.refresh' | 'billing.restore' | 'boards.apply' | 'boards.list' | 'browser.automation.answerDialog' | 'browser.automation.cancelActive' | 'browser.automation.click' | 'browser.automation.clipboardRead' | 'browser.automation.clipboardWrite' | 'browser.automation.download' | 'browser.automation.drag' | 'browser.automation.focus' | 'browser.automation.getInteractionState' | 'browser.automation.goBack' | 'browser.automation.goForward' | 'browser.automation.hover' | 'browser.automation.navigate' | 'browser.automation.press' | 'browser.automation.queryElements' | 'browser.automation.reload' | 'browser.automation.scroll' | 'browser.automation.secret.fill' | 'browser.automation.select' | 'browser.automation.semanticSnapshot' | 'browser.automation.setValue' | 'browser.automation.snapshot' | 'browser.automation.status' | 'browser.automation.tap' | 'browser.automation.timeline.get' | 'browser.automation.type' | 'browser.automation.upload' | 'browser.automation.waitFor' | 'browser.context.annotation.attachDraft' | 'browser.context.annotation.cancel' | 'browser.context.annotation.setDraftComment' | 'browser.context.annotation.start' | 'browser.context.attachToAgentTurn' | 'browser.context.attachToComposer' | 'browser.context.captureConsoleSummary' | 'browser.context.captureNetworkSummary' | 'browser.context.capturePage' | 'browser.context.captureScreenshot' | 'browser.context.captureSelectedElement' | 'browser.context.clear' | 'browser.control.handBack' | 'browser.control.takeControl' | 'browser.diagnostics.clear' | 'browser.diagnostics.elementPicker.cancel' | 'browser.diagnostics.elementPicker.start' | 'browser.diagnostics.eval' | 'browser.diagnostics.getProperties' | 'browser.diagnostics.pause' | 'browser.diagnostics.releaseObjectGroup' | 'browser.diagnostics.resume' | 'browser.diagnostics.snapshot' | 'browser.extensions.disable' | 'browser.extensions.enable' | 'browser.extensions.install' | 'browser.extensions.list' | 'browser.extensions.openActionPopup' | 'browser.extensions.openOptions' | 'browser.extensions.remove' | 'browser.extensions.update' | 'browser.goBack' | 'browser.goForward' | 'browser.navigate' | 'browser.profile.create' | 'browser.profile.delete' | 'browser.profile.list' | 'browser.profile.logins.import' | 'browser.profile.select' | 'browser.recording.attachToComposer' | 'browser.recording.cancel' | 'browser.recording.cleanupExpired' | 'browser.recording.discard' | 'browser.recording.listForView' | 'browser.recording.start' | 'browser.recording.status' | 'browser.recording.stop' | 'browser.reload' | 'browser.sandbox.install' | 'browser.stop' | 'browser.target.set' | 'browser.view.close' | 'browser.view.focus' | 'browser.view.list' | 'browser.view.open' | 'browser.view.openDevtools' | 'browser.view.openExternal' | 'browser.view.setViewport' | 'browser.workspace.open' | 'bugreport.collectDiagnostics' | 'bugreport.getLogTail' | 'bugreport.submit' | 'bugreport.uploadArtifact' | 'capture.view' | 'clipboard.write' | 'code.callHierarchy.get' | 'code.codeAction.apply' | 'code.codeActions.list' | 'code.completion.list' | 'code.definition.get' | 'code.diagnostics.list' | 'code.file.rename.apply' | 'code.file.rename.preview' | 'code.format.apply' | 'code.hover.get' | 'code.implementation.get' | 'code.imports.organize' | 'code.references.list' | 'code.rename.apply' | 'code.rename.preview' | 'code.restart' | 'code.signature.get' | 'code.symbols.list' | 'code.symbols.workspace' | 'code.typeDefinition.get' | 'collection.space.membership.set' | 'composer.attachments.pick' | 'composer.transaction.apply' | 'computer.capture' | 'computer.clipboard.read' | 'computer.clipboard.write' | 'computer.control.handBack' | 'computer.control.interrupt' | 'computer.control.status' | 'computer.input' | 'computer.permissions.openSettings' | 'computer.query' | 'computer.recording.attachToComposer' | 'computer.recording.cancel' | 'computer.recording.cleanupExpired' | 'computer.recording.discard' | 'computer.recording.listForTarget' | 'computer.recording.start' | 'computer.recording.status' | 'computer.recording.stop' | 'computer.secret.fill' | 'computer.target.close' | 'computer.target.get' | 'computer.target.select' | 'computer.targets.list' | 'connectedServices.accounts.credentials.save' | 'connectedServices.accounts.default.set' | 'connectedServices.accounts.list' | 'connectedServices.accounts.purposeDefault.set' | 'connectedServices.accounts.rename' | 'connectedServices.accounts.revoke' | 'connectedServices.accounts.testConnection' | 'connectedServices.acknowledgements.reset' | 'connectedServices.acknowledgements.set' | 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.beginReconnect' | 'connectedServices.authentication.cancel' | 'connectedServices.authentication.completeOAuth' | 'connectedServices.authentication.continueConnect' | 'connectedServices.authentication.pending.list' | 'connectedServices.authentication.pollDevice' | 'connectedServices.authentication.read' | 'connectedServices.authentication.reconcile' | 'connectedServices.authentication.resumeDevice' | 'connectedServices.authentication.submitManual' | 'connectedServices.billing.open' | 'connectedServices.catalog.list' | 'connectedServices.configuration.get' | 'connectedServices.configuration.replace' | 'connectedServices.identityPrivacy.set' | 'connectedServices.labels.reset' | 'connectedServices.labels.set' | 'connectedServices.pools.create' | 'connectedServices.pools.default.set' | 'connectedServices.pools.delete' | 'connectedServices.pools.get' | 'connectedServices.pools.members.add' | 'connectedServices.pools.members.patch' | 'connectedServices.pools.members.remove' | 'connectedServices.pools.patch' | 'connectedServices.pools.reorder' | 'connectedServices.pools.selection.get' | 'connectedServices.pools.switchNow' | 'connectedServices.purposes.default.set' | 'connectedServices.quota.get' | 'connectedServices.quota.refresh' | 'connectedServices.quota.reset' | 'connectedServices.subscription.price.set' | 'daemon.filesystem.browseDirectory' | 'daemon.filesystem.copy' | 'daemon.filesystem.createDirectory' | 'daemon.filesystem.delete' | 'daemon.filesystem.download' | 'daemon.filesystem.getDirectoryTree' | 'daemon.filesystem.listDirectory' | 'daemon.filesystem.listFiles' | 'daemon.filesystem.listRoots' | 'daemon.filesystem.readFile' | 'daemon.filesystem.rename' | 'daemon.filesystem.transfer.cancel' | 'daemon.filesystem.upload' | 'daemon.filesystem.writeFile' | 'deployments.backups.configure' | 'deployments.backups.history' | 'deployments.backups.inventory' | 'deployments.backups.prune' | 'deployments.backups.restore' | 'deployments.backups.run' | 'deployments.backups.test' | 'deployments.backups.verify' | 'deployments.bindings.set' | 'deployments.cancel' | 'deployments.data.page' | 'deployments.data.size' | 'deployments.deploy' | 'deployments.domains.add' | 'deployments.domains.dns.create' | 'deployments.domains.dns.verify' | 'deployments.domains.get' | 'deployments.domains.list' | 'deployments.domains.page' | 'deployments.domains.remove' | 'deployments.domains.verify' | 'deployments.drift.read' | 'deployments.environments.controller.set' | 'deployments.environments.create' | 'deployments.environments.delete' | 'deployments.environments.get' | 'deployments.environments.list' | 'deployments.environments.maintenance.set' | 'deployments.environments.moveToRepository' | 'deployments.environments.telemetry.set' | 'deployments.environments.update' | 'deployments.health.current' | 'deployments.health.read' | 'deployments.logs.read' | 'deployments.observation.get' | 'deployments.prepare' | 'deployments.promote' | 'deployments.publish.prepare' | 'deployments.receipts.get' | 'deployments.receipts.list' | 'deployments.receipts.observe' | 'deployments.restart' | 'deployments.rollback' | 'deployments.suggestions.catalog' | 'deployments.suggestions.check' | 'deployments.targets.check' | 'deployments.targets.link' | 'deployments.targets.unlink' | 'deployments.teardown' | 'deployments.templates.instantiate' | 'desktop.displays.list' | 'desktop.notch.set' | 'desktop.windows.open' | 'devices.simulator.accessibility.press' | 'devices.simulator.accessibility.snapshot' | 'devices.simulator.app.launch' | 'devices.simulator.app.terminate' | 'devices.simulator.appearance.set' | 'devices.simulator.device.boot' | 'devices.simulator.device.powerOff' | 'devices.simulator.hardware.button' | 'devices.simulator.input.button' | 'devices.simulator.input.key' | 'devices.simulator.input.orientation' | 'devices.simulator.input.pinch' | 'devices.simulator.input.rotate' | 'devices.simulator.input.swipe' | 'devices.simulator.input.tap' | 'devices.simulator.input.text' | 'devices.simulator.lease.acquire' | 'devices.simulator.lease.release' | 'devices.simulator.lease.renew' | 'devices.simulator.list' | 'devices.simulator.location.clear' | 'devices.simulator.location.set' | 'devices.simulator.permission.set' | 'devices.simulator.push.send' | 'devices.simulator.rotation.set' | 'devices.simulator.screenshot.capture' | 'devices.simulator.sideband.request' | 'devices.simulator.stream.fps.set' | 'devices.simulator.stream.keyframe' | 'devices.simulator.stream.quality.set' | 'devices.simulator.stream.scale.set' | 'devices.simulator.stream.snapshot' | 'devices.simulator.textSize.set' | 'devices.simulator.url.open' | 'diagnostics.daemons.check' | 'diagnostics.diagnosis.run' | 'diagnostics.status.get' | 'discussion.access.grants.list' | 'discussion.access.grants.remove' | 'discussion.access.grants.set' | 'discussion.archive' | 'discussion.attachment.read' | 'discussion.attachment.remove' | 'discussion.candidates.list' | 'discussion.create' | 'discussion.get' | 'discussion.invite' | 'discussion.leave' | 'discussion.list' | 'discussion.list.view.get' | 'discussion.list.view.reset' | 'discussion.list.view.set' | 'discussion.owner.transfer' | 'discussion.participant.policy.set' | 'discussion.participant.remove' | 'discussion.participants.list' | 'discussion.pass' | 'discussion.post' | 'discussion.read' | 'discussion.read_state.set' | 'discussion.rename' | 'discussion.reply' | 'discussion.restore' | 'discussion.second_opinion.start' | 'discussion.settings.get' | 'discussion.settings.set' | 'doc.comment.reply' | 'doc.edit.accept' | 'doc.edit.decline' | 'doc.edit.propose' | 'doc.read' | 'execution.run.action' | 'execution.run.cancel_turn' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'execution.run.get' | 'execution.run.list' | 'execution.run.permission.respond' | 'execution.run.send' | 'execution.run.start' | 'execution.run.stop' | 'execution.run.stream.cancel' | 'execution.run.stream.read' | 'execution.run.stream.start' | 'execution.run.wait' | 'file.editor.resolve' | 'file.editor.save' | 'file.view.get' | 'file.view.preference.set' | 'file.view.set' | 'files.save' | 'follow.get' | 'follow.list' | 'follow.preferences.get' | 'follow.preferences.set' | 'follow.preview' | 'follow.remove' | 'follow.set' | 'friends.add' | 'friends.remove' | 'github.star' | 'github.star.status' | 'home.accounts.delete' | 'home.accounts.disable' | 'home.accounts.enable' | 'home.accounts.get' | 'home.accounts.list' | 'home.accounts.role.set' | 'home.accounts.search' | 'home.accounts.signOutEverywhere' | 'home.audit.list' | 'home.emptiness.get' | 'home.governance.claim' | 'home.governance.eligibility.get' | 'home.governance.get' | 'home.hub.layout.get' | 'home.hub.layout.update' | 'home.identity.connections.create' | 'home.identity.connections.disable' | 'home.identity.connections.enable' | 'home.identity.connections.list' | 'home.identity.connections.remove' | 'home.identity.connections.remove.preview' | 'home.identity.connections.settings.update' | 'home.identity.connections.test.consume' | 'home.identity.connections.test.start' | 'home.identity.workos.adminPortalLink.create' | 'home.identity.workos.connection.create' | 'home.identity.workos.connection.set' | 'home.identity.workos.reconcile' | 'home.mailDelivery.get' | 'home.mailDelivery.test' | 'home.policy.set' | 'home.public_profiles.handle_reclaim' | 'home.public_profiles.restore' | 'home.public_profiles.restrict' | 'home.reachNudge.dismiss' | 'home.reachability.get' | 'home.reachability.iroh.set' | 'home.retention.dryRun' | 'home.runtime.get' | 'home.runtime.restart' | 'home.search.rebuild' | 'home.settings.get' | 'home.settings.set' | 'homes.connect' | 'homes.connect_and_focus' | 'homes.forget' | 'homes.personal.create' | 'homes.reconnect' | 'homes.switch' | 'identity.githubApps.create' | 'identity.githubApps.list' | 'identity.githubApps.manifestSetup.start' | 'identity.githubApps.remove' | 'identity.githubApps.update' | 'identity.githubApps.verifyInstallation' | 'identity.providers.create' | 'identity.providers.disable' | 'identity.providers.enable' | 'identity.providers.list' | 'identity.providers.remove' | 'identity.providers.remove.preview' | 'identity.providers.secret.replace' | 'identity.providers.test.consume' | 'identity.providers.test.start' | 'identity.providers.update' | 'identity.providers.validate' | 'inbox.get' | 'inbox.mark_all_read' | 'inbox.notice.dismiss' | 'inbox.notice.reminder.set' | 'launch_profiles.create' | 'launch_profiles.delete' | 'launch_profiles.draft.discard' | 'launch_profiles.duplicate' | 'launch_profiles.edit' | 'launch_profiles.enabled.set' | 'launch_profiles.favorite.set' | 'launch_profiles.legacy.convert' | 'launch_profiles.legacy.preview' | 'launch_profiles.legacy.resolve_conflict' | 'launch_profiles.prompt_stack.update' | 'launch_profiles.publish' | 'launch_profiles.read' | 'launch_profiles.save' | 'launch_profiles.search' | 'launch_profiles.secrets.select' | 'launch_profiles.select' | 'links.openExternal' | 'localServices.actions.copyUrl' | 'localServices.actions.forget' | 'localServices.actions.openPreview' | 'localServices.actions.restartManaged' | 'localServices.actions.stopManaged' | 'localServices.actions.terminateDetected' | 'localServices.inventory.list' | 'localServices.inventory.refresh' | 'localServices.launcher.history.clear' | 'localServices.launcher.openPreview' | 'localServices.launcher.registerPreview' | 'localServices.launcher.snapshot' | 'localServices.launcher.start' | 'localServices.preview.openOrCreate' | 'localServices.preview.revoke' | 'localServices.preview.status' | 'localServices.publicPreview.copyUrl' | 'localServices.publicPreview.create' | 'localServices.publicPreview.revoke' | 'localServices.publicPreview.status' | 'machines.access.grant.remove' | 'machines.access.grant.set' | 'machines.access.grants.list' | 'machines.access.leave' | 'machines.access.prepareKeys' | 'machines.activity.list' | 'machines.add.command' | 'machines.add.local.cancel' | 'machines.add.local.start' | 'machines.add.ssh.cancel' | 'machines.add.ssh.respond' | 'machines.add.ssh.start' | 'machines.add.ssh.status' | 'machines.agentIsolation.preview' | 'machines.agentIsolation.set' | 'machines.agentIsolation.status' | 'machines.agents.install' | 'machines.agents.install.cancel' | 'machines.agents.install.list' | 'machines.agents.install.status' | 'machines.agents.list' | 'machines.agents.signIn.cancel' | 'machines.agents.signIn.restart' | 'machines.agents.signIn.start' | 'machines.agents.signIn.status' | 'machines.agents.uninstall' | 'machines.capabilities.detect' | 'machines.capabilities.install' | 'machines.cli.update' | 'machines.command.run' | 'machines.daemon.stop' | 'machines.detail' | 'machines.doctor.snapshot' | 'machines.guard.activity.list' | 'machines.guard.activity.undo' | 'machines.guard.get' | 'machines.guard.idleStop.keepRunning' | 'machines.guard.sessionCeiling.set' | 'machines.isolation.get' | 'machines.isolation.set' | 'machines.list' | 'machines.local.service.autostart.set' | 'machines.local.service.cancel' | 'machines.local.service.disconnect' | 'machines.local.service.pathExposure.set' | 'machines.local.service.restart' | 'machines.local.service.start' | 'machines.local.service.status' | 'machines.local.service.stop' | 'machines.local.service.update' | 'machines.managed.acquire' | 'machines.managed.birth.get' | 'machines.managed.bootstrap.respond' | 'machines.managed.bootstrap.retry' | 'machines.managed.cancel' | 'machines.managed.controller.update' | 'machines.managed.credentials.install' | 'machines.managed.delete' | 'machines.managed.exec' | 'machines.managed.get' | 'machines.managed.inspect' | 'machines.managed.list' | 'machines.managed.power.set' | 'machines.managed.rebuild' | 'machines.managed.references.get' | 'machines.managed.resize' | 'machines.managed.retention.update' | 'machines.managed.retire' | 'machines.managed.setup.skip' | 'machines.metadata.update' | 'machines.pairing.cancel' | 'machines.pairing.create' | 'machines.pools.create' | 'machines.pools.delete' | 'machines.pools.get' | 'machines.pools.list' | 'machines.pools.resolve' | 'machines.pools.update' | 'machines.presence.read' | 'machines.presets.archive' | 'machines.presets.create' | 'machines.presets.get' | 'machines.presets.list' | 'machines.presets.prepare' | 'machines.presets.restore' | 'machines.presets.update' | 'machines.processes.check' | 'machines.processes.get' | 'machines.processes.kill' | 'machines.processes.leftBehind.cleanUp' | 'machines.processes.list' | 'machines.processes.startAgain' | 'machines.processes.stop' | 'machines.provisioners.check' | 'machines.provisioners.list' | 'machines.provisioners.options' | 'machines.reachability.configure' | 'machines.reachability.inspect' | 'machines.reboot' | 'machines.remove' | 'machines.replacement.clear' | 'machines.replacement.set' | 'machines.resources.outcomes.read' | 'machines.resources.policy.get' | 'machines.resources.policy.set' | 'machines.roles.get' | 'machines.roles.list' | 'machines.roles.set' | 'machines.runs.list' | 'machines.scheduled.list' | 'machines.scheduled.watch' | 'machines.security.inspect' | 'machines.services.adopt' | 'machines.services.control' | 'machines.services.detail' | 'machines.services.discovery' | 'machines.services.exec' | 'machines.services.list' | 'machines.services.logs.read' | 'machines.services.unwatch' | 'machines.services.watch' | 'machines.setup.adminAccess.inspect' | 'machines.setup.adminAccess.set' | 'machines.setup.apply' | 'machines.setup.plan' | 'machines.setup.remove' | 'machines.setup.updates.apply' | 'machines.setup.updates.rollout' | 'machines.storage.category.list' | 'machines.storage.deleteNow' | 'machines.storage.docker.prune' | 'machines.storage.items.check' | 'machines.storage.path.capacity.get' | 'machines.storage.pile.get' | 'machines.storage.pile.set' | 'machines.storage.protected.add' | 'machines.storage.protected.remove' | 'machines.storage.scan.cancel' | 'machines.storage.scan.get' | 'machines.storage.scan.skip' | 'machines.storage.scan.start' | 'machines.storage.size.refresh' | 'machines.storage.suggestions.decline' | 'machines.storage.suggestions.list' | 'machines.storage.summary.get' | 'machines.storage.trash.empty' | 'machines.storage.trash.move' | 'machines.storage.trash.restore' | 'machines.storage.worktrees.list' | 'machines.terminal.close' | 'machines.terminal.list' | 'machines.terminal.open' | 'machines.terminal.read' | 'machines.terminal.restart' | 'machines.terminal.write' | 'machines.vitals.get' | 'machines.vitals.history.get' | 'machines.vitals.summaries.list' | 'machines.work.summary.get' | 'machines.worker.policy.get' | 'machines.worker.policy.set' | 'mcp.found.adopt' | 'mcp.found.list' | 'mcp.rules.set' | 'mcp.servers.create' | 'mcp.servers.delete' | 'mcp.servers.duplicate' | 'mcp.servers.import' | 'mcp.servers.list' | 'mcp.servers.read' | 'mcp.servers.signIn.start' | 'mcp.servers.test' | 'mcp.servers.tools.list' | 'mcp.servers.tools.set' | 'mcp.servers.update' | 'media.annotation.apply' | 'media.annotation.read' | 'memory.clear_index' | 'memory.decision.save' | 'memory.ensure_up_to_date' | 'memory.forget' | 'memory.get_window' | 'memory.list' | 'memory.read' | 'memory.remember' | 'memory.search' | 'memory.status' | 'memory.update' | 'models.favorite.set' | 'notifications.desktop.permission.read' | 'notifications.desktop.permission.request' | 'notifications.expoPush.update' | 'notifications.notify_me' | 'notifications.push.permission.read' | 'notifications.push.permission.request' | 'notifications.push.register' | 'notifications.push.test' | 'notifications.push.tokens.list' | 'notifications.push.tokens.remove' | 'notifications.sounds.preview' | 'notifications.test' | 'notifications.webhooks.add' | 'notifications.webhooks.list' | 'notifications.webhooks.remove' | 'notifications.webhooks.signingSecret.clear' | 'notifications.webhooks.signingSecret.set' | 'notifications.webhooks.test' | 'notifications.webhooks.update' | 'paths.list_recent' | 'peerMediation.observability.snapshot' | 'peerMediation.observability.subscribe' | 'peerMediation.observability.unsubscribe' | 'pet.delete' | 'pet.import' | 'plugin.webhook.delivery.discard' | 'plugin.webhook.delivery.movePending' | 'plugin.webhook.delivery.replay' | 'plugin.webhook.endpoint.checkCorrespondence' | 'plugin.webhook.endpoint.convergeTarget' | 'plugin.webhook.endpoint.credential.configure' | 'plugin.webhook.endpoint.credential.finishRotation' | 'plugin.webhook.endpoint.credential.rotate' | 'plugin.webhook.endpoint.ensure' | 'plugin.webhook.endpoint.read' | 'plugin.webhook.endpoint.retarget' | 'plugin.webhook.endpoint.revoke' | 'plugins.account.cache.clear' | 'plugins.account.hosting.remove' | 'plugins.account.hosting.set' | 'plugins.account.release.select' | 'plugins.change.status' | 'plugins.collections.shared.get' | 'plugins.collections.shared.grants.list' | 'plugins.collections.shared.grants.revoke' | 'plugins.collections.shared.grants.set' | 'plugins.collections.shared.list' | 'plugins.collections.shared.put' | 'plugins.dev.build' | 'plugins.dev.install' | 'plugins.dev.publication.inspect' | 'plugins.dev.publication.prepare' | 'plugins.dev.publication.status' | 'plugins.dev.publish' | 'plugins.dev.submit' | 'plugins.dev.test' | 'plugins.dev.typecheck' | 'plugins.dev.unregister' | 'plugins.disable' | 'plugins.doctor' | 'plugins.enable' | 'plugins.execution_origin.clear' | 'plugins.execution_origin.list' | 'plugins.execution_origin.set' | 'plugins.git.preview' | 'plugins.install' | 'plugins.list' | 'plugins.logs.read' | 'plugins.npm_registry_profiles.add' | 'plugins.npm_registry_profiles.list' | 'plugins.npm_registry_profiles.login' | 'plugins.npm_registry_profiles.logout' | 'plugins.npm_registry_profiles.remove' | 'plugins.npm_registry_profiles.test' | 'plugins.npm_registry_profiles.update' | 'plugins.pack' | 'plugins.permissions.grants.dismissRequest' | 'plugins.permissions.grants.grant' | 'plugins.permissions.grants.list' | 'plugins.permissions.grants.request' | 'plugins.permissions.grants.revoke' | 'plugins.reload' | 'plugins.rollback' | 'plugins.scaffold' | 'plugins.sessionHooks.disable' | 'plugins.sessionHooks.enable' | 'plugins.sessionHooks.install' | 'plugins.sessionHooks.status.get' | 'plugins.sessionHooks.uninstall' | 'plugins.settings.get' | 'plugins.settings.list' | 'plugins.settings.reset' | 'plugins.settings.secret.bind' | 'plugins.settings.secret.delete' | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.set' | 'plugins.trust.forget' | 'plugins.uninstall' | 'plugins.update_policy.set' | 'projects.compute.exec' | 'projects.context.update' | 'projects.deploymentDefaults.read' | 'projects.deploymentDefaults.set' | 'projects.execution.output.copy' | 'projects.execution.output.open' | 'projects.execution.output.read' | 'projects.inspect' | 'projects.list' | 'projects.manifest.update' | 'projects.open' | 'projects.organization.color.set' | 'projects.organization.update' | 'projects.pages.list' | 'projects.prepare' | 'projects.readiness.read' | 'projects.script.run' | 'projects.service.placement.get' | 'projects.service.placement.set' | 'projects.service.relocate' | 'projects.services.pin' | 'projects.sessionDefaults.get' | 'projects.setup.set' | 'projects.sources.create' | 'projects.sources.delete' | 'projects.sources.list' | 'projects.sources.moveToTeam' | 'projects.sources.read' | 'projects.sources.setupRequirements' | 'projects.sources.update' | 'projects.starters.create' | 'projects.trust.list' | 'projects.trust.revoke' | 'projects.visibility.set' | 'projects.worker.copy.inspect' | 'projects.worker.copy.retire' | 'projects.worker.preferences.get' | 'projects.worker.preferences.reset' | 'projects.worker.preferences.set' | 'projects.worker.status' | 'projects.workspace.forget' | 'projects.workspace.update' | 'projects.worktree.ports.reassign' | 'prompt_bundle.update' | 'prompt_doc.create' | 'prompt_doc.favorite.set' | 'prompt_doc.get' | 'prompt_doc.update' | 'prompt_registry.install' | 'prompts.invocation.create' | 'prompts.invocation.delete' | 'prompts.invocation.resolve' | 'prompts.invocation.update' | 'prompts.invocations.list' | 'prompts.library.list' | 'prompts.stack.update' | 'providers.binding.status' | 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.delete' | 'providers.connections.describe' | 'providers.connections.duplicate' | 'providers.connections.enable_detected' | 'providers.connections.enabled.set' | 'providers.connections.endpoint.set' | 'providers.connections.secrets.bind' | 'providers.connections.start_local' | 'providers.connections.update' | 'providers.defaults.set' | 'providers.gateways.choose' | 'providers.legacy.prepare' | 'providers.models.cancel_load' | 'providers.models.experimental.confirm' | 'providers.models.list' | 'providers.models.load' | 'providers.models.manual.add' | 'providers.models.manual.remove' | 'providers.models.projection' | 'providers.models.refresh' | 'providers.models.source_visibility.set' | 'providers.models.visibility.bulk' | 'providers.models.visibility.reset' | 'providers.models.visibility.set' | 'providers.probe' | 'providers.usage.refresh' | 'registries.items.list' | 'registries.items.read' | 'registries.sources.create' | 'registries.sources.delete' | 'registries.sources.detect' | 'registries.sources.list' | 'registries.sources.token.set' | 'registries.sources.update' | 'registries.updates.check' | 'relay.access.configure' | 'relay.access.disable' | 'relay.access.status' | 'relay.runtime.install_or_update' | 'relay.runtime.open_path' | 'relay.runtime.personal_home.backup' | 'relay.runtime.personal_home.choose_archive' | 'relay.runtime.personal_home.choose_backup_destination' | 'relay.runtime.personal_home.claim' | 'relay.runtime.personal_home.erase' | 'relay.runtime.personal_home.inspect' | 'relay.runtime.personal_home.recover_restore' | 'relay.runtime.personal_home.relocate' | 'relay.runtime.personal_home.restore' | 'relay.runtime.personal_home.verify_backup' | 'relay.runtime.restart' | 'relay.runtime.reveal_output' | 'relay.runtime.start' | 'relay.runtime.status' | 'relay.runtime.stop' | 'relay.runtime.task.cancel' | 'relay.runtime.uninstall' | 'remote_hosts.add' | 'remote_hosts.cli.install_or_update' | 'remote_hosts.connect' | 'remote_hosts.credential.change' | 'remote_hosts.daemon.install_or_update' | 'remote_hosts.daemon.restart' | 'remote_hosts.daemon.start' | 'remote_hosts.daemon.stop' | 'remote_hosts.delete' | 'remote_hosts.duplicate' | 'remote_hosts.edit' | 'remote_hosts.list' | 'remote_hosts.personal_home.erase' | 'remote_hosts.read' | 'remote_hosts.relay.access.status' | 'remote_hosts.relay.configure' | 'remote_hosts.relay.install_or_update' | 'remote_hosts.relay.restart' | 'remote_hosts.relay.start' | 'remote_hosts.relay.status' | 'remote_hosts.relay.stop' | 'remote_hosts.relay.test' | 'remote_hosts.relay.use' | 'remote_hosts.save' | 'remote_hosts.setup_as_machine' | 'remote_hosts.ssh.discover' | 'remote_hosts.trusted_keys.clear' | 'remote_hosts.trusted_keys.list' | 'remote_hosts.trusted_keys.remove' | 'remote_hosts.tunnel.list' | 'remote_hosts.tunnel.stop' | 'repository.upload.pick' | 'review.apply' | 'review.engines.list' | 'review.explain_findings' | 'review.get' | 'review.history.list' | 'review.human.get' | 'review.new_round' | 'review.prepare_round' | 'review.reviewers.set' | 'review.settle_round' | 'review.start' | 'review.verdict.submit' | 'review.walkthrough' | 'reviews.comments.attachEvidence' | 'reviews.comments.bulkTransition' | 'reviews.comments.claimPublicationDispatch' | 'reviews.comments.create' | 'reviews.comments.edit' | 'reviews.comments.get' | 'reviews.comments.list' | 'reviews.comments.redact' | 'reviews.comments.reply' | 'reviews.comments.setDisposition' | 'reviews.comments.transition' | 'reviews.list' | 'roles.create' | 'roles.delete' | 'roles.get' | 'roles.list' | 'roles.override.reset' | 'roles.override.set' | 'roles.update' | 'scm.backend.describe' | 'scm.blame.get' | 'scm.branch.checkout' | 'scm.branch.create' | 'scm.branch.list' | 'scm.branch.merge' | 'scm.branch.operation.abort' | 'scm.branch.operation.continue' | 'scm.branch.operation.skip' | 'scm.branch.rebase' | 'scm.change.discard' | 'scm.change.exclude' | 'scm.change.include' | 'scm.commit.backout' | 'scm.commit.create' | 'scm.commit.resolveOutcome' | 'scm.commit.undoLast' | 'scm.conflict.acceptSide' | 'scm.conflict.markResolved' | 'scm.diff.commit' | 'scm.diff.file' | 'scm.diffSummary.addOutputs' | 'scm.diffSummary.capture' | 'scm.diffSummary.commitPlan.accept' | 'scm.diffSummary.commitPlan.cancel' | 'scm.diffSummary.commitPlan.includeHookChanges' | 'scm.diffSummary.commitPlan.recover' | 'scm.diffSummary.commitPlan.stop' | 'scm.diffSummary.discuss' | 'scm.diffSummary.draftPullRequest' | 'scm.diffSummary.generate' | 'scm.diffSummary.refine' | 'scm.diffSummary.result.clear' | 'scm.diffSummary.result.delete' | 'scm.diffSummary.result.edit' | 'scm.diffSummary.result.list' | 'scm.diffSummary.result.read' | 'scm.diffSummary.result.undo' | 'scm.diffSummary.reviewed.mark' | 'scm.diffSummary.reviewed.unmark' | 'scm.file.read' | 'scm.history.entries' | 'scm.hostingRepository.describePublishTargets' | 'scm.hostingRepository.get' | 'scm.hostingRepository.publish' | 'scm.hostingRepository.resolveAddress' | 'scm.log.list' | 'scm.pullRequest.checkout' | 'scm.pullRequest.get' | 'scm.pullRequest.list' | 'scm.pullRequest.openCompose' | 'scm.pullRequest.openOrReuse' | 'scm.pullRequest.prepareWorktree' | 'scm.pullRequest.runStacked' | 'scm.remote.add' | 'scm.remote.fetch' | 'scm.remote.publish' | 'scm.remote.pull' | 'scm.remote.push' | 'scm.remote.remove' | 'scm.remote.setUrl' | 'scm.repository.clone' | 'scm.repository.discover' | 'scm.repository.init' | 'scm.repository.removeIndexLock' | 'scm.reviewWorkspace.materializePrepared' | 'scm.stash.apply' | 'scm.stash.create' | 'scm.stash.drop' | 'scm.stash.list' | 'scm.stash.pop' | 'scm.stash.show' | 'scm.status.snapshot' | 'scm.suggestion.apply' | 'scm.worktree.create' | 'scm.worktree.prune' | 'scm.worktree.remove' | 'scm.worktrees.enrichment' | 'screenCapture.addToDraft' | 'screenCapture.copy' | 'screenCapture.discard' | 'screenCapture.open' | 'screenCapture.permissions.read' | 'screenCapture.permissions.request' | 'screenCapture.privacy.set' | 'screenCapture.recent.list' | 'screenCapture.recording.edit' | 'screenCapture.recording.pause' | 'screenCapture.recording.read' | 'screenCapture.recording.resume' | 'screenCapture.recording.status' | 'screenCapture.recording.stop' | 'screenCapture.send' | 'screenCapture.showInFolder' | 'screenCapture.start' | 'screenCapture.targets.list' | 'screenCapture.windowText.read' | 'search.conversations' | 'search.settings.get' | 'search.settings.set' | 'secrets.create' | 'secrets.delete' | 'secrets.export' | 'secrets.link' | 'secrets.list' | 'secrets.shared.create' | 'secrets.shared.delete' | 'secrets.shared.disclosures.list' | 'secrets.shared.grants.set' | 'secrets.shared.list' | 'secrets.shared.promote' | 'secrets.shared.recipients.list' | 'secrets.shared.repair' | 'secrets.shared.reveal' | 'secrets.shared.update' | 'secrets.update' | 'secrets.usedBy' | 'servers.list' | 'session.access.accounts.search' | 'session.access.candidates.inspect' | 'session.access.context.set' | 'session.access.encryption.prepare' | 'session.access.encryption.reprepare' | 'session.access.grant.remove' | 'session.access.grant.set' | 'session.access.grants.list' | 'session.access.layout.update' | 'session.access.principals.resolve' | 'session.activity.get' | 'session.agent.transition' | 'session.approval_profile.set' | 'session.approval_reviewer.set' | 'session.archive' | 'session.attention.set' | 'session.authoring.open' | 'session.board.get' | 'session.board.item.remove' | 'session.board.item.upsert' | 'session.board.layout.update' | 'session.bot.face.set' | 'session.bot.set' | 'session.capabilities.get' | 'session.capabilities.set' | 'session.checkpoint' | 'session.checkpoint_code_rollback' | 'session.compact' | 'session.config_option.set' | 'session.connected_services_auth.set' | 'session.context.update' | 'session.continuation.inspect' | 'session.continue_with_replay' | 'session.control.switch' | 'session.coordinator.enable' | 'session.delete' | 'session.delivery.mute.list' | 'session.delivery.mute.remove' | 'session.delivery.mute.set' | 'session.draft.agent.set' | 'session.draft.append' | 'session.draft.delete' | 'session.draft.directory.set' | 'session.draft.model.set' | 'session.draft.open' | 'session.events.get' | 'session.exchange.control' | 'session.export' | 'session.fork' | 'session.goal.clear' | 'session.goal.get' | 'session.goal.set' | 'session.handoff' | 'session.handoff.abort' | 'session.handoff.commit' | 'session.handoff.prepare_target' | 'session.handoff.prepare_target.resume' | 'session.handoff.prepare_target_result.get' | 'session.handoff.status.get' | 'session.history.get' | 'session.input.handoff' | 'session.input.result.get' | 'session.instructions.set' | 'session.list' | 'session.list.view.get' | 'session.list.view.reset' | 'session.list.view.set' | 'session.log.tail' | 'session.manager.set' | 'session.memory.set' | 'session.message.reply' | 'session.message.send' | 'session.messages.pins' | 'session.messages.recent.get' | 'session.mode.set' | 'session.model.set' | 'session.model.unarm' | 'session.needs_you.raise' | 'session.notes.set' | 'session.open' | 'session.organization.appearance.set' | 'session.organization.move' | 'session.organization.pin.set' | 'session.pending.action.set' | 'session.pending.dismiss' | 'session.pending.edit' | 'session.pending.markHandled' | 'session.pending.next' | 'session.pending.reorder' | 'session.pending.requeue' | 'session.pending.resetStart.cancel' | 'session.pending.resetStart.set' | 'session.pending.retry' | 'session.pending.sendAsNew' | 'session.pending.sendNow' | 'session.pending.withdraw' | 'session.pendingInput.interruptAndRun' | 'session.permission.remote.grants.list' | 'session.permission.remote.grants.revoke' | 'session.permission.remote.pending.list' | 'session.permission.remote.respond' | 'session.permission.respond' | 'session.permission_mode.set' | 'session.presentation.apply' | 'session.public_link.create' | 'session.public_link.get' | 'session.public_link.remove' | 'session.read_state.set' | 'session.responsibility.candidates.list' | 'session.responsibility.set' | 'session.restore' | 'session.retention.leaving.dismiss' | 'session.retention.leaving.list' | 'session.retention.summary.get' | 'session.role.set' | 'session.roles.add' | 'session.roles.apply_to_reports' | 'session.roles.override.clear' | 'session.roles.override.set' | 'session.roles.remove' | 'session.rollback' | 'session.runtime.refresh' | 'session.section.set' | 'session.sections.archive' | 'session.sections.create' | 'session.sections.delete' | 'session.sections.list' | 'session.sections.reorder' | 'session.sections.update' | 'session.skill_catalog.list' | 'session.space_membership.set' | 'session.spawn_new' | 'session.status.clear' | 'session.status.get' | 'session.status.set_progress' | 'session.status.set_reason' | 'session.stop' | 'session.tags.create' | 'session.tags.delete' | 'session.tags.list' | 'session.tags.rename' | 'session.tags.set' | 'session.target.primary.set' | 'session.target.tracked.set' | 'session.targets.resolve' | 'session.tasks.set' | 'session.terminalComposer.clear' | 'session.terminals.close' | 'session.terminals.close_others' | 'session.terminals.close_tab' | 'session.terminals.detach' | 'session.terminals.focus' | 'session.terminals.list' | 'session.terminals.list_view' | 'session.terminals.open' | 'session.terminals.open_in_details' | 'session.terminals.rename' | 'session.terminals.reorder' | 'session.terminals.resize' | 'session.terminals.restart' | 'session.terminals.run_script' | 'session.terminals.split' | 'session.title.set' | 'session.transcript.get' | 'session.turn.cancel' | 'session.unarchive' | 'session.update.post' | 'session.usageLimit.checkNow' | 'session.usageLimit.consumeResetCredit' | 'session.usageLimit.waitResume.cancel' | 'session.usageLimit.waitResume.enable' | 'session.user_action.answer' | 'session.user_action.remote.answer' | 'session.vendor_plugin_catalog.list' | 'session.view.toolCalls.set' | 'session.voice.preference.set' | 'session.wait.idle' | 'session.work.get' | 'session.work_state.get' | 'session.workspace.return.apply' | 'session.workspace.return.capture' | 'session.workspace.return.prepare' | 'sessions.external.backgroundFollow.set' | 'sessions.external.candidate.delete' | 'sessions.external.candidates.list' | 'sessions.external.follow' | 'sessions.external.link.ensure' | 'sessions.external.materialize.start' | 'sessions.external.operation.cancel' | 'sessions.external.operation.discard' | 'sessions.external.operation.resume' | 'sessions.external.operation.retry' | 'sessions.external.operation.status.get' | 'sessions.external.status.get' | 'sessions.external.takeover' | 'sessions.external.takeover.start' | 'sessions.external.transcript.page' | 'sessions.external.transcript.readAfter' | 'sessions.external.unfollow' | 'sessions.runner.activation.cancel' | 'sessions.runner.activation.create' | 'sessions.runner.activation.get' | 'sessions.spawn.capabilities.preview' | 'sessions.spawn.connected_services.list' | 'sessions.spawn.mcp_servers.preview' | 'sessions.spawn.profiles.list' | 'sessions.subagents.complete' | 'sessions.subagents.get' | 'sessions.subagents.list' | 'sessions.subagents.updateStatus' | 'sessions.subagents.upsert' | 'sessions.subagents.watch' | 'settings.column.filter.clear' | 'settings.column.filter.get' | 'settings.column.filter.set' | 'settings.get' | 'settings.invoke' | 'settings.list' | 'settings.reset' | 'settings.set' | 'shell.column.get' | 'shell.column.set' | 'skills.create' | 'skills.delete' | 'skills.duplicate' | 'skills.export' | 'skills.found.adopt' | 'skills.found.list' | 'skills.found.read' | 'skills.install' | 'skills.list' | 'skills.machine.install' | 'skills.machine.uninstall' | 'skills.read' | 'skills.rules.set' | 'skills.update' | 'skills.updates.apply' | 'skills.updates.diff' | 'storage.inventory.read' | 'subagents.delegate.start' | 'subagents.plan.start' | 'supporter.ask.close' | 'supporter.code.apply' | 'supporter.credits.list' | 'supporter.github.link' | 'supporter.profile.get' | 'supporter.profile.update' | 'supporter.ring.set' | 'tasks.internal.create' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.grants' | 'tasks.internal.labels.clearColor' | 'tasks.internal.labels.setColor' | 'tasks.internal.list' | 'tasks.internal.prepare' | 'tasks.internal.read' | 'tasks.internal.reorder' | 'tasks.internal.session.link' | 'tasks.internal.share' | 'tasks.internal.transition' | 'tasks.internal.unshare' | 'teams.archive' | 'teams.create' | 'teams.credentials.activity.list' | 'teams.credentials.audience.set' | 'teams.credentials.create' | 'teams.credentials.delete' | 'teams.credentials.entitled.list' | 'teams.credentials.externalKeys.authorize' | 'teams.credentials.externalKeys.create' | 'teams.credentials.externalKeys.list' | 'teams.credentials.externalKeys.revoke' | 'teams.credentials.externalKeys.revokeAll' | 'teams.credentials.get' | 'teams.credentials.limits.delete' | 'teams.credentials.limits.list' | 'teams.credentials.limits.upsert' | 'teams.credentials.list' | 'teams.credentials.preparation.get' | 'teams.credentials.requestPolicySupport.get' | 'teams.credentials.sourceResources.list' | 'teams.credentials.sources.list' | 'teams.credentials.test' | 'teams.credentials.update' | 'teams.credentials.usage.export' | 'teams.credentials.usage.query' | 'teams.directory.groups.list' | 'teams.directory.people.list' | 'teams.directory.sourceSetup.list' | 'teams.directory.sources.create' | 'teams.directory.sources.get' | 'teams.directory.sources.list' | 'teams.directory.sources.pause' | 'teams.directory.sources.remove' | 'teams.directory.sources.remove.preview' | 'teams.directory.sources.resume' | 'teams.directory.sources.sync' | 'teams.externalGroupBindings.list' | 'teams.externalGroupBindings.remove' | 'teams.externalGroupBindings.set' | 'teams.get' | 'teams.groups.archive' | 'teams.groups.create' | 'teams.groups.get' | 'teams.groups.list' | 'teams.groups.members.add' | 'teams.groups.members.list' | 'teams.groups.members.remove' | 'teams.groups.restore' | 'teams.groups.update' | 'teams.identity.connections.create' | 'teams.identity.connections.disable' | 'teams.identity.connections.enable' | 'teams.identity.connections.list' | 'teams.identity.connections.remove' | 'teams.identity.connections.remove.preview' | 'teams.identity.connections.settings.update' | 'teams.identity.connections.test.consume' | 'teams.identity.connections.test.start' | 'teams.identity.workos.adminPortalLink.create' | 'teams.identity.workos.connection.create' | 'teams.identity.workos.connection.set' | 'teams.identity.workos.reconcile' | 'teams.invitations.accept' | 'teams.invitations.accept.prepareApproval' | 'teams.invitations.create' | 'teams.invitations.list' | 'teams.invitations.preview' | 'teams.invitations.reissue' | 'teams.invitations.revoke' | 'teams.list' | 'teams.logo.remove' | 'teams.logo.set' | 'teams.members.add' | 'teams.members.get' | 'teams.members.groups.list' | 'teams.members.history.preparation.get' | 'teams.members.history.prepare' | 'teams.members.leave' | 'teams.members.list' | 'teams.members.management.set' | 'teams.members.reactivate' | 'teams.members.remove' | 'teams.members.role.set' | 'teams.members.suspend' | 'teams.policy.set' | 'teams.restore' | 'teams.seats.get' | 'teams.setup.run' | 'teams.sharedResources.summary' | 'teams.update' | 'template.draft' | 'template.export_file' | 'template.follow.stop' | 'template.instantiate' | 'template.open' | 'template.preview' | 'template.release' | 'template.updates.apply' | 'template.updates.diff' | 'template.updates.skip' | 'tools.call' | 'tools.describe' | 'tools.search' | 'transcript.follow' | 'transcript.import' | 'transcript.page' | 'transcript.readAfter' | 'transcript.search' | 'transcript.unfollow' | 'ui.command_palette.invoke' | 'ui.command_palette.list' | 'ui.current_context.command.invoke' | 'ui.current_context.read' | 'ui.find' | 'ui.pet.choose' | 'ui.prompts.history' | 'ui.prompts.picker.apply' | 'ui.prompts.picker.open' | 'ui.prompts.picker.select' | 'ui.voice_agent.teleport' | 'ui.voice_global.brief.close' | 'ui.voice_global.brief.request' | 'ui.voice_global.brief.retry' | 'ui.voice_global.brief.stop' | 'ui.voice_global.companion.reveal' | 'ui.voice_global.continue_conversation' | 'ui.voice_global.conversations.list' | 'ui.voice_global.conversations.open' | 'ui.voice_global.dictation.cancel' | 'ui.voice_global.dictation.dismiss' | 'ui.voice_global.dictation.finish' | 'ui.voice_global.dictation.retry' | 'ui.voice_global.dictation.start' | 'ui.voice_global.dismiss' | 'ui.voice_global.end' | 'ui.voice_global.get' | 'ui.voice_global.glance.close' | 'ui.voice_global.glance.open' | 'ui.voice_global.history.clear' | 'ui.voice_global.history.export' | 'ui.voice_global.history.load_older' | 'ui.voice_global.history.search' | 'ui.voice_global.hold_begin' | 'ui.voice_global.hold_cancel' | 'ui.voice_global.hold_release' | 'ui.voice_global.new_conversation' | 'ui.voice_global.open_conversation' | 'ui.voice_global.position.set' | 'ui.voice_global.recover' | 'ui.voice_global.reset' | 'ui.voice_global.say.start' | 'ui.voice_global.say.stop' | 'ui.voice_global.set_muted' | 'ui.voice_global.setup.close' | 'ui.voice_global.setup.microphone.permission.request' | 'ui.voice_global.setup.open' | 'ui.voice_global.setup.system_settings.open' | 'ui.voice_global.start' | 'ui.voice_global.transcript.set_visible' | 'ui.voice_global.turn_control' | 'updates.batch.start' | 'updates.batch.stop' | 'updates.check' | 'updates.get' | 'usage.calendar.export' | 'usage.coach.apply' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.undo' | 'usage.export' | 'usage.history.read' | 'usage.prices.get' | 'usage.prices.refresh' | 'usage.query' | 'usage.recap.compose' | 'usage.recap.deliver' | 'usage.recap.export' | 'usage.recap.private.compose' | 'usage.recap.private.deliver' | 'usage.recap.private.export' | 'usage.sources.consent.set' | 'usage.sources.discover' | 'usage.sources.dismiss' | 'usage.sources.get' | 'usage.sources.history.delete' | 'usage.sources.root.set' | 'usage.sources.stop' | 'voice_agent.start' | 'wait' | 'webhooks.call' | 'widgets.area.layout.create' | 'widgets.area.layout.delete' | 'widgets.area.layout.list' | 'widgets.area.layout.rename' | 'widgets.area.layout.reorder' | 'widgets.area.layout.reset' | 'widgets.area.layout.select' | 'widgets.area.layout.undo' | 'widgets.catalog.list' | 'widgets.definition.create' | 'widgets.definition.delete' | 'widgets.definition.duplicate' | 'widgets.definition.get' | 'widgets.definition.list' | 'widgets.definition.saveFromSession' | 'widgets.definition.update' | 'widgets.fragment.create' | 'widgets.fragment.delete' | 'widgets.fragment.duplicate' | 'widgets.fragment.get' | 'widgets.fragment.list' | 'widgets.fragment.update' | 'widgets.group.add' | 'widgets.group.create' | 'widgets.group.inputs.set' | 'widgets.group.set' | 'widgets.group.ungroup' | 'widgets.item.add' | 'widgets.item.frame.set' | 'widgets.item.inputs.get' | 'widgets.item.inputs.reset' | 'widgets.item.inputs.set' | 'widgets.item.inputs.validate' | 'widgets.item.list' | 'widgets.item.move' | 'widgets.item.network.set' | 'widgets.item.refresh' | 'widgets.item.remove' | 'widgets.item.rename' | 'widgets.item.size.set' | 'widgets.snapshot.post' | 'workflow.activity.list' | 'workflow.authoring.conversation.bind' | 'workflow.authoring.draft.discard' | 'workflow.authoring.draft.edit' | 'workflow.authoring.draft.get' | 'workflow.authoring.draft.redo' | 'workflow.authoring.draft.save' | 'workflow.authoring.draft.undo' | 'workflow.definition.capture' | 'workflow.definition.create' | 'workflow.definition.delete' | 'workflow.definition.edit' | 'workflow.definition.export' | 'workflow.definition.get' | 'workflow.definition.import' | 'workflow.definition.list' | 'workflow.definition.update' | 'workflow.discussion.round.project' | 'workflow.events.list' | 'workflow.library.view.get' | 'workflow.library.view.reset' | 'workflow.library.view.set' | 'workflow.run.cancel' | 'workflow.run.delete' | 'workflow.run.get' | 'workflow.run.invocations.complete_review' | 'workflow.run.invocations.get' | 'workflow.run.invocations.list' | 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.retry' | 'workflow.run.list' | 'workflow.run.pause' | 'workflow.run.read_state.set' | 'workflow.run.resume' | 'workflow.run.review.draft.set' | 'workflow.run.start' | 'workflow.run.summaries' | 'workflow.run.view.get' | 'workflow.run.view.reset' | 'workflow.run.view.set' | 'workflow.run.wait' | 'workflow.starters.list' | 'workflow.starters.resolve' | 'workflow.subjects.list' | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.remove' | 'workflow.trigger.run_now' | 'workflow.trigger.test' | 'workflow.trigger.update' | 'workflow.validate' | 'workspace.files.link.get' | 'workspace.files.replace' | 'workspace.files.replace.preview' | 'workspace.files.search' | 'workspace.groups.focus' | 'workspace.groups.maximize' | 'workspace.groups.restore' | 'workspace.resize' | 'workspace.split' | 'workspace.sync.conflict.inspect' | 'workspace.sync.conflict.resolve' | 'workspace.sync.conflicts.list' | 'workspace.sync.relationship.create' | 'workspace.sync.relationship.disable' | 'workspace.sync.relationship.enable' | 'workspace.sync.relationship.flush' | 'workspace.sync.relationship.replace' | 'workspace.sync.relationship.terminate' | 'workspace.sync.relationships.list' | 'workspace.tabs.activate' | 'workspace.tabs.close' | 'workspace.tabs.close_all' | 'workspace.tabs.close_left' | 'workspace.tabs.close_others' | 'workspace.tabs.close_right' | 'workspace.tabs.closed.list' | 'workspace.tabs.list' | 'workspace.tabs.move' | 'workspace.tabs.open' | 'workspace.tabs.pin' | 'workspace.tabs.reopen' | 'workspace.tabs.reorder';
-        input: JsonValue;
     }
 ][0];
 export type ActionDtoShape_b43d97e65a7883a2 = [
@@ -34758,6 +34062,20 @@ export type ActionDtoShape_b4fd8c49c4a05a30 = [
         registrationId?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_b502a561b38b57a2 = [
+    {
+        triggerDefinitionEnvelope: ActionDtoShape_f7be3dfbfe6137a2;
+        kind: 'action';
+        phase: 'after' | 'before';
+        actionIds: unknown[];
+        enabled: boolean;
+        reachesOthers?: boolean | undefined;
+        subjectKind?: string | undefined;
+        subjectKey?: string | undefined;
+        mode?: 'notify' | 'wait' | undefined;
+        onFailure?: 'ask' | 'refuse' | undefined;
+    }
+][0];
 export type ActionDtoShape_b50766f23eaac09d = [
     {
         serverId: string;
@@ -34861,6 +34179,9 @@ export type ActionDtoShape_b58802cd291bd503 = [
         code: 'connected_account_attempt_cleanup_pending';
     }
 ][0];
+export type ActionDtoShape_b590ce341b2226fd = [
+    ActionDtoShape_f3b03d7ef2f330d8 | ActionDtoShape_ca5edc38fd54ec63
+][0];
 export type ActionDtoShape_b597199d3676d52d = [
     {
         eventId: string;
@@ -34887,9 +34208,6 @@ export type ActionDtoShape_b5995b216c82ff99 = [
         machineId?: string | undefined;
         installationId?: string | undefined;
     }
-][0];
-export type ActionDtoShape_b59eb90459106826 = [
-    ActionDtoShape_c8852fde80fecf3d | ActionDtoShape_e2aa06486c209b93
 ][0];
 export type ActionDtoShape_b5a5edd623befea9 = [
     {
@@ -35253,13 +34571,6 @@ export type ActionDtoShape_b7772eef16d271ea = [
 export type ActionDtoShape_b77dfc7a7aa4c329 = [
     undefined | ActionDtoShape_e0b670ee0260b1c6[]
 ][0];
-export type ActionDtoShape_b77f913ccc237048 = [
-    {
-        selection: ActionDtoShape_c0b33c6bb0246d0b;
-        controller: ActionDtoShape_76daaff9e5f83ee9;
-        admission?: ActionDtoShape_80b83b834cbc987b;
-    }
-][0];
 export type ActionDtoShape_b783485f8f2010f3 = [
     ActionDtoShape_2f72d48a2e4514d6 | ActionDtoShape_d7c17a07f8b396a9
 ][0];
@@ -35364,6 +34675,16 @@ export type ActionDtoShape_b7d82b3744b1e90e = [
         radius: 'round' | 'sharp' | 'soft';
     }
 ][0];
+export type ActionDtoShape_b7e6db4f077d9061 = [
+    {
+        v: 1;
+        id: string;
+        definition: ActionDtoShape_a95aa0dd95dade05;
+        bindings: Record<string, ActionDtoShape_6a4cec98c92ca2c1>;
+        displayName?: string | undefined;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
+][0];
 export type ActionDtoShape_b802fc931f4ffac0 = [
     {
         state: 'cancelled' | 'failed' | 'pending' | 'running' | 'succeeded';
@@ -35421,9 +34742,6 @@ export type ActionDtoShape_b83a20ff365c5a52 = [
 export type ActionDtoShape_b83f4435e21b2b1c = [
     ActionDtoShape_475ebbd78c03d04a | ActionDtoShape_2eb30617605a5682 | ActionDtoShape_12bd8d673d5a2b3d
 ][0];
-export type ActionDtoShape_b861aba2668077a7 = [
-    ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_8e2dfe6719b5e0a0 | ActionDtoShape_c85c89a63a9bf288
-][0];
 export type ActionDtoShape_b8634ca7a1b41c3c = [
     undefined | ActionDtoShape_fcfaffe6967ce458
 ][0];
@@ -35444,6 +34762,9 @@ export type ActionDtoShape_b86c6ab75097545f = [
         content: ActionDtoShape_de5a062770e77f4d;
         recipients: ActionDtoShape_9203a25ffdb788d4[];
     }
+][0];
+export type ActionDtoShape_b889b9f36b35bb4f = [
+    ActionDtoShape_1236dadee880baa1 | ActionDtoShape_4d06889a453ab3ab | ActionDtoShape_87cc0e53d34cdcb9 | ActionDtoShape_174d83bb5b2cfa32
 ][0];
 export type ActionDtoShape_b88aa1f86ce31547 = [
     {
@@ -35512,6 +34833,28 @@ export type ActionDtoShape_b8bce6882fd5d98e = [
 ][0];
 export type ActionDtoShape_b8c38a293e038cdd = [
     ActionDtoShape_203f9f5493740f9c | ActionDtoShape_5ee4fe4a8a1b318f | ActionDtoShape_103e11c72879e016
+][0];
+export type ActionDtoShape_b8d0fce09e3dae5b = [
+    {
+        actionDefault?: ActionDtoShape_cb79307c5b1337a7;
+        sessionName?: string | undefined;
+        initialSessionFacts?: ActionDtoShape_74faeb0eb8dcfca5;
+        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
+        prompt?: string | undefined;
+        currentUiContext?: ActionDtoShape_77610871facf93c6;
+        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
+        profileId?: string | undefined;
+        agentTarget?: ActionDtoShape_6ebefebd9fe5f287;
+        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
+        origin?: ActionDtoShape_044d9e3eb6c5f832;
+        checkoutIntent?: 'ask' | 'createWorktree' | 'none' | 'preparedReviewWorkspace' | 'reuseWorkspace' | undefined;
+        placement?: ActionDtoShape_1fe36992dc34c5a4;
+        directoryIntent?: ActionDtoShape_f66eff3baa263ebd;
+        candidates?: ActionDtoShape_d366d67d4446e7e4;
+        attachments?: ActionDtoShape_5ebd10e805dd3375;
+        postCreateAction?: ActionDtoShape_fbf20b7c28d72479;
+        creationReview?: ActionDtoShape_d4625408ce047dfe;
+    }
 ][0];
 export type ActionDtoShape_b8d2ccbf03605825 = [
     {
@@ -35661,9 +35004,6 @@ export type ActionDtoShape_b97adb8a1c587d92 = [
         owner?: ActionDtoShape_5bb23ae4bee11915;
     }
 ][0];
-export type ActionDtoShape_b98173b9fe144d62 = [
-    null | ActionDtoShape_742cacc408425eca
-][0];
 export type ActionDtoShape_b987f2c19a048a5b = [
     {
         machineId: string;
@@ -35696,12 +35036,6 @@ export type ActionDtoShape_b9a865468984e269 = [
 export type ActionDtoShape_b9a87004479bafad = [
     {
         sourceChoiceConfirmed?: boolean | undefined;
-    }
-][0];
-export type ActionDtoShape_b9b11f75a7f9a8af = [
-    {
-        kind: 'icon';
-        name: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow';
     }
 ][0];
 export type ActionDtoShape_b9b1e0fb8db825f7 = [
@@ -35768,6 +35102,15 @@ export type ActionDtoShape_b9ec321b1484bff1 = [
         cloneSource?: true | undefined;
     }
 ][0];
+export type ActionDtoShape_b9f4fed6b6f85d06 = [
+    {
+        kind: 'widget';
+        instance: ActionDtoShape_f6953c3d019b7242;
+        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
+        frameStyle?: 'card' | 'plain' | undefined;
+        area?: 'aside' | 'main' | undefined;
+    }
+][0];
 export type ActionDtoShape_ba1a4d916e2e6fdd = [
     {
         operation: 'backup' | 'deploy';
@@ -35823,19 +35166,6 @@ export type ActionDtoShape_ba9ec8c6937cdbe0 = [
 ][0];
 export type ActionDtoShape_ba9f2c9f76712d44 = [
     undefined | ActionDtoShape_3779ea885de0b25b[]
-][0];
-export type ActionDtoShape_baa552a8df79a653 = [
-    {
-        homeId: string;
-        machineId: string;
-        sources?: undefined | unknown[];
-        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
-        exclusions?: ActionDtoShape_c4fdab20d51c76da;
-        removeItemKeys?: string[] | undefined;
-        mode?: 'check' | 'effects' | undefined;
-        appChildren?: ActionDtoShape_6b2bee3c1c25061a;
-        updates?: ActionDtoShape_cccc5a6463e424e3;
-    }
 ][0];
 export type ActionDtoShape_baac135a833649a1 = [
     null | ActionDtoShape_651227eb5533994e | ActionDtoShape_b81b54ff6d54e0a0
@@ -35965,9 +35295,6 @@ export type ActionDtoShape_bb233471b882a81e = [
         failedUrl?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_bb287d3e5a4a4ad7 = [
-    undefined | ActionDtoShape_d17de26a938e1668
-][0];
 export type ActionDtoShape_bb2ac3989a541f50 = [
     {
         provider: ActionDtoShape_bff451dd839c2807;
@@ -36017,6 +35344,13 @@ export type ActionDtoShape_bb610df130b1ba32 = [
         eventId: string;
         kind: 'resume_capture';
         leaseId?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_bb61663f717b0091 = [
+    {
+        surface: ActionDtoShape_964ce6373ebb5217;
+        layout: ActionDtoShape_5bf780b1b01ec243;
+        undo?: ActionDtoShape_1c186ddfddd6270b;
     }
 ][0];
 export type ActionDtoShape_bb7adc437f22dc9b = [
@@ -36090,15 +35424,6 @@ export type ActionDtoShape_bba19083316c1966 = [
     {
         sessionId: string;
         messageId: string;
-    }
-][0];
-export type ActionDtoShape_bba63e1850be0e76 = [
-    {
-        turnId: string;
-        inputIds: string[];
-        state: 'active' | 'cancelled' | 'completed' | 'failed';
-        result?: ActionDtoShape_174b58dea2ccb6fa;
-        error?: ActionDtoShape_c862348d3167e230;
     }
 ][0];
 export type ActionDtoShape_bbb39a42d73b4d3e = [
@@ -36454,9 +35779,6 @@ export type ActionDtoShape_bd1dfdcfac5783e9 = [
         enabledCount: number;
     }
 ][0];
-export type ActionDtoShape_bd1fcde7bb3eb359 = [
-    undefined | ActionDtoShape_05fea1e37bac98fe
-][0];
 export type ActionDtoShape_bd27adef77928f1f = [
     {
         id: string;
@@ -36552,65 +35874,6 @@ export type ActionDtoShape_bd8e2724b8d5bbd3 = [
         reasonCode?: 'daemonRunningAsRoot' | 'dropInInvalid' | 'needs_admin_to_check' | 'observationFailed' | 'platformUnsupported' | 'sudoUnavailable' | undefined;
     }
 ][0];
-export type ActionDtoShape_bd8f87f65c464d9b = [
-    ActionDtoShape_e232fe13a0a58aba | ActionDtoShape_1f8c100acb0b0f1c | ActionDtoShape_a50733d1e621ff72 | ActionDtoShape_e287b214bf27c8e1 | ActionDtoShape_e8b0e59cca780fe2 | ActionDtoShape_685fc6afad1d2ee4 | ActionDtoShape_cf625ae56713addb | ActionDtoShape_f7dca6371eba0fb7 | ActionDtoShape_99acfe730ae09918 | ActionDtoShape_40652a594e6310a0 | ActionDtoShape_1b69c990366a02cf | ActionDtoShape_a0665dd655b6f601 | ActionDtoShape_21ed3538b3c990b7 | ActionDtoShape_9d25f570db41bd55
-][0];
-export type ActionDtoShape_bd95db2f7e397488 = [
-    undefined | ActionDtoShape_bd9b59478d470079
-][0];
-export type ActionDtoShape_bd9b59478d470079 = [
-    {
-        directory: ActionDtoShape_57f4261280d9de66;
-        executionTarget?: ActionDtoShape_66b7d607d402735d;
-        agentTarget?: ActionDtoShape_6ebefebd9fe5f287;
-        spokenModelName?: string | undefined;
-        modelSelectionInput?: ActionDtoShape_622d801bd6acefad;
-        connectedServicesAuthIntent?: ActionDtoShape_8050ec56507e3323;
-        organizationPlacement?: ActionDtoShape_82cfb7a7e2529ccc;
-        agentArgs?: string[] | undefined;
-        creationKey?: string | undefined;
-        machineSetupPlanInput?: ActionDtoShape_d62ae25875fcd603;
-        managedTargetPlacement?: ActionDtoShape_498da68fc2cd5f82;
-        isolationOverride?: 'directly' | undefined;
-        sessionPlacement?: ActionDtoShape_5dcbcb939adbb853;
-        agentInstallConsent?: ActionDtoShape_28f5caca79d022c7;
-        observeSessionCommit?: true | undefined;
-        authoringOrigin?: ActionDtoShape_044d9e3eb6c5f832;
-        identity?: ActionDtoShape_74faeb0eb8dcfca5;
-        attestedContext?: ActionDtoShape_fc379d57973b412c;
-        managedCreation?: ActionDtoShape_abab25127a501f0b;
-        discussionParticipant?: ActionDtoShape_5e01244afb866c77;
-        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
-        initialTriggers?: ActionDtoShape_863d1cb5e9a08001;
-        initialAccess?: ActionDtoShape_b7855f48544cb6c4;
-        manager?: ActionDtoShape_c607d568d0a2a76f;
-        agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
-        sourceContext?: ActionDtoShape_b5d1b5f97835a45f;
-        environmentVariables?: Record<string, string> | undefined;
-        placementOrigin?: ActionDtoShape_7422862546408acd;
-        projectContext?: ActionDtoShape_332d7bf5230aed05;
-        roleId?: string | undefined;
-        modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
-        profileId?: string | undefined;
-        approvalProfileId?: null | string | undefined;
-        secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
-        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
-        agentModeId?: string | undefined;
-        configuration?: unknown;
-        connectedServices?: ActionDtoShape_e29cc244f1469c58;
-        capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
-        transcriptStorage?: 'direct' | 'persisted' | undefined;
-        terminal?: ActionDtoShape_377a87c7d2376dcb;
-        checkoutCreationDraft?: ActionDtoShape_90ee717bf4ea6a6e;
-        title?: string | undefined;
-        memoryEnabled?: boolean | undefined;
-        primaryTeamId?: null | string | undefined;
-        teamCredentialBindings?: ActionDtoShape_738d1177ad25b6e3;
-        allowedTools?: string[] | undefined;
-        unlistedTools?: 'ask' | 'deny' | undefined;
-        initialInput?: undefined;
-    }
-][0];
 export type ActionDtoShape_bd9dfed6bb639313 = [
     {
         type: 'boolean' | 'email' | 'enum' | 'float' | 'int' | 'json' | 'list' | 'string' | 'url';
@@ -36668,8 +35931,8 @@ export type ActionDtoShape_bdbe6ceb4be0026b = [
         base: string;
     }
 ][0];
-export type ActionDtoShape_bddb76c6d2af05d1 = [
-    undefined | ActionDtoShape_24164f908eeff694 | ActionDtoShape_d2aa9e2686294f6b | ActionDtoShape_82bbf7b682027a8a | ActionDtoShape_9b21f7626a1951fc | ActionDtoShape_07d7c447ff9ef28f | ActionDtoShape_4170f083c1011d00 | ActionDtoShape_008a952eba0bcfc3 | ActionDtoShape_351ce3ab5a77f6ea | ActionDtoShape_5dc04348e6bf541b | ActionDtoShape_30af6959e7df1432 | ActionDtoShape_aa5abb8a847b117e | ActionDtoShape_46d09057c26b8a26
+export type ActionDtoShape_bdcabe998f4387bf = [
+    undefined | ActionDtoShape_d48714b822a70186[]
 ][0];
 export type ActionDtoShape_bddd49b664cc910a = [
     {
@@ -36694,19 +35957,6 @@ export type ActionDtoShape_bdea595446f170e4 = [
         at: number;
         actor: ActionDtoShape_df1972b915719462;
         target: ActionDtoShape_a49413f2203331f5;
-    }
-][0];
-export type ActionDtoShape_bdf2fcd86e77dd4a = [
-    {
-        provenance: ActionDtoShape_fd2c0363213f92eb;
-        name: string;
-        inputs: ActionDtoShape_a645e2e25860b32e;
-        inputSchema: PluginJsonSchemaV2;
-        group: ActionDtoShape_0dbde031f7cb255c;
-        v: 1;
-        id: string;
-        description?: string | undefined;
-        origin?: ActionDtoShape_a7eb9ba0bc01b1d7;
     }
 ][0];
 export type ActionDtoShape_bdfa5556dfa4be32 = [
@@ -36829,6 +36079,51 @@ export type ActionDtoShape_beca57f5ab5281e3 = [
 export type ActionDtoShape_beca920a3d4d71f7 = [
     ActionDtoShape_1d8c2742587220f8 | ActionDtoShape_001b23d8f66fdf8a
 ][0];
+export type ActionDtoShape_bed9bbaa18b668cd = [
+    {
+        anchor: ActionDtoShape_20372eb0207b3e90;
+        snapshot: ActionDtoShape_7e71857eb2c4810e;
+        body: ActionDtoShape_901fa24a18da7c0e;
+        bodyVersion: number;
+        edits: ActionDtoShape_6058e59634a0bd4b[];
+        author: ActionDtoShape_1be70c8feb7101a8;
+        state: 'delegated' | 'dismissed' | 'open' | 'pending_review' | 'proposed' | 'resolved';
+        flags: ActionDtoShape_366161cae4a4efec;
+        dispositions: Record<string, 'blocking' | 'satisfied' | 'working'>;
+        threadId: string;
+        transitions: ActionDtoShape_eac7913d0096e0a3[];
+        createdAt: number;
+        updatedAt: number;
+        serverRevision: number;
+        v: 1;
+        id: string;
+        accountId: string;
+        roundOrdinal?: number | undefined;
+        appearances?: ActionDtoShape_efb4f8f0629587ea;
+        scopeAttribution?: 'in_selected_changes' | 'pre_existing' | 'unknown' | undefined;
+        extensions?: Record<string, JSONType> | undefined;
+        finding?: ActionDtoShape_d9bba788a9498577;
+        workspaceId?: string | undefined;
+        sessionId?: string | undefined;
+        runId?: string | undefined;
+        engineId?: string | undefined;
+        findingId?: string | undefined;
+        findingIdentity?: string | undefined;
+        findingSeverity?: 'blocker' | 'high' | 'low' | 'medium' | 'nit' | undefined;
+        reviewedFingerprint?: null | string | undefined;
+        reviewTriageStatus?: 'accept' | 'defer' | 'needs_refinement' | 'reject' | undefined;
+        parentCommentId?: string | undefined;
+        evidence?: ActionDtoShape_6ba25142cafa1d96;
+        tombstone?: ActionDtoShape_e523eb128c7eaadb;
+        fingerprint?: ActionDtoShape_736860472d471e91;
+        linkedRefs?: ActionDtoShape_82cbfbae38e1a213;
+        suggestedFix?: ActionDtoShape_3b7e745427aece02;
+        metadata?: ActionDtoShape_2176cfaed38b48da;
+        reviewId?: string | undefined;
+        projectId?: string | undefined;
+        workspace?: ActionDtoShape_7539b2446ccfdfd4;
+    }
+][0];
 export type ActionDtoShape_bee0675920fddb4b = [
     {
         kind: 'workspace-ref';
@@ -36847,9 +36142,6 @@ export type ActionDtoShape_bee0d3811342dcbc = [
         requiresReconfirmBeforeSend: boolean;
         structuredBlock?: ActionDtoShape_4b5190618d5e32b6;
     }
-][0];
-export type ActionDtoShape_bee4c19709c8c607 = [
-    readonly ActionDtoShape_0edb715ae7d0fb3f[] | undefined
 ][0];
 export type ActionDtoShape_bee884e57673a63f = [
     undefined | {
@@ -36882,9 +36174,6 @@ export type ActionDtoShape_bf044a8b5d194d24 = [
         s3?: ActionDtoShape_20402f118613b2bc;
     }
 ][0];
-export type ActionDtoShape_bf10bfa96a734b33 = [
-    ActionDtoShape_3ffa090c8d178fbd | ActionDtoShape_71f21cc6a5b59fae | ActionDtoShape_0a98d04d65913a8a
-][0];
 export type ActionDtoShape_bf12ba27d6f86dbb = [
     undefined | ActionDtoShape_0dbe19495668fa02[]
 ][0];
@@ -36904,6 +36193,24 @@ export type ActionDtoShape_bf1652f02ae710ed = [
     {
         capture: 'denied' | 'granted' | 'unknown';
         input: 'denied' | 'granted' | 'unknown';
+    }
+][0];
+export type ActionDtoShape_bf167ef42d6fb972 = [
+    {
+        source: 'cached' | 'connectedServiceProbe' | 'manual' | 'providerHttp' | 'proxy' | 'runtimeSignal' | 'unknown';
+        v: 1;
+        state: 'error_last_known_good' | 'loaded_data' | 'loaded_empty' | 'not_loaded' | 'stale_data';
+        providerId: string;
+        confidence: 'confirmed' | 'estimated' | 'unknown';
+        recordId: string;
+        staleAfterMs: number;
+        recordKey: ActionDtoShape_3269e80f0f983ed8;
+        accountSubject: ActionDtoShape_031ae4609b8059eb;
+        diagnostics?: ActionDtoShape_8fd9c37ef7876ab2;
+        recoveryCreditDetails?: ActionDtoShape_28b696bc134a343c;
+        planLabel?: null | string | undefined;
+        recoveryCredits?: ActionDtoShape_c808c4f6cfa2b8ed;
+        accountLabel?: null | string | undefined;
     }
 ][0];
 export type ActionDtoShape_bf17255e526c74b4 = [
@@ -37142,6 +36449,15 @@ export type ActionDtoShape_c041f1d27fbf04a7 = [
         placement: 'after' | 'before';
     }
 ][0];
+export type ActionDtoShape_c046e73e47cb8086 = [
+    {
+        kind: 'widget';
+        instance: ActionDtoShape_b7e6db4f077d9061;
+        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
+        frameStyle?: 'card' | 'plain' | undefined;
+        area?: 'aside' | 'main' | undefined;
+    }
+][0];
 export type ActionDtoShape_c047b4ef6eb6c123 = [
     {
         maxRetry: ActionDtoShape_fd8c2401d30b51d4;
@@ -37272,26 +36588,6 @@ export type ActionDtoShape_c0b33c6bb0246d0b = [
         homeId: string;
         id: string;
         revision: number;
-    }
-][0];
-export type ActionDtoShape_c0ba3786b531947e = [
-    {
-        actionDefault?: ActionDtoShape_cb79307c5b1337a7;
-        sessionName?: string | undefined;
-        initialSessionFacts?: ActionDtoShape_74faeb0eb8dcfca5;
-        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
-        prompt?: string | undefined;
-        currentUiContext?: ActionDtoShape_77610871facf93c6;
-        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
-        profileId?: string | undefined;
-        agentTarget?: ActionDtoShape_6ebefebd9fe5f287;
-        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
-        origin?: ActionDtoShape_044d9e3eb6c5f832;
-        checkoutIntent?: 'ask' | 'createWorktree' | 'none' | 'preparedReviewWorkspace' | 'reuseWorkspace' | undefined;
-        placement?: ActionDtoShape_1fe36992dc34c5a4;
-        directoryIntent?: ActionDtoShape_f66eff3baa263ebd;
-        candidates?: ActionDtoShape_d366d67d4446e7e4;
-        attachments?: ActionDtoShape_8081960e91551517;
     }
 ][0];
 export type ActionDtoShape_c0e3efcb5afadf7f = [
@@ -37659,13 +36955,6 @@ export type ActionDtoShape_c27129bf67f89feb = [
         provision: ActionDtoShape_23ad14aca9595759;
     }
 ][0];
-export type ActionDtoShape_c27281683a395e48 = [
-    {
-        machine: ActionDtoShape_9e65d6bc3ea3ccb9;
-        presetContent: ActionDtoShape_5fffbead64997ec1;
-        retainedWorkflowRoot?: ActionDtoShape_6f601897606057e4;
-    }
-][0];
 export type ActionDtoShape_c27887e5930f992c = [
     {
         contentArtifactId: string;
@@ -37773,6 +37062,13 @@ export type ActionDtoShape_c2f94a82ce479bec = [
 export type ActionDtoShape_c2fc2f600fb1b58d = [
     undefined | ActionDtoShape_d3d59bb776570e50
 ][0];
+export type ActionDtoShape_c305bf82fec12d29 = [
+    {
+        v: 1;
+        ok: true;
+        progress: ActionDtoShape_239e53f2b1767dda;
+    }
+][0];
 export type ActionDtoShape_c30baaa0a95cce2b = [
     {
         kind: 'effective';
@@ -37796,42 +37092,6 @@ export type ActionDtoShape_c33bcd3035753a90 = [
         state: 'unavailable';
         reason: string;
         unifiedDiff?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_c344fe8bdff1f00d = [
-    {
-        v: 2;
-        requestId: string;
-        payload: ActionDtoShape_58923060484088e1;
-        requesterOperationRead?: true | undefined;
-        telemetryCollectorCodec?: true | undefined;
-        browserSessionId?: string | undefined;
-        machineRuntimeDemand?: 'required' | undefined;
-        idempotencyKey?: string | undefined;
-        discussionId?: string | undefined;
-        discussionTask?: ActionDtoShape_6ab95c9fdd88ec7a;
-        terminalId?: string | undefined;
-        target?: ActionDtoShape_b47b3f510e786181;
-        pluginInvocation?: ActionDtoShape_eaecd9880724a121;
-        managedCreationCodec?: ActionDtoShape_443ba31b86325f18;
-        managedAdmission?: ActionDtoShape_bddb76c6d2af05d1;
-        sessionSpawnAdmission?: ActionDtoShape_186d81ae822583ea;
-        handoffAdmission?: ActionDtoShape_5721bdf5a4e59c52;
-        pendingResetStartAdmission?: ActionDtoShape_37741e22f7bf954a;
-        workspaceSyncAdmission?: ActionDtoShape_c1d8c71ef1290a76;
-        approvalDecisionAdmission?: ActionDtoShape_81398c1220cea08a;
-        deploymentReadAdmission?: ActionDtoShape_e49dfcc980f5e2a6;
-        deploymentLinkEnvironmentId?: string | undefined;
-        deploymentLinkReplacement?: ActionDtoShape_f116212e006be07d;
-        deploymentMetadataEnvironmentId?: string | undefined;
-        deploymentMetadataReceiptId?: string | undefined;
-        deploymentStopReceipt?: ActionDtoShape_69bef483243c304c;
-        presetPreparationAdmission?: ActionDtoShape_f0e68c39a1488de6;
-        deploymentPreparationAdmission?: ActionDtoShape_2390268f46ebc248;
-        deploymentNativeAdmission?: ActionDtoShape_4f04dcef2f847d98;
-        registryAppUpdateAdmission?: ActionDtoShape_58dd2bf70966ee30;
-        projectSessionDefaultsAdmission?: ActionDtoShape_654a3d7077e1bf9d;
-        projectSourceCheckoutId?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_c3496a57f5595411 = [
@@ -38003,6 +37263,12 @@ export type ActionDtoShape_c49ef9f8aa42bbec = [
         kind: 'absent';
     } | ActionDtoShape_d8709d44a6186b07
 ][0];
+export type ActionDtoShape_c4a600f19b29411d = [
+    {
+        attachmentLocalId: string;
+        value: ActionDtoShape_dd5e1c650ce7b6fd;
+    }
+][0];
 export type ActionDtoShape_c4a841b1a7b256cc = [
     ActionDtoShape_5d07337fcc35c749 | ActionDtoShape_e738063f234578a0 | ActionDtoShape_caeb746918ad4bc5 | ActionDtoShape_5d5ac4ca386ec2cb | ActionDtoShape_b67cd13f715c120a | ActionDtoShape_58934c56911a21b5 | ActionDtoShape_67c7a3d6e73f896b | ActionDtoShape_8589f0c772c7769a | ActionDtoShape_c2e6188d0eee6de9
 ][0];
@@ -38063,9 +37329,6 @@ export type ActionDtoShape_c4e1d9198007fafe = [
         diagnostics: Record<string, unknown>[];
         previews?: ActionDtoShape_0169820a8e4bf7de;
     }
-][0];
-export type ActionDtoShape_c4f9553ba1a5a52b = [
-    undefined | ActionDtoShape_2d4fef166e5a8ade[]
 ][0];
 export type ActionDtoShape_c4fb1b691b6a369a = [
     ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_ced0351403049665
@@ -38184,16 +37447,6 @@ export type ActionDtoShape_c57a0130b952d464 = [
         change: ActionDtoShape_44fca046da911d88;
     }
 ][0];
-export type ActionDtoShape_c57f20dbbb516222 = [
-    {
-        v: 1;
-        ok: true;
-        progress: ActionDtoShape_adec878dd053155d;
-    }
-][0];
-export type ActionDtoShape_c59ab54747080e24 = [
-    (ActionDtoShape_cc440255db21ec97)[] | undefined
-][0];
 export type ActionDtoShape_c59b5802d0deb62f = [
     {
         kind: 'pool';
@@ -38280,17 +37533,6 @@ export type ActionDtoShape_c5fa9edfe60df59c = [
         outcome?: 'failed' | 'stopped' | undefined;
     }
 ][0];
-export type ActionDtoShape_c5fe4aa957b82f88 = [
-    {
-        [x: string]: unknown;
-        code: string;
-        message?: string | undefined;
-        inputDispatch?: 'not_attempted' | undefined;
-        details?: ActionDtoShape_3ab3d2738833d0bd;
-        runtimeIssueV1?: unknown;
-        uxDiagnostic?: unknown;
-    }
-][0];
 export type ActionDtoShape_c5ffe92129f7ab8c = [
     {
         producer: ActionDtoShape_c1d718048fda15e2;
@@ -38299,6 +37541,9 @@ export type ActionDtoShape_c5ffe92129f7ab8c = [
 ][0];
 export type ActionDtoShape_c6014b37737073b0 = [
     null | ActionDtoShape_4b1f6ee474272fca
+][0];
+export type ActionDtoShape_c60605712dfd2674 = [
+    undefined | ActionDtoShape_a3658d8bf1db8ee4[]
 ][0];
 export type ActionDtoShape_c607d568d0a2a76f = [
     undefined | ActionDtoShape_7dacc79ac98b1913
@@ -38325,9 +37570,6 @@ export type ActionDtoShape_c60e8bcc84816e38 = [
 ][0];
 export type ActionDtoShape_c630a3b6a16d4fca = [
     undefined | ActionDtoShape_f6036fb6a9a48e5f
-][0];
-export type ActionDtoShape_c65441930981f4e1 = [
-    undefined | ActionDtoShape_39767c198606bd4e | ActionDtoShape_4a3d6091f858590e | ActionDtoShape_c68dd0838515e852 | ActionDtoShape_ff94abf3e5abe5ca | ActionDtoShape_562f719adfe2f6d4 | ActionDtoShape_e754dde736df000a | ActionDtoShape_9e34d7847ad3ee00
 ][0];
 export type ActionDtoShape_c660df3e595026bb = [
     {
@@ -38362,44 +37604,14 @@ export type ActionDtoShape_c68bb82e16db52d0 = [
         colorToken: 'accent' | 'danger' | 'info' | 'secondaryText' | 'success' | 'warning';
     }
 ][0];
-export type ActionDtoShape_c68dd0838515e852 = [
-    {
-        ok: true;
-        disposition: 'observation_timeout';
-        runId: string;
-        timeoutMs: number;
-        observedAtMs: number;
-        deadlineAtMs: number;
-        status: 'cancelled' | 'failed' | 'succeeded' | 'timeout';
-        result: ActionDtoShape_1306c10c68208990;
-    }
-][0];
 export type ActionDtoShape_c69b58dce5448155 = [
     {
         channelId: string;
         destination?: unknown;
     }
 ][0];
-export type ActionDtoShape_c6a35b4d29a4a8a8 = [
-    {
-        strategy?: 'expiry_first' | 'least_limited' | 'manual' | 'priority' | undefined;
-        autoSwitch?: boolean | undefined;
-        autoUseQuotaResetsWhenExhausted?: boolean | undefined;
-        autoDisablePlanInvalidAccounts?: boolean | undefined;
-        quotaLimitSelection?: ActionDtoShape_491a6906e15fff87;
-        switchOn?: ActionDtoShape_2cb6ff10f514d44e;
-        cooldownMs?: number | undefined;
-        honorProviderResetsAt?: boolean | undefined;
-        autoRestorePrimaryWhenReset?: boolean | undefined;
-        softSwitchRemainingPercent?: number | undefined;
-        probeIfSnapshotOlderThanMs?: number | undefined;
-        preTurnProbeMode?: 'always_for_group' | 'never' | 'when_stale' | undefined;
-        preTurnProbeOrder?: 'candidates_first_then_current' | 'current_first_then_candidates' | undefined;
-        recoveryMode?: 'off' | 'switch_or_wait' | 'switch_then_resume' | 'wait_until_reset' | undefined;
-        resumePromptMode?: 'custom' | 'off' | 'standard' | undefined;
-        v?: 2 | undefined;
-        nativeUsageLimitContinuation?: boolean | undefined;
-    }
+export type ActionDtoShape_c6aa77e17538dad6 = [
+    undefined | ActionDtoShape_c93a81fb816c387f
 ][0];
 export type ActionDtoShape_c6c69a5bc69f0bb0 = [
     {
@@ -38673,6 +37885,14 @@ export type ActionDtoShape_c824ecbc4fe1e5f1 = [
         watcherSessionIds?: string[] | undefined;
     }
 ][0];
+export type ActionDtoShape_c83a8381c781f82b = [
+    {
+        kind: 'section';
+        children: (ActionDtoShape_63eeb049c3c4bf3c)[];
+        title?: ActionDtoShape_ec3d938d82ac1079;
+        footer?: ActionDtoShape_ec3d938d82ac1079;
+    }
+][0];
 export type ActionDtoShape_c8406189ac6e4dfa = [
     {
         kind: 'published';
@@ -38708,9 +37928,6 @@ export type ActionDtoShape_c85f0c386ae3e865 = [
         affectedSurfaces: ActionDtoShape_a0cc94502dfc5464[];
         hides: ActionDtoShape_b20af15753de2a36[];
     }
-][0];
-export type ActionDtoShape_c862348d3167e230 = [
-    undefined | ActionDtoShape_e2decc4a98e66aec
 ][0];
 export type ActionDtoShape_c863cddf71cfb56d = [
     undefined | ActionDtoShape_5844bda04b762975
@@ -38759,20 +37976,6 @@ export type ActionDtoShape_c883594a99784ac4 = [
         affects?: ActionDtoShape_9db675f71a04db42;
         requiredFacts?: ActionDtoShape_96c45db62f01ff0c;
         review?: ActionDtoShape_b3f991d747f9b23e;
-    }
-][0];
-export type ActionDtoShape_c8852fde80fecf3d = [
-    {
-        kind: 'group';
-        id: string;
-        children: ActionDtoShape_ff58efcfd106e667[];
-        width?: 'full' | 'half' | undefined;
-        title?: string | undefined;
-        titleKey?: string | undefined;
-        frameStyle?: 'card' | 'plain' | undefined;
-        dividers?: 'hairline' | 'none' | undefined;
-        context?: ActionDtoShape_b6a31c080bf4e0cf;
-        area?: 'aside' | 'main' | undefined;
     }
 ][0];
 export type ActionDtoShape_c88cbee2052b2290 = [
@@ -38959,6 +38162,15 @@ export type ActionDtoShape_c9392b5d1ed2f014 = [
         value: boolean | null | number | string;
     }
 ][0];
+export type ActionDtoShape_c93a81fb816c387f = [
+    {
+        label: string;
+        description?: string | undefined;
+        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
+        tone?: 'danger' | 'info' | 'neutral' | 'success' | 'warning' | undefined;
+        source?: ActionDtoShape_2671802692acc1d9;
+    }
+][0];
 export type ActionDtoShape_c949dc4bf1ff7037 = [
     {
         pluginId: string;
@@ -38978,14 +38190,6 @@ export type ActionDtoShape_c94aff47ff8d4136 = [
         label?: null | string | undefined;
         lastOpenedAtMs?: null | number | undefined;
         repositoryObservation?: ActionDtoShape_c21139e893b615e7;
-    }
-][0];
-export type ActionDtoShape_c94e2d5942a0b22e = [
-    {
-        v: 1;
-        entrypoint: string;
-        files: Record<string, ActionDtoShape_a74eeb5fce38be98>;
-        requestedCapabilities?: ActionDtoShape_49b7a3bc99efa4af;
     }
 ][0];
 export type ActionDtoShape_c9659d1931a4beff = [
@@ -39073,6 +38277,28 @@ export type ActionDtoShape_c9bcddd61a5c70c1 = [
     {
         kind: 'workBoard';
         boardId: string;
+    }
+][0];
+export type ActionDtoShape_c9c35dd55871374c = [
+    {
+        kind: 'item';
+        title: ActionDtoShape_008fc4aa50175919;
+        subtitle?: ActionDtoShape_ec3d938d82ac1079;
+        detail?: ActionDtoShape_ec3d938d82ac1079;
+        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
+        tone?: 'danger' | 'default' | 'muted' | 'success' | 'warning' | undefined;
+        action?: ActionDtoShape_fd218e204d570447;
+        input?: PluginJsonValueV2 | undefined;
+    }
+][0];
+export type ActionDtoShape_c9d528e19fed512f = [
+    {
+        runId: string;
+        requestId: string;
+        stepApprovalArtifactId?: string | undefined;
+        reviewedChild?: ActionDtoShape_12e453b972fdfaa2;
+        sessionLeaf?: ActionDtoShape_023b5941a89273c0;
+        sessionAuthority?: ActionDtoShape_d35d5f801551261d;
     }
 ][0];
 export type ActionDtoShape_c9db5c34af5cfa31 = [
@@ -39201,6 +38427,13 @@ export type ActionDtoShape_ca563580c6c0d76e = [
         databaseEnvironment: ActionDtoShape_52986707e6527ffa;
     }
 ][0];
+export type ActionDtoShape_ca5edc38fd54ec63 = [
+    {
+        machine: ActionDtoShape_9e65d6bc3ea3ccb9;
+        presetContent: ActionDtoShape_5fffbead64997ec1;
+        retainedWorkflowRoot?: ActionDtoShape_cbc2101313216fb3;
+    }
+][0];
 export type ActionDtoShape_ca62b843f10c6312 = [
     ActionDtoShape_8403e929d2d509bc | ActionDtoShape_7c57148979ac69c8 | ActionDtoShape_ddfc568124ecfc08 | ActionDtoShape_eacdf3e3013b3d01 | ActionDtoShape_aa15caf31d6c00ac
 ][0];
@@ -39255,31 +38488,10 @@ export type ActionDtoShape_ca852be355e1c6df = [
         zoom?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_ca999ad83317f9a8 = [
-    {
-        name: string;
-        instructions: string;
-        runsAs: ActionDtoShape_057c343b6afad5cb;
-        workspaceWrites: 'allow' | 'deny';
-        secondOpinion: 'encouraged' | 'off';
-        enabled: boolean;
-        engine?: ActionDtoShape_8cf7d919ace0869d;
-        profileId?: string | undefined;
-        canDelegateToOtherRoles?: boolean | undefined;
-    }
-][0];
 export type ActionDtoShape_ca9bffc8bd0877b5 = [
     {
         v: 1;
         kind: 'manual_handled';
-    }
-][0];
-export type ActionDtoShape_caa9e7ec8206ef3e = [
-    {
-        references: ActionDtoShape_116442a806287e56[];
-        attachments: ActionDtoShape_d4f895fc51267c2d[];
-        text: string;
-        displayText?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_cab3a1775d671dd5 = [
@@ -39399,9 +38611,6 @@ export type ActionDtoShape_cba623858a24f9db = [
         machines: ActionDtoShape_76daaff9e5f83ee9[];
     }
 ][0];
-export type ActionDtoShape_cba90d179defb52e = [
-    ActionDtoShape_420728a48792e2fd | ActionDtoShape_c27281683a395e48
-][0];
 export type ActionDtoShape_cba979f32da937b7 = [
     {
         status: 'unavailable';
@@ -39413,12 +38622,8 @@ export type ActionDtoShape_cba979f32da937b7 = [
         endpoint?: ActionDtoShape_b336096dc5a708af;
     }
 ][0];
-export type ActionDtoShape_cbc32bbb4e36ea24 = [
-    {
-        kind: 'hostedHtml';
-        publicationSource: ActionDtoShape_50d9f6f99cd3336b;
-        requestedCapabilities?: ActionDtoShape_49b7a3bc99efa4af;
-    }
+export type ActionDtoShape_cbc2101313216fb3 = [
+    undefined | ActionDtoShape_0da6c8af7a93d7bd
 ][0];
 export type ActionDtoShape_cbc9ba1c61fe4510 = [
     {
@@ -39487,37 +38692,6 @@ export type ActionDtoShape_cc09a2f1ff171daa = [
         presetContentOverride?: ActionDtoShape_d4a9641aeee169e4;
     }
 ][0];
-export type ActionDtoShape_cc0a9f78a021008e = [
-    {
-        path: string;
-        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
-        title: string;
-        inputType?: ActionDtoShape_1b2eb3767de35ee2;
-        contextMode?: 'follow' | 'own' | undefined;
-        required?: boolean | undefined;
-        requireExplicitSelection?: boolean | undefined;
-        allowCustomValue?: boolean | undefined;
-        listSeparator?: 'comma' | 'newline' | undefined;
-        maxSelections?: number | undefined;
-        defaultValue?: unknown;
-        unit?: 'bytes' | undefined;
-        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
-        visibleWhen?: unknown;
-        visibleWhenContextSlot?: string | undefined;
-        requiredWhen?: unknown;
-        disabledWhen?: unknown;
-        createNew?: ActionDtoShape_b5298d929130e88e;
-        optionsDraftDependencies?: readonly string[] | undefined;
-        optionsSourceId?: string | undefined;
-        connectedAccountOptions?: true | undefined;
-        resolvedEmptyConnectedAccountOptions?: true | undefined;
-        prompt?: string | undefined;
-        description?: string | undefined;
-        placeholder?: string | undefined;
-        unsetLabel?: string | undefined;
-        options?: ActionDtoShape_7ada80478c0a47b3;
-    }
-][0];
 export type ActionDtoShape_cc12ffe673645b72 = [
     {
         state: 'available';
@@ -39552,8 +38726,22 @@ export type ActionDtoShape_cc3e7a62da210649 = [
         requestedFromContentRevision: string;
     }
 ][0];
-export type ActionDtoShape_cc440255db21ec97 = [
-    ActionDtoShape_966711f7d8f4d952 | ActionDtoShape_7be1a6d1f237a12d | ActionDtoShape_30d500172f4d51ee | ActionDtoShape_151f07cef192a171 | ActionDtoShape_e346da09b46870c0 | ActionDtoShape_5adc4c6cc6df55ac | ActionDtoShape_08664b31f9bba382 | ActionDtoShape_568b2478138cbd5d
+export type ActionDtoShape_cc4231fadaa10691 = [
+    {
+        provenance: ActionDtoShape_fd2c0363213f92eb;
+        sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
+        name: string;
+        body: WidgetDefinitionBodyV1;
+        inputs: ActionDtoShape_d15e4346055c8942;
+        inputSchema: PluginJsonSchemaV2;
+        v: 1;
+        id: string;
+        description?: string | undefined;
+        publicPresentation?: ActionDtoShape_7e1460abd89ac8f8;
+        sessionInputPath?: string | undefined;
+        connectedAccountPurposeBindings?: ActionDtoShape_37da74f0c846aa41;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
 ][0];
 export type ActionDtoShape_cc45f7c1f7a499f4 = [
     {
@@ -39626,6 +38814,23 @@ export type ActionDtoShape_cc7993dfddc8298e = [
         manifestHash: string;
     }
 ][0];
+export type ActionDtoShape_cc83804c14cee6c4 = [
+    {
+        provenance: ActionDtoShape_fd2c0363213f92eb;
+        sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
+        name: string;
+        body: WidgetDefinitionBodyV1Input<true>;
+        inputs: ActionDtoShape_f25d2931d0f9665b;
+        inputSchema: unknown;
+        v: 1;
+        id: string;
+        description?: string | undefined;
+        publicPresentation?: ActionDtoShape_5ddd925a789401be;
+        sessionInputPath?: string | undefined;
+        connectedAccountPurposeBindings?: ActionDtoShape_37da74f0c846aa41;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
+][0];
 export type ActionDtoShape_cc8cbcf100922a71 = [
     {
         startLine: number;
@@ -39656,6 +38861,9 @@ export type ActionDtoShape_ccf20ba5b622c473 = [
         exclude: ActionDtoShape_417781669d9be000[];
     }
 ][0];
+export type ActionDtoShape_ccfbf38be64fe740 = [
+    undefined | ActionDtoShape_1f6d86317376a587
+][0];
 export type ActionDtoShape_cd0c8c0591c3d9ae = [
     undefined | ActionDtoShape_0ae590b8e36ac85e
 ][0];
@@ -39670,27 +38878,6 @@ export type ActionDtoShape_cd1b6e81fc36d290 = [
 ][0];
 export type ActionDtoShape_cd1fab572447ca96 = [
     undefined | ActionDtoShape_e24e8f2f6ecb7ded
-][0];
-export type ActionDtoShape_cd2738c71313b6f2 = [
-    {
-        messageRef: ActionDtoShape_f16b03425367b833;
-        content: ActionDtoShape_9517191c05dda0ad;
-        id: string;
-        discussionId: string;
-        localId: null | string;
-        seq: number;
-        authorAccountId: null | string;
-        accountActor: ActionDtoShape_3d3403f4a4280d75;
-        producerV1: ActionDtoShape_d2e8279348131e2f;
-        mentionedAccountIds: string[];
-        createdAt: number;
-        requesterAccountActor?: ActionDtoShape_36f62215e94ef210;
-        addressingV1?: ActionDtoShape_20634686a7da8a51;
-        participantDeliveryV1?: ActionDtoShape_2862afd85ad52c1b;
-        removedAttachments?: ActionDtoShape_20a2b55334133131;
-        replyTarget?: ActionDtoShape_9824ba84f0f8a4e3;
-        docEditProposalDispositionV1?: ActionDtoShape_fa3cb89d1d2b15de;
-    }
 ][0];
 export type ActionDtoShape_cd28672e7f58af5d = [
     {
@@ -39846,22 +39033,8 @@ export type ActionDtoShape_cdbc71e1c3a95735 = [
         version: number;
     }
 ][0];
-export type ActionDtoShape_cdbe677a119148e1 = [
-    ActionDtoShape_3af7f81cfafc9e3e | ActionDtoShape_c344fe8bdff1f00d
-][0];
 export type ActionDtoShape_cdc6ab201cd62bf9 = [
     undefined | ActionDtoShape_4452a58e707e5e7f
-][0];
-export type ActionDtoShape_cdde07cd5527918b = [
-    {
-        v: 1;
-        instanceId: string;
-        attachment: ActionDtoShape_ced0351403049665;
-        key: string;
-        value: unknown;
-        presentation: ActionDtoShape_2875f66625552911;
-        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
-    }
 ][0];
 export type ActionDtoShape_cde54977f331e596 = [
     {
@@ -40052,6 +39225,13 @@ export type ActionDtoShape_cec2ed866c24dcd1 = [
 export type ActionDtoShape_cec5e5b09c114600 = [
     undefined | ActionDtoShape_cf93ac3d04c0a293
 ][0];
+export type ActionDtoShape_ceceffef54a4c396 = [
+    {
+        code: 'access_denied' | 'action_disabled' | 'action_failed' | 'action_outcome_unknown' | 'admission_unavailable' | 'approval_canceled' | 'approval_context_unavailable' | 'approval_invalid' | 'approval_rejected' | 'approval_requester_unavailable' | 'approval_required' | 'approval_stale' | 'bot_paused' | 'cancelled' | 'content_unavailable' | 'content_unpublished' | 'continuation_unavailable' | 'currentness_conflict' | 'custodian_only' | 'custodian_protected' | 'custody_pending' | 'daemon_upgrade_required' | 'data_key_not_required' | 'definition_exceeds_authority' | 'discussion_access_forbidden' | 'discussion_action_approval_origin_invalid' | 'discussion_action_approval_session_mismatch' | 'discussion_action_session_mismatch' | 'discussion_action_session_missing' | 'discussion_action_session_publisher_missing' | 'discussion_answer_policy_denied' | 'discussion_archived' | 'discussion_content_unavailable' | 'discussion_data_key_changed' | 'discussion_encryption_mode_mismatch' | 'discussion_idempotency_conflict' | 'discussion_invalid_content' | 'discussion_invalid_mention' | 'discussion_invalid_recipient_envelope' | 'discussion_invalid_reply_target' | 'discussion_machine_credential_not_current' | 'discussion_machine_custodian_mismatch' | 'discussion_machine_identity_mismatch' | 'discussion_machine_identity_missing' | 'discussion_machine_installation_mismatch' | 'discussion_machine_installation_missing' | 'discussion_machine_publication_invalid' | 'discussion_manage_denied' | 'discussion_not_found' | 'discussion_owner_grant_invalid' | 'discussion_owner_transfer_required' | 'discussion_participant_required' | 'discussion_post_denied' | 'discussion_publication_context_unavailable' | 'discussion_publication_read_only' | 'discussion_read_cursor_invalid' | 'discussion_read_denied' | 'discussion_replay_account_mismatch' | 'discussion_replay_action_mismatch' | 'discussion_replay_approval_already_executed' | 'discussion_replay_approval_context_missing' | 'discussion_replay_approval_missing' | 'discussion_replay_approval_not_approved' | 'discussion_replay_approval_not_executing' | 'discussion_replay_approval_version_unsupported' | 'discussion_replay_approved_input_invalid' | 'discussion_replay_attempt_mismatch' | 'discussion_replay_caller_mismatch' | 'discussion_replay_content_mismatch' | 'discussion_replay_context_return_invalid' | 'discussion_replay_context_return_missing' | 'discussion_replay_current_home_mismatch' | 'discussion_replay_current_machine_mismatch' | 'discussion_replay_decision_authority_mismatch' | 'discussion_replay_delivery_mismatch' | 'discussion_replay_delivery_missing' | 'discussion_replay_discussion_mismatch' | 'discussion_replay_envelope_invalid' | 'discussion_replay_home_mismatch' | 'discussion_replay_invocation_mismatch' | 'discussion_replay_local_id_mismatch' | 'discussion_replay_machine_client_unavailable' | 'discussion_replay_machine_context_unavailable' | 'discussion_replay_machine_mismatch' | 'discussion_replay_mentions_not_empty' | 'discussion_replay_reply_target_mismatch' | 'discussion_replay_resource_not_ready' | 'discussion_replay_resource_unavailable' | 'discussion_replay_result_mismatch' | 'discussion_replay_return_invalid' | 'discussion_replay_return_missing' | 'discussion_replay_review_pending' | 'discussion_replay_run_mismatch' | 'discussion_replay_sealed_content_mismatch' | 'discussion_replay_server_mismatch' | 'discussion_replay_source_invalid' | 'discussion_subject_ineligible' | 'discussion_subject_not_found' | 'discussion_task_share_required' | 'discussion_task_thread_exists' | 'discussion_workflow_attempt_mismatch' | 'discussion_workflow_custody_missing' | 'discussion_workflow_discussion_mismatch' | 'discussion_workflow_frontier_mismatch' | 'discussion_workflow_invocation_custody_mismatch' | 'discussion_workflow_lifecycle_mismatch' | 'discussion_workflow_local_id_mismatch' | 'discussion_workflow_producer_mismatch' | 'discussion_workflow_question_missing' | 'discussion_workflow_reply_target_mismatch' | 'discussion_workflow_return_conflict' | 'discussion_workflow_runtime_principal_conflict' | 'discussions_unavailable' | 'encryption_material_unavailable' | 'encryption_setup_required' | 'event_watcher_not_current' | 'event_watcher_not_owned' | 'github_webhook_home_unreachable' | 'history_not_readable' | 'ineligible_state' | 'invalid_action_output' | 'invalid_input' | 'invalid_parameters' | 'invalid_recipient_envelope' | 'invalid_reference_scope' | 'invalid_token' | 'legacy_conversion_unsupported' | 'machine_key_changed' | 'machine_unavailable' | 'missing_reference' | 'native_goal_owner' | 'not_authenticated' | 'outcome_unknown' | 'permission_exceeds_ceiling' | 'policy_denied_field' | 'present_user_required' | 'principal_ineligible' | 'principal_not_found' | 'pull_request_link_required' | 'recipient_binding_changed' | 'recipient_encryption_incompatible' | 'recipient_key_pending' | 'recipient_key_unavailable' | 'requester_custody_unavailable' | 'review_reviewer_retry_unavailable' | 'role_policy_unenforceable' | 'role_runs_as_mismatch' | 'role_target_unavailable' | 'run_access_denied' | 'run_not_found' | 'session_already_started' | 'source_unavailable' | 'storage_unavailable' | 'subtree_denied' | 'target_unavailable' | 'team_authentication_required' | 'team_authentication_unavailable' | 'unsupported_action' | 'unsupported_operation' | 'visible_team_not_granted' | 'waiting_for_keys' | 'work_depth_exceeded' | 'workflow_authorization_revoked' | 'workflow_conversation_unavailable' | 'workflow_http_error' | 'workflow_input_too_large' | 'workflow_interaction_capacity_exceeded' | 'workflow_outcome_unresolved' | 'workflow_step_preparation_failed' | 'workflow_wait_self_dependency' | 'workflow_workspace_restore_failed' | 'workflow_workspace_restore_unavailable';
+        phase: 'action_admission' | 'machine_publisher' | 'publisher_request' | 'session_publisher' | 'session_transport' | 'workflow_publication';
+        retryable: boolean;
+    }
+][0];
 export type ActionDtoShape_cecf190dd9ff954a = [
     {
         discussion: ActionDtoShape_8f3cd8f11f18635b;
@@ -40116,19 +39296,11 @@ export type ActionDtoShape_cf0502419e9a398e = [
         comparisonId?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_cf09342ab3ec7e03 = [
-    undefined | ActionDtoShape_d189a45dbe91ef8e
-][0];
 export type ActionDtoShape_cf0c17ca51a55e78 = [
     {
         teamId: string;
         membershipId: string;
         teamName: string;
-    }
-][0];
-export type ActionDtoShape_cf1035ac5168ebe7 = [
-    {
-        fragment: ActionDtoShape_bdf2fcd86e77dd4a;
     }
 ][0];
 export type ActionDtoShape_cf1b1bf63d38bc28 = [
@@ -40262,23 +39434,6 @@ export type ActionDtoShape_d021dae9f4631ab8 = [
 ][0];
 export type ActionDtoShape_d0293b611779aeee = [
     undefined | ActionDtoShape_59e66c3b929f14f6
-][0];
-export type ActionDtoShape_d02b86af64429b7f = [
-    {
-        provenance: ActionDtoShape_fd2c0363213f92eb;
-        sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
-        name: string;
-        body: WidgetDefinitionBodyV1;
-        inputs: ActionDtoShape_8f41800440964048;
-        inputSchema: PluginJsonSchemaV2;
-        v: 1;
-        id: string;
-        description?: string | undefined;
-        publicPresentation?: ActionDtoShape_7e1460abd89ac8f8;
-        sessionInputPath?: string | undefined;
-        connectedAccountPurposeBindings?: ActionDtoShape_37da74f0c846aa41;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
-    }
 ][0];
 export type ActionDtoShape_d02db696a590baea = [
     {
@@ -40468,6 +39623,14 @@ export type ActionDtoShape_d14c9f1ed0d15019 = [
 export type ActionDtoShape_d159422b62cdf062 = [
     undefined | ActionDtoShape_cf0502419e9a398e
 ][0];
+export type ActionDtoShape_d15e4346055c8942 = [
+    {
+        fields: readonly ActionDtoShape_2d6685246bfd274a[];
+        title?: string | undefined;
+        description?: string | undefined;
+        submitLabel?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_d16e2374695f1849 = [
     {
         canManage: boolean;
@@ -40483,37 +39646,6 @@ export type ActionDtoShape_d1782ef3d2d1b72d = [
         kind: "admittedSessionInputV1";
         admittedPermissionCeiling: "default" | "plan" | "read-only" | "safe-yolo" | "yolo";
         sourceAuthority?: ActionDtoShape_cf2297c7b25d40da;
-    }
-][0];
-export type ActionDtoShape_d17de26a938e1668 = [
-    {
-        v: 1;
-        recordId: string;
-        resolution: 'accepted_observations';
-        range: ActionDtoShape_d52a3ad02377c2be;
-        encoding: 'meter_readings_runs_v1';
-        bases: ActionDtoShape_404dee2775539b73[];
-        meterDefinitions: ActionDtoShape_61447d97c193244d[];
-        meters: [
-            number,
-            null | number,
-            null | number,
-            null | number,
-            null | number,
-            ActionDtoShape_97c57411e63bdaa3
-        ][];
-        subscriptions: ActionDtoShape_168c340dbba6c7e0[];
-        observations: [
-            number,
-            number[],
-            null | number,
-            [
-                string,
-                number,
-                number,
-                null | number
-            ][]
-        ][];
     }
 ][0];
 export type ActionDtoShape_d188e65cb53f151d = [
@@ -40559,6 +39691,9 @@ export type ActionDtoShape_d1b0a544a0fd4210 = [
 ][0];
 export type ActionDtoShape_d1b60eb971e55468 = [
     undefined | ActionDtoShape_186085fffa50fa7e[]
+][0];
+export type ActionDtoShape_d1bf0ef4afaa45b4 = [
+    ActionDtoShape_2f3a203c153bef47 | ActionDtoShape_18beb1929e92ccfc | ActionDtoShape_0a769fc42eb75501
 ][0];
 export type ActionDtoShape_d1c2a92dbc7310c5 = [
     {
@@ -40612,15 +39747,6 @@ export type ActionDtoShape_d1ea61c8da02cce8 = [
         status: 'waiting';
         reason: 'authority_unavailable' | 'before_reset' | 'denominator_changed' | 'entitlement_changed' | 'quota_stale' | 'quota_unavailable' | 'reset_not_observed' | 'unknown_window' | 'window_changed' | 'window_expired' | 'witness_unavailable';
         nextCheckAtMs?: number | undefined;
-    }
-][0];
-export type ActionDtoShape_d205761bfe4d8755 = [
-    undefined | ActionDtoShape_461b4ce1f2c98de6[]
-][0];
-export type ActionDtoShape_d20668d5054814c8 = [
-    {
-        kind: 'upsert_role';
-        role: ActionDtoShape_652dc3bd9ac323fe;
     }
 ][0];
 export type ActionDtoShape_d224466f59701b5b = [
@@ -40742,13 +39868,6 @@ export type ActionDtoShape_d2aa9e2686294f6b = [
     {
         actionId: 'action.operations.list';
         input: ActionDtoShape_1cd782eb72bb7696;
-    }
-][0];
-export type ActionDtoShape_d2bd9810c330cfcd = [
-    {
-        sourceIndex: number;
-        itemIndex: number;
-        plan: ActionDtoShape_6642057111bd5219;
     }
 ][0];
 export type ActionDtoShape_d2ce9b4f640f45e0 = [
@@ -41027,6 +40146,14 @@ export type ActionDtoShape_d46eab6950eb87e5 = [
         displayState?: ActionDtoShape_3abbf63149c051d1;
     }
 ][0];
+export type ActionDtoShape_d48714b822a70186 = [
+    {
+        ref: ActionDtoShape_a42d6312b24130f4;
+        status: 'drifted' | 'satisfied' | 'unavailable' | 'unsupported' | 'unverifiable';
+        reason?: 'admin_access_unavailable' | 'foreign_effect_conflict' | 'native_effect_failed' | 'needs_admin_to_check' | 'package_manager_busy' | 'plan_changed' | 'private_scope_unenforceable' | 'remove_unsupported' | 'required_fact_unavailable' | 'validation_failed' | undefined;
+        requiredFact?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_d48af66bf3d04c30 = [
     {
         revision: number;
@@ -41064,6 +40191,12 @@ export type ActionDtoShape_d4a8a9e6c75272f5 = [
 export type ActionDtoShape_d4a9641aeee169e4 = [
     undefined | ActionDtoShape_a74fc5bb1116a972
 ][0];
+export type ActionDtoShape_d4dc6653c43a9ca5 = [
+    {
+        automationId: string;
+        lastRun: ActionDtoShape_927e856ce4ab07e3;
+    }
+][0];
 export type ActionDtoShape_d4e89f0a4d75bbb7 = [
     {
         draftId: string;
@@ -41078,17 +40211,6 @@ export type ActionDtoShape_d4ebe32afd2a22a4 = [
     {
         completed: number;
         total: number;
-    }
-][0];
-export type ActionDtoShape_d4f895fc51267c2d = [
-    {
-        v: 1;
-        instanceId: string;
-        attachment: ActionDtoShape_ced0351403049665;
-        key: string;
-        value: PluginJsonValueV2;
-        presentation: ActionDtoShape_2875f66625552911;
-        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
     }
 ][0];
 export type ActionDtoShape_d4fd3ed11b159a28 = [
@@ -41275,6 +40397,20 @@ export type ActionDtoShape_d634b4a41a4f263c = [
     {
         displayId: number;
         rect: ActionDtoShape_dc198d93fef7d89b;
+    }
+][0];
+export type ActionDtoShape_d636312f82289608 = [
+    {
+        homeId: string;
+        machineId: string;
+        sources?: undefined | unknown[];
+        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
+        exclusions?: ActionDtoShape_c4fdab20d51c76da;
+        removeItemKeys?: string[] | undefined;
+        mode?: 'check' | 'effects' | undefined;
+        appChildren?: ActionDtoShape_1c65730133c9ca51;
+        updates?: ActionDtoShape_cccc5a6463e424e3;
+        candidateCheckRecipes?: ActionDtoShape_1fee6708cfcfb0df;
     }
 ][0];
 export type ActionDtoShape_d63fa8c5cea81dcc = [
@@ -41513,20 +40649,6 @@ export type ActionDtoShape_d794b575f6f09a94 = [
         reason: string;
     }
 ][0];
-export type ActionDtoShape_d798921236d4f95f = [
-    {
-        kind: 'group';
-        id: string;
-        children: ActionDtoShape_6014883241aa02d2[];
-        width: 'full' | 'half';
-        frameStyle: 'card' | 'plain';
-        dividers: 'hairline' | 'none';
-        title?: string | undefined;
-        titleKey?: string | undefined;
-        context?: ActionDtoShape_3c18fe90e8d54245;
-        area?: 'aside' | 'main' | undefined;
-    }
-][0];
 export type ActionDtoShape_d7c17a07f8b396a9 = [
     {
         kind: 'machine';
@@ -41613,9 +40735,6 @@ export type ActionDtoShape_d809268baf0bab4a = [
         count: number;
     }
 ][0];
-export type ActionDtoShape_d8097e32e30c1414 = [
-    (ActionDtoShape_6e9179ab7a5fa610)[] | undefined
-][0];
 export type ActionDtoShape_d822c4df2a6044c5 = [
     ActionDtoShape_5ded59f50c7ab004 | ActionDtoShape_b9de45b55fb898fa
 ][0];
@@ -41639,21 +40758,6 @@ export type ActionDtoShape_d835eb430aa725aa = [
         wait?: ActionDtoShape_3d9360d905ca2a68;
         preparedInstructionsFor?: ActionDtoShape_6ea5395eb7bfa696;
         actionInvocation?: ActionDtoShape_8ecc8324f5a17592;
-    }
-][0];
-export type ActionDtoShape_d8382c21b4714f2d = [
-    {
-        homeId: string;
-        machineId: string;
-        sources: unknown[];
-        desiredRevision: number;
-        recipePlans: ActionDtoShape_d2bd9810c330cfcd[];
-        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
-        preset?: ActionDtoShape_826f4a35925406ce;
-        exclusions?: ActionDtoShape_c4fdab20d51c76da;
-        removeItemKeys?: string[] | undefined;
-        removalPlans?: ActionDtoShape_8fec768270765a19;
-        appChildren?: ActionDtoShape_6b2bee3c1c25061a;
     }
 ][0];
 export type ActionDtoShape_d840b96a9c0f0f19 = [
@@ -41828,17 +40932,8 @@ export type ActionDtoShape_d9aa78e312d013f2 = [
         contributionId: string;
     }
 ][0];
-export type ActionDtoShape_d9c024fd3767deee = [
-    {
-        featureId: 'account.publicProfiles' | 'actions.approvals' | 'agents.claude.unifiedTerminal' | 'agents.claude.unifiedTerminal.tuiRuntimeControl' | 'agents.codex.appServer.goals' | 'agents.codex.appServer.permissionProfiles' | 'agents.codex.appServer.plugins' | 'agents.codex.appServer.structuredInput' | 'agents.goals' | 'app.analytics' | 'app.crashReports' | 'app.ui.changelog' | 'app.ui.homeScreenWidgets' | 'app.ui.liveActivities' | 'app.ui.onboardingShowcase' | 'app.ui.releaseNotes' | 'app.ui.sessionGettingStartedGuidance' | 'app.ui.storeReviewPrompts' | 'artifacts.queryHints' | 'attachments.uploads' | 'auth.login.keyChallenge' | 'auth.mtls' | 'auth.pairing.boundQrV2' | 'auth.pairing.desktopQrMobileScan' | 'auth.recovery.providerReset' | 'auth.ui.recoveryKeyReminder' | 'automations' | 'bots' | 'browser' | 'browser.automation' | 'browser.automation.eval' | 'browser.automation.injectedPage' | 'browser.context' | 'browser.diagnostics' | 'browser.internal' | 'browser.recording' | 'browser.recording.attachments' | 'browser.sidecar' | 'browser.viewTargets' | 'bugReports' | 'connectedServices.accountFallback' | 'connectedServices.accountGroups' | 'connectedServices.autoDisablePlanInvalid' | 'connectedServices.autoQuotaReset' | 'connectedServices.poolQuotaLimitSelection' | 'connectedServices.quotas' | 'connectedServices.subscription' | 'deployments' | 'devices' | 'devices.simulatorPreview' | 'e2ee.keylessAccounts' | 'encryption.accountOptOut' | 'encryption.plaintextStorage' | 'execution.runs' | 'files.diffSyntaxHighlighting' | 'files.editor' | 'files.markdownRichEditor' | 'files.reviewComments' | 'files.syntaxHighlighting.advanced' | 'inbox.global' | 'localServices' | 'localServices.actions' | 'localServices.actions.terminate' | 'localServices.inventory' | 'localServices.launcher' | 'localServices.managed' | 'localServices.preview' | 'localServices.publicPreview' | 'machines' | 'machines.liveStream' | 'machines.liveStream.directPeer' | 'machines.liveStream.serverRouted' | 'machines.peerMediation' | 'machines.peerMediation.observability' | 'machines.pools' | 'machines.rpc' | 'machines.rpc.directPeer' | 'machines.transfer' | 'machines.transfer.directPeer' | 'machines.transfer.serverRouted' | 'machines.tunnel' | 'machines.tunnel.directPeer' | 'machines.tunnel.serverRouted' | 'memory.search' | 'pets.companion' | 'pets.sync' | 'plans' | 'plugins' | 'plugins.ui' | 'plugins.ui.hostedWeb' | 'plugins.ui.reactNativeBundles' | 'plugins.webhooks' | 'prompts.library' | 'providers' | 'providers.localDiscovery' | 'providers.localModelManagement' | 'remoteHosts.management' | 'remoteHosts.secretMaterial' | 'scm.writeOperations' | 'search' | 'sessions' | 'sessions.agentSwitching' | 'sessions.autonomousExchange' | 'sessions.board' | 'sessions.codeMode' | 'sessions.conversations' | 'sessions.direct' | 'sessions.drafts' | 'sessions.ephemeralRunner' | 'sessions.filteredListing' | 'sessions.folders' | 'sessions.following' | 'sessions.handoff' | 'sessions.usageLimitRecovery' | 'setup.machine.allowLocalMachineSetup' | 'setup.machine.allowRemoteSshMachineSetup' | 'setup.providers.allowProviderSetup' | 'setup.relay.allowCustomRelayUrl' | 'setup.relay.allowHappierCloud' | 'setup.relay.allowLocalRelayHost' | 'setup.relay.allowRelaySelection' | 'setup.relay.allowRemoteSshRelayHost' | 'setup.relayAccess.allowCloudflareTunnel' | 'setup.relayAccess.allowTailscale' | 'setup.ssh.nativeTransport' | 'sharing.contentKeys' | 'sharing.pendingDeliveryState' | 'sharing.pendingQueueV2' | 'sharing.public' | 'sharing.session' | 'social.friends' | 'supporter' | 'teams' | 'teams.credentialResources' | 'teams.credentialResources.externalApi' | 'terminal.embeddedPty' | 'terminal.renderer.androidTermux' | 'terminal.renderer.iosGhostty' | 'terminal.renderer.native' | 'terminal.transport.byteStream' | 'updates.ota' | 'usage.compactBatch' | 'usage.reporting' | 'voice' | 'voice.agent' | 'voice.daemonInference' | 'voice.happierVoice' | 'workflows' | 'zen.navigation';
-        state: 'disabled' | 'enabled' | 'unknown' | 'unsupported';
-        blockedBy: 'build_policy' | 'client' | 'daemon' | 'dependency' | 'local_policy' | 'scope' | 'server' | null;
-        blockerCode: 'build_disabled' | 'capability_missing' | 'dependency_disabled' | 'dependency_unknown' | 'endpoint_missing' | 'feature_disabled' | 'flag_disabled' | 'misconfigured' | 'mixed_scope_support' | 'none' | 'not_implemented' | 'probe_failed';
-        diagnostics: string[];
-        evaluatedAt: number;
-        scope: ActionDtoShape_5a24e7b5aeefb62f;
-        blockingDependencyId?: 'account.publicProfiles' | 'actions.approvals' | 'agents.claude.unifiedTerminal' | 'agents.claude.unifiedTerminal.tuiRuntimeControl' | 'agents.codex.appServer.goals' | 'agents.codex.appServer.permissionProfiles' | 'agents.codex.appServer.plugins' | 'agents.codex.appServer.structuredInput' | 'agents.goals' | 'app.analytics' | 'app.crashReports' | 'app.ui.changelog' | 'app.ui.homeScreenWidgets' | 'app.ui.liveActivities' | 'app.ui.onboardingShowcase' | 'app.ui.releaseNotes' | 'app.ui.sessionGettingStartedGuidance' | 'app.ui.storeReviewPrompts' | 'artifacts.queryHints' | 'attachments.uploads' | 'auth.login.keyChallenge' | 'auth.mtls' | 'auth.pairing.boundQrV2' | 'auth.pairing.desktopQrMobileScan' | 'auth.recovery.providerReset' | 'auth.ui.recoveryKeyReminder' | 'automations' | 'bots' | 'browser' | 'browser.automation' | 'browser.automation.eval' | 'browser.automation.injectedPage' | 'browser.context' | 'browser.diagnostics' | 'browser.internal' | 'browser.recording' | 'browser.recording.attachments' | 'browser.sidecar' | 'browser.viewTargets' | 'bugReports' | 'connectedServices.accountFallback' | 'connectedServices.accountGroups' | 'connectedServices.autoDisablePlanInvalid' | 'connectedServices.autoQuotaReset' | 'connectedServices.poolQuotaLimitSelection' | 'connectedServices.quotas' | 'connectedServices.subscription' | 'deployments' | 'devices' | 'devices.simulatorPreview' | 'e2ee.keylessAccounts' | 'encryption.accountOptOut' | 'encryption.plaintextStorage' | 'execution.runs' | 'files.diffSyntaxHighlighting' | 'files.editor' | 'files.markdownRichEditor' | 'files.reviewComments' | 'files.syntaxHighlighting.advanced' | 'inbox.global' | 'localServices' | 'localServices.actions' | 'localServices.actions.terminate' | 'localServices.inventory' | 'localServices.launcher' | 'localServices.managed' | 'localServices.preview' | 'localServices.publicPreview' | 'machines' | 'machines.liveStream' | 'machines.liveStream.directPeer' | 'machines.liveStream.serverRouted' | 'machines.peerMediation' | 'machines.peerMediation.observability' | 'machines.pools' | 'machines.rpc' | 'machines.rpc.directPeer' | 'machines.transfer' | 'machines.transfer.directPeer' | 'machines.transfer.serverRouted' | 'machines.tunnel' | 'machines.tunnel.directPeer' | 'machines.tunnel.serverRouted' | 'memory.search' | 'pets.companion' | 'pets.sync' | 'plans' | 'plugins' | 'plugins.ui' | 'plugins.ui.hostedWeb' | 'plugins.ui.reactNativeBundles' | 'plugins.webhooks' | 'prompts.library' | 'providers' | 'providers.localDiscovery' | 'providers.localModelManagement' | 'remoteHosts.management' | 'remoteHosts.secretMaterial' | 'scm.writeOperations' | 'search' | 'sessions' | 'sessions.agentSwitching' | 'sessions.autonomousExchange' | 'sessions.board' | 'sessions.codeMode' | 'sessions.conversations' | 'sessions.direct' | 'sessions.drafts' | 'sessions.ephemeralRunner' | 'sessions.filteredListing' | 'sessions.folders' | 'sessions.following' | 'sessions.handoff' | 'sessions.usageLimitRecovery' | 'setup.machine.allowLocalMachineSetup' | 'setup.machine.allowRemoteSshMachineSetup' | 'setup.providers.allowProviderSetup' | 'setup.relay.allowCustomRelayUrl' | 'setup.relay.allowHappierCloud' | 'setup.relay.allowLocalRelayHost' | 'setup.relay.allowRelaySelection' | 'setup.relay.allowRemoteSshRelayHost' | 'setup.relayAccess.allowCloudflareTunnel' | 'setup.relayAccess.allowTailscale' | 'setup.ssh.nativeTransport' | 'sharing.contentKeys' | 'sharing.pendingDeliveryState' | 'sharing.pendingQueueV2' | 'sharing.public' | 'sharing.session' | 'social.friends' | 'supporter' | 'teams' | 'teams.credentialResources' | 'teams.credentialResources.externalApi' | 'terminal.embeddedPty' | 'terminal.renderer.androidTermux' | 'terminal.renderer.iosGhostty' | 'terminal.renderer.native' | 'terminal.transport.byteStream' | 'updates.ota' | 'usage.compactBatch' | 'usage.reporting' | 'voice' | 'voice.agent' | 'voice.daemonInference' | 'voice.happierVoice' | 'workflows' | 'zen.navigation' | undefined;
-    }
+export type ActionDtoShape_d9bba788a9498577 = [
+    undefined | ActionDtoShape_3770fd9fb12eff1f
 ][0];
 export type ActionDtoShape_d9c31bdd253791cf = [
     {
@@ -41919,12 +41014,6 @@ export type ActionDtoShape_da34bf5ff42e13d6 = [
         provider: 'cloudflareQuick' | 'tailscaleServe';
         audience: 'public' | 'tailnet';
         testOnly: boolean;
-    }
-][0];
-export type ActionDtoShape_da40231faba74776 = [
-    {
-        kind: 'inline';
-        definition: ActionDtoShape_f0b3c1ebd29faf63;
     }
 ][0];
 export type ActionDtoShape_da684a12beaf534f = [
@@ -42108,41 +41197,6 @@ export type ActionDtoShape_db456e3eec03ece9 = [
         mediaId?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_db575da909cd5c99 = [
-    {
-        [x: string]: unknown;
-        runId: string;
-        callId: string;
-        sidechainId: string;
-        intent: 'agent' | 'delegate' | 'memory_hints' | 'plan' | 'review' | 'scm_commit_message' | 'scm_diff_summary' | 'task' | 'voice_agent';
-        backendTarget: ActionDtoShape_9c7a964eee393e52;
-        permissionMode: string;
-        retentionPolicy: 'ephemeral' | 'resumable';
-        runClass: 'bounded' | 'long_lived';
-        ioMode: 'request_response' | 'streaming';
-        status: 'cancelled' | 'failed' | 'running' | 'succeeded' | 'timeout';
-        startedAtMs: number;
-        originWorkflowRunId?: string | undefined;
-        display?: ActionDtoShape_56208fb7e9c2ea51;
-        launchOrigin?: ActionDtoShape_8cd57edc7896dbe8;
-        profileId?: string | undefined;
-        profileSourceCustody?: ActionDtoShape_fde7701004131297;
-        requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
-        resolvedSelection?: ActionDtoShape_0812ae71a217b97a;
-        approvalProfileId?: null | string | undefined;
-        turnInFlight?: boolean | undefined;
-        inputTurns?: ActionDtoShape_4000819e51db7c2e;
-        interaction?: ActionDtoShape_bf7ef955a38b1b07;
-        attention?: ActionDtoShape_1983150e379b3b60;
-        lifecycle?: ActionDtoShape_7a2fa199974b9934;
-        availableActionIds?: string[] | undefined;
-        resumeHandle?: ActionDtoShape_1dee742bedec05c0;
-        transcript?: ActionDtoShape_0807310a37e3c685;
-        voicePolicy?: ActionDtoShape_53e5d09e3c8eb46a;
-        finishedAtMs?: number | undefined;
-        error?: ActionDtoShape_c862348d3167e230;
-    }
-][0];
 export type ActionDtoShape_db58da2c9a44c4d6 = [
     {
         id: string;
@@ -42249,9 +41303,6 @@ export type ActionDtoShape_dbc1d72c7aba123f = [
         actionLocalId: string;
         condition: string;
     }
-][0];
-export type ActionDtoShape_dbcee8006010ae8b = [
-    ActionDtoShape_c883594a99784ac4 | ActionDtoShape_1678e23f2b89e35e | ActionDtoShape_9f81aad826a4b436 | ActionDtoShape_66904497a188eb92 | ActionDtoShape_18c33582c849d2c8 | ActionDtoShape_92320791fb7d7033 | ActionDtoShape_ed45c2e93e2bd33b | ActionDtoShape_61c5d70839c5181f | ActionDtoShape_a519d5b96b9f9c3d | ActionDtoShape_f2cd5b0ec49edffe | ActionDtoShape_5e8afe7d2fa51eff | ActionDtoShape_c75ba876b8bde078 | ActionDtoShape_c5762e9898975fd1 | ActionDtoShape_3b4713882f5038c4 | ActionDtoShape_5b9dea1c96221b02 | ActionDtoShape_67af06dbd4615bb6
 ][0];
 export type ActionDtoShape_dbd339888182b305 = [
     {
@@ -42522,6 +41573,13 @@ export type ActionDtoShape_dd5231a7d8e96c30 = [
         commands: string[];
     }
 ][0];
+export type ActionDtoShape_dd5e1c650ce7b6fd = [
+    {
+        key: string;
+        value: unknown;
+        presentation: ActionDtoShape_c93a81fb816c387f;
+    }
+][0];
 export type ActionDtoShape_dd6511be2ff56d5a = [
     undefined | ActionDtoShape_ad59cabfbfa7b2eb
 ][0];
@@ -42533,6 +41591,16 @@ export type ActionDtoShape_dd83c3d445d73a72 = [
 ][0];
 export type ActionDtoShape_dd8d4ad1fa761556 = [
     undefined | ActionDtoShape_175ee494043a10f8
+][0];
+export type ActionDtoShape_dd94c626fabd6c43 = [
+    {
+        v: 1;
+        id: string;
+        definition: ActionDtoShape_ab09a706a04e516a;
+        bindings: Record<string, ActionDtoShape_6a4cec98c92ca2c1>;
+        displayName?: string | undefined;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
 ][0];
 export type ActionDtoShape_dd96a4bf6bb17c11 = [
     undefined | {
@@ -42565,9 +41633,6 @@ export type ActionDtoShape_ddaf479886766200 = [
         monthly?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_ddaf7a1c91384816 = [
-    null | ActionDtoShape_b39b280144710bd8
-][0];
 export type ActionDtoShape_ddb32984efb46f80 = [
     {
         kind: 'clipboard';
@@ -42586,16 +41651,6 @@ export type ActionDtoShape_ddb80938fba1d966 = [
 ][0];
 export type ActionDtoShape_dddb8c909eb9c05f = [
     undefined | ActionDtoShape_5a9d77431fbd3c7f | ActionDtoShape_ebc0b0b9e09b021b
-][0];
-export type ActionDtoShape_ddf2b9ad8b2f2e15 = [
-    {
-        tokens?: number | undefined;
-        agentMix?: ActionDtoShape_cf8301ce90e7f565;
-        footprint?: ActionDtoShape_a85545d05b11e8de;
-        agentActiveDays?: ActionDtoShape_7135aaa01888a647;
-        weeklyAgentMix?: ActionDtoShape_da1c0595d86e8ee5;
-        tokensFromParts?: true | undefined;
-    }
 ][0];
 export type ActionDtoShape_ddf7be495a08e7e3 = [
     {
@@ -42658,21 +41713,6 @@ export type ActionDtoShape_de4436c9491fccf8 = [
         workspaceId?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_de47719b268f9f75 = [
-    {
-        homeId: string;
-        machineId: string;
-        sources: unknown[];
-        desiredRevision: number;
-        recipePlans: ActionDtoShape_36173757849f58c9[];
-        candidatePreset?: ActionDtoShape_711ebba5ad9f5157;
-        preset?: ActionDtoShape_826f4a35925406ce;
-        exclusions?: ActionDtoShape_c4fdab20d51c76da;
-        removeItemKeys?: string[] | undefined;
-        removalPlans?: ActionDtoShape_5b3e03c4551d2bc3;
-        appChildren?: ActionDtoShape_6b2bee3c1c25061a;
-    }
-][0];
 export type ActionDtoShape_de47cb2497f44f30 = [
     {
         kind: 'set_inputs';
@@ -42718,6 +41758,12 @@ export type ActionDtoShape_dea916df3f284fc2 = [
     {
         encryptedDataKey: string;
         recipientContentPublicKeyFingerprint: string;
+    }
+][0];
+export type ActionDtoShape_deb073edff308f73 = [
+    {
+        kind: 'inline';
+        definition: ActionDtoShape_34da2d01f21c7460;
     }
 ][0];
 export type ActionDtoShape_deb0fddf752c0381 = [
@@ -42802,14 +41848,6 @@ export type ActionDtoShape_df23cc8b30e6de20 = [
         cwd: string;
         resultId: string;
         changeRefs: string[];
-    }
-][0];
-export type ActionDtoShape_df2b6c9c48b1c643 = [
-    {
-        v: 1;
-        surface: ActionDtoShape_964ce6373ebb5217;
-        items: (ActionDtoShape_70ac9a9cef1740c5)[];
-        name?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_df2e0d06027eed59 = [
@@ -42985,6 +42023,15 @@ export type ActionDtoShape_e00a70afddb3e61b = [
         failureCause?: ActionFailureCauseV1 | undefined;
     }
 ][0];
+export type ActionDtoShape_e01a498e1b276bbe = [
+    {
+        kind: 'attachment.add';
+        attachmentLocalId: string;
+        value: ActionDtoShape_f87e07e8ce1b93dd;
+        content?: ActionDtoShape_5228407ad52f3d2a;
+        mentionAt?: ActionDtoShape_b0ff97e09b112702;
+    }
+][0];
 export type ActionDtoShape_e0261a58c4b8d1a5 = [
     {
         sessionId: string;
@@ -43089,6 +42136,9 @@ export type ActionDtoShape_e06f2acb9f151095 = [
         services?: string[] | undefined;
     }
 ][0];
+export type ActionDtoShape_e078a5eca585be59 = [
+    readonly ActionDtoShape_284f2212a6ca25c8[] | undefined
+][0];
 export type ActionDtoShape_e078bd9b49dec1cc = [
     {
         agentId: null | string;
@@ -43152,9 +42202,6 @@ export type ActionDtoShape_e0b670ee0260b1c6 = [
 export type ActionDtoShape_e0c1e6572c18318c = [
     undefined | ActionDtoShape_bf8ad68e8a9aaa3d
 ][0];
-export type ActionDtoShape_e0c45720be187bdd = [
-    (ActionDtoShape_bf10bfa96a734b33)[] | undefined
-][0];
 export type ActionDtoShape_e0ddbfa14622ee96 = [
     {
         templateDataTargetLinkId: string;
@@ -43186,17 +42233,12 @@ export type ActionDtoShape_e0f6caf8348a8471 = [
         toMs: number;
     }
 ][0];
-export type ActionDtoShape_e0f86360307a6c74 = [
+export type ActionDtoShape_e0f80bbea2bc7e36 = [
     {
-        kind: 'group';
-        id: string;
-        children: ActionDtoShape_2855dba7ce70b224[];
-        width: 'full' | 'half';
-        frameStyle: 'card' | 'plain';
-        dividers: 'hairline' | 'none';
-        title?: string | undefined;
-        titleKey?: string | undefined;
-        context?: ActionDtoShape_3c18fe90e8d54245;
+        kind: 'widget';
+        instance: ActionDtoShape_a7a2f3ec6a573a01;
+        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
+        frameStyle?: 'card' | 'plain' | undefined;
         area?: 'aside' | 'main' | undefined;
     }
 ][0];
@@ -43316,14 +42358,6 @@ export type ActionDtoShape_e18def98f7b5600c = [
         findings: ('complete' | 'partial' | 'unknown')[];
     }
 ][0];
-export type ActionDtoShape_e193e063bd35442d = [
-    {
-        message: ActionDtoShape_cd2738c71313b6f2;
-        messageSeq: number;
-        v: 1;
-        serverId: string;
-    }
-][0];
 export type ActionDtoShape_e1d4a72c99001e2e = [
     ActionDtoShape_e7a6c9dd905ed60a | ActionDtoShape_9925fb9bddd860dc | ActionDtoShape_a53408040fdc39a7
 ][0];
@@ -43386,6 +42420,9 @@ export type ActionDtoShape_e232fe13a0a58aba = [
         when?: ActionDtoShape_6ade01a5392bf464;
     }
 ][0];
+export type ActionDtoShape_e23588a6654bda18 = [
+    readonly ActionDtoShape_494a558f10b55333[] | undefined
+][0];
 export type ActionDtoShape_e24e8f2f6ecb7ded = [
     {
         command: ActionDtoShape_16c42ffcc92ac94c;
@@ -43419,6 +42456,20 @@ export type ActionDtoShape_e26b05288797fcf6 = [
         deadlineAtMs: number;
         status: 'cancelled' | 'failed' | 'succeeded' | 'timeout';
         result: ActionDtoShape_5acc44dfbf67cf5c;
+    }
+][0];
+export type ActionDtoShape_e26f4d7a9e85280f = [
+    {
+        kind: 'group';
+        id: string;
+        children: ActionDtoShape_c046e73e47cb8086[];
+        width?: 'full' | 'half' | undefined;
+        title?: string | undefined;
+        titleKey?: string | undefined;
+        frameStyle?: 'card' | 'plain' | undefined;
+        dividers?: 'hairline' | 'none' | undefined;
+        context?: ActionDtoShape_b6a31c080bf4e0cf;
+        area?: 'aside' | 'main' | undefined;
     }
 ][0];
 export type ActionDtoShape_e27f18da06d03393 = [
@@ -43460,6 +42511,9 @@ export type ActionDtoShape_e295fa49ab45378b = [
 export type ActionDtoShape_e29956d0742ba67b = [
     Record<string, ActionDtoShape_3a9daf46bf953b40> | undefined
 ][0];
+export type ActionDtoShape_e29a0b1159745fba = [
+    undefined | ActionDtoShape_6b8f1c8e0526261a
+][0];
 export type ActionDtoShape_e29cc244f1469c58 = [
     undefined | ActionDtoShape_144054498f51a3a3 | ActionDtoShape_144054498f51a3a3 | ActionDtoShape_85a56f0a9b1e3d32
 ][0];
@@ -43478,15 +42532,6 @@ export type ActionDtoShape_e2a655766f147a33 = [
         evidenceMode?: 'agent_reported' | 'checkpoint' | 'reconciled';
     }
 ][0];
-export type ActionDtoShape_e2aa06486c209b93 = [
-    {
-        kind: 'widget';
-        instance: ActionDtoShape_58a810bf3e18484e;
-        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
-        frameStyle?: 'card' | 'plain' | undefined;
-        area?: 'aside' | 'main' | undefined;
-    }
-][0];
 export type ActionDtoShape_e2b9d69ca05c05d9 = [
     {
         kind: 'host';
@@ -43499,21 +42544,13 @@ export type ActionDtoShape_e2c15e722e7220a9 = [
 export type ActionDtoShape_e2cf8417ba54a8de = [
     undefined | ActionDtoShape_fee3c762cea78286
 ][0];
+export type ActionDtoShape_e2d11678697d1316 = [
+    undefined | ActionDtoShape_f25d2931d0f9665b
+][0];
 export type ActionDtoShape_e2de129f1a716ce1 = [
     {
         t: string;
         args: unknown;
-    }
-][0];
-export type ActionDtoShape_e2decc4a98e66aec = [
-    {
-        [x: string]: unknown;
-        code: string;
-        message?: string | undefined;
-        inputDispatch?: 'not_attempted' | undefined;
-        details?: ActionDtoShape_3ab3d2738833d0bd;
-        runtimeIssueV1?: ActionDtoShape_5f8df5e8a569a14a;
-        uxDiagnostic?: ActionDtoShape_d426cc5399ab7165;
     }
 ][0];
 export type ActionDtoShape_e2fdb1732fc363f6 = [
@@ -43688,6 +42725,17 @@ export type ActionDtoShape_e3f9efb2cb921b08 = [
         groups: ActionDtoShape_f59b5a433d8e3c17;
         eligibility: ActionDtoShape_4fae3ec8ae8608ff;
         mappedGroups: ActionDtoShape_5fb8db2f776083eb[];
+    }
+][0];
+export type ActionDtoShape_e3fb583a4cb0b47b = [
+    {
+        kind: 'action';
+        label: ActionDtoShape_008fc4aa50175919;
+        action?: ActionDtoShape_fd218e204d570447;
+        hostAction?: 'account.apiTokens.create' | 'account.apiTokens.list' | 'account.apiTokens.revoke' | 'account.apiTokens.revokeAll' | 'account.apiTokens.update' | 'account.credentials.forgetAll' | 'account.delete' | 'account.devices.approve' | 'account.email.change.request' | 'account.encryption.automationTemplates.recover' | 'account.encryption.historicalKey.forget' | 'account.home_continuation.invoke' | 'account.name.set' | 'account.password.change' | 'account.password.enroll' | 'account.password.remove' | 'account.plan.get' | 'account.plugins.availability.intent.set' | 'account.plugins.data.erase' | 'account.profile.get' | 'account.public_profile.embed.get' | 'account.public_profile.get' | 'account.public_profile.pause' | 'account.public_profile.preview' | 'account.public_profile.publish' | 'account.public_profile.refresh' | 'account.public_profile.report.get' | 'account.public_profile.resume' | 'account.public_profile.unpublish' | 'account.public_profile.update' | 'account.security.get' | 'account.sessions.signOutEverywhere' | 'account.signIns.list' | 'account.signIns.revoke' | 'account.signOut' | 'account.terminals.approve' | 'account.username.check' | 'account.username.release' | 'account.username.set' | 'action.invoke' | 'action.operations.cancel' | 'action.operations.get' | 'action.operations.list' | 'action.operations.task.respond' | 'action.options.resolve' | 'action.spec.get' | 'action.spec.search' | 'actions.policy.get' | 'actions.policy.reset' | 'actions.policy.set' | 'agents.acp.backends.delete' | 'agents.acp.backends.get' | 'agents.acp.backends.installFromRegistry' | 'agents.acp.backends.upsert' | 'agents.backends.list' | 'agents.config_options.list' | 'agents.models.list' | 'agents.session_modes.list' | 'app.icon.list' | 'app.icon.set' | 'app.updates.check' | 'app.updates.get' | 'app.updates.restart' | 'app.updates.retry' | 'app.updates.skip' | 'app.updates.update' | 'appearance.themes.apply' | 'appearance.themes.delete' | 'appearance.themes.duplicate' | 'appearance.themes.export' | 'appearance.themes.get' | 'appearance.themes.import' | 'appearance.themes.install' | 'appearance.themes.keep' | 'appearance.themes.list' | 'appearance.themes.revert' | 'appearance.themes.save' | 'appearance.themes.sharePlugin' | 'appearance.themes.store.get' | 'appearance.themes.tryOn' | 'appearance.themes.undo' | 'appearance.themes.uninstall' | 'approval.request.create' | 'approval.request.decide' | 'approval.request.get' | 'approval.request.list' | 'artifact.access.grants.list' | 'artifact.access.grants.remove' | 'artifact.access.grants.set' | 'artifact.create' | 'artifact.delete' | 'artifact.export' | 'artifact.folder.set' | 'artifact.folders.create' | 'artifact.folders.delete' | 'artifact.folders.list' | 'artifact.folders.move' | 'artifact.folders.read' | 'artifact.folders.rename' | 'artifact.get' | 'artifact.list' | 'artifact.public_link.audit' | 'artifact.public_link.create' | 'artifact.public_link.join' | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.publish_from_file' | 'artifact.revisions.list' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.update' | 'automation.conversation.admit' | 'automation.conversation.target.verify' | 'automation.conversation.targets.list' | 'automation.event.admit' | 'automation.event.source.status.report' | 'automation.event.sources.list' | 'automation.run.reply_handoff.retry' | 'automation.run.result.redeliver' | 'billing.checkout.open' | 'billing.manage.open' | 'billing.refresh' | 'billing.restore' | 'boards.apply' | 'boards.list' | 'browser.automation.answerDialog' | 'browser.automation.cancelActive' | 'browser.automation.click' | 'browser.automation.clipboardRead' | 'browser.automation.clipboardWrite' | 'browser.automation.download' | 'browser.automation.drag' | 'browser.automation.focus' | 'browser.automation.getInteractionState' | 'browser.automation.goBack' | 'browser.automation.goForward' | 'browser.automation.hover' | 'browser.automation.navigate' | 'browser.automation.press' | 'browser.automation.queryElements' | 'browser.automation.reload' | 'browser.automation.scroll' | 'browser.automation.secret.fill' | 'browser.automation.select' | 'browser.automation.semanticSnapshot' | 'browser.automation.setValue' | 'browser.automation.snapshot' | 'browser.automation.status' | 'browser.automation.tap' | 'browser.automation.timeline.get' | 'browser.automation.type' | 'browser.automation.upload' | 'browser.automation.waitFor' | 'browser.context.annotation.attachDraft' | 'browser.context.annotation.cancel' | 'browser.context.annotation.setDraftComment' | 'browser.context.annotation.start' | 'browser.context.attachToAgentTurn' | 'browser.context.attachToComposer' | 'browser.context.captureConsoleSummary' | 'browser.context.captureNetworkSummary' | 'browser.context.capturePage' | 'browser.context.captureScreenshot' | 'browser.context.captureSelectedElement' | 'browser.context.clear' | 'browser.control.handBack' | 'browser.control.takeControl' | 'browser.diagnostics.clear' | 'browser.diagnostics.elementPicker.cancel' | 'browser.diagnostics.elementPicker.start' | 'browser.diagnostics.eval' | 'browser.diagnostics.getProperties' | 'browser.diagnostics.pause' | 'browser.diagnostics.releaseObjectGroup' | 'browser.diagnostics.resume' | 'browser.diagnostics.snapshot' | 'browser.extensions.disable' | 'browser.extensions.enable' | 'browser.extensions.install' | 'browser.extensions.list' | 'browser.extensions.openActionPopup' | 'browser.extensions.openOptions' | 'browser.extensions.remove' | 'browser.extensions.update' | 'browser.goBack' | 'browser.goForward' | 'browser.navigate' | 'browser.profile.create' | 'browser.profile.delete' | 'browser.profile.list' | 'browser.profile.logins.import' | 'browser.profile.select' | 'browser.recording.attachToComposer' | 'browser.recording.cancel' | 'browser.recording.cleanupExpired' | 'browser.recording.discard' | 'browser.recording.listForView' | 'browser.recording.start' | 'browser.recording.status' | 'browser.recording.stop' | 'browser.reload' | 'browser.sandbox.install' | 'browser.stop' | 'browser.target.set' | 'browser.view.close' | 'browser.view.focus' | 'browser.view.list' | 'browser.view.open' | 'browser.view.openDevtools' | 'browser.view.openExternal' | 'browser.view.setViewport' | 'browser.workspace.open' | 'bugreport.collectDiagnostics' | 'bugreport.getLogTail' | 'bugreport.submit' | 'bugreport.uploadArtifact' | 'capture.view' | 'clipboard.write' | 'code.callHierarchy.get' | 'code.codeAction.apply' | 'code.codeActions.list' | 'code.completion.list' | 'code.definition.get' | 'code.diagnostics.list' | 'code.file.rename.apply' | 'code.file.rename.preview' | 'code.format.apply' | 'code.hover.get' | 'code.implementation.get' | 'code.imports.organize' | 'code.references.list' | 'code.rename.apply' | 'code.rename.preview' | 'code.restart' | 'code.signature.get' | 'code.symbols.list' | 'code.symbols.workspace' | 'code.typeDefinition.get' | 'collection.space.membership.set' | 'composer.attachments.pick' | 'composer.transaction.apply' | 'computer.capture' | 'computer.clipboard.read' | 'computer.clipboard.write' | 'computer.control.handBack' | 'computer.control.interrupt' | 'computer.control.status' | 'computer.input' | 'computer.permissions.openSettings' | 'computer.query' | 'computer.recording.attachToComposer' | 'computer.recording.cancel' | 'computer.recording.cleanupExpired' | 'computer.recording.discard' | 'computer.recording.listForTarget' | 'computer.recording.start' | 'computer.recording.status' | 'computer.recording.stop' | 'computer.target.close' | 'computer.target.get' | 'computer.target.select' | 'computer.targets.list' | 'connectedServices.accounts.credentials.save' | 'connectedServices.accounts.default.set' | 'connectedServices.accounts.list' | 'connectedServices.accounts.purposeDefault.set' | 'connectedServices.accounts.rename' | 'connectedServices.accounts.revoke' | 'connectedServices.accounts.testConnection' | 'connectedServices.acknowledgements.reset' | 'connectedServices.acknowledgements.set' | 'connectedServices.authentication.beginConnect' | 'connectedServices.authentication.beginReconnect' | 'connectedServices.authentication.cancel' | 'connectedServices.authentication.completeOAuth' | 'connectedServices.authentication.continueConnect' | 'connectedServices.authentication.pending.list' | 'connectedServices.authentication.pollDevice' | 'connectedServices.authentication.read' | 'connectedServices.authentication.reconcile' | 'connectedServices.authentication.resumeDevice' | 'connectedServices.authentication.submitManual' | 'connectedServices.billing.open' | 'connectedServices.catalog.list' | 'connectedServices.configuration.get' | 'connectedServices.configuration.replace' | 'connectedServices.identityPrivacy.set' | 'connectedServices.labels.reset' | 'connectedServices.labels.set' | 'connectedServices.pools.create' | 'connectedServices.pools.default.set' | 'connectedServices.pools.delete' | 'connectedServices.pools.get' | 'connectedServices.pools.members.add' | 'connectedServices.pools.members.patch' | 'connectedServices.pools.members.remove' | 'connectedServices.pools.patch' | 'connectedServices.pools.reorder' | 'connectedServices.pools.selection.get' | 'connectedServices.pools.switchNow' | 'connectedServices.purposes.default.set' | 'connectedServices.quota.get' | 'connectedServices.quota.refresh' | 'connectedServices.quota.reset' | 'connectedServices.subscription.price.set' | 'daemon.filesystem.browseDirectory' | 'daemon.filesystem.copy' | 'daemon.filesystem.createDirectory' | 'daemon.filesystem.delete' | 'daemon.filesystem.download' | 'daemon.filesystem.getDirectoryTree' | 'daemon.filesystem.listDirectory' | 'daemon.filesystem.listFiles' | 'daemon.filesystem.listRoots' | 'daemon.filesystem.readFile' | 'daemon.filesystem.rename' | 'daemon.filesystem.transfer.cancel' | 'daemon.filesystem.upload' | 'daemon.filesystem.writeFile' | 'deployments.backups.configure' | 'deployments.backups.history' | 'deployments.backups.inventory' | 'deployments.backups.prune' | 'deployments.backups.restore' | 'deployments.backups.run' | 'deployments.backups.test' | 'deployments.backups.verify' | 'deployments.bindings.set' | 'deployments.cancel' | 'deployments.data.page' | 'deployments.data.size' | 'deployments.deploy' | 'deployments.domains.add' | 'deployments.domains.dns.create' | 'deployments.domains.dns.verify' | 'deployments.domains.get' | 'deployments.domains.list' | 'deployments.domains.page' | 'deployments.domains.remove' | 'deployments.domains.verify' | 'deployments.drift.read' | 'deployments.environments.controller.set' | 'deployments.environments.create' | 'deployments.environments.delete' | 'deployments.environments.get' | 'deployments.environments.list' | 'deployments.environments.maintenance.set' | 'deployments.environments.moveToRepository' | 'deployments.environments.telemetry.set' | 'deployments.environments.update' | 'deployments.health.current' | 'deployments.health.read' | 'deployments.logs.read' | 'deployments.observation.get' | 'deployments.prepare' | 'deployments.promote' | 'deployments.publish.prepare' | 'deployments.receipts.get' | 'deployments.receipts.list' | 'deployments.receipts.observe' | 'deployments.restart' | 'deployments.rollback' | 'deployments.suggestions.catalog' | 'deployments.suggestions.check' | 'deployments.targets.check' | 'deployments.targets.link' | 'deployments.targets.unlink' | 'deployments.teardown' | 'deployments.templates.instantiate' | 'desktop.displays.list' | 'desktop.notch.set' | 'desktop.windows.open' | 'devices.simulator.accessibility.press' | 'devices.simulator.accessibility.snapshot' | 'devices.simulator.app.launch' | 'devices.simulator.app.terminate' | 'devices.simulator.appearance.set' | 'devices.simulator.device.boot' | 'devices.simulator.device.powerOff' | 'devices.simulator.hardware.button' | 'devices.simulator.input.button' | 'devices.simulator.input.key' | 'devices.simulator.input.pinch' | 'devices.simulator.input.rotate' | 'devices.simulator.input.swipe' | 'devices.simulator.input.tap' | 'devices.simulator.input.text' | 'devices.simulator.lease.acquire' | 'devices.simulator.lease.release' | 'devices.simulator.lease.renew' | 'devices.simulator.list' | 'devices.simulator.location.clear' | 'devices.simulator.location.set' | 'devices.simulator.permission.set' | 'devices.simulator.push.send' | 'devices.simulator.rotation.set' | 'devices.simulator.screenshot.capture' | 'devices.simulator.sideband.request' | 'devices.simulator.stream.fps.set' | 'devices.simulator.stream.keyframe' | 'devices.simulator.stream.quality.set' | 'devices.simulator.stream.scale.set' | 'devices.simulator.stream.snapshot' | 'devices.simulator.textSize.set' | 'devices.simulator.url.open' | 'diagnostics.daemons.check' | 'diagnostics.diagnosis.run' | 'diagnostics.status.get' | 'discussion.access.grants.list' | 'discussion.access.grants.remove' | 'discussion.access.grants.set' | 'discussion.archive' | 'discussion.attachment.read' | 'discussion.attachment.remove' | 'discussion.candidates.list' | 'discussion.create' | 'discussion.get' | 'discussion.invite' | 'discussion.leave' | 'discussion.list' | 'discussion.list.view.get' | 'discussion.list.view.reset' | 'discussion.list.view.set' | 'discussion.owner.transfer' | 'discussion.participant.policy.set' | 'discussion.participant.remove' | 'discussion.participants.list' | 'discussion.pass' | 'discussion.post' | 'discussion.read' | 'discussion.read_state.set' | 'discussion.rename' | 'discussion.reply' | 'discussion.restore' | 'discussion.second_opinion.start' | 'discussion.settings.get' | 'discussion.settings.set' | 'doc.comment.reply' | 'doc.edit.accept' | 'doc.edit.decline' | 'doc.edit.propose' | 'doc.read' | 'execution.run.action' | 'execution.run.cancel_turn' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'execution.run.get' | 'execution.run.list' | 'execution.run.permission.respond' | 'execution.run.send' | 'execution.run.start' | 'execution.run.stop' | 'execution.run.stream.cancel' | 'execution.run.stream.read' | 'execution.run.stream.start' | 'execution.run.wait' | 'file.editor.resolve' | 'file.editor.save' | 'file.view.get' | 'file.view.preference.set' | 'file.view.set' | 'files.save' | 'follow.get' | 'follow.list' | 'follow.preferences.get' | 'follow.preferences.set' | 'follow.preview' | 'follow.remove' | 'follow.set' | 'friends.add' | 'friends.remove' | 'github.star.status' | 'home.accounts.delete' | 'home.accounts.disable' | 'home.accounts.enable' | 'home.accounts.get' | 'home.accounts.list' | 'home.accounts.role.set' | 'home.accounts.search' | 'home.accounts.signOutEverywhere' | 'home.audit.list' | 'home.emptiness.get' | 'home.governance.claim' | 'home.governance.eligibility.get' | 'home.governance.get' | 'home.hub.layout.get' | 'home.hub.layout.update' | 'home.identity.connections.create' | 'home.identity.connections.disable' | 'home.identity.connections.enable' | 'home.identity.connections.list' | 'home.identity.connections.remove' | 'home.identity.connections.remove.preview' | 'home.identity.connections.settings.update' | 'home.identity.connections.test.consume' | 'home.identity.connections.test.start' | 'home.identity.workos.adminPortalLink.create' | 'home.identity.workos.connection.create' | 'home.identity.workos.connection.set' | 'home.identity.workos.reconcile' | 'home.mailDelivery.get' | 'home.mailDelivery.test' | 'home.policy.set' | 'home.public_profiles.handle_reclaim' | 'home.public_profiles.restore' | 'home.public_profiles.restrict' | 'home.reachNudge.dismiss' | 'home.reachability.get' | 'home.reachability.iroh.set' | 'home.retention.dryRun' | 'home.runtime.get' | 'home.runtime.restart' | 'home.search.rebuild' | 'home.settings.get' | 'home.settings.set' | 'homes.connect' | 'homes.connect_and_focus' | 'homes.forget' | 'homes.personal.create' | 'homes.reconnect' | 'homes.switch' | 'identity.githubApps.create' | 'identity.githubApps.list' | 'identity.githubApps.manifestSetup.start' | 'identity.githubApps.remove' | 'identity.githubApps.update' | 'identity.githubApps.verifyInstallation' | 'identity.providers.create' | 'identity.providers.disable' | 'identity.providers.enable' | 'identity.providers.list' | 'identity.providers.remove' | 'identity.providers.remove.preview' | 'identity.providers.secret.replace' | 'identity.providers.test.consume' | 'identity.providers.test.start' | 'identity.providers.update' | 'identity.providers.validate' | 'inbox.get' | 'inbox.mark_all_read' | 'inbox.notice.dismiss' | 'inbox.notice.reminder.set' | 'launch_profiles.create' | 'launch_profiles.delete' | 'launch_profiles.draft.discard' | 'launch_profiles.duplicate' | 'launch_profiles.edit' | 'launch_profiles.enabled.set' | 'launch_profiles.favorite.set' | 'launch_profiles.legacy.convert' | 'launch_profiles.legacy.preview' | 'launch_profiles.legacy.resolve_conflict' | 'launch_profiles.prompt_stack.update' | 'launch_profiles.publish' | 'launch_profiles.read' | 'launch_profiles.save' | 'launch_profiles.search' | 'launch_profiles.secrets.select' | 'launch_profiles.select' | 'links.openExternal' | 'localServices.actions.copyUrl' | 'localServices.actions.forget' | 'localServices.actions.openPreview' | 'localServices.actions.restartManaged' | 'localServices.actions.stopManaged' | 'localServices.actions.terminateDetected' | 'localServices.inventory.list' | 'localServices.inventory.refresh' | 'localServices.launcher.history.clear' | 'localServices.launcher.openPreview' | 'localServices.launcher.registerPreview' | 'localServices.launcher.snapshot' | 'localServices.launcher.start' | 'localServices.preview.openOrCreate' | 'localServices.preview.revoke' | 'localServices.preview.status' | 'localServices.publicPreview.copyUrl' | 'localServices.publicPreview.create' | 'localServices.publicPreview.revoke' | 'localServices.publicPreview.status' | 'machines.access.grant.remove' | 'machines.access.grant.set' | 'machines.access.grants.list' | 'machines.access.leave' | 'machines.access.prepareKeys' | 'machines.activity.list' | 'machines.add.command' | 'machines.add.local.cancel' | 'machines.add.local.start' | 'machines.add.ssh.cancel' | 'machines.add.ssh.respond' | 'machines.add.ssh.start' | 'machines.add.ssh.status' | 'machines.agentIsolation.preview' | 'machines.agentIsolation.set' | 'machines.agentIsolation.status' | 'machines.agents.install' | 'machines.agents.install.cancel' | 'machines.agents.install.list' | 'machines.agents.install.status' | 'machines.agents.list' | 'machines.agents.signIn.cancel' | 'machines.agents.signIn.restart' | 'machines.agents.signIn.start' | 'machines.agents.signIn.status' | 'machines.agents.uninstall' | 'machines.capabilities.detect' | 'machines.capabilities.install' | 'machines.cli.update' | 'machines.command.run' | 'machines.daemon.stop' | 'machines.detail' | 'machines.doctor.snapshot' | 'machines.guard.activity.list' | 'machines.guard.activity.undo' | 'machines.guard.get' | 'machines.guard.idleStop.keepRunning' | 'machines.guard.sessionCeiling.set' | 'machines.isolation.get' | 'machines.isolation.set' | 'machines.list' | 'machines.local.service.autostart.set' | 'machines.local.service.cancel' | 'machines.local.service.disconnect' | 'machines.local.service.pathExposure.set' | 'machines.local.service.restart' | 'machines.local.service.start' | 'machines.local.service.status' | 'machines.local.service.stop' | 'machines.local.service.update' | 'machines.managed.acquire' | 'machines.managed.birth.get' | 'machines.managed.bootstrap.respond' | 'machines.managed.bootstrap.retry' | 'machines.managed.cancel' | 'machines.managed.controller.update' | 'machines.managed.credentials.install' | 'machines.managed.delete' | 'machines.managed.exec' | 'machines.managed.get' | 'machines.managed.inspect' | 'machines.managed.list' | 'machines.managed.power.set' | 'machines.managed.rebuild' | 'machines.managed.references.get' | 'machines.managed.resize' | 'machines.managed.retention.update' | 'machines.managed.retire' | 'machines.managed.setup.skip' | 'machines.metadata.update' | 'machines.pairing.cancel' | 'machines.pairing.create' | 'machines.pools.create' | 'machines.pools.delete' | 'machines.pools.get' | 'machines.pools.list' | 'machines.pools.resolve' | 'machines.pools.update' | 'machines.presence.read' | 'machines.presets.archive' | 'machines.presets.create' | 'machines.presets.get' | 'machines.presets.list' | 'machines.presets.prepare' | 'machines.presets.restore' | 'machines.presets.update' | 'machines.processes.check' | 'machines.processes.get' | 'machines.processes.kill' | 'machines.processes.leftBehind.cleanUp' | 'machines.processes.list' | 'machines.processes.startAgain' | 'machines.processes.stop' | 'machines.provisioners.check' | 'machines.provisioners.list' | 'machines.provisioners.options' | 'machines.reachability.configure' | 'machines.reachability.inspect' | 'machines.reboot' | 'machines.remove' | 'machines.replacement.clear' | 'machines.replacement.set' | 'machines.resources.outcomes.read' | 'machines.resources.policy.get' | 'machines.resources.policy.set' | 'machines.roles.get' | 'machines.roles.list' | 'machines.roles.set' | 'machines.runs.list' | 'machines.scheduled.list' | 'machines.scheduled.watch' | 'machines.security.inspect' | 'machines.services.adopt' | 'machines.services.control' | 'machines.services.detail' | 'machines.services.discovery' | 'machines.services.exec' | 'machines.services.list' | 'machines.services.logs.read' | 'machines.services.unwatch' | 'machines.services.watch' | 'machines.setup.adminAccess.inspect' | 'machines.setup.adminAccess.set' | 'machines.setup.apply' | 'machines.setup.plan' | 'machines.setup.remove' | 'machines.setup.updates.apply' | 'machines.setup.updates.rollout' | 'machines.storage.category.list' | 'machines.storage.deleteNow' | 'machines.storage.docker.prune' | 'machines.storage.items.check' | 'machines.storage.path.capacity.get' | 'machines.storage.pile.get' | 'machines.storage.pile.set' | 'machines.storage.protected.add' | 'machines.storage.protected.remove' | 'machines.storage.scan.cancel' | 'machines.storage.scan.get' | 'machines.storage.scan.skip' | 'machines.storage.scan.start' | 'machines.storage.size.refresh' | 'machines.storage.suggestions.decline' | 'machines.storage.suggestions.list' | 'machines.storage.summary.get' | 'machines.storage.trash.empty' | 'machines.storage.trash.move' | 'machines.storage.trash.restore' | 'machines.storage.worktrees.list' | 'machines.terminal.close' | 'machines.terminal.list' | 'machines.terminal.open' | 'machines.terminal.read' | 'machines.terminal.restart' | 'machines.terminal.write' | 'machines.vitals.get' | 'machines.vitals.history.get' | 'machines.vitals.summaries.list' | 'machines.work.summary.get' | 'machines.worker.policy.get' | 'machines.worker.policy.set' | 'mcp.found.adopt' | 'mcp.found.list' | 'mcp.rules.set' | 'mcp.servers.create' | 'mcp.servers.delete' | 'mcp.servers.duplicate' | 'mcp.servers.import' | 'mcp.servers.list' | 'mcp.servers.read' | 'mcp.servers.signIn.start' | 'mcp.servers.test' | 'mcp.servers.tools.list' | 'mcp.servers.tools.set' | 'mcp.servers.update' | 'media.annotation.apply' | 'media.annotation.read' | 'memory.clear_index' | 'memory.decision.save' | 'memory.ensure_up_to_date' | 'memory.forget' | 'memory.get_window' | 'memory.list' | 'memory.read' | 'memory.remember' | 'memory.search' | 'memory.status' | 'memory.update' | 'models.favorite.set' | 'notifications.desktop.permission.read' | 'notifications.desktop.permission.request' | 'notifications.expoPush.update' | 'notifications.notify_me' | 'notifications.push.permission.read' | 'notifications.push.permission.request' | 'notifications.push.register' | 'notifications.push.test' | 'notifications.push.tokens.list' | 'notifications.push.tokens.remove' | 'notifications.sounds.preview' | 'notifications.test' | 'notifications.webhooks.add' | 'notifications.webhooks.list' | 'notifications.webhooks.remove' | 'notifications.webhooks.signingSecret.clear' | 'notifications.webhooks.signingSecret.set' | 'notifications.webhooks.test' | 'notifications.webhooks.update' | 'paths.list_recent' | 'peerMediation.observability.snapshot' | 'peerMediation.observability.subscribe' | 'peerMediation.observability.unsubscribe' | 'pet.delete' | 'pet.import' | 'plugin.webhook.delivery.discard' | 'plugin.webhook.delivery.replay' | 'plugin.webhook.endpoint.checkCorrespondence' | 'plugin.webhook.endpoint.convergeTarget' | 'plugin.webhook.endpoint.credential.configure' | 'plugin.webhook.endpoint.credential.finishRotation' | 'plugin.webhook.endpoint.credential.rotate' | 'plugin.webhook.endpoint.ensure' | 'plugin.webhook.endpoint.read' | 'plugin.webhook.endpoint.retarget' | 'plugin.webhook.endpoint.revoke' | 'plugins.account.cache.clear' | 'plugins.account.hosting.remove' | 'plugins.account.hosting.set' | 'plugins.account.release.select' | 'plugins.change.status' | 'plugins.collections.shared.get' | 'plugins.collections.shared.grants.list' | 'plugins.collections.shared.grants.revoke' | 'plugins.collections.shared.grants.set' | 'plugins.collections.shared.list' | 'plugins.collections.shared.put' | 'plugins.dev.build' | 'plugins.dev.install' | 'plugins.dev.publication.inspect' | 'plugins.dev.publication.prepare' | 'plugins.dev.publication.status' | 'plugins.dev.publish' | 'plugins.dev.submit' | 'plugins.dev.test' | 'plugins.dev.typecheck' | 'plugins.dev.unregister' | 'plugins.disable' | 'plugins.doctor' | 'plugins.enable' | 'plugins.execution_origin.clear' | 'plugins.execution_origin.list' | 'plugins.execution_origin.set' | 'plugins.git.preview' | 'plugins.install' | 'plugins.list' | 'plugins.logs.read' | 'plugins.npm_registry_profiles.add' | 'plugins.npm_registry_profiles.list' | 'plugins.npm_registry_profiles.login' | 'plugins.npm_registry_profiles.logout' | 'plugins.npm_registry_profiles.remove' | 'plugins.npm_registry_profiles.test' | 'plugins.npm_registry_profiles.update' | 'plugins.pack' | 'plugins.permissions.grants.dismissRequest' | 'plugins.permissions.grants.grant' | 'plugins.permissions.grants.list' | 'plugins.permissions.grants.request' | 'plugins.permissions.grants.revoke' | 'plugins.reload' | 'plugins.rollback' | 'plugins.scaffold' | 'plugins.sessionHooks.disable' | 'plugins.sessionHooks.enable' | 'plugins.sessionHooks.install' | 'plugins.sessionHooks.status.get' | 'plugins.sessionHooks.uninstall' | 'plugins.settings.get' | 'plugins.settings.list' | 'plugins.settings.reset' | 'plugins.settings.secret.bind' | 'plugins.settings.secret.delete' | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.set' | 'plugins.trust.forget' | 'plugins.uninstall' | 'plugins.update_policy.set' | 'projects.compute.exec' | 'projects.context.update' | 'projects.deploymentDefaults.read' | 'projects.deploymentDefaults.set' | 'projects.execution.output.copy' | 'projects.execution.output.open' | 'projects.execution.output.read' | 'projects.inspect' | 'projects.list' | 'projects.manifest.update' | 'projects.open' | 'projects.organization.color.set' | 'projects.organization.update' | 'projects.pages.list' | 'projects.prepare' | 'projects.readiness.read' | 'projects.script.run' | 'projects.service.placement.get' | 'projects.service.placement.set' | 'projects.service.relocate' | 'projects.services.pin' | 'projects.sessionDefaults.get' | 'projects.setup.set' | 'projects.sources.create' | 'projects.sources.delete' | 'projects.sources.list' | 'projects.sources.moveToTeam' | 'projects.sources.read' | 'projects.sources.setupRequirements' | 'projects.sources.update' | 'projects.starters.create' | 'projects.trust.list' | 'projects.trust.revoke' | 'projects.visibility.set' | 'projects.worker.copy.inspect' | 'projects.worker.copy.retire' | 'projects.worker.preferences.get' | 'projects.worker.preferences.reset' | 'projects.worker.preferences.set' | 'projects.worker.status' | 'projects.workspace.forget' | 'projects.workspace.update' | 'projects.worktree.ports.reassign' | 'prompt_bundle.update' | 'prompt_doc.create' | 'prompt_doc.favorite.set' | 'prompt_doc.get' | 'prompt_doc.update' | 'prompt_registry.install' | 'prompts.invocation.create' | 'prompts.invocation.delete' | 'prompts.invocation.resolve' | 'prompts.invocation.update' | 'prompts.invocations.list' | 'prompts.library.list' | 'prompts.stack.update' | 'providers.binding.status' | 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.delete' | 'providers.connections.describe' | 'providers.connections.duplicate' | 'providers.connections.enable_detected' | 'providers.connections.enabled.set' | 'providers.connections.endpoint.set' | 'providers.connections.secrets.bind' | 'providers.connections.start_local' | 'providers.connections.update' | 'providers.defaults.set' | 'providers.gateways.choose' | 'providers.legacy.prepare' | 'providers.models.cancel_load' | 'providers.models.experimental.confirm' | 'providers.models.list' | 'providers.models.load' | 'providers.models.manual.add' | 'providers.models.manual.remove' | 'providers.models.projection' | 'providers.models.refresh' | 'providers.models.source_visibility.set' | 'providers.models.visibility.bulk' | 'providers.models.visibility.reset' | 'providers.models.visibility.set' | 'providers.probe' | 'providers.usage.refresh' | 'registries.items.list' | 'registries.items.read' | 'registries.sources.create' | 'registries.sources.delete' | 'registries.sources.detect' | 'registries.sources.list' | 'registries.sources.token.set' | 'registries.sources.update' | 'registries.updates.check' | 'relay.access.configure' | 'relay.access.disable' | 'relay.access.status' | 'relay.runtime.install_or_update' | 'relay.runtime.open_path' | 'relay.runtime.personal_home.backup' | 'relay.runtime.personal_home.choose_archive' | 'relay.runtime.personal_home.choose_backup_destination' | 'relay.runtime.personal_home.claim' | 'relay.runtime.personal_home.erase' | 'relay.runtime.personal_home.inspect' | 'relay.runtime.personal_home.recover_restore' | 'relay.runtime.personal_home.relocate' | 'relay.runtime.personal_home.restore' | 'relay.runtime.personal_home.verify_backup' | 'relay.runtime.restart' | 'relay.runtime.reveal_output' | 'relay.runtime.start' | 'relay.runtime.status' | 'relay.runtime.stop' | 'relay.runtime.task.cancel' | 'relay.runtime.uninstall' | 'remote_hosts.add' | 'remote_hosts.cli.install_or_update' | 'remote_hosts.connect' | 'remote_hosts.credential.change' | 'remote_hosts.daemon.install_or_update' | 'remote_hosts.daemon.restart' | 'remote_hosts.daemon.start' | 'remote_hosts.daemon.stop' | 'remote_hosts.delete' | 'remote_hosts.duplicate' | 'remote_hosts.edit' | 'remote_hosts.list' | 'remote_hosts.personal_home.erase' | 'remote_hosts.read' | 'remote_hosts.relay.access.status' | 'remote_hosts.relay.configure' | 'remote_hosts.relay.install_or_update' | 'remote_hosts.relay.restart' | 'remote_hosts.relay.start' | 'remote_hosts.relay.status' | 'remote_hosts.relay.stop' | 'remote_hosts.relay.test' | 'remote_hosts.relay.use' | 'remote_hosts.save' | 'remote_hosts.setup_as_machine' | 'remote_hosts.ssh.discover' | 'remote_hosts.trusted_keys.clear' | 'remote_hosts.trusted_keys.list' | 'remote_hosts.trusted_keys.remove' | 'remote_hosts.tunnel.list' | 'remote_hosts.tunnel.stop' | 'repository.upload.pick' | 'review.apply' | 'review.engines.list' | 'review.explain_findings' | 'review.get' | 'review.history.list' | 'review.human.get' | 'review.new_round' | 'review.prepare_round' | 'review.reviewers.set' | 'review.settle_round' | 'review.start' | 'review.walkthrough' | 'reviews.comments.attachEvidence' | 'reviews.comments.bulkTransition' | 'reviews.comments.claimPublicationDispatch' | 'reviews.comments.create' | 'reviews.comments.edit' | 'reviews.comments.get' | 'reviews.comments.list' | 'reviews.comments.redact' | 'reviews.comments.reply' | 'reviews.comments.setDisposition' | 'reviews.comments.transition' | 'reviews.list' | 'roles.create' | 'roles.delete' | 'roles.get' | 'roles.list' | 'roles.override.reset' | 'roles.override.set' | 'roles.update' | 'scm.backend.describe' | 'scm.blame.get' | 'scm.branch.checkout' | 'scm.branch.create' | 'scm.branch.list' | 'scm.branch.merge' | 'scm.branch.operation.abort' | 'scm.branch.operation.continue' | 'scm.branch.operation.skip' | 'scm.branch.rebase' | 'scm.change.discard' | 'scm.change.exclude' | 'scm.change.include' | 'scm.commit.backout' | 'scm.commit.create' | 'scm.commit.resolveOutcome' | 'scm.commit.undoLast' | 'scm.conflict.acceptSide' | 'scm.conflict.markResolved' | 'scm.diff.commit' | 'scm.diff.file' | 'scm.diffSummary.addOutputs' | 'scm.diffSummary.capture' | 'scm.diffSummary.commitPlan.accept' | 'scm.diffSummary.commitPlan.cancel' | 'scm.diffSummary.commitPlan.includeHookChanges' | 'scm.diffSummary.commitPlan.recover' | 'scm.diffSummary.commitPlan.stop' | 'scm.diffSummary.discuss' | 'scm.diffSummary.draftPullRequest' | 'scm.diffSummary.generate' | 'scm.diffSummary.refine' | 'scm.diffSummary.result.clear' | 'scm.diffSummary.result.delete' | 'scm.diffSummary.result.edit' | 'scm.diffSummary.result.list' | 'scm.diffSummary.result.read' | 'scm.diffSummary.result.undo' | 'scm.diffSummary.reviewed.mark' | 'scm.diffSummary.reviewed.unmark' | 'scm.file.read' | 'scm.history.entries' | 'scm.hostingRepository.describePublishTargets' | 'scm.hostingRepository.get' | 'scm.hostingRepository.publish' | 'scm.hostingRepository.resolveAddress' | 'scm.log.list' | 'scm.pullRequest.checkout' | 'scm.pullRequest.get' | 'scm.pullRequest.list' | 'scm.pullRequest.openCompose' | 'scm.pullRequest.openOrReuse' | 'scm.pullRequest.prepareWorktree' | 'scm.pullRequest.runStacked' | 'scm.remote.add' | 'scm.remote.fetch' | 'scm.remote.publish' | 'scm.remote.pull' | 'scm.remote.push' | 'scm.remote.remove' | 'scm.remote.setUrl' | 'scm.repository.clone' | 'scm.repository.discover' | 'scm.repository.init' | 'scm.repository.removeIndexLock' | 'scm.reviewWorkspace.materializePrepared' | 'scm.stash.apply' | 'scm.stash.create' | 'scm.stash.drop' | 'scm.stash.list' | 'scm.stash.pop' | 'scm.stash.show' | 'scm.status.snapshot' | 'scm.suggestion.apply' | 'scm.worktree.create' | 'scm.worktree.prune' | 'scm.worktree.remove' | 'scm.worktrees.enrichment' | 'screenCapture.addToDraft' | 'screenCapture.copy' | 'screenCapture.discard' | 'screenCapture.open' | 'screenCapture.permissions.read' | 'screenCapture.permissions.request' | 'screenCapture.privacy.set' | 'screenCapture.recent.list' | 'screenCapture.recording.edit' | 'screenCapture.recording.pause' | 'screenCapture.recording.read' | 'screenCapture.recording.resume' | 'screenCapture.recording.status' | 'screenCapture.recording.stop' | 'screenCapture.send' | 'screenCapture.showInFolder' | 'screenCapture.start' | 'screenCapture.targets.list' | 'screenCapture.windowText.read' | 'search.conversations' | 'search.settings.get' | 'search.settings.set' | 'secrets.create' | 'secrets.delete' | 'secrets.export' | 'secrets.link' | 'secrets.list' | 'secrets.shared.create' | 'secrets.shared.delete' | 'secrets.shared.disclosures.list' | 'secrets.shared.grants.set' | 'secrets.shared.list' | 'secrets.shared.promote' | 'secrets.shared.recipients.list' | 'secrets.shared.repair' | 'secrets.shared.update' | 'secrets.update' | 'secrets.usedBy' | 'servers.list' | 'session.access.accounts.search' | 'session.access.candidates.inspect' | 'session.access.context.set' | 'session.access.encryption.prepare' | 'session.access.encryption.reprepare' | 'session.access.grant.remove' | 'session.access.grant.set' | 'session.access.grants.list' | 'session.access.layout.update' | 'session.access.principals.resolve' | 'session.activity.get' | 'session.agent.transition' | 'session.approval_profile.set' | 'session.approval_reviewer.set' | 'session.archive' | 'session.attention.set' | 'session.authoring.open' | 'session.board.get' | 'session.board.item.remove' | 'session.board.item.upsert' | 'session.board.layout.update' | 'session.bot.face.set' | 'session.bot.set' | 'session.capabilities.get' | 'session.capabilities.set' | 'session.checkpoint' | 'session.checkpoint_code_rollback' | 'session.compact' | 'session.config_option.set' | 'session.connected_services_auth.set' | 'session.context.update' | 'session.continuation.inspect' | 'session.continue_with_replay' | 'session.control.switch' | 'session.coordinator.enable' | 'session.delete' | 'session.delivery.mute.list' | 'session.delivery.mute.remove' | 'session.delivery.mute.set' | 'session.draft.agent.set' | 'session.draft.append' | 'session.draft.delete' | 'session.draft.directory.set' | 'session.draft.model.set' | 'session.draft.open' | 'session.events.get' | 'session.exchange.control' | 'session.export' | 'session.fork' | 'session.goal.clear' | 'session.goal.get' | 'session.goal.set' | 'session.handoff' | 'session.handoff.prepare_target.resume' | 'session.handoff.status.get' | 'session.history.get' | 'session.input.handoff' | 'session.input.result.get' | 'session.instructions.set' | 'session.list' | 'session.list.view.get' | 'session.list.view.reset' | 'session.list.view.set' | 'session.log.tail' | 'session.manager.set' | 'session.memory.set' | 'session.message.reply' | 'session.message.send' | 'session.messages.pins' | 'session.messages.recent.get' | 'session.mode.set' | 'session.model.set' | 'session.model.unarm' | 'session.needs_you.raise' | 'session.notes.set' | 'session.open' | 'session.organization.appearance.set' | 'session.organization.move' | 'session.organization.pin.set' | 'session.pending.action.set' | 'session.pending.dismiss' | 'session.pending.edit' | 'session.pending.markHandled' | 'session.pending.next' | 'session.pending.reorder' | 'session.pending.requeue' | 'session.pending.resetStart.cancel' | 'session.pending.resetStart.set' | 'session.pending.retry' | 'session.pending.sendAsNew' | 'session.pending.sendNow' | 'session.pending.withdraw' | 'session.pendingInput.interruptAndRun' | 'session.permission.remote.grants.list' | 'session.permission.remote.grants.revoke' | 'session.permission.remote.pending.list' | 'session.permission.remote.respond' | 'session.permission.respond' | 'session.permission_mode.set' | 'session.public_link.create' | 'session.public_link.get' | 'session.public_link.remove' | 'session.read_state.set' | 'session.responsibility.candidates.list' | 'session.responsibility.set' | 'session.restore' | 'session.retention.leaving.dismiss' | 'session.retention.leaving.list' | 'session.retention.summary.get' | 'session.role.set' | 'session.roles.add' | 'session.roles.apply_to_reports' | 'session.roles.override.clear' | 'session.roles.override.set' | 'session.roles.remove' | 'session.rollback' | 'session.runtime.refresh' | 'session.section.set' | 'session.sections.archive' | 'session.sections.create' | 'session.sections.delete' | 'session.sections.list' | 'session.sections.reorder' | 'session.sections.update' | 'session.skill_catalog.list' | 'session.space_membership.set' | 'session.spawn_new' | 'session.status.clear' | 'session.status.get' | 'session.status.set_progress' | 'session.status.set_reason' | 'session.stop' | 'session.tags.create' | 'session.tags.delete' | 'session.tags.list' | 'session.tags.rename' | 'session.tags.set' | 'session.target.primary.set' | 'session.target.tracked.set' | 'session.targets.resolve' | 'session.tasks.set' | 'session.terminalComposer.clear' | 'session.terminals.close' | 'session.terminals.close_others' | 'session.terminals.close_tab' | 'session.terminals.detach' | 'session.terminals.focus' | 'session.terminals.list' | 'session.terminals.list_view' | 'session.terminals.open' | 'session.terminals.open_in_details' | 'session.terminals.rename' | 'session.terminals.reorder' | 'session.terminals.resize' | 'session.terminals.restart' | 'session.terminals.run_script' | 'session.terminals.split' | 'session.title.set' | 'session.transcript.get' | 'session.turn.cancel' | 'session.unarchive' | 'session.update.post' | 'session.usageLimit.checkNow' | 'session.usageLimit.consumeResetCredit' | 'session.usageLimit.waitResume.cancel' | 'session.usageLimit.waitResume.enable' | 'session.user_action.answer' | 'session.user_action.remote.answer' | 'session.vendor_plugin_catalog.list' | 'session.voice.preference.set' | 'session.wait.idle' | 'session.work.get' | 'session.work_state.get' | 'session.workspace.return.apply' | 'session.workspace.return.capture' | 'session.workspace.return.prepare' | 'sessions.external.backgroundFollow.set' | 'sessions.external.materialize.start' | 'sessions.external.operation.cancel' | 'sessions.external.operation.discard' | 'sessions.external.operation.resume' | 'sessions.external.operation.retry' | 'sessions.external.operation.status.get' | 'sessions.external.status.get' | 'sessions.spawn.capabilities.preview' | 'sessions.spawn.connected_services.list' | 'sessions.spawn.mcp_servers.preview' | 'sessions.spawn.profiles.list' | 'sessions.subagents.get' | 'sessions.subagents.list' | 'sessions.subagents.watch' | 'settings.column.filter.clear' | 'settings.column.filter.get' | 'settings.column.filter.set' | 'settings.get' | 'settings.invoke' | 'settings.list' | 'settings.reset' | 'settings.set' | 'shell.column.get' | 'shell.column.set' | 'skills.create' | 'skills.delete' | 'skills.duplicate' | 'skills.export' | 'skills.found.adopt' | 'skills.found.list' | 'skills.found.read' | 'skills.install' | 'skills.list' | 'skills.machine.install' | 'skills.machine.uninstall' | 'skills.read' | 'skills.rules.set' | 'skills.update' | 'skills.updates.apply' | 'skills.updates.diff' | 'storage.inventory.read' | 'subagents.delegate.start' | 'subagents.plan.start' | 'subagents.side_question.start' | 'supporter.ask.close' | 'supporter.credits.list' | 'supporter.profile.get' | 'supporter.profile.update' | 'supporter.ring.set' | 'tasks.internal.create' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.grants' | 'tasks.internal.labels.clearColor' | 'tasks.internal.labels.setColor' | 'tasks.internal.list' | 'tasks.internal.prepare' | 'tasks.internal.read' | 'tasks.internal.reorder' | 'tasks.internal.session.link' | 'tasks.internal.share' | 'tasks.internal.transition' | 'tasks.internal.unshare' | 'teams.archive' | 'teams.create' | 'teams.credentials.activity.list' | 'teams.credentials.audience.set' | 'teams.credentials.create' | 'teams.credentials.delete' | 'teams.credentials.entitled.list' | 'teams.credentials.externalKeys.authorize' | 'teams.credentials.externalKeys.create' | 'teams.credentials.externalKeys.list' | 'teams.credentials.externalKeys.revoke' | 'teams.credentials.externalKeys.revokeAll' | 'teams.credentials.get' | 'teams.credentials.limits.delete' | 'teams.credentials.limits.list' | 'teams.credentials.limits.upsert' | 'teams.credentials.list' | 'teams.credentials.preparation.get' | 'teams.credentials.requestPolicySupport.get' | 'teams.credentials.sourceResources.list' | 'teams.credentials.sources.list' | 'teams.credentials.test' | 'teams.credentials.update' | 'teams.credentials.usage.export' | 'teams.credentials.usage.query' | 'teams.directory.groups.list' | 'teams.directory.people.list' | 'teams.directory.sourceSetup.list' | 'teams.directory.sources.create' | 'teams.directory.sources.get' | 'teams.directory.sources.list' | 'teams.directory.sources.pause' | 'teams.directory.sources.remove' | 'teams.directory.sources.remove.preview' | 'teams.directory.sources.resume' | 'teams.directory.sources.sync' | 'teams.externalGroupBindings.list' | 'teams.externalGroupBindings.remove' | 'teams.externalGroupBindings.set' | 'teams.get' | 'teams.groups.archive' | 'teams.groups.create' | 'teams.groups.get' | 'teams.groups.list' | 'teams.groups.members.add' | 'teams.groups.members.list' | 'teams.groups.members.remove' | 'teams.groups.restore' | 'teams.groups.update' | 'teams.identity.connections.create' | 'teams.identity.connections.disable' | 'teams.identity.connections.enable' | 'teams.identity.connections.list' | 'teams.identity.connections.remove' | 'teams.identity.connections.remove.preview' | 'teams.identity.connections.settings.update' | 'teams.identity.connections.test.consume' | 'teams.identity.connections.test.start' | 'teams.identity.workos.adminPortalLink.create' | 'teams.identity.workos.connection.create' | 'teams.identity.workos.connection.set' | 'teams.identity.workos.reconcile' | 'teams.invitations.accept' | 'teams.invitations.create' | 'teams.invitations.list' | 'teams.invitations.preview' | 'teams.invitations.reissue' | 'teams.invitations.revoke' | 'teams.list' | 'teams.logo.remove' | 'teams.logo.set' | 'teams.members.add' | 'teams.members.get' | 'teams.members.groups.list' | 'teams.members.history.preparation.get' | 'teams.members.history.prepare' | 'teams.members.leave' | 'teams.members.list' | 'teams.members.management.set' | 'teams.members.reactivate' | 'teams.members.remove' | 'teams.members.role.set' | 'teams.members.suspend' | 'teams.policy.set' | 'teams.restore' | 'teams.seats.get' | 'teams.setup.run' | 'teams.sharedResources.summary' | 'teams.update' | 'template.draft' | 'template.export_file' | 'template.follow.stop' | 'template.instantiate' | 'template.open' | 'template.preview' | 'template.release' | 'template.updates.apply' | 'template.updates.diff' | 'template.updates.skip' | 'tools.call' | 'tools.describe' | 'tools.search' | 'transcript.follow' | 'transcript.import' | 'transcript.page' | 'transcript.readAfter' | 'transcript.search' | 'transcript.unfollow' | 'ui.command_palette.invoke' | 'ui.command_palette.list' | 'ui.current_context.command.invoke' | 'ui.current_context.read' | 'ui.find' | 'ui.pet.choose' | 'ui.prompts.history' | 'ui.prompts.picker.apply' | 'ui.prompts.picker.open' | 'ui.prompts.picker.select' | 'ui.voice_agent.teleport' | 'ui.voice_global.brief.close' | 'ui.voice_global.brief.request' | 'ui.voice_global.brief.retry' | 'ui.voice_global.brief.stop' | 'ui.voice_global.companion.reveal' | 'ui.voice_global.continue_conversation' | 'ui.voice_global.conversations.list' | 'ui.voice_global.conversations.open' | 'ui.voice_global.dictation.cancel' | 'ui.voice_global.dictation.dismiss' | 'ui.voice_global.dictation.finish' | 'ui.voice_global.dictation.retry' | 'ui.voice_global.dictation.start' | 'ui.voice_global.dismiss' | 'ui.voice_global.end' | 'ui.voice_global.get' | 'ui.voice_global.glance.close' | 'ui.voice_global.glance.open' | 'ui.voice_global.history.clear' | 'ui.voice_global.history.export' | 'ui.voice_global.history.load_older' | 'ui.voice_global.history.search' | 'ui.voice_global.hold_begin' | 'ui.voice_global.hold_cancel' | 'ui.voice_global.hold_release' | 'ui.voice_global.new_conversation' | 'ui.voice_global.open_conversation' | 'ui.voice_global.position.set' | 'ui.voice_global.recover' | 'ui.voice_global.reset' | 'ui.voice_global.say.start' | 'ui.voice_global.say.stop' | 'ui.voice_global.set_muted' | 'ui.voice_global.setup.close' | 'ui.voice_global.setup.microphone.permission.request' | 'ui.voice_global.setup.open' | 'ui.voice_global.setup.system_settings.open' | 'ui.voice_global.start' | 'ui.voice_global.transcript.set_visible' | 'ui.voice_global.turn_control' | 'updates.batch.start' | 'updates.batch.stop' | 'updates.check' | 'updates.get' | 'usage.calendar.export' | 'usage.coach.apply' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.undo' | 'usage.export' | 'usage.history.read' | 'usage.prices.get' | 'usage.prices.refresh' | 'usage.query' | 'usage.recap.compose' | 'usage.recap.deliver' | 'usage.recap.export' | 'usage.recap.private.compose' | 'usage.recap.private.deliver' | 'usage.recap.private.export' | 'usage.sources.consent.set' | 'usage.sources.discover' | 'usage.sources.dismiss' | 'usage.sources.get' | 'usage.sources.history.delete' | 'usage.sources.root.set' | 'usage.sources.stop' | 'voice_agent.start' | 'wait' | 'webhooks.call' | 'widgets.area.layout.create' | 'widgets.area.layout.delete' | 'widgets.area.layout.list' | 'widgets.area.layout.rename' | 'widgets.area.layout.reorder' | 'widgets.area.layout.reset' | 'widgets.area.layout.select' | 'widgets.area.layout.undo' | 'widgets.catalog.list' | 'widgets.definition.create' | 'widgets.definition.delete' | 'widgets.definition.duplicate' | 'widgets.definition.get' | 'widgets.definition.list' | 'widgets.definition.saveFromSession' | 'widgets.definition.update' | 'widgets.fragment.create' | 'widgets.fragment.delete' | 'widgets.fragment.duplicate' | 'widgets.fragment.get' | 'widgets.fragment.list' | 'widgets.fragment.update' | 'widgets.group.add' | 'widgets.group.create' | 'widgets.group.inputs.set' | 'widgets.group.set' | 'widgets.group.ungroup' | 'widgets.item.add' | 'widgets.item.frame.set' | 'widgets.item.inputs.get' | 'widgets.item.inputs.reset' | 'widgets.item.inputs.set' | 'widgets.item.inputs.validate' | 'widgets.item.list' | 'widgets.item.move' | 'widgets.item.network.set' | 'widgets.item.refresh' | 'widgets.item.remove' | 'widgets.item.rename' | 'widgets.item.size.set' | 'widgets.snapshot.post' | 'workflow.activity.list' | 'workflow.authoring.conversation.bind' | 'workflow.authoring.draft.discard' | 'workflow.authoring.draft.edit' | 'workflow.authoring.draft.get' | 'workflow.authoring.draft.redo' | 'workflow.authoring.draft.save' | 'workflow.authoring.draft.undo' | 'workflow.definition.capture' | 'workflow.definition.create' | 'workflow.definition.delete' | 'workflow.definition.edit' | 'workflow.definition.export' | 'workflow.definition.get' | 'workflow.definition.import' | 'workflow.definition.list' | 'workflow.definition.update' | 'workflow.discussion.round.project' | 'workflow.events.list' | 'workflow.library.view.get' | 'workflow.library.view.reset' | 'workflow.library.view.set' | 'workflow.run.cancel' | 'workflow.run.delete' | 'workflow.run.get' | 'workflow.run.invocations.complete_review' | 'workflow.run.invocations.get' | 'workflow.run.invocations.list' | 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.retry' | 'workflow.run.list' | 'workflow.run.pause' | 'workflow.run.read_state.set' | 'workflow.run.resume' | 'workflow.run.review.draft.set' | 'workflow.run.start' | 'workflow.run.summaries' | 'workflow.run.view.get' | 'workflow.run.view.reset' | 'workflow.run.view.set' | 'workflow.run.wait' | 'workflow.starters.list' | 'workflow.starters.resolve' | 'workflow.subjects.list' | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.remove' | 'workflow.trigger.run_now' | 'workflow.trigger.test' | 'workflow.trigger.update' | 'workflow.validate' | 'workspace.files.link.get' | 'workspace.files.replace' | 'workspace.files.replace.preview' | 'workspace.files.search' | 'workspace.groups.focus' | 'workspace.groups.maximize' | 'workspace.groups.restore' | 'workspace.resize' | 'workspace.split' | 'workspace.sync.conflict.inspect' | 'workspace.sync.conflict.resolve' | 'workspace.sync.conflicts.list' | 'workspace.sync.relationship.create' | 'workspace.sync.relationship.disable' | 'workspace.sync.relationship.enable' | 'workspace.sync.relationship.flush' | 'workspace.sync.relationship.replace' | 'workspace.sync.relationship.terminate' | 'workspace.sync.relationships.list' | 'workspace.tabs.activate' | 'workspace.tabs.close' | 'workspace.tabs.close_all' | 'workspace.tabs.close_left' | 'workspace.tabs.close_others' | 'workspace.tabs.close_right' | 'workspace.tabs.closed.list' | 'workspace.tabs.list' | 'workspace.tabs.move' | 'workspace.tabs.open' | 'workspace.tabs.pin' | 'workspace.tabs.reopen' | 'workspace.tabs.reorder' | undefined;
+        effect?: ActionDtoShape_4ffec65a71a26795;
+        variant?: 'destructive' | 'primary' | 'secondary' | undefined;
+        input?: PluginJsonValueV2 | undefined;
     }
 ][0];
 export type ActionDtoShape_e40252d9e4ba9528 = [
@@ -44004,6 +43052,9 @@ export type ActionDtoShape_e5dbc64cb68d8bc5 = [
         machineId: string;
     }
 ][0];
+export type ActionDtoShape_e5fe8f8fa98d9852 = [
+    undefined | ActionDtoShape_5b27d428754e2184
+][0];
 export type ActionDtoShape_e6073778a922fa91 = [
     {
         terminalKey: string;
@@ -44098,9 +43149,6 @@ export type ActionDtoShape_e6b40ce3addfd83d = [
         freesBytes: number;
         droppedSinceLastView: ActionDtoShape_873885ce80d4be68[];
     }
-][0];
-export type ActionDtoShape_e6baf715f8008d97 = [
-    ActionDtoShape_ada07d5e41881a4c | ActionDtoShape_9fba3d65240a2a88 | ActionDtoShape_1c052b9e2b0bcee2 | ActionDtoShape_c85c89a63a9bf288
 ][0];
 export type ActionDtoShape_e6be68a39829219d = [
     {
@@ -44257,14 +43305,6 @@ export type ActionDtoShape_e74c5ed8987b3cb6 = [
 ][0];
 export type ActionDtoShape_e74d8de8284b8442 = [
     undefined | ActionDtoShape_a5a902c756663cb2
-][0];
-export type ActionDtoShape_e754dde736df000a = [
-    {
-        ok: true;
-        status: 'running';
-        disposition: 'needs_attention';
-        result: ActionDtoShape_1306c10c68208990;
-    }
 ][0];
 export type ActionDtoShape_e757ab8ae65e415e = [
     {
@@ -44523,22 +43563,6 @@ export type ActionDtoShape_e8792491a074e8b4 = [
         id: string;
     }
 ][0];
-export type ActionDtoShape_e8808dceb34ed3dd = [
-    {
-        machineId: string;
-        installationId: string;
-        currentPostureRevision: null | number;
-        currentSelections: ActionDtoShape_750cf237ff38eaeb[];
-        change: ActionDtoShape_54299786fabf0ef5;
-        occurrences: ActionDtoShape_a969417d8b3960a4[];
-        recipePlans: ActionDtoShape_33db2e7e05e25d27[];
-        homeRelay?: ActionDtoShape_1136278eab27b65a;
-        nativeFirewall?: ActionDtoShape_39d2e66266b540c1;
-        firewallTransition?: ActionDtoShape_7fb1a0c93e79d2cf;
-        nativeProfiles?: ActionDtoShape_5c7538ddda8ef585;
-        credentialFileReview?: ActionDtoShape_dafd66f7a2a79cd9;
-    }
-][0];
 export type ActionDtoShape_e881a35f88ddfeb2 = [
     {
         name?: string | undefined;
@@ -44638,17 +43662,11 @@ export type ActionDtoShape_e8beb3b660987832 = [
         message: string;
     }
 ][0];
+export type ActionDtoShape_e8c30d9ec07beba3 = [
+    null | undefined | ActionDtoShape_f10cfe5104a7ea90
+][0];
 export type ActionDtoShape_e8c3ea77870b0cc3 = [
     undefined | ActionDtoShape_43f1b9a8921b84d0 | ActionDtoShape_298b56046b42eab5
-][0];
-export type ActionDtoShape_e8e42849463df9dc = [
-    {
-        reviewId: string;
-        roundOrdinal: number;
-        requests: ActionDtoShape_c535a400a83ed9c4[];
-        needsYou: ActionDtoShape_2219cfa4aed010db;
-        verdicts: ActionDtoShape_79f8121f03ab61ec[];
-    }
 ][0];
 export type ActionDtoShape_e8e4f5c564087ee6 = [
     {
@@ -44715,14 +43733,6 @@ export type ActionDtoShape_e9176f5acfecfec4 = [
 export type ActionDtoShape_e9263cca912ed375 = [
     ActionDtoShape_a841703c2844b5df | ActionDtoShape_e4620e33ff4918aa
 ][0];
-export type ActionDtoShape_e92e2bcf4ab4affc = [
-    {
-        layout: ActionDtoShape_6735340fbbaf410e;
-        sections: (ActionDtoShape_2fdd9289092b90ba)[];
-        availableWidgetIds: string[];
-        hiddenSetupStepIds: string[];
-    }
-][0];
 export type ActionDtoShape_e92e9d40a29afb60 = [
     {
         result: 'none' | 'optional' | 'required';
@@ -44774,23 +43784,6 @@ export type ActionDtoShape_e949a8e246f51d7f = [
 export type ActionDtoShape_e95748cc063b04b2 = [
     undefined | {
         status: 'pending';
-    }
-][0];
-export type ActionDtoShape_e97e3feff82ecbd2 = [
-    {
-        provenance: ActionDtoShape_fd2c0363213f92eb;
-        sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
-        name: string;
-        body: WidgetDefinitionBodyV1Input<true>;
-        inputs: ActionDtoShape_a91fc83645fa7a1c;
-        inputSchema: unknown;
-        v: 1;
-        id: string;
-        description?: string | undefined;
-        publicPresentation?: ActionDtoShape_5ddd925a789401be;
-        sessionInputPath?: string | undefined;
-        connectedAccountPurposeBindings?: ActionDtoShape_37da74f0c846aa41;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
     }
 ][0];
 export type ActionDtoShape_e98bf864a10075d0 = [
@@ -44919,13 +43912,6 @@ export type ActionDtoShape_ea15cb666d61f9b1 = [
         title?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_ea1835c67ea10e68 = [
-    {
-        content: ActionDtoShape_e789ab2e8ddbef99;
-        layout: 'horizon' | 'wallpaper';
-        descriptor: ActionDtoShape_4fdd75f1e5aa4fa7;
-    }
-][0];
 export type ActionDtoShape_ea1b6b8f3ecc5df5 = [
     {
         kind: 'approve' | 'reject';
@@ -44933,6 +43919,15 @@ export type ActionDtoShape_ea1b6b8f3ecc5df5 = [
         authority?: 'present_user' | undefined;
         decidedVia?: 'voice' | undefined;
         narrowedInput?: JsonValue | undefined;
+    }
+][0];
+export type ActionDtoShape_ea1f868cf93994e7 = [
+    {
+        kind: 'widget';
+        instance: ActionDtoShape_dd94c626fabd6c43;
+        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
+        frameStyle?: 'card' | 'plain' | undefined;
+        area?: 'aside' | 'main' | undefined;
     }
 ][0];
 export type ActionDtoShape_ea2370db0781f2a2 = [
@@ -45027,14 +44022,6 @@ export type ActionDtoShape_ea6f96525a672474 = [
         kind?: 'goal' | 'task' | 'todo' | undefined;
         status?: 'active' | 'blocked' | 'cancelled' | 'complete' | 'paused' | 'pending' | 'unknown' | undefined;
         activeWorkflowRunCount?: number | undefined;
-    }
-][0];
-export type ActionDtoShape_ea78a939bb8d28cc = [
-    {
-        fields: readonly ActionDtoShape_7582905df5159bef[];
-        title?: string | undefined;
-        description?: string | undefined;
-        submitLabel?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_ea8d8f024497f652 = [
@@ -45175,6 +44162,15 @@ export type ActionDtoShape_eb2d1e1484969538 = [
 export type ActionDtoShape_eb2ef9b44729c131 = [
     null | undefined | ActionDtoShape_8bc6e3c774a728ec
 ][0];
+export type ActionDtoShape_eb3005cb8880fbb9 = [
+    {
+        v: 1;
+        definition: ActionDtoShape_057d7d67d93cf700;
+        bindings: Record<string, ActionDtoShape_a21539b6fc70aac1>;
+        displayName?: string | undefined;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
+][0];
 export type ActionDtoShape_eb3a5e1b110dbb32 = [
     {
         status: 'unavailable';
@@ -45310,12 +44306,6 @@ export type ActionDtoShape_ebf6b0be0240fbb8 = [
         monochrome?: boolean | undefined;
     }
 ][0];
-export type ActionDtoShape_ebfb0cac8db63b38 = [
-    {
-        kind: 'inline';
-        definition: Readonly<ActionDtoShape_2c857c00c40137fc>;
-    }
-][0];
 export type ActionDtoShape_ebff7f424a4ff424 = [
     {
         status: 'applied';
@@ -45352,6 +44342,9 @@ export type ActionDtoShape_ec6ff9a9fad50ef0 = [
         account: ActionDtoShape_8d1c121da3206070;
         modeId: string;
     }
+][0];
+export type ActionDtoShape_ec75494e7a5fe4a0 = [
+    undefined | ActionDtoShape_b266109d897e2002[]
 ][0];
 export type ActionDtoShape_ec8f06a0cc4fc247 = [
     undefined | ActionDtoShape_d0a997b189455fc1
@@ -45578,6 +44571,9 @@ export type ActionDtoShape_edfec0ffca005a66 = [
         delivery: 'next_turn' | 'wake';
     }
 ][0];
+export type ActionDtoShape_ee05c3d04df2aab5 = [
+    ActionDtoShape_96fe3a05397a54be | ActionDtoShape_6a471c6da37c329b
+][0];
 export type ActionDtoShape_ee1490da143322f3 = [
     {
         origin: string;
@@ -45683,6 +44679,9 @@ export type ActionDtoShape_ee68c5560eb7c33e = [
         commit: string;
     }
 ][0];
+export type ActionDtoShape_ee8e294361060d28 = [
+    null | undefined | ActionDtoShape_7de6e91b8fa6f339 | ActionDtoShape_b9f4fed6b6f85d06
+][0];
 export type ActionDtoShape_eea0fd46233b21fb = [
     undefined | ActionDtoShape_2e0c9e5ffbb48897
 ][0];
@@ -45699,11 +44698,6 @@ export type ActionDtoShape_eeda03c3e7c659ec = [
         missing?: 'basis_unavailable' | 'unpriced' | null | undefined;
     }
 ][0];
-export type ActionDtoShape_eedd3b3b1189c44c = [
-    {
-        kind: 'original';
-    } | ActionDtoShape_4b762445d205010d
-][0];
 export type ActionDtoShape_eee1f70674ef48d8 = [
     {
         owner: 'inactive';
@@ -45719,6 +44713,9 @@ export type ActionDtoShape_eef75d5f5f2bc28f = [
 export type ActionDtoShape_eefd83d1a64b6ec5 = [
     undefined | ActionDtoShape_251d3f0a565749e5
 ][0];
+export type ActionDtoShape_ef03230920d8b052 = [
+    ActionDtoShape_c9c35dd55871374c | ActionDtoShape_c83a8381c781f82b | ActionDtoShape_8e641da312ac54e9
+][0];
 export type ActionDtoShape_ef0476dc7e041007 = [
     {
         v: 1;
@@ -45729,6 +44726,9 @@ export type ActionDtoShape_ef0476dc7e041007 = [
         rootFingerprint: string;
         operationId: string;
     }
+][0];
+export type ActionDtoShape_ef06268cbc8d7049 = [
+    null | ActionDtoShape_006f29d8e51e69fd
 ][0];
 export type ActionDtoShape_ef0d00950dc43670 = [
     {
@@ -45773,13 +44773,16 @@ export type ActionDtoShape_efa5666d8a873666 = [
         cause?: ActionDtoShape_5719c4379d88ecee;
     }
 ][0];
-export type ActionDtoShape_efb1046206811988 = [
+export type ActionDtoShape_efacbba48846af81 = [
     {
-        kind: 'attachment.add';
-        attachmentLocalId: string;
-        value: ActionDtoShape_3a28dc0d1e7e66f1;
-        content?: ActionDtoShape_5228407ad52f3d2a;
-        mentionAt?: ActionDtoShape_b0ff97e09b112702;
+        kind: 'domain';
+        actionId: 'deployments.domains.add' | 'deployments.domains.remove' | 'deployments.domains.verify';
+        environmentId: string;
+        domainId: string;
+        inputDigest: string;
+        authoredMetadataDigest?: string | undefined;
+        temporaryOriginMachineId?: string | undefined;
+        maintenanceSource?: ActionDtoShape_e7a512a290e2d233;
     }
 ][0];
 export type ActionDtoShape_efb1e9047b8bf9ee = [
@@ -45805,6 +44808,15 @@ export type ActionDtoShape_efd0bc42bd921845 = [
 ][0];
 export type ActionDtoShape_efd7346521d31e82 = [
     readonly ActionDtoShape_f2dd90f8fd964c1b[] | undefined
+][0];
+export type ActionDtoShape_efdf75335dd753a6 = [
+    {
+        revision: number;
+        startedAt: null | string;
+        entries: ActionDtoShape_f1f46f88dabe64cd[];
+        featureDecisions?: ActionDtoShape_2601119c776f373a;
+        githubOAuthCallbackUrl?: string | undefined;
+    }
 ][0];
 export type ActionDtoShape_efe3e3a8e2742622 = [
     {
@@ -45853,6 +44865,34 @@ export type ActionDtoShape_f02633f34d64fcc6 = [
 ][0];
 export type ActionDtoShape_f03555069bbdd371 = [
     undefined | ActionDtoShape_9c1ebffdc4064a4d
+][0];
+export type ActionDtoShape_f042aea33a8787c3 = [
+    {
+        mode: 'apply' | 'preview';
+        serverId: string;
+        machineId: string;
+        templateRef: ActionDtoShape_3fe64c47497afbd8;
+        environment: ActionDtoShape_b1be11eee08d1e0a;
+        target: ActionDtoShape_ef78edfdc905c348;
+        destination: ActionDtoShape_1e8d66e076a0855b;
+        bindings: ActionDtoShape_3308d8bad40998e4[];
+        projectSourceId?: string | undefined;
+        newProject?: ActionDtoShape_3a36fe2ea7327f3b;
+        appMappingCorrection?: ActionDtoShape_8d74eb74b9ef1423;
+        intent?: 'add' | undefined;
+        managedRetention?: 'keep' | 'until-delete' | undefined;
+        generatedSecretAudience?: ActionDtoShape_e5fe8f8fa98d9852;
+        connectTo?: undefined | {
+            service: string;
+        };
+        replace?: string[] | undefined;
+        domainBindings?: ActionDtoShape_cef7270528ac1324;
+        volumeBindings?: ActionDtoShape_6886ee663cdc0f90;
+        companions?: string[] | undefined;
+        deploy?: undefined | {
+            requestKey: string;
+        };
+    }
 ][0];
 export type ActionDtoShape_f046ca667316aa41 = [
     {
@@ -45977,23 +45017,6 @@ export type ActionDtoShape_f0b0b8f94e876aa6 = [
         machineSetupRequested?: true | undefined;
     }
 ][0];
-export type ActionDtoShape_f0b3c1ebd29faf63 = [
-    {
-        provenance: ActionDtoShape_fd2c0363213f92eb;
-        sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
-        name: string;
-        body: WidgetDefinitionBodyV1Input<true>;
-        inputs: ActionDtoShape_3fff5b31ea27a451;
-        inputSchema: unknown;
-        v: 1;
-        id: string;
-        description?: string | undefined;
-        publicPresentation?: ActionDtoShape_5ddd925a789401be;
-        sessionInputPath?: string | undefined;
-        connectedAccountPurposeBindings?: ActionDtoShape_37da74f0c846aa41;
-        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
-    }
-][0];
 export type ActionDtoShape_f0bd9a3976d0fcfd = [
     {
         eventId: string;
@@ -46062,6 +45085,27 @@ export type ActionDtoShape_f10473ccf1f12c85 = [
         sourceRevision: number;
         revision: number;
         content: ActionDtoShape_e735eadd241f009d;
+    }
+][0];
+export type ActionDtoShape_f10cfe5104a7ea90 = [
+    {
+        messageRef: ActionDtoShape_f16b03425367b833;
+        content: ActionDtoShape_9517191c05dda0ad;
+        id: string;
+        discussionId: string;
+        localId: null | string;
+        seq: number;
+        authorAccountId: null | string;
+        accountActor: ActionDtoShape_3d3403f4a4280d75;
+        producerV1: ActionDtoShape_d2e8279348131e2f;
+        mentionedAccountIds: string[];
+        createdAt: number;
+        requesterAccountActor?: ActionDtoShape_36f62215e94ef210;
+        addressingV1?: ActionDtoShape_20634686a7da8a51;
+        participantDeliveryV1?: ActionDtoShape_fb54f77af733d6e1;
+        removedAttachments?: ActionDtoShape_20a2b55334133131;
+        replyTarget?: ActionDtoShape_9824ba84f0f8a4e3;
+        docEditProposalDispositionV1?: ActionDtoShape_fa3cb89d1d2b15de;
     }
 ][0];
 export type ActionDtoShape_f116212e006be07d = [
@@ -46230,14 +45274,14 @@ export type ActionDtoShape_f1af0e1f6d75a17a = [
 export type ActionDtoShape_f1bc759f1f0d1536 = [
     Readonly<ActionDtoShape_08fe70695b67dd4e> | undefined
 ][0];
-export type ActionDtoShape_f1d692cc645218ae = [
-    readonly ActionDtoShape_96db6bb5ea80a7be[] | undefined
-][0];
 export type ActionDtoShape_f1d6a2e649ab6e65 = [
     {
         kind: 'partial';
         errorCode: string;
     }
+][0];
+export type ActionDtoShape_f1d98e813af1fdf4 = [
+    readonly ActionDtoShape_479c583a7fde97e1[] | undefined
 ][0];
 export type ActionDtoShape_f1e1fa63a8cfd50d = [
     {
@@ -46247,6 +45291,12 @@ export type ActionDtoShape_f1e1fa63a8cfd50d = [
 ][0];
 export type ActionDtoShape_f1edf10e3298501c = [
     undefined | ActionDtoShape_b5243c8c4dd0ce0a
+][0];
+export type ActionDtoShape_f1f03bba40344327 = [
+    {
+        kind: 'icon';
+        name: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow';
+    }
 ][0];
 export type ActionDtoShape_f1f46f88dabe64cd = [
     {
@@ -46271,17 +45321,6 @@ export type ActionDtoShape_f1fd885aeea614dd = [
     {
         key: ActionDtoShape_16c42ffcc92ac94c;
         value: ActionDtoShape_8ddcc5495eb8f24b;
-    }
-][0];
-export type ActionDtoShape_f2061ad73aa693c9 = [
-    {
-        roleId: string;
-        engine?: ActionDtoShape_8cf7d919ace0869d;
-        runsAs?: ActionDtoShape_3679da8beae1163b;
-        profileId?: string | undefined;
-        workspaceWrites?: 'allow' | 'deny' | undefined;
-        secondOpinion?: 'encouraged' | 'off' | undefined;
-        canDelegateToOtherRoles?: boolean | undefined;
     }
 ][0];
 export type ActionDtoShape_f217bbbd61dff1d2 = [
@@ -46328,6 +45367,14 @@ export type ActionDtoShape_f253b24f1c3f62c2 = [
 ][0];
 export type ActionDtoShape_f256974addb39973 = [
     undefined | ActionDtoShape_a559cb351e0e2e91
+][0];
+export type ActionDtoShape_f25d2931d0f9665b = [
+    {
+        title?: string | undefined;
+        description?: string | undefined;
+        submitLabel?: string | undefined;
+        fields?: ActionDtoShape_9260021670cfea29;
+    }
 ][0];
 export type ActionDtoShape_f25f6bd475997740 = [
     undefined | ActionDtoShape_919dc34111aca1be | ActionDtoShape_07cf7febdec961ca
@@ -46527,17 +45574,10 @@ export type ActionDtoShape_f351ccf55f8fe73b = [
 export type ActionDtoShape_f352c49fc84e0b42 = [
     ActionDtoShape_8dafb4cd7d7cbe2b | ActionDtoShape_30fd59b31927f721
 ][0];
-export type ActionDtoShape_f361fb3999dedbca = [
+export type ActionDtoShape_f3630ae76dd05f33 = [
     {
-        value: unknown;
-        label: string;
-        labelKey?: string | undefined;
-        description?: string | undefined;
-        disabled?: boolean | undefined;
-        icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
-        brand?: ActionDtoShape_6e8d90b5774cf9bc;
-        source?: ActionDtoShape_5f3dbf3d6ccd0479;
-        version?: string | undefined;
+        kind: 'inline';
+        definition: ActionDtoShape_cc4231fadaa10691;
     }
 ][0];
 export type ActionDtoShape_f379225f1c1e9199 = [
@@ -46604,6 +45644,46 @@ export type ActionDtoShape_f3a60d8e5ca7d8ff = [
 ][0];
 export type ActionDtoShape_f3a75de8ad976b76 = [
     null | undefined | ActionDtoShape_9e168a669c0aef58
+][0];
+export type ActionDtoShape_f3b03d7ef2f330d8 = [
+    {
+        id: string;
+        homeId: string;
+        custodianAccountId: string;
+        launch: ActionDtoShape_760c1b772512d398;
+        allocation: 'bound' | 'confirmed-absent' | 'may-exist' | 'unsubmitted';
+        creationState: 'active' | 'canceled';
+        desired: 'delete' | 'rebuild' | 'resume' | 'start' | 'stop' | 'suspend';
+        desiredWhen: 'after-idle' | 'now';
+        intentRevision: number;
+        retention: ActionDtoShape_7b289ed034224780;
+        wakeOnAcceptedMessage: boolean;
+        enrollmentAccountId?: string | undefined;
+        guestCli?: ActionDtoShape_ca06cfe1604502f9;
+        acquisitionMode?: 'resource-bound' | undefined;
+        workspaceAttachment?: ActionDtoShape_48c5d9f669a30430;
+        preset?: ActionDtoShape_2d79904ca1664b72;
+        controller?: ActionDtoShape_b1514a53343d4182;
+        controllerAccess?: ActionDtoShape_e28db0e539c46906;
+        enrollmentIdentity?: ActionDtoShape_6b88f77fbe370482;
+        guestActivityRole?: 'manage' | 'use' | undefined;
+        reviewedFacts?: ActionDtoShape_31f0150082840ee3;
+        machineSetup?: ActionDtoShape_a6109590a0b480b7;
+        nativeOperationRef?: ActionDtoShape_9a036b55bdddaa98;
+        recovery?: ActionDtoShape_bf662a04aa8833b6;
+        bootstrapCredentialRef?: ActionDtoShape_0f760a32190a038a;
+        bootstrapInstalled?: true | undefined;
+        resource?: ActionDtoShape_e5a7dcf1dab2b35a;
+        devcontainerChild?: ActionDtoShape_83236c6ceedd91f5;
+        enrolledMachineId?: string | undefined;
+        desiredAfterMs?: number | undefined;
+        archivedAt?: number | undefined;
+        submittedNativeEffect?: ActionDtoShape_7dafb7098b1285b2;
+        creationScopeRetention?: ActionDtoShape_e8665a9c10d7de91;
+        observation?: ActionDtoShape_6234c859c54f9c24;
+        cleanup?: ActionDtoShape_29b121716997f5ff;
+        retainedWorkflowRoot?: ActionDtoShape_cbc2101313216fb3;
+    }
 ][0];
 export type ActionDtoShape_f3b39655adacbe3f = [
     {
@@ -46856,19 +45936,6 @@ export type ActionDtoShape_f4a4ca2aa7374c94 = [
         promptImageSupport: 'no' | 'unknown' | 'yes';
     }
 ][0];
-export type ActionDtoShape_f4a680ae9850457b = [
-    {
-        roleId: string;
-        name: string;
-        instructions: string;
-        runsAs: ActionDtoShape_057c343b6afad5cb;
-        engine?: ActionDtoShape_8cf7d919ace0869d;
-        profileId?: string | undefined;
-        workspaceWrites?: 'allow' | 'deny' | undefined;
-        secondOpinion?: 'encouraged' | 'off' | undefined;
-        canDelegateToOtherRoles?: boolean | undefined;
-    }
-][0];
 export type ActionDtoShape_f4b15f97bd9b7819 = [
     undefined | ActionDtoShape_a4037bbebb0f71a6
 ][0];
@@ -46916,9 +45983,6 @@ export type ActionDtoShape_f503ab2934dd1993 = [
         targetExists?: boolean | undefined;
     }
 ][0];
-export type ActionDtoShape_f5155b320a4cff3c = [
-    undefined | ActionDtoShape_a91fc83645fa7a1c
-][0];
 export type ActionDtoShape_f51c191c8d709c53 = [
     {
         purpose: ActionDtoShape_54909b83c4ebae92;
@@ -46936,11 +46000,6 @@ export type ActionDtoShape_f51ef7602a95373d = [
         memberRefs: string[];
         totals: ActionDtoShape_2c9f5d2ab90b4e6e;
     }
-][0];
-export type ActionDtoShape_f524514d78d96370 = [
-    ActionDtoShape_efb1046206811988 | ActionDtoShape_efd0bc42bd921845 | ActionDtoShape_8d9e29d66dd2971e | ActionDtoShape_3cb81a16e86d58a5 | ActionDtoShape_57e2be8e9f18bb9f | ActionDtoShape_901c8b63664846f2 | {
-        kind: 'text.clear';
-    } | ActionDtoShape_704d4b90b8d35bae | ActionDtoShape_e0f1aade99028fea | ActionDtoShape_2fc6475cae02a67b
 ][0];
 export type ActionDtoShape_f5265cc3dc9619df = [
     {
@@ -47043,11 +46102,6 @@ export type ActionDtoShape_f59b5a433d8e3c17 = [
 export type ActionDtoShape_f59bccc3f5b34337 = [
     ActionDtoShape_bac7b14a6674ce15 | ActionDtoShape_c8406189ac6e4dfa | ActionDtoShape_d6da36122136b8fe | {
         kind: 'uncertain';
-    }
-][0];
-export type ActionDtoShape_f5b0a7d593ed62fb = [
-    {
-        comment: ActionDtoShape_36c23c4929aebe1b;
     }
 ][0];
 export type ActionDtoShape_f5b176c96749f5ed = [
@@ -47179,6 +46233,16 @@ export type ActionDtoShape_f68a697c8ce4c435 = [
 export type ActionDtoShape_f68c09160226a70e = [
     undefined | ActionDtoShape_7ac42141c21c2e0b
 ][0];
+export type ActionDtoShape_f6953c3d019b7242 = [
+    {
+        v: 1;
+        id: string;
+        definition: ActionDtoShape_5898f7687385ec6e;
+        bindings: Record<string, ActionDtoShape_a21539b6fc70aac1>;
+        displayName?: string | undefined;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
+][0];
 export type ActionDtoShape_f6b22a551aab9331 = [
     ActionDtoShape_dd077c3f44d96673 | {
         status: 'failed';
@@ -47245,17 +46309,6 @@ export type ActionDtoShape_f714ba1ad656d63c = [
         attemptId: string;
     }
 ][0];
-export type ActionDtoShape_f71534af61ed5424 = [
-    {
-        roleId: string;
-        role: ActionDtoShape_f9b7530596064709;
-        shared: boolean;
-        viewOnly: boolean;
-        migratedFromV0_2: boolean;
-        revision?: ActionDtoShape_fd53b42ff78cf321;
-        pluginDisplayName?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_f717ea47542985dd = [
     {
         kind: 'unavailable';
@@ -47307,13 +46360,6 @@ export type ActionDtoShape_f74879e73d2bf980 = [
 export type ActionDtoShape_f77811a762fa58a2 = [
     undefined | ActionDtoShape_882e671294106390[]
 ][0];
-export type ActionDtoShape_f780be58ea140cca = [
-    {
-        preset: ActionDtoShape_4a9c801777a03efd;
-        presetContent: ActionDtoShape_218c9981e381146a;
-        delegated: boolean;
-    }
-][0];
 export type ActionDtoShape_f7961537ab4e89ee = [
     {
         localCause: 'native_configure_refused' | 'native_delete_refused';
@@ -47335,9 +46381,6 @@ export type ActionDtoShape_f7bec3e471ec919f = [
         sessionMemoryCeiling: ActionDtoShape_350367e87773dd8b;
         keepAwake: 'off' | 'on' | 'on_power';
     }
-][0];
-export type ActionDtoShape_f7c44ec44d29e98e = [
-    readonly ActionDtoShape_0f7e840392fac287[] | undefined
 ][0];
 export type ActionDtoShape_f7c802bc8bcea2f3 = [
     {
@@ -47461,6 +46504,14 @@ export type ActionDtoShape_f84bfc2d5eb63898 = [
         remote?: ActionDtoShape_e74d8de8284b8442;
     }
 ][0];
+export type ActionDtoShape_f84ec917b194bb0e = [
+    {
+        v: 1;
+        surface: ActionDtoShape_964ce6373ebb5217;
+        items: (ActionDtoShape_b2f8a775031f1cf7)[];
+        name?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_f85c9e34395c98b7 = [
     null | {
         t: 'encrypted';
@@ -47485,6 +46536,13 @@ export type ActionDtoShape_f87bb4d1141d24a6 = [
         clientId?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_f87e07e8ce1b93dd = [
+    {
+        key: string;
+        value: PluginJsonValueV2;
+        presentation: ActionDtoShape_c93a81fb816c387f;
+    }
+][0];
 export type ActionDtoShape_f883cfc96b0f10d7 = [
     {
         kind: 'base64-bytes';
@@ -47501,6 +46559,13 @@ export type ActionDtoShape_f8c5b596a92c78f5 = [
 ][0];
 export type ActionDtoShape_f8c7184c04fb1d8b = [
     undefined | ActionDtoShape_81d32014c09b86e1
+][0];
+export type ActionDtoShape_f8ca946285305ae2 = [
+    {
+        kind: 'new';
+        seed: ActionDtoShape_b8d0fce09e3dae5b;
+        spawn?: ActionDtoShape_35137b34cf814894;
+    }
 ][0];
 export type ActionDtoShape_f8d7483befa79d1a = [
     ActionDtoShape_4a720624dc90e1ac | ActionDtoShape_4193d4f836c07578 | {
@@ -47729,19 +46794,6 @@ export type ActionDtoShape_f9a5830e1e7b9b2f = [
         headersPatch?: ActionDtoShape_11b1fa206a631e35;
     }
 ][0];
-export type ActionDtoShape_f9b7530596064709 = [
-    {
-        name: string;
-        instructions: string;
-        runsAs: ActionDtoShape_057c343b6afad5cb;
-        workspaceWrites: 'allow' | 'deny';
-        secondOpinion: 'encouraged' | 'off';
-        enabled: boolean;
-        engine?: ActionDtoShape_cb63c0a65e12e3d7;
-        profileId?: string | undefined;
-        canDelegateToOtherRoles?: boolean | undefined;
-    }
-][0];
 export type ActionDtoShape_f9c3cf2dfcc1d304 = [
     undefined | ActionDtoShape_190cc1805c5e703d
 ][0];
@@ -47753,9 +46805,6 @@ export type ActionDtoShape_f9d16a93a8f56a40 = [
 ][0];
 export type ActionDtoShape_f9d87fe948106e50 = [
     ActionDtoShape_207ccdbfa17b2dd6 | ActionDtoShape_7abc6a4f11c67d7b
-][0];
-export type ActionDtoShape_f9dab421e303e2f7 = [
-    undefined | ActionDtoShape_58a810bf3e18484e
 ][0];
 export type ActionDtoShape_f9e5c45928d1f19d = [
     {
@@ -48035,6 +47084,9 @@ export type ActionDtoShape_fb2f45d255ff2f24 = [
         comment?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_fb54f77af733d6e1 = [
+    (ActionDtoShape_3a5bf5f4be145bea)[] | undefined
+][0];
 export type ActionDtoShape_fb5b7ccce9eef3bf = [
     {
         status: 'fresh' | 'stale_or_missing';
@@ -48098,6 +47150,38 @@ export type ActionDtoShape_fbb5ace753c0b92b = [
         account: ActionDtoShape_8d1c121da3206070;
         expectedConfigurationRevision?: string | undefined;
         machineId?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_fbbfecd61ed2ccca = [
+    {
+        actionDefault?: ActionDtoShape_cb79307c5b1337a7;
+        sessionName?: string | undefined;
+        initialSessionFacts?: ActionDtoShape_74faeb0eb8dcfca5;
+        promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
+        prompt?: string | undefined;
+        currentUiContext?: ActionDtoShape_77610871facf93c6;
+        forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
+        profileId?: string | undefined;
+        agentTarget?: ActionDtoShape_6ebefebd9fe5f287;
+        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
+        origin?: ActionDtoShape_044d9e3eb6c5f832;
+        checkoutIntent?: 'ask' | 'createWorktree' | 'none' | 'preparedReviewWorkspace' | 'reuseWorkspace' | undefined;
+        placement?: ActionDtoShape_1fe36992dc34c5a4;
+        directoryIntent?: ActionDtoShape_f66eff3baa263ebd;
+        candidates?: ActionDtoShape_d366d67d4446e7e4;
+        attachments?: ActionDtoShape_5ebd10e805dd3375;
+    }
+][0];
+export type ActionDtoShape_fbc2e44275763d2d = [
+    {
+        expectedRevision: number;
+        environmentId: string;
+        requestKey: string;
+        targetLinkId: string;
+        expectedTargetLinkRevision: number;
+        kind: "domainDns";
+        actionId: "deployments.domains.verify";
+        temporaryOriginMachineId?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_fbcaec7f82829284 = [
@@ -48270,16 +47354,6 @@ export type ActionDtoShape_fcd0590696a31575 = [
 export type ActionDtoShape_fcdddb5bb096dbb8 = [
     string | ActionDtoShape_a3772375c0262535 | ActionDtoShape_8539b5164cd85b57
 ][0];
-export type ActionDtoShape_fce75389bf134d17 = [
-    {
-        mergedPrs?: number | undefined;
-        peakParallel?: number | undefined;
-        weeklyPeakParallel?: ActionDtoShape_bb076644bc0ea832;
-        sessionDurations?: ActionDtoShape_7bd68bbed4e9afcc;
-        dayNightActivity?: ActionDtoShape_5006bf75bd65dc8f;
-        agentTimeMs?: number | undefined;
-    }
-][0];
 export type ActionDtoShape_fcfaffe6967ce458 = [
     {
         pendingAll?: number | undefined;
@@ -48379,6 +47453,23 @@ export type ActionDtoShape_fd301a8e66ef7c3a = [
         target: ActionDtoShape_a49413f2203331f5;
     }
 ][0];
+export type ActionDtoShape_fd3a75d6338871ac = [
+    {
+        provenance: ActionDtoShape_fd2c0363213f92eb;
+        sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
+        name: string;
+        body: WidgetDefinitionBodyV1;
+        inputs: ActionDtoShape_28f4d502ba82b535;
+        inputSchema: PluginJsonSchemaV2;
+        v: 1;
+        id: string;
+        description?: string | undefined;
+        publicPresentation?: ActionDtoShape_7e1460abd89ac8f8;
+        sessionInputPath?: string | undefined;
+        connectedAccountPurposeBindings?: ActionDtoShape_37da74f0c846aa41;
+        networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
+    }
+][0];
 export type ActionDtoShape_fd53b42ff78cf321 = [
     undefined | ActionDtoShape_968a7793d24a089b
 ][0];
@@ -48410,6 +47501,21 @@ export type ActionDtoShape_fd693ab9e4f8c885 = [
     {
         instanceId: string;
         surface: ActionDtoShape_964ce6373ebb5217;
+    }
+][0];
+export type ActionDtoShape_fd775899348bed00 = [
+    {
+        kind: 'action';
+        phase: 'after' | 'before';
+        actionIds: unknown[];
+        mode?: 'notify' | 'wait' | undefined;
+        subjectKind?: string | undefined;
+        onFailure?: 'ask' | 'refuse' | undefined;
+        subjectKey?: string | undefined;
+        automationId?: string | undefined;
+        triggerId?: string | undefined;
+        enabled?: boolean | undefined;
+        setUpBy?: ActionDtoShape_f457a8f14d6ae5ee;
     }
 ][0];
 export type ActionDtoShape_fd78ee8bc51700a8 = [
@@ -48565,21 +47671,8 @@ export type ActionDtoShape_fe01839ae6aad996 = [
 export type ActionDtoShape_fe04b1aa87d72eae = [
     ActionDtoShape_088b36f1559a878e | ActionDtoShape_5b042ec8e80098b1 | ActionDtoShape_b5ee0db23d6a273d
 ][0];
-export type ActionDtoShape_fe0907c66d1001dd = [
-    {
-        kind: 'background_run';
-        intent: 'agent' | 'delegate' | 'memory_hints' | 'plan' | 'review' | 'scm_commit_message' | 'scm_diff_summary' | 'task' | 'voice_agent';
-    }
-][0];
 export type ActionDtoShape_fe1743cae64d219f = [
     undefined | ActionDtoShape_59024e46d2d74209[]
-][0];
-export type ActionDtoShape_fe1f6677f1782332 = [
-    {
-        key: string;
-        value: unknown;
-        presentation: ActionDtoShape_a93d225f4096cade;
-    }
 ][0];
 export type ActionDtoShape_fe216d1c89fea53f = [
     undefined | ActionDtoShape_b48c8a8972ece618 | ActionDtoShape_2de0100416d61822
@@ -48740,6 +47833,13 @@ export type ActionDtoShape_fee79d7fd09cf97f = [
 export type ActionDtoShape_ff07c90b2db1d811 = [
     (ActionDtoShape_12a5a17a3f23e0ef)[] | undefined
 ][0];
+export type ActionDtoShape_ff0f17a4ee0e1848 = [
+    {
+        document: ActionDtoShape_968f60e7bb716587;
+        input?: undefined | unknown[];
+        renderedText?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_ff1d938486d32642 = [
     {
         ok: true;
@@ -48756,6 +47856,14 @@ export type ActionDtoShape_ff248d78d224738a = [
 export type ActionDtoShape_ff27351c18c8efa5 = [
     undefined | ActionDtoShape_4fc6d922d301a72a
 ][0];
+export type ActionDtoShape_ff37848eba886f0a = [
+    {
+        kind: 'widget';
+        instance: ActionDtoShape_5aa02029b443f29b;
+        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
+        frameStyle?: 'card' | 'plain' | undefined;
+    }
+][0];
 export type ActionDtoShape_ff432aa37ba48383 = [
     {
         kind: 'api_equivalent' | 'estimated' | 'invoice' | 'reported' | 'unpriced';
@@ -48771,25 +47879,11 @@ export type ActionDtoShape_ff432aa37ba48383 = [
 export type ActionDtoShape_ff441d8968e6e97a = [
     undefined | ActionDtoShape_30f889ef0c30718c | ActionDtoShape_147d3ce7360e760f | ActionDtoShape_74742de5b8b7b990 | ActionDtoShape_7119967e468fdd90
 ][0];
-export type ActionDtoShape_ff446f1480e43246 = [
-    undefined | ActionDtoShape_8e212fa007afb651
-][0];
 export type ActionDtoShape_ff46cad44df80000 = [
     {
         status: 'degraded' | 'down' | 'unknown' | 'up';
         evidence: ActionDtoShape_b8bce6882fd5d98e;
         cause?: ActionDtoShape_5507e775dc596160;
-    }
-][0];
-export type ActionDtoShape_ff4d7a0159bfbec5 = [
-    {
-        id: string;
-        kind: 'group';
-        hidden: boolean;
-        hideable: true;
-        frameStyle: 'card' | 'plain';
-        group: ActionDtoShape_a135f6e5a6fe10c8;
-        children: ActionDtoShape_82393f334cc65423[];
     }
 ][0];
 export type ActionDtoShape_ff4e1e9e24b169ee = [
@@ -48803,15 +47897,6 @@ export type ActionDtoShape_ff536eef8fded45c = [
     {
         mcp: ActionDtoShape_2470cf8055ad54c0;
         skills: ActionDtoShape_2470cf8055ad54c0;
-    }
-][0];
-export type ActionDtoShape_ff58efcfd106e667 = [
-    {
-        kind: 'widget';
-        instance: ActionDtoShape_99706e9ecf66c138;
-        size?: 'full' | 'large' | 'medium' | 'small' | 'tall' | 'wide' | undefined;
-        frameStyle?: 'card' | 'plain' | undefined;
-        area?: 'aside' | 'main' | undefined;
     }
 ][0];
 export type ActionDtoShape_ff5d13efc3ae0007 = [
@@ -48847,17 +47932,25 @@ export type ActionDtoShape_ff6d03418cd95dcc = [
 export type ActionDtoShape_ff6f711c9a8a1f62 = [
     undefined | ActionDtoShape_2b9f405808434580
 ][0];
+export type ActionDtoShape_ff8b680a018eff2c = [
+    {
+        adaptiveHaze: boolean;
+        look: ActionDtoShape_858b091d49d60dd0;
+        credit: ActionDtoShape_27b439b6fce19d50;
+        dark: 'dusk' | 'night';
+        kind: 'painting' | 'photo';
+        title: string;
+        horizon: ActionDtoShape_99fc2ecfa2916bf7;
+        hour: number;
+        focus: ActionDtoShape_ca852be355e1c6df;
+        grades: ActionDtoShape_aae8062c7e9e0c2a;
+        themes?: ('dark' | 'light')[] | undefined;
+        adjust?: ActionDtoShape_b4cc332f877fb11c;
+    }
+][0];
 export type ActionDtoShape_ff8d9f6f80bdf734 = [
     ActionDtoShape_472efc5c965ecc6c & {
         clientId?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_ff94abf3e5abe5ca = [
-    {
-        ok: true;
-        status: 'cancelled' | 'failed' | 'running' | 'succeeded' | 'timeout';
-        disposition: 'snapshot';
-        result: ActionDtoShape_1306c10c68208990;
     }
 ][0];
 export type ActionDtoShape_ffa9bddd678c3c81 = [

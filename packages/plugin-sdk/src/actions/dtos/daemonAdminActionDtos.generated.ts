@@ -12,6 +12,7 @@ export type DaemonAdminActionInputById = {
             session?: boolean | undefined;
             provider?: boolean | undefined;
         };
+        scope?: 'doctor' | undefined;
     };
     readonly "bugreport.getLogTail": {
         [x: string]: unknown;

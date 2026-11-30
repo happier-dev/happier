@@ -27,8 +27,8 @@ export type ProvidersActionInputById = {
         action: 'createContribution';
         contributionKey: string;
         connectionId: string;
-        savedSecretId: null | string;
         enable: boolean;
+        savedSecretId: null | string;
         authoringReview?: undefined | {
             candidateId: null | string;
             fingerprint: string;
@@ -43,8 +43,8 @@ export type ProvidersActionInputById = {
         action: 'createCustom';
         connectionId: string;
         template: ActionDtoShape_606eac3cdd2b56d4;
-        savedSecretId: null | string;
         enable: boolean;
+        savedSecretId: null | string;
         manualModels?: undefined | ActionDtoShape_9e7d3920196a38a1[];
         machineId?: string | undefined;
     };
@@ -120,10 +120,10 @@ export type ProvidersActionInputById = {
     readonly "providers.models.projection": {
         mode?: 'management' | 'picker' | undefined;
         agentTargetKey: string;
-        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
-        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         application?: ActionDtoShape_fedb09e60fd0dcff;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
+        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         currentSelection?: ActionDtoShape_56c0264516797c5f;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
@@ -210,8 +210,8 @@ export type ProvidersActionInputById = {
         action: 'confirmExperimental';
         agentTargetKey: string;
         connectionId: string;
-        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         compatibilityFingerprint: string;
+        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         catalogSourceKey?: string | undefined;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
