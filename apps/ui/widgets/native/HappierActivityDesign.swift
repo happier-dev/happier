@@ -128,6 +128,10 @@ struct ActivityReadingText: View {
   }
 }
 
+func liveActivityString(_ key: String) -> String {
+  NSLocalizedString(key, tableName: "LiveActivity", comment: "")
+}
+
 // MARK: - Shared snapshot facts
 
 struct ActivityIdentity: Decodable, Hashable {

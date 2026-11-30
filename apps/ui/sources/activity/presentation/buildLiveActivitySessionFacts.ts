@@ -85,6 +85,16 @@ export function readLiveActivityPermissionChoices(candidate: SessionActivityAtte
     return selectLiveActivityPermissionChoices(readPermissionOffers(candidate, request));
 }
 
+export function readSystemActivitySessionFacts(candidate: SessionActivityAttention, showIdentity: boolean) {
+    const { bucket, tone } = candidate.workStatus;
+    return {
+        work: { bucket, tone },
+        turnStartedAtMs: readSessionTurnStartedAtMs(candidate.presentationSource?.lifecycle ?? candidate.session),
+        request: readLiveActivityAskRequest(candidate),
+        identity: showIdentity ? readIdentity(candidate) : { kind: 'planet', assetKey: 'planet' } as const,
+    };
+}
+
 export function buildLiveActivitySessionFacts(params: Readonly<{
     candidate: SessionActivityAttention;
     previewCeiling: AttentionPreviewBehavior;
@@ -94,13 +104,9 @@ export function buildLiveActivitySessionFacts(params: Readonly<{
     readPendingAction?: (requestId: string) => LiveActivityPendingAction | null;
 }>): LiveActivitySessionFacts {
     const { candidate } = params;
-    const { bucket, tone } = candidate.workStatus;
-    const request = readLiveActivityAskRequest(candidate);
-    const identity = params.showIdentity ? readIdentity(candidate) : { kind: 'planet', assetKey: 'planet' } as const;
+    const { request, ...sessionFacts } = readSystemActivitySessionFacts(candidate, params.showIdentity);
     const facts = {
-        work: { bucket, tone },
-        turnStartedAtMs: readSessionTurnStartedAtMs(candidate.presentationSource?.lifecycle ?? candidate.session),
-        identity,
+        ...sessionFacts,
         pendingAction: request ? params.readPendingAction?.(request.id) ?? null : null,
         previewCeiling: params.previewCeiling,
     } as const;

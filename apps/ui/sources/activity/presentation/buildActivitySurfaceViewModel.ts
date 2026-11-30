@@ -12,7 +12,12 @@ import {
     createActivitySurfaceSessionTarget,
 } from '@/activity/actions/activitySurfaceTargets';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
-import { buildLiveActivitySessionFacts, type LiveActivityPendingAction, type LiveActivitySessionFacts } from './buildLiveActivitySessionFacts';
+import {
+    buildLiveActivitySessionFacts,
+    readSystemActivitySessionFacts,
+    type LiveActivityPendingAction,
+    type LiveActivitySessionFacts,
+} from './buildLiveActivitySessionFacts';
 import { resolveSessionContextLine } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { readSessionListPresentationDisplay } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -115,6 +120,10 @@ type LiveActivityPresentation = Readonly<{
     readPendingAction?: (requestId: string) => LiveActivityPendingAction | null;
 }>;
 
+export type ActivitySurfaceWidgetSessionViewModel = ActivitySurfaceSessionViewModel
+    & Pick<LiveActivitySessionFacts, 'work' | 'identity'>
+    & Readonly<{ sinceMs: number | null }>;
+
 export type ActivitySurfaceItemViewModel = Readonly<{
     key: string;
     interactionTarget: string;
@@ -137,9 +146,13 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
 export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams & {
     liveActivity: LiveActivityPresentation;
 }): ActivitySurfaceSessionViewModel & { liveActivity: LiveActivitySessionFacts };
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams & {
+    widget: true;
+}): ActivitySurfaceWidgetSessionViewModel;
 export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams): ActivitySurfaceSessionViewModel;
 export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemViewModelParams | (BuildActivitySurfaceViewModelParams & {
     liveActivity?: LiveActivityPresentation;
+    widget?: true;
 })): ActivitySurfaceItemViewModel | (ActivitySurfaceSessionViewModel & { liveActivity?: LiveActivitySessionFacts }) {
     if ('privacyMode' in params) {
         const { candidate, privacyMode, policy } = params;
@@ -164,7 +177,10 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
     const mayShowPrivateContent = !isStatusOnly && contentReadable;
     const mayShowWorkspace = params.showMachinePath && mayShowPrivateContent && privacyMode === 'include_preview';
     const statusText = params.candidate.workStatus.word;
-    const liveActivityStatusOnly = params.liveActivity !== undefined && (privacyMode === 'status_only' || isStatusOnly);
+    const systemStatusOnly = (params.widget || params.liveActivity !== undefined) && (privacyMode === 'status_only' || isStatusOnly);
+    const showIdentity = mayShowPrivateContent && !systemStatusOnly;
+    const systemPreviewCeiling = systemStatusOnly || !contentReadable ? 'status_only' : privacyMode;
+    const widgetFacts = params.widget ? readSystemActivitySessionFacts(params.candidate, showIdentity) : null;
     const contextLine = resolveSessionContextLine(params.candidate.context, {
         showWorkspace: mayShowWorkspace,
         showHome: params.showHome,
@@ -176,7 +192,7 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
         serverName: params.candidate.serverName ?? null,
         sessionId: params.candidate.sessionId,
         contextLine,
-        title: liveActivityStatusOnly ? statusText : resolveViewModelTitle({
+        title: systemStatusOnly ? statusText : resolveViewModelTitle({
             candidate: params.candidate,
             mayShowPrivateContent,
             candidateNamesContent: contentReadable,
@@ -193,7 +209,7 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
             privacyMode,
             showPreviewText: params.showPreviewText,
         }),
-        statusText: resolveViewModelStatusText({
+        statusText: systemStatusOnly ? null : resolveViewModelStatusText({
             statusText,
             privacyMode,
         }),
@@ -215,11 +231,16 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
         canExecuteDirectActions: params.candidate.directActionCapability?.canExecute ?? false,
         updatedAt: params.candidate.presentationSource?.lifecycle.updatedAt ?? params.candidate.session.updatedAt,
         isPrimary: params.isPrimary,
+        ...(widgetFacts ? {
+            work: widgetFacts.work,
+            identity: widgetFacts.identity,
+            sinceMs: (systemPreviewCeiling === 'status_only' ? null : widgetFacts.request?.createdAt)
+                ?? widgetFacts.turnStartedAtMs,
+        } : {}),
         ...(params.liveActivity ? { liveActivity: buildLiveActivitySessionFacts({
             candidate: params.candidate,
-            previewCeiling: liveActivityStatusOnly || !contentReadable ? 'status_only'
-                : restrictAttentionPreviewBehavior(privacyMode, params.showPreviewText ? 'include_preview' : 'title_only'),
-            showIdentity: mayShowPrivateContent && !liveActivityStatusOnly,
+            previewCeiling: restrictAttentionPreviewBehavior(systemPreviewCeiling, params.showPreviewText ? 'include_preview' : 'title_only'),
+            showIdentity,
             showSummary: mayShowPrivateContent && privacyMode === 'include_preview' && params.showPreviewText,
             allowActions: mayShowPrivateContent && privacyMode === 'include_preview'
                 && params.policy.liveActivities.allowActionButtons

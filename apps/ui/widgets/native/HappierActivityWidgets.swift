@@ -112,7 +112,7 @@ struct WidgetSurfaceModel {
     return word
   }
 
-  var staleLabel: String? { isStale ? snapshot.labels?.staleLabel : nil }
+  var staleLabel: String? { isStale ? snapshot.labels?.staleLabel.map(liveActivityString) : nil }
 
   func stateColor(_ session: WidgetSurfaceSession) -> Color {
     isStale ? palette.secondary : palette.stateColor(for: session.phase)

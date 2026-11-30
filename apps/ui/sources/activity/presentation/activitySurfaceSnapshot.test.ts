@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
+import { buildLiveActivitySnapshots } from '@/activity/adapters/ios/liveActivities/buildLiveActivitySnapshots';
+import { t } from '@/text';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 
@@ -229,5 +232,79 @@ describe('buildActivitySurfaceSnapshot', () => {
 
         expect(snapshot.defaultTarget).toBe('open-inbox');
         expect(snapshot.primary?.target).toBe('open-session:permission');
+    });
+});
+
+function widgetSession(id: string, ask = false, title = 'PRIVATE title') {
+    return createSessionFixture({
+        id, serverId: 'home', encryptionMode: 'plain', active: true, presence: 'online',
+        thinking: true, thinkingAt: 900, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: 900,
+        pendingPermissionRequestCount: ask ? 1 : 0,
+        ...(ask ? { agentState: { controlledByUser: null, requests: {
+            permission: { kind: 'permission', tool: 'Bash', arguments: { command: 'echo PRIVATE' }, createdAt: 950 },
+        } } } : {}),
+        metadata: { flavor: 'claude', path: '/private', host: 'host', summary: { text: title, updatedAt: 900 } },
+    });
+}
+
+describe('native widget snapshot contract', () => {
+    it('shares the Live Activity work, identity and timer and keeps status-only Sessions generic', () => {
+        const sessions = [widgetSession('ask', true)];
+        const nowMs = 1_000;
+        for (const privacyMode of ['include_preview', 'status_only'] as const) {
+            const policy = resolveActivitySurfacePolicy({ activitySurfacePrivacyMode: privacyMode });
+            const [live] = buildLiveActivitySnapshots({ sessions, policy, nowMs });
+            const widget = buildActivitySurfaceSnapshot({ sessions, policy, nowMs });
+            if (!live) throw new Error('Expected a Live Activity for the fixture');
+            expect(widget.primary).toMatchObject({
+                work: live.work,
+                identity: live.identity,
+                sinceMs: live.ask?.sinceMs ?? live.turnStartedAtMs,
+            });
+            expect(widget.staleAt).toBe(live.staleAt);
+            expect(widget.defaultRoute).toBe('/session/ask?serverId=home');
+            expect(widget.inboxRoute).toBe('/inbox');
+            if (privacyMode === 'status_only') {
+                expect(widget.primary?.title).toBeTruthy();
+                expect(JSON.stringify(widget)).not.toContain('PRIVATE');
+                expect(widget.primary?.identity).toEqual({ kind: 'planet', assetKey: 'planet' });
+            }
+        }
+        const running = buildActivitySurfaceSnapshot({
+            sessions: [widgetSession('running')],
+            policy: resolveActivitySurfacePolicy({ homeScreenWidgetsMode: 'running' }),
+            nowMs,
+        });
+        expect(running.primary).toMatchObject({ work: { bucket: 'working' }, sinceMs: 900 });
+    });
+
+    it('serializes the stored fields read by the Swift widget decoder', () => {
+        const swift = (name: string) => readFileSync(new URL('../../../widgets/native/' + name, import.meta.url), 'utf8');
+        const widgets = swift('HappierActivityWidgets.swift');
+        const design = swift('HappierActivityDesign.swift');
+        // These structs use synthesized Decodable. Read their stored property names so a
+        // rename on either side breaks this test, including fields Swift would silently skip.
+        const expectSwiftKeys = (source: string, name: string, value: Record<string, unknown>) => {
+            const body = source.match(new RegExp(`^struct ${name}: [^{]+\\{([\\s\\S]*?)^\\}`, 'm'))?.[1] ?? '';
+            const keys = [...body.matchAll(/^  let (\w+):/gm)].map((match) => match[1]);
+            expect(keys.length, name).toBeGreaterThan(0);
+            expect(Object.keys(value), name).toEqual(expect.arrayContaining(keys));
+        };
+        const snapshot = buildActivitySurfaceSnapshot({
+            sessions: [widgetSession('ask', true)],
+            policy: resolveActivitySurfacePolicy({ activitySurfaceTapTarget: 'open_sessions' }),
+            nowMs: 1_000,
+        });
+        const json = JSON.parse(JSON.stringify(snapshot));
+        expectSwiftKeys(widgets, 'WidgetSurfaceSnapshot', json);
+        expectSwiftKeys(widgets, 'WidgetSurfaceSession', json.primary);
+        expectSwiftKeys(widgets, 'WidgetSurfaceSession', json.sessions[0]);
+        expectSwiftKeys(widgets, 'WidgetSurfaceCounts', json.summaryCounts);
+        expectSwiftKeys(widgets, 'WidgetSurfaceLabels', json.labels);
+        expectSwiftKeys(design, 'ActivityWork', json.primary.work);
+        expectSwiftKeys(design, 'ActivityIdentity', json.primary.identity);
+        expect(json.defaultRoute).toBe(json.inboxRoute);
+        expect(json.labels.emptyLine).toBe(t('inbox.work.empty.title'));
+        expect(json.labels.staleLabel).toBe('liveActivity.stale');
     });
 });

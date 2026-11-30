@@ -11,10 +11,6 @@ import UIKit
 import WidgetKit
 internal import ExpoWidgets
 
-private func liveActivityString(_ key: String) -> String {
-  NSLocalizedString(key, tableName: "LiveActivity", comment: "")
-}
-
 // MARK: - Snapshot (decoded JSON; every field optional so an older activity still renders)
 
 struct LiveActivityChoice: Decodable, Hashable {

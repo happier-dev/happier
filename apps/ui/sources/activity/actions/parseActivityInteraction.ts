@@ -86,7 +86,7 @@ function resolveServerUrl(data: unknown): string | null {
     return normalized ? normalized : null;
 }
 
-function resolveActivitySurfaceRoute(actionIdentifier: string, data: unknown): string | null {
+export function resolveActivitySurfaceRoute(actionIdentifier: string, data: unknown): string | null {
     if (actionIdentifier === 'open-inbox') {
         return '/inbox';
     }

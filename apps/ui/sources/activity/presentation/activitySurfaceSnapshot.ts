@@ -1,22 +1,20 @@
+import { ACTIVITY_SURFACE_TARGETS } from '@/activity/actions/activitySurfaceTargets';
+import { resolveActivitySurfaceRoute } from '@/activity/actions/parseActivityInteraction';
 import { buildActivityOverviewSnapshot } from '@/activity/attention/buildActivityOverviewSnapshot';
 import type { ActivityAttentionItem, ActivityOverviewSnapshot } from '@/activity/attention/activityAttentionTypes';
 import { resolveActivitySurfacePolicy, type ActivitySurfacePolicy, type ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { buildActivitySurfaceCountsViewModel } from '@/activity/presentation/buildActivitySurfaceCountsViewModel';
 import {
-    buildActivitySurfaceViewModels,
     buildActivitySurfaceViewModel,
+    resolvePrimaryActivitySurfaceTarget,
     type ActivitySurfaceCandidatePrivacyModeResolver,
     type ActivitySurfaceItemViewModel,
+    type ActivitySurfaceWidgetSessionViewModel,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
-import type {
-    ActivitySurfaceCountsViewModel,
-    ActivitySurfaceSessionViewModel,
-} from '@/activity/presentation/activitySurfaceViewModels';
-import {
-    createWidgetSelectionSpec,
-} from '@/activity/selection/activitySurfaceSelectionTypes';
+import type { ActivitySurfaceCountsViewModel } from '@/activity/presentation/activitySurfaceViewModels';
+import { createWidgetSelectionSpec } from '@/activity/selection/activitySurfaceSelectionTypes';
 import { resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
-import { resolvePrimaryActivitySurfaceTarget } from '@/activity/presentation/buildActivitySurfaceViewModel';
+import { DEFAULT_ACTIVITY_SURFACE_TIMING } from '@/activity/source/buildActivityOverviewFromSource';
 import type { SessionPresentationRecord as Session } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { t } from '@/text';
 
@@ -24,6 +22,8 @@ export type ActivitySurfaceSnapshotLabels = Readonly<{
     focusTitle: string;
     sessionsTitle: string;
     emptyTitle: string;
+    emptyLine: string;
+    staleLabel: 'liveActivity.stale';
     openLabel: string;
     inboxLabel: string;
     attentionLabel: string;
@@ -34,13 +34,16 @@ export type ActivitySurfaceSnapshotLabels = Readonly<{
 export type ActivitySurfaceSnapshot = Readonly<{
     version: 1;
     generatedAt: number;
+    staleAt: number;
     counts: ReturnType<typeof buildActivityOverviewSnapshot>['counts'];
     summaryCounts: ActivitySurfaceCountsViewModel;
-    primary: ActivitySurfaceSessionViewModel | null;
-    sessions: readonly ActivitySurfaceSessionViewModel[];
+    primary: ActivitySurfaceWidgetSessionViewModel | null;
+    sessions: readonly ActivitySurfaceWidgetSessionViewModel[];
     items?: readonly ActivitySurfaceItemViewModel[];
     primaryItem?: ActivitySurfaceItemViewModel;
     defaultTarget: string;
+    defaultRoute: string | null;
+    inboxRoute: string | null;
     labels: ActivitySurfaceSnapshotLabels;
 }>;
 
@@ -61,6 +64,8 @@ function buildActivitySurfaceSnapshotLabels(policy: ActivitySurfacePolicy): Acti
         focusTitle: t('settingsNotifications.activitySurfaces.liveActivities.focusedTitle'),
         sessionsTitle,
         emptyTitle: t('tabs.sessions'),
+        emptyLine: t('inbox.work.empty.title'),
+        staleLabel: 'liveActivity.stale',
         openLabel: t('common.open'),
         inboxLabel: t('tabs.inbox'),
         attentionLabel: t('settingsNotifications.activitySurfaces.widgets.attentionTitle'),
@@ -87,14 +92,20 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
         overview,
         selection: createWidgetSelectionSpec(policy),
     });
-    const sessions = buildActivitySurfaceViewModels({
-        candidates: slots.selectedSessions,
+    const sessions = slots.selectedSessions.map((candidate, index) => buildActivitySurfaceViewModel({
+        candidate,
         policy,
         showMachinePath: policy.widgets.showMachinePath,
         showPreviewText: policy.widgets.showPreviewText,
+        isPrimary: index === 0,
         nowMs,
         resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
-    });
+        widget: true,
+    }));
+    const primary = sessions[0] ?? null;
+    const staleAfterMs = slots.selectedSessions[0]?.surfaceTiming?.homeWidget.staleAfterMs
+        ?? DEFAULT_ACTIVITY_SURFACE_TIMING.homeWidget.staleAfterMs;
+    const defaultTarget = resolvePrimaryActivitySurfaceTarget(policy, primary?.sessionId ?? null, primary?.serverId);
     const items = slots.selectedCandidates.flatMap(candidate => candidate.kind === 'item'
         ? [buildActivitySurfaceViewModel({ candidate, policy,
             privacyMode: params.resolveItemPrivacyMode?.(candidate) ?? policy.privacyMode })] : []);
@@ -103,17 +114,16 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
     return {
         version: 1,
         generatedAt: nowMs,
+        staleAt: nowMs + staleAfterMs,
         counts: overview.counts,
         summaryCounts: buildActivitySurfaceCountsViewModel(overview.counts),
-        primary: sessions[0] ?? null,
+        primary,
         sessions,
         ...(items.length ? { items } : {}),
         ...(primaryItem ? { primaryItem } : {}),
-        defaultTarget: resolvePrimaryActivitySurfaceTarget(
-            policy,
-            sessions[0]?.sessionId ?? null,
-            sessions[0]?.serverId ?? null,
-        ),
+        defaultTarget,
+        defaultRoute: resolveActivitySurfaceRoute(defaultTarget, null),
+        inboxRoute: resolveActivitySurfaceRoute(ACTIVITY_SURFACE_TARGETS.openInbox, null),
         labels: buildActivitySurfaceSnapshotLabels(policy),
     };
 }
