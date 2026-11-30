@@ -56,6 +56,21 @@ export async function listPosthogSavedInsights(
     })).result;
 }
 
+// Saved Trends retain the configured revenue currency and the property key.
+const monetaryProperties: ReadonlySet<string> = new Set([
+    'revenue', 'price', '$virt_revenue', '$virt_mrr',
+    '$ai_input_cost_usd', '$ai_output_cost_usd', '$ai_total_cost_usd',
+]);
+
+function sumsOrAveragesMoney(value: unknown): boolean {
+    const series = readObject(value);
+    if (!series || (series.math !== 'sum' && series.math !== 'avg')) return false;
+    const property = readString(series.math_property);
+    if (!property) return false;
+    const currency = readObject(series.math_property_revenue_currency);
+    return Boolean(readString(currency?.property) || readString(currency?.static) || monetaryProperties.has(property));
+}
+
 function readTrend(value: unknown, insightId: number) {
     const item = readObject(value);
     const identity = readIdentity(value);
@@ -82,10 +97,8 @@ function readTrend(value: unknown, insightId: number) {
         const id = String(index);
         series.push({ id, label: readString(row?.label)?.trim() || id, points } satisfies HappierSeries);
     }
-    // PostHog can sum arbitrary numeric properties. Only its typed query and
-    // axis settings establish units; until then protect values and their shape.
     const format = readObject(source.trendsFilter)?.aggregationAxisFormat;
-    const sensitive = !['duration', 'duration_ms', 'duration_ns', 'percentage', 'percentage_scaled'].some((unit) => unit === format);
+    const sensitive = format === 'currency' || (readArray(source.series)?.some(sumsOrAveragesMoney) ?? false);
     const period = readObject(item.resolved_date_range);
     const start = readTimestampMs(period?.date_from);
     const end = readTimestampMs(period?.date_to);

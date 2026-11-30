@@ -2045,6 +2045,28 @@ describe('saved PostHog trends through the portable Actions', () => {
         }
     });
 
+    it.each([
+        { math: 'total', math_property: 'revenue', sensitive: false },
+        { math: 'sum', math_property: 'items_in_cart', sensitive: false },
+        { math: 'sum', math_property: 'revenue', sensitive: true },
+        { math: 'avg', math_property: 'order_total', math_property_revenue_currency: { static: 'USD' }, sensitive: true },
+    ])('applies lock-screen sensitivity to $math of $math_property', async ({ sensitive, ...aggregation }) => {
+        const host = context([{
+            ...trend,
+            query: { kind: 'TrendsQuery', series: [{ kind: 'EventsNode', event: 'purchase', ...aggregation }] },
+        }]);
+        const kit = await createPluginTestkit({
+            manifest: PLUGIN_MANIFEST, module: { activate: POSTHOG_PLUGIN.activate, activateAccount },
+            services: host.value.services,
+        });
+        try {
+            expect(await kit.invokeAction(POSTHOG_ACTION_IDS.readSavedInsight, { ...listInput, insightId: 13 }))
+                .toMatchObject({ kind: 'ready', sensitive });
+        } finally {
+            await kit.dispose();
+        }
+    });
+
     it('preserves a provider throttle and does not follow a redirect', async () => {
         const host = context([savedInsightThrottled, {}], [429, 302]);
         const kit = await createPluginTestkit({

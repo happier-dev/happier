@@ -73,7 +73,8 @@ export type ActivityInteractionCommand =
         kind: 'openInbox';
         route: string;
     }>
-    | Readonly<{ kind: 'openHomeWidget'; route: string; homeWidgetAction: HomeWidgetDecisionTap }>
+    | Readonly<{ kind: 'openHomeWidget'; route: string; homeWidgetAction?: HomeWidgetDecisionTap;
+        fallbackReason?: 'feature_disabled' | 'not_authenticated' }>
     | Readonly<{
         /**
          * An Account-scoped workflow Run. It carries no Session identity on
@@ -290,7 +291,6 @@ function resolveLiveActivityAskCommand(params: Readonly<{
     knownIdentities?: readonly ActivityInteractionIdentity[];
     directActionsEnabled?: boolean;
     resolveLiveActivityAsk?: ResolveLiveActivityAsk;
-    homeWidgetReplayScopes?: readonly ServerAccountScope[];
 }>): ActivityInteractionCommand {
     if (params.surfaceName !== HAPPIER_FOCUS_LIVE_ACTIVITY_NAME) return { kind: 'ignore', reason: 'unsupported' };
     const askTarget = parseLiveActivityAskTarget(params.actionIdentifier);
@@ -334,6 +334,8 @@ export function resolveActivityInteractionCommand(params: Readonly<{
     directActionsEnabled?: boolean;
     surfaceName?: string | null;
     resolveLiveActivityAsk?: ResolveLiveActivityAsk;
+    homeWidgetReplayScopes?: readonly ServerAccountScope[];
+    homeWidgetActionsEnabled?: boolean;
     homeWidgetSubjects?: readonly Readonly<{
         kind: string;
         privacy: string;
@@ -344,8 +346,14 @@ export function resolveActivityInteractionCommand(params: Readonly<{
     if (params.surfaceName?.startsWith(HOME_WIDGET_INTERACTION_SOURCE_PREFIX)) {
         const kind = params.surfaceName.slice(HOME_WIDGET_INTERACTION_SOURCE_PREFIX.length);
         const decision = parseHomeWidgetDecisionTarget(actionIdentifier, kind, params.homeWidgetReplayScopes ?? []);
+        if (decision?.kind === 'unbound') {
+            return { kind: 'openHomeWidget', route: '/', fallbackReason: 'not_authenticated' };
+        }
         if (decision) {
             if (decision.open) return { kind: 'openHomeWidget', route: decision.tap.route, homeWidgetAction: decision.tap };
+            if (params.homeWidgetActionsEnabled === false) {
+                return { kind: 'openHomeWidget', route: decision.tap.route, fallbackReason: 'feature_disabled' };
+            }
             return { kind: 'executeAction', actionId: decision.actionId, payload: decision.payload,
                 defaultSessionId: '', identity: null, target: { ...decision.scope, sessionId: null },
                 surface: { name: params.surfaceName, interaction: actionIdentifier }, homeWidgetAction: decision.tap,

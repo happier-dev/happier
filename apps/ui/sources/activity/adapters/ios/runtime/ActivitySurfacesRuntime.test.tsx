@@ -9,6 +9,9 @@ import {
 } from '@happier-dev/protocol';
 
 import { createActivityLiveSessionTarget, createLiveActivityAskTarget } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { createHomeWidgetDecisionOffer } from '@/activity/actions/homeWidgetActionOffer';
+import { resolveActivityAttentionDeliveryPlan } from '@/activity/delivery/resolveActivityAttentionDeliveryPlan';
+import { projectHomeWidgetSnapshot } from '../widgets/homeWidgetData';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import type { LiveActivitySnapshot } from '../liveActivities/buildLiveActivitySnapshots';
@@ -2272,6 +2275,55 @@ describe('ActivitySurfacesRuntime', () => {
         await act(async () => {
             screen.tree.unmount();
         });
+    });
+
+    it('replays a saved Workflow Approve published under ready delivery after unlock', async () => {
+        const scope = { serverId: 'server-a', accountId: 'account-server-a' };
+        const policy = settingsParse({}).attentionDeliveryPolicyV1;
+        const channel = policy.channels.home_widget;
+        const accountSettings = settingsParse({
+            attentionDeliveryPolicyV1: {
+                ...policy,
+                privacy: { ...policy.privacy, surfaces: { ...policy.privacy.surfaces, home_widget: 'include_preview' } },
+                channels: { ...policy.channels, home_widget: {
+                    ...channel, enabled: true, events: {
+                        ...channel.events,
+                        ready: { enabled: true, previewBehavior: 'include_preview' },
+                        user_action_request: { enabled: false },
+                    },
+                } },
+            },
+        });
+        saveAccountSettings(scope, accountSettings, 2);
+        const localSettings = localSettingsState.value;
+        const deliveryInput = { accountSettings, localSettings, channel: 'home_widget', surface: 'home_widget', now: new Date() } as const;
+        const ready = resolveActivityAttentionDeliveryPlan({ ...deliveryInput, event: 'ready' });
+        expect(ready.delivery).not.toBe('suppress');
+        expect(ready.previewBehavior).toBe('include_preview');
+        expect(resolveActivityAttentionDeliveryPlan({ ...deliveryInput, event: 'user_action_request' }).delivery).toBe('suppress');
+
+        const id = 'a'.repeat(64);
+        const decision = createHomeWidgetDecisionOffer(id, scope, {
+            kind: 'approve',
+            input: { runId: 'run', invocation: { recordId: 'invocation' }, mode: 'use_result', expectedContentRevision: '7' },
+        });
+        const target = projectHomeWidgetSnapshot({
+            kind: 'workflow', id, title: 'Workflow', subtitle: '', source: '', glyph: 'chart.bar',
+            state: 'ok', recency: 42, privacy: ready.previewBehavior, unit: { kind: 'count' },
+            window: { start: 0, end: 42, label: '' }, data: { template: 'figure', value: 1 }, actionOffers: [decision],
+        }, false).actions?.find(action => action.kind === 'approve')?.target;
+        expect(target).toBe(decision.target);
+
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        await renderScreen(React.createElement(ActivitySurfacesRuntime));
+        const listener = widgetInteractionsState.listener;
+        expect(listener).not.toBeNull();
+        await act(async () => {
+            listener?.({ source: 'HappierWidget.workflow', target: target!, timestamp: Date.now(), type: 'ExpoWidgetsUserInteraction' });
+        });
+
+        expect(actionExecutorExecute).toHaveBeenCalledWith(decision.actionId, decision.payload,
+            expect.objectContaining({ serverId: scope.serverId, expectedAccountId: scope.accountId }));
     });
 
     it('routes live activity taps through the server-scoped command resolver', async () => {

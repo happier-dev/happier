@@ -514,7 +514,7 @@ The Activity reader supplies Session candidates, Workflow Runs, and Triage and R
 {
   "v": 1,
   "template": "figure",
-  "title": "Spend today",
+  "title": "",
   "source": "Usage",
   "glyph": "chart.bar",
   "unit": {"kind": "currency", "code": "USD"},
@@ -528,15 +528,15 @@ The Activity reader supplies Session candidates, Workflow Runs, and Triage and R
   "delta": {"absolute": 5, "percent": 25},
   "pace": 52.17391304347826,
   "usual": {"low": 11, "high": 20},
-  "data": {"template": "figure", "value": 25, "compare": {"value": 20, "label": "Yesterday"}}
+  "data": {"template": "figure", "value": 25, "compare": {"value": 20, "label": ""}}
 }
 ```
 
 - `unit.kind` is `count`, `duration`, `bytes`, `percent`, `currency` (with `code`, uppercase ISO 4217), or `rate` (with `per` of `s`, `min`, or `h`).
-- `state` is `ok`, `stale`, `unreachable`, `noAccess`, `deleted`, `empty`, or `signedOut`. `privacy` is the maximum preview allowed by the app and is one of `status_only`, `title_only`, or `include_preview`. The extension applies family and locked-device redaction when rendering. Currency and owner-marked values are sensitive unless the placement opts out.
+- `state` is `ok`, `stale`, `unreachable`, `noAccess`, `deleted`, `empty`, or `signedOut`. `privacy` is the maximum preview allowed by the app and is one of `status_only`, `title_only`, or `include_preview`. At `status_only`, the app omits step names and writes empty display titles and template labels, including for plugin metrics. The extension applies family and locked-device redaction when rendering. Currency and owner-marked values are sensitive unless the placement opts out. PostHog Trends use the Insight’s currency format and monetary sum or average to mark sensitive values. Event counts are visible by default.
 - `glyph` is one of `arrow.triangle.branch`, `terminal`, `tray`, `checkmark.seal`, `chart.bar`, `waveform.path.ecg`, or `chart.xyaxis.line`. The `route` value is an opaque current subject token.
 - Optional fields are omitted. `needsYou`, if present, is `{"since":1796038200000,"question":"Approve the release?"}`. The question may be omitted when the preview ceiling hides it. The app computes delta from a comparable value, uses a null percentage when its denominator is zero, and emits the low and high of finite comparable observations when there are at least eight prior periods. Pace extrapolates within the window or carries an owner's existing forecast. For quota, the app omits pace when the quota owner cannot project it.
-- At `include_preview`, a snapshot with an available button carries `decisionsAllowed: true` and `actions: [{kind,target}]`. Session Allow once and Deny and Workflow Mark seen resolve against current offers. Workflow Approve, Workflow Retry and GitHub CI Retry carry the exact operands read at publication. A held invocation qualifies for Approve when its current result can be accepted as offered. Workflow Retry requires one recovery disposition, and GitHub CI Retry requires one failed run on a complete Project-head read. The buffered interaction submits those operands through the existing Action as the signed-in person on the addressed Home. A typed refusal projects `pendingAction` with `phase: failed`, the owner's error code and an Open to review or Open target.
+- At `include_preview`, a snapshot with an available button carries `decisionsAllowed: true` and `actions: [{kind,target}]`. Session Allow once and Deny and Workflow Mark seen resolve against current offers. Workflow Approve, Workflow Retry and GitHub CI Retry carry the exact operands read at publication. A held invocation qualifies for Approve when its current result can be accepted as offered. Workflow Retry requires one recovery disposition, and GitHub CI Retry requires one failed run on a complete Project-head read. The buffered interaction submits those operands through the existing Action as the signed-in person on the addressed Home. If widgets have been disabled, the tap resolves to opening the addressed Project or invocation. Without a matching signed-in Account, it resolves to the app landing screen. A typed Action refusal projects `pendingAction` with `phase: failed`, the owner's error code and an Open to review or Open target.
 - Text limits are Unicode code points. Title 24, source 28, picker subtitle 40, window and comparison label 16, and question 60.
 
 ### Template payloads

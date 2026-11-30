@@ -116,15 +116,16 @@ export function parseHomeWidgetDecisionTarget(target: string, widgetKind: string
     const parsed = targetSchema.safeParse(raw);
     if (!parsed.success) return null;
     const [subject, scopeKey, kind, input, workspaceRefId] = parsed.data;
-    const scope = scopes.find(candidate => activityItemInstanceKey(candidate, subject) === scopeKey);
-    const decision = scope && readDecision(kind, input, workspaceRefId);
-    if (!scope || !decision) return null;
+    const decision = readDecision(kind, input, workspaceRefId);
+    if (!decision) return null;
     const decisionWidgetKind = decision.kind === 'ciRetry' ? 'status' : 'workflow';
     if (widgetKind !== decisionWidgetKind) return null;
+    const scope = scopes.find(candidate => activityItemInstanceKey(candidate, subject) === scopeKey);
+    if (!scope) return { kind: 'unbound' as const };
     const route = decision.kind === 'ciRetry' ? createHomeWidgetGithubRoute(scope, decision.workspaceRefId)
         : createWorkflowInvocationRoute(decision.input.runId, decision.input.invocation.recordId, scope.serverId);
     const tap: HomeWidgetDecisionTap = { subject, target: actionTarget, kind: decision.kind, scope, widgetKind: decisionWidgetKind, route };
-    return { tap, scope, open, ...decisionAction(decision) };
+    return { kind: 'bound' as const, tap, scope, open, ...decisionAction(decision) };
 }
 
 export function settleHomeWidgetAction(tap: HomeWidgetDecisionTap, result: ActionExecuteResult): HomeWidgetPendingAction | undefined {

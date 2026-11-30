@@ -78,7 +78,9 @@ it.each([[1, true, true], [2, true, false], [1, false, false], [0, true, false]]
             const command = resolve();
             expect(command).toMatchObject({ kind: 'executeAction', target: scope,
                 payload: { input: { repository, runId: '101' } } });
-            expect(resolve([{ ...scope, accountId: 'other' }])).toMatchObject({ kind: 'ignore' });
+            expect(resolve([{ ...scope, accountId: 'other' }])).toEqual({
+                kind: 'openHomeWidget', route: '/', fallbackReason: 'not_authenticated',
+            });
             if (command.kind !== 'executeAction' || !command.homeWidgetAction) throw new Error('Expected the exact GitHub Action');
             const { settleHomeWidgetAction } = await import('@/activity/actions/homeWidgetActionOffer');
             const pending = settleHomeWidgetAction(command.homeWidgetAction, { ok: true, result: {

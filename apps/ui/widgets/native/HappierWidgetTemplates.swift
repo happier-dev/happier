@@ -71,8 +71,6 @@ struct HomeWidgetSnapshot: Decodable {
     default: return false
     }
   }
-
-  var level: ActivityPreviewLevel { ActivityPreviewLevel(ceiling: privacy, statusOnlyMarker: false) }
 }
 
 enum HomeWidgetData: Decodable {
@@ -329,7 +327,6 @@ extension HomeTileModel {
   }
 
   init(kind: HomeWidgetKind, snapshot s: HomeWidgetSnapshot, now: Date) {
-    let level = s.level
     let stale = s.isStale(at: now)
     let asOf = s.asOfDate ?? now
     let windowLabel = s.window?.label.flatMap { $0.isEmpty ? nil : $0 }
@@ -339,7 +336,7 @@ extension HomeTileModel {
     let generic = stale ? [asOfWords] : (windowLabel.map { [activitySentence([$0, clock]), asOfWords] } ?? [asOfWords])
     self.kind = kind
     glyph = s.glyph.flatMap { $0.isEmpty ? nil : $0 } ?? kind.glyph
-    name = level == .statusOnly ? kind.name : (s.title.flatMap { $0.isEmpty ? nil : $0 } ?? kind.name)
+    name = s.title.flatMap { $0.isEmpty ? nil : $0 } ?? kind.name
     self.stale = stale
     // A plugin metric says where it comes from on the tiles wide enough to carry it.
     if kind == .metric, !stale, let source = s.source, !source.isEmpty {
@@ -358,7 +355,7 @@ extension HomeTileModel {
     usual = s.usual
     if let ask = s.needsYou, !quiet {
       waitingSince = date(ask.since)
-      question = level == .includePreview ? ask.question.flatMap { $0.isEmpty ? nil : $0 } : nil
+      question = ask.question.flatMap { $0.isEmpty ? nil : $0 }
       question = question ?? liveActivityString(kind == .reviews ? "liveActivity.hero.review"
         : kind == .triage ? "liveActivity.hero.triage" : kind == .sessions ? "liveActivity.hero.session" : "liveActivity.hero.workflow")
     }
@@ -400,12 +397,7 @@ extension HomeTileModel {
       measure = !counting ? .text(Self.percent(meter.meter))
         : HomeFormat.beyondADay(reset, from: now) ? .words(widgetString("meter.resetsAt", HomeFormat.dayTime(reset))) : .countdown(to: reset)
       qualifier = counting ? nil : meter.meter.label
-    case let .steps(rawSteps):
-      // Step names are titles: status_only draws the rail's shape and the kind's words, never a step's name.
-      let steps = level == .statusOnly
-        ? HomeWidgetData.Steps(steps: rawSteps.steps.map { HomeWidgetData.Step(name: nil, state: $0.state, startedAt: $0.startedAt, endedAt: $0.endedAt) },
-                               total: rawSteps.total, fraction: rawSteps.fraction, startedAt: rawSteps.startedAt)
-        : rawSteps
+    case let .steps(steps):
       let rail = Self.rail(steps, now: now)
       let started = steps.startedAt.map(date) ?? steps.steps.compactMap(\.startedAt).min().map(date)
       let running = steps.steps.contains { $0.state == "running" }
@@ -446,22 +438,22 @@ extension HomeTileModel {
       // "Healthy since 7:43" is a claim about now: a stale or unreachable tile keeps only the word, receded.
       qualifier = stale ? nil : widgetString("since", HomeFormat.clock(date(status.since)))
       failing = status.status == "failed"
-      if let detail = status.detail, !detail.isEmpty, level != .statusOnly, !stale {
+      if let detail = status.detail, !detail.isEmpty, !stale {
         stamps = [activitySentence([detail, clock])] + stamps
       }
     case let .list(list) where list.count.exact == 1 && list.rows.count == 1:
       // One record (a pinned Session): it reads as that record, its state node in the band, not as "1".
       let row = list.rows[0]
       form = .status(state: row.state, history: [])
-      measure = .words(level == .statusOnly ? widgetString("status.\(["ok", "failed", "running", "waiting"].contains(row.state) ? row.state : "unknown")") : row.title)
-      qualifier = level == .includePreview && s.needsYou == nil ? row.whisper : nil
+      measure = .words(row.title.isEmpty ? widgetString("status.\(["ok", "failed", "running", "waiting"].contains(row.state) ? row.state : "unknown")") : row.title)
+      qualifier = s.needsYou == nil ? row.whisper : nil
       failing = row.state == "failed"
     case let .list(list):
       form = .list(list)
       let exact = list.count.exact.map { Int($0) }
       let count = exact ?? Int(list.count.atLeast ?? Double(list.rows.count))
       let countLabel = exact == nil && list.count.atLeast != nil ? "\(count)+" : "\(count)"
-      rows = level == .statusOnly ? [] : list.rows
+      rows = list.rows.filter { !$0.title.isEmpty }
       if count == 0, s.state == "ok" || s.state == "empty" {
         // A queue with nothing owed is settled, not broken.
         measure = .words(widgetString(kind == .reviews ? "list.nothingOwed" : "list.nothingAssigned"))

@@ -10,9 +10,6 @@ import { addUserInteractionListener } from 'expo-widgets';
 import { HOME_WIDGET_INTERACTION_SOURCE_PREFIX, settleHomeWidgetAction, type HomeWidgetDecisionTap, type HomeWidgetPendingAction } from '@/activity/actions/homeWidgetActionOffer';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { resolveActivityAttentionDeliveryPlan } from '@/activity/delivery/resolveActivityAttentionDeliveryPlan';
-import { resolveActivitySurfaceHiddenKinds } from '@/activity/attention/resolveActivitySurfacePolicy';
-import { readExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
 import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
@@ -1143,20 +1140,11 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         };
     }, []);
 
-    const canUseHomeWidgetDecision = React.useCallback((tap: HomeWidgetDecisionTap) => {
-        if (!widgetPolicy.widgets.enabled) return false;
+    const canPresentHomeWidgetFailure = React.useCallback(({ scope }: HomeWidgetDecisionTap) => {
         const activeScope = getActiveServerAccountScope();
-        if ((!activeScope || !areServerAccountScopesEqual(activeScope, tap.scope))
-            && ![...audienceScopes.values()].some(scope => areServerAccountScopesEqual(scope, tap.scope))) return false;
-        const accountSettings = readExactHomeAccountSettings(tap.scope);
-        if (!accountSettings || (tap.widgetKind === 'workflow'
-            && resolveActivitySurfaceHiddenKinds(accountSettings, 'home_widget').includes('workflow'))) return false;
-        const delivery = resolveActivityAttentionDeliveryPlan({
-            accountSettings, localSettings, event: tap.kind === 'approve' ? 'user_action_request' : 'ready',
-            channel: 'home_widget', surface: 'home_widget', now: new Date(),
-        });
-        return delivery.delivery !== 'suppress' && delivery.previewBehavior === 'include_preview';
-    }, [audienceScopes, localSettings, widgetPolicy.widgets.enabled]);
+        return (activeScope !== null && areServerAccountScopesEqual(activeScope, scope))
+            || areServerAccountScopesEqual(audienceScopes.get(scope.serverId), scope);
+    }, [audienceScopes]);
 
     React.useEffect(() => {
         // Expo drains buffered Live Activity intents on subscription. The
@@ -1205,8 +1193,9 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     directActionsEnabled,
                     surfaceName: event.source,
                     homeWidgetSubjects,
-                    homeWidgetReplayScopes: homeWidgetIntent && widgetPolicy.widgets.enabled
+                    homeWidgetReplayScopes: homeWidgetIntent
                         ? [...audienceScopes.values(), ...(activeScope ? [activeScope] : [])] : undefined,
+                    homeWidgetActionsEnabled: widgetPolicy.widgets.enabled,
                     resolveLiveActivityAsk: (identity, requestId) => {
                         if (!liveSnapshotsRef.current.some(snapshot => snapshot.activityInstanceKey === identity.activityInstanceKey
                             && snapshot.ask?.requestId === requestId)) return null;
@@ -1223,9 +1212,6 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                         };
                     },
                 });
-                if (command.kind === 'executeAction' || command.kind === 'openHomeWidget') {
-                    if (command.homeWidgetAction && !canUseHomeWidgetDecision(command.homeWidgetAction)) return;
-                }
                 if (command.kind === 'executeAction') {
                     if (homeWidgetIntent || canExecuteIosDirectAction({
                         event,
@@ -1285,11 +1271,12 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                 if (command.kind === 'ignore') {
                     return;
                 }
-                if (command.kind === 'openHomeWidget') {
+                const openedTap = command.kind === 'openHomeWidget' ? command.homeWidgetAction : undefined;
+                if (openedTap) {
                     setHomeWidgetPendingActions(current => {
-                        if (!current.has(command.homeWidgetAction.subject)) return current;
+                        if (!current.has(openedTap.subject)) return current;
                         const next = new Map(current);
-                        next.delete(command.homeWidgetAction.subject);
+                        next.delete(openedTap.subject);
                         return next;
                     });
                 }
@@ -1314,7 +1301,6 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         homeWidgetSubjects,
         audienceScopes,
         widgetPolicy.widgets.enabled,
-        canUseHomeWidgetDecision,
     ]);
 
     return (
@@ -1325,7 +1311,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
             appState={appStateStatus}
             subjects={homeWidgetSubjects}
             pendingActions={homeWidgetPendingActions}
-            canPresentFailure={canUseHomeWidgetDecision}
+            canPresentFailure={canPresentHomeWidgetFailure}
             localSettings={localSettings}
         />
     );

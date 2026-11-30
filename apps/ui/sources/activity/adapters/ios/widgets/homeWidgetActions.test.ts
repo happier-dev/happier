@@ -157,7 +157,12 @@ it.each(['approve', 'retry'] as const)('publishes exact Workflow %s operands and
             ? { expectedContentRevision: '7', mode: 'use_result' }
             : { expectedRevision: 9, causalInvocationIds: ['invocation'], conversation: 'fresh_agent', input: { kind: 'original' } }) },
     });
-    expect(tap(installed)).toMatchObject({ kind: 'ignore' });
+    expect(tap(installed)).toEqual({ kind: 'openHomeWidget', route: '/', fallbackReason: 'not_authenticated' });
+    expect(resolveActivityInteractionCommand({
+        actionIdentifier: target!, surfaceName: 'HappierWidget.workflow', defaultActionIdentifier: '', data: {},
+        homeWidgetReplayScopes: [requester], homeWidgetActionsEnabled: false,
+    })).toMatchObject({ kind: 'openHomeWidget', fallbackReason: 'feature_disabled',
+        route: expect.stringContaining('invocationId=invocation') });
     if (command.kind !== 'executeAction' || !command.homeWidgetAction) throw new Error('Expected the exact Action');
     const seen: unknown[] = [];
     const owner = createActionExecutor({

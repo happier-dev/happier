@@ -49,12 +49,26 @@ describe('Home Screen Metric bindings', () => {
         const result = await readHomeWidgetMetricSnapshot(pin, 42, invoke);
         expect(invoke.mock.calls).toEqual([[identity, input, machineId]]);
         expect(projectHomeWidgetSnapshot(result, false)).toMatchObject({
-            title: source, template: metric?.template, asOf: 42, state: 'ok',
+            title: '', template: metric?.template, asOf: 42, state: 'ok',
         });
         expect(result.data).toMatchObject(metric?.template === 'line'
             ? { points: [{ t: 10, v: 12 }, { t: 20, v: 16 }] } : { value: 12 });
         expect(projectHomeWidgetMetricPin({ scope: { ...scope, accountId: 'other' }, action, key: ['selected-target'],
             title: '', source, privacy: 'status_only', readInput: () => input }).subject.id).not.toBe(pin.subject.id);
+    });
+
+    it('publishes third-party steps without private titles or names at status only', async () => {
+        const action = { pluginId: 'test.plugin', id: 'read', widgetMetric: { template: 'steps', dataPath: 'timeline' } } as const;
+        const pin = projectHomeWidgetMetricPin({ scope, action, key: ['one'], title: 'Customer migration', source: 'Source',
+            privacy: 'status_only', readInput: () => ({}) });
+        const subject = await readHomeWidgetMetricSnapshot(pin, 42, async () => ({
+            timeline: [{ label: 'Private step', state: 'failed', start: 10, end: 20 }],
+        }));
+        const snapshot = JSON.parse(JSON.stringify(projectHomeWidgetSnapshot(subject, false)));
+        expect(snapshot.data).toEqual({ template: 'steps', steps: [{ state: 'failed', startedAt: 10, endedAt: 20 }] });
+        expect(JSON.stringify(snapshot)).not.toContain('Customer migration');
+        expect(projectHomeWidgetSnapshot({ ...subject, privacy: 'title_only' }, false).data)
+            .toMatchObject({ steps: [{ name: 'Private step' }] });
     });
 
     it('keeps a denied provider result separate from an empty metric', async () => {

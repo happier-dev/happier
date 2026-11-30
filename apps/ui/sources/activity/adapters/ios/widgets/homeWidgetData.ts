@@ -113,43 +113,43 @@ function projectPoints(points: readonly Point[], limit: number, nonnegative = fa
     }));
 }
 
-function projectComparison(compare: Comparison | undefined): { compare?: Comparison } {
+function projectComparison(compare: Comparison | undefined, showTitles: boolean): { compare?: Comparison } {
     return compare && Number.isFinite(compare.value)
-        ? { compare: { value: compare.value, label: clip(compare.label, 16) } } : {};
+        ? { compare: { value: compare.value, label: showTitles ? clip(compare.label, 16) : '' } } : {};
 }
 
 function projectMeter({ used, limit, start, resetAt }: Meter): Meter {
     return { used: numberOrZero(used), limit: numberOrZero(limit), start: numberOrZero(start), resetAt: numberOrZero(resetAt) };
 }
 
-function projectTemplate(data: HomeWidgetTemplateData): HomeWidgetTemplateData {
+function projectTemplate(data: HomeWidgetTemplateData, showTitles: boolean, showPreview: boolean): HomeWidgetTemplateData {
     const { template } = data;
     switch (template) {
         case 'figure':
-            return { template, value: finite(data.value), ...projectComparison(data.compare), better: data.better };
+            return { template, value: finite(data.value), ...projectComparison(data.compare, showTitles), better: data.better };
         case 'line': {
             if ('rows' in data) return {
                 template, shape: data.shape, rows: data.rows.slice(0, 6).map(({ label, value, points }) =>
-                    ({ label: clip(label, 12), value: finite(value), points: projectPoints(points, 60) })),
+                    ({ label: showTitles ? clip(label, 12) : '', value: finite(value), points: projectPoints(points, 60) })),
             };
             const limit = data.hourlyWeek ? 168 : 60;
             return {
                 template, shape: data.shape, points: projectPoints(data.points, limit),
                 compare: data.compare && projectPoints(data.compare, limit),
-                limits: data.limits?.slice(0, 2).map(({ v, label }) => ({ v: numberOrZero(v), label: clip(label, 14) })),
+                limits: data.limits?.slice(0, 2).map(({ v, label }) => ({ v: numberOrZero(v), label: showTitles ? clip(label, 14) : '' })),
                 hourlyWeek: data.hourlyWeek,
             };
         }
         case 'bars':
             return { template, buckets: projectPoints(data.buckets, 31, true), partial: data.partial,
-                value: data.value !== undefined && Number.isFinite(data.value) ? data.value : undefined, ...projectComparison(data.compare) };
+                value: data.value !== undefined && Number.isFinite(data.value) ? data.value : undefined, ...projectComparison(data.compare, showTitles) };
         case 'meter':
             return { template, meter: projectMeter(data.meter),
-                rows: data.rows?.slice(0, 3).map(row => ({ ...projectMeter(row), label: clip(row.label, 12) })) };
+                rows: data.rows?.slice(0, 3).map(row => ({ ...projectMeter(row), label: showTitles ? clip(row.label, 12) : '' })) };
         case 'steps':
             return {
                 template, steps: data.steps.slice(0, 12).map(({ name, state, startedAt, endedAt }) => ({
-                    name: name === undefined ? undefined : clip(name, 12), state,
+                    name: showTitles && name !== undefined ? clip(name, 12) : undefined, state,
                     startedAt: startedAt === undefined ? undefined : numberOrZero(startedAt),
                     endedAt: endedAt === undefined ? undefined : numberOrZero(endedAt),
                 })),
@@ -158,14 +158,15 @@ function projectTemplate(data: HomeWidgetTemplateData): HomeWidgetTemplateData {
                 startedAt: data.startedAt === undefined ? undefined : numberOrZero(data.startedAt),
             };
         case 'status':
-            return { template, status: data.status, detail: clip(data.detail, 40), since: numberOrZero(data.since),
+            return { template, status: data.status, detail: showTitles ? clip(data.detail, 40) : '', since: numberOrZero(data.since),
                 history: data.history?.slice(-90).map(({ t, state }) => ({ t: numberOrZero(t), state })) };
         case 'list':
             return {
                 template, count: 'exact' in data.count ? { exact: numberOrZero(data.count.exact) }
                     : { atLeast: numberOrZero(data.count.atLeast), coverage: clip(data.count.coverage, 40) },
                 rows: data.rows.slice(0, homeWidgetListRowLimit).map(({ state, title, whisper, since, needsYou, share }) => ({
-                    state, title: clip(title, 40), whisper: whisper === undefined ? undefined : clip(whisper, 40),
+                    state, title: showTitles ? clip(title, 40) : '',
+                    whisper: showPreview && whisper !== undefined ? clip(whisper, 40) : undefined,
                     since: numberOrZero(since), needsYou, share: share === undefined ? undefined : numberOrZero(share),
                 })),
             };
@@ -204,7 +205,9 @@ function projectUsualRange(priorPeriods: readonly number[]) {
 
 export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensitive: boolean,
     quietUntil?: number, pendingAction?: HomeWidgetPendingAction) {
-    const data = projectTemplate(subject.data);
+    const showTitles = subject.privacy !== 'status_only';
+    const showPreview = subject.privacy === 'include_preview';
+    const data = projectTemplate(subject.data, showTitles, showPreview);
     const { window, needsYou } = subject;
     const value = data.template === 'line' ? subject.lineTotals?.value
         : data.template === 'meter' ? data.meter.used
@@ -217,14 +220,14 @@ export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensit
     const unit = subject.unit.kind === 'currency'
         ? { kind: subject.unit.kind, code: /^[A-Z]{3}$/.test(subject.unit.code) ? subject.unit.code : '' }
         : subject.unit.kind === 'rate' ? { kind: subject.unit.kind, per: subject.unit.per } : { kind: subject.unit.kind };
-    const failure = subject.privacy === 'include_preview' && pendingAction ? projectHomeWidgetFailure(pendingAction) : undefined;
-    const canDecide = subject.privacy === 'include_preview' && subject.state === 'ok';
+    const failure = showPreview && pendingAction ? projectHomeWidgetFailure(pendingAction) : undefined;
+    const canDecide = showPreview && subject.state === 'ok';
     const canQuiet = canDecide && (needsYou !== undefined || subject.actionOffers?.length);
     const actions = canDecide ? subject.actionOffers ?? [] : [];
     return {
         v: 1 as const,
         template: data.template,
-        title: clip(subject.title, 24),
+        title: showTitles ? clip(subject.title, 24) : '',
         source: clip(subject.source, 28),
         glyph: subject.glyph,
         unit,
@@ -242,8 +245,10 @@ export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensit
         pendingAction: failure,
         openUrl: subject.openRoute ? `${resolveAppUrlScheme()}://${subject.openRoute}` : undefined,
         route: subject.id,
-        needsYou: needsYou && { question: needsYou.question === undefined ? undefined : clip(needsYou.question, 60),
-            since: numberOrZero(needsYou.since) },
+        needsYou: needsYou && {
+            question: showPreview && needsYou.question !== undefined ? clip(needsYou.question, 60) : undefined,
+            since: numberOrZero(needsYou.since),
+        },
         delta: absolute !== null && compare != null ? {
             absolute, percent: compare === 0 ? null : finite(100 * absolute / Math.abs(compare)),
         } : undefined,

@@ -85,6 +85,7 @@ describe('Home Screen widget data', () => {
         const points = Array.from({ length: 80 }, (_, t) => ({ t, v: t === 79 ? null : t, private: 'secret' }));
         const result = projectHomeWidgetSnapshot({
             ...figure, data: { template: 'line', shape: 'level', points }, title: '👩'.repeat(25),
+            privacy: 'title_only',
         }, false);
         expect(Array.from(result.title)).toHaveLength(24);
         expect(result.data).toMatchObject({
