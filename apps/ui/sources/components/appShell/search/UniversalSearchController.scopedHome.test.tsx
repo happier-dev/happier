@@ -1028,6 +1028,67 @@ describe('UniversalSearchController exact Home scope', () => {
         });
     });
 
+    it('reuses already-hydrated Home session rows for matching command queries without refetching full inventory, then fetches archived sessions on unmatched queries', async () => {
+        fixture.sessionListRows = [
+            {
+                serverId: HOME_A,
+                serverName: 'Home A',
+                session: {
+                    id: 'unloaded-archived',
+                    updatedAt: 2,
+                    archivedAt: 1,
+                    metadata: { name: 'Archived needle', path: '/repo/archived' },
+                },
+            },
+        ];
+        const { UniversalSearchController } = await import('./UniversalSearchController');
+
+        await renderScreen(
+            <UniversalSearchController
+                commands={[{
+                    id: 'open-settings',
+                    title: 'Open Settings',
+                    category: 'Navigation',
+                    action: vi.fn(),
+                }]}
+                initialQuery=""
+                initialScope={{ accountId: 'account-a', serverId: HOME_A, sessionId: null, machineId: null, rootPath: null }}
+                activeSessionId={null}
+                presentation="modal"
+                onRequestClose={vi.fn()}
+            />,
+        );
+
+        await act(async () => {
+            storage.getState().applyServerScopedSessionListRows(HOME_A, [
+                createSessionListRenderableSessionFixture({
+                    id: 'hydrated-active',
+                    serverId: HOME_A,
+                    metadata: { name: 'Hydrated Active Session', path: '/repo/active' },
+                }),
+            ], { source: 'rowOnly', mode: 'append' });
+        });
+        await flushHookEffects();
+        expect(inventoryRequests()).toHaveLength(0);
+
+        await act(async () => {
+            selectionListProps()?.onChangeInputValue?.('Settings');
+        });
+        await flushHookEffects();
+        expect(inventoryRequests()).toHaveLength(0);
+
+        await act(async () => {
+            selectionListProps()?.onChangeInputValue?.('Archived needle');
+        });
+        await vi.waitFor(() => expect(inventoryRequests()).toHaveLength(1));
+        await vi.waitFor(() => {
+            const sessions = selectionListProps()?.rootStep?.sections.find((section) => section.id === 'sessions');
+            expect(sessions?.kind).toBe('static');
+            if (!sessions || sessions.kind !== 'static') throw new Error('Sessions section not ready');
+            expect(sessions.options.map((option) => option.label)).toContain('Archived needle');
+        });
+    });
+
     it('surfaces Session inventory failures section-locally while silencing cancellation', async () => {
         fixture.inventoryFailure = true;
         const { UniversalSearchController } = await import('./UniversalSearchController');

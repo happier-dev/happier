@@ -1,4 +1,5 @@
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { rankHappierQueryMatches } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { openChatWithFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
@@ -392,8 +393,10 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         ? [...credentialBindings.values()].filter(binding => binding.isCurrent())
         : selectedCredentialIsCurrent && selectedCredentialBinding ? [selectedCredentialBinding] : [],
     [allHomeSessions, credentialBindings, selectedCredentialBinding, selectedCredentialIsCurrent]);
+    const [discoverHydratedSessions, setDiscoverHydratedSessions] = React.useState(false);
     const { rows: sessionListRowsByServerId, serverIds: sessionSearchServerIds, status: sessionInventoryStatus } = useSessionSearchInventory({
         bindings: sessionCredentialBindings, discover: hasSessionDiscoveryQuery,
+        discoverHydrated: discoverHydratedSessions,
         sourceScoped: source !== undefined, sessionId: scope.sessionId,
     });
     const dirtyTargetMachineLists = useMachineListByServerId();
@@ -1167,6 +1170,29 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         onCommitResult: commitSearchResult,
     }, 'virtualized'), [commandActions, commitSearchResult, activeFilePath, activeSession, searchEverything, fileContentFolderLabel, emptyFileProjection, commits, fileContent, fileContentFolders, fileContentScopeLabel, files, pluginSections, projects, props.commands, hasQuery, recentFileResults, searchSettingsPages, sessionEntities, sessionInventoryStatus, pinnedSessionSearchIds, settingsCatalog.searchRevision, showAllFileMatches, source, symbolsSource, transcript, workspaceResolverKey, workspaceScope, workspaceScopeUnreachable, machineLabel]);
     previousSearchSections.current = baseSearchSections.sections;
+    const hasLocalQueryMatch = React.useMemo(() => {
+        const trimmed = query.trim();
+        if (!trimmed || !hasSessionDiscoveryQuery) return false;
+        return baseSearchSections.sections.some((section) => {
+            if (section.kind === 'results') return section.options.length > 0;
+            if (section.kind !== 'static' || section.options.length === 0) return false;
+            return rankHappierQueryMatches(section.options, trimmed, (option) => ({
+                label: option.label,
+                subtitle: option.subtitle,
+                searchText: option.searchText,
+                exactSearchText: option.exactSearchText,
+            })).length > 0;
+        });
+    }, [baseSearchSections.sections, hasSessionDiscoveryQuery, query]);
+    React.useEffect(() => {
+        if (!hasSessionDiscoveryQuery) {
+            setDiscoverHydratedSessions(false);
+            return;
+        }
+        if (!hasLocalQueryMatch) {
+            setDiscoverHydratedSessions(true);
+        }
+    }, [hasLocalQueryMatch, hasSessionDiscoveryQuery]);
     const searchSections = React.useMemo(() => applyUniversalSearchQueryPresentation(baseSearchSections, {
         query,
         source,

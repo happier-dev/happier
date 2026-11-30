@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useSessionListRowsByServerId } from '@/sync/store/hooks';
+import { storage } from '@/sync/domains/state/storage';
 import type { SessionsDomainSlice } from '@/sync/store/types';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ensureSessionMetadataInventoryForServerAccountScope } from '@/sync/domains/session/fetchSessionMetadataInventoryForServerAccountScope';
@@ -12,6 +13,8 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 export function useSessionSearchInventory(input: Readonly<{
     bindings: readonly ServerCredentialAccountScopeBinding[];
     discover: boolean;
+    /** When false, bindings with already-hydrated store rows reuse them without refetching full/archived pages. */
+    discoverHydrated?: boolean;
     sourceScoped: boolean;
     sessionId: string | null;
 }>): Readonly<{
@@ -37,9 +40,20 @@ export function useSessionSearchInventory(input: Readonly<{
             setStatus('idle');
             return;
         }
+        const currentRows = storage.getState().sessionListRowsByServerId;
+        const pendingBindings = input.discoverHydrated === false
+            ? input.bindings.filter(binding => {
+                const serverRows = readSessionListRowsForServerId(currentRows, binding.serverId);
+                return !serverRows || Object.keys(serverRows).length === 0;
+            })
+            : input.bindings;
+        if (pendingBindings.length === 0) {
+            setStatus('ready');
+            return;
+        }
         const controller = new AbortController();
         setStatus('loading');
-        void Promise.allSettled(input.bindings.map(binding => ensureSessionMetadataInventoryForServerAccountScope({
+        void Promise.allSettled(pendingBindings.map(binding => ensureSessionMetadataInventoryForServerAccountScope({
             scope: binding.scope,
             accountLifetime: binding,
             signal: controller.signal,
@@ -47,6 +61,6 @@ export function useSessionSearchInventory(input: Readonly<{
             if (!controller.signal.aborted) setStatus(results.some(result => result.status === 'rejected') ? 'error' : 'ready');
         });
         return () => controller.abort();
-    }, [input.bindings, input.discover]);
+    }, [input.bindings, input.discover, input.discoverHydrated]);
     return { serverIds, rows, status };
 }

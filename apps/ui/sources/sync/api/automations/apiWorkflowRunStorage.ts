@@ -1,6 +1,7 @@
 import { isWorkflowRunExecutorStorageOperationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AutomationRunPreExecutionFailureV1Schema } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { ServerFetch } from '@/sync/http/client';
 import { AutomationApiError, getAutomationAuthHeaders, readAutomationJsonOrThrow } from './apiAutomationHttp';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
@@ -49,26 +50,51 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
             const path = '/v3/automations/runs/workflow-storage';
             const operationName = typeof operation.operation === 'string' ? operation.operation : '';
             const read = READ_OPERATIONS.has(operationName);
-            if (read && params.readTransport) {
+            if (read) {
                 const transport = params.readTransport;
-                const bindingKey = transport.key;
-                const scope = transport.scope ?? bindingKey;
+                const credentialScopeKey = transport ? null : resolveAuthCredentialsScopeKey(params.credentials);
+                const bindingKey = transport ? transport.key : JSON.stringify([params.serverId, credentialScopeKey]);
+                const scope = transport
+                    ? (transport.scope ?? bindingKey)
+                    : [params.request, params.serverId, credentialScopeKey!] as const;
                 const abort = new AbortController();
                 const retirement = params.accountLifetime?.onRetire(() => abort.abort());
                 const cancellation = mergeAbortSignals([options?.signal, abort.signal]);
                 try {
-                    const result = await storageReads.run(JSON.stringify([bindingKey, createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(operation))]),
-                        signal => transport.read(path, { method: 'POST',
-                            headers: getAutomationAuthHeaders(params.credentials, { includeJsonContentType: true }),
-                            body: JSON.stringify(operation), signal }, { includeAuth: false }, readWorkflowStorageJsonOrThrow),
-                        { scope, signal: cancellation.signal,
-                            fresh: operationName === 'invocations.current' || operationName === 'run-key.census' });
+                    const result = await storageReads.run(
+                        JSON.stringify([bindingKey, createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(operation))]),
+                        transport
+                            ? signal => transport.read(path, {
+                                method: 'POST',
+                                headers: getAutomationAuthHeaders(params.credentials, { includeJsonContentType: true }),
+                                body: JSON.stringify(operation),
+                                signal,
+                            }, { includeAuth: false }, readWorkflowStorageJsonOrThrow)
+                            : async signal => {
+                                const response = await params.request(path, {
+                                    method: 'POST',
+                                    headers: getAutomationAuthHeaders(params.credentials, { includeJsonContentType: true }),
+                                    body: JSON.stringify(operation),
+                                    signal,
+                                }, { includeAuth: false, recoveryRead: 'unbounded' });
+                                return await readWorkflowStorageJsonOrThrow(response);
+                            },
+                        {
+                            scope,
+                            signal: cancellation.signal,
+                            fresh: operationName === 'invocations.current' || operationName === 'run-key.census',
+                        },
+                    );
                     params.assertCurrent();
                     return result;
                 } finally { cancellation.dispose(); retirement?.dispose(); }
             }
             const mutation = !read && !UNSHARED_OBSERVATIONS.has(operationName);
-            const invalidate = () => { if (mutation && params.readTransport) storageReads.invalidate(params.readTransport.scope ?? params.readTransport.key); };
+            const invalidate = () => {
+                if (!mutation) return;
+                if (params.readTransport) storageReads.invalidate(params.readTransport.scope ?? params.readTransport.key);
+                else storageReads.invalidate([params.request, params.serverId, resolveAuthCredentialsScopeKey(params.credentials)]);
+            };
             invalidate();
             try {
                 const response = await params.request(path, {

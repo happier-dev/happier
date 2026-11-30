@@ -230,3 +230,56 @@ it('uses captured ordinary credentials and propagates canonical transport errors
     }), { includeAuth: false, recoveryRead: 'unbounded' });
     expect(runtimeFetch).not.toHaveBeenCalled();
 });
+
+it('coalesces concurrent identical in-flight read operations without readTransport and never TTL-caches settled reads', async () => {
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const held = createDeferred<void>();
+    let reads = 0;
+    let writes = 0;
+    const request = vi.fn<ServerFetch>(async (_path, init) => {
+        const body = JSON.parse(String(init?.body));
+        if (body.operation === 'delete') {
+            writes += 1;
+            return Response.json({ deleted: true });
+        }
+        reads += 1;
+        if (reads === 1) await held.promise;
+        return Response.json({ runs: [{ id: `run-${reads}` }], nextCursor: undefined });
+    });
+    const credentials = { token: 'api-token-coalesce' };
+    const first = createWorkflowRunAccountStorage({ credentials, serverId: 'captured-home', request, assertCurrent: () => {} });
+    const second = createWorkflowRunAccountStorage({ credentials, serverId: 'captured-home', request, assertCurrent: () => {} });
+    const third = createWorkflowRunAccountStorage({ credentials, serverId: 'captured-home', request, assertCurrent: () => {} });
+
+    const abortController = new AbortController();
+    const abortedRead = first.execute({ operation: 'list', request: { projection: 'membership' } }, { signal: abortController.signal })
+        .catch(error => (error instanceof Error && error.name === 'AbortError' ? 'aborted' : Promise.reject(error)));
+    void abortedRead.catch(() => {});
+    const liveReadA = second.execute({ operation: 'list', request: { projection: 'membership' } });
+    const liveReadB = third.execute({ operation: 'list', request: { projection: 'membership' } });
+
+    try {
+        await vi.waitFor(() => expect(reads).toBe(1));
+        expect(reads).toBe(1);
+        abortController.abort();
+        held.resolve();
+        expect(await abortedRead).toBe('aborted');
+        await expect(liveReadA).resolves.toEqual({ runs: [{ id: 'run-1' }], nextCursor: undefined });
+        await expect(liveReadB).resolves.toEqual({ runs: [{ id: 'run-1' }], nextCursor: undefined });
+
+        // Settled reads are never TTL-cached: a subsequent read issues a fresh request.
+        await expect(second.execute({ operation: 'list', request: { projection: 'membership' } }))
+            .resolves.toEqual({ runs: [{ id: 'run-2' }], nextCursor: undefined });
+        expect(reads).toBe(2);
+
+        // Concurrent mutations never coalesce.
+        await Promise.all([
+            first.execute({ operation: 'delete', runId: 'run-1' }),
+            second.execute({ operation: 'delete', runId: 'run-1' }),
+        ]);
+        expect(writes).toBe(2);
+    } finally {
+        held.resolve();
+        await Promise.allSettled([abortedRead, liveReadA, liveReadB]);
+    }
+});
