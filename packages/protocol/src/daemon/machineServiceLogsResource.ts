@@ -6,6 +6,7 @@ import { RPC_METHODS } from '../rpc/methods.js';
 import { DeploymentHealthCurrentInputV1Schema, DeploymentStageLogsReadInputV1Schema, DeploymentRuntimeLogsReadInputV1Schema } from '../deployments/deploymentReadsV1.js';
 import { ActionInvokeInputSchema, type ActionInvokeInput } from '../actions/actionInvokeInput.js';
 import { PluginUiDeclaredResourceBindingV1Schema } from '../plugins/ui/resourceBinding.js';
+import { DatabaseWorktreeTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '../databases/databaseResourceIdentityV1.js';
 import { DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -41,9 +42,22 @@ export function projectDatabaseConnectionResourceReadV1(binding: z.infer<typeof 
 export const PluginUiTelemetryCaptureReadReferenceV1Schema = lazyZodSchema(() => z.strictObject({
   hostRead: z.literal('telemetry.capture'), input: ActionInvokeInputSchema,
   windowMs: z.optional(z.number().check(z.int(), z.positive())),
-}).check(z.refine(value => (value.windowMs === undefined)
-  === (formatQualifiedPluginActionId(value.input.action) === DATABASE_CAPTURE_STATUS_ACTION_ID_V1))));
+}).check(z.refine(value => {
+  const action = formatQualifiedPluginActionId(value.input.action);
+  return value.windowMs === undefined
+    ? action === DATABASE_CAPTURE_STATUS_ACTION_ID_V1 || readAllRetainedWorkbenchQueriesTarget(value) !== null
+    : action !== DATABASE_CAPTURE_STATUS_ACTION_ID_V1;
+})));
 export type PluginUiTelemetryCaptureReadReferenceV1 = z.output<typeof PluginUiTelemetryCaptureReadReferenceV1Schema>;
+
+/** The all-retained operand belongs to an exact Worktree database. */
+export function readAllRetainedWorkbenchQueriesTarget(reference: Readonly<{ input: ActionInvokeInput; windowMs?: number }>) {
+  const input = reference.input.input;
+  if (reference.windowMs !== undefined || formatQualifiedPluginActionId(reference.input.action) !== DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1.queries
+    || !input || typeof input !== 'object' || Array.isArray(input) || !('databaseTarget' in input)) return null;
+  const target = DatabaseWorktreeTargetV1Schema.safeParse(input.databaseTarget);
+  return target.success ? target.data : null;
+}
 
 /** Selection and source operands remain in the existing sealed mounted invocation. */
 export const PluginUiSelectedInsightSourceReadReferenceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -56,7 +70,10 @@ export function projectTelemetryCaptureResourceDemandV1(reference: PluginUiTelem
   const action = formatQualifiedPluginActionId(reference.input.action);
   const input = reference.input.input;
   if (input === undefined) return null;
-  if (reference.windowMs === undefined) return action === DATABASE_CAPTURE_STATUS_ACTION_ID_V1 ? { view: 'status', input } : null;
+  if (reference.windowMs === undefined) {
+    if (action === DATABASE_CAPTURE_STATUS_ACTION_ID_V1) return { view: 'status', input };
+    return readAllRetainedWorkbenchQueriesTarget(reference) ? { view: 'queries', input } : null;
+  }
   if (action === TELEMETRY_METRICS_READ_ACTION_ID_V1) {
     const mountedServices = PluginServiceListFieldResourceInputV1Schema.safeParse(input);
     if (mountedServices.success) return mountedServices.data;

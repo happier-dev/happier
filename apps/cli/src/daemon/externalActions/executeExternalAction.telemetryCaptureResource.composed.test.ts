@@ -107,6 +107,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
                     async createProducer(context) {
                         if (view === 'queries') {
                             const launch = context.context.kind === 'surface' ? context.context.launchInput : null;
+                            expect(launch).toEqual({ view: 'queries', input: expect.objectContaining({ databaseTarget: expect.any(Object) }) });
                             const demand = launch as { input: { databaseTarget: JsonValue } };
                             const access = await context.readAction(readAccess, { target: demand.input.databaseTarget });
                             return { read: () => JSON.stringify(access), observe: () => ({ dispose() {} }), dispose() {} };
@@ -153,7 +154,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
         : view === 'costs'
             ? { source, serviceName: 'billing-api', serviceVersion: 'v42', granularity: 'day', groupByRoute: true }
             : view === 'status' ? { source } : { source, page: { limit: 6 }, ...(view === 'queries' ? { databaseTarget } : {}) } };
-    const resource = { hostRead: 'telemetry.capture' as const, input, ...(view === 'status' ? {}
+    const resource = { hostRead: 'telemetry.capture' as const, input, ...(view === 'status' || view === 'queries' ? {}
         : { windowMs: view === 'services' ? TELEMETRY_REQUESTS_WINDOW_MS_V1 : 60_000 }) };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(18) };
     const executor = createActionExecutor(createUnavailableActionTransportDeps());

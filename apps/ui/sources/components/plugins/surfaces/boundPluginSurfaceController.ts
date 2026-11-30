@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { projectDeploymentReadAdmissionV1, isEnvironmentDatabaseAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import { readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { createMachineServiceResourceEntry } from '@/components/machines/resources/useMachineServiceResource';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PopoverAnchor } from '@/components/ui/popover';
 
@@ -1428,6 +1431,17 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             // Account host-read entries stay incumbent while the optional
             // Machine-backed declaration facade is admitted in place.
             get declaredStore() { return declaredResourceStore ?? (ordinaryResourceStore ??= createOrdinaryResourceStore()); },
+            nativeEntry(reference) {
+                if (surfaceContext.pluginId !== DATABASE_PLUGIN_ID_V1 || reference.hostRead !== 'telemetry.capture') return;
+                const target = readAllRetainedWorkbenchQueriesTarget(reference);
+                if (!target) return;
+                const { workspace } = target;
+                if (!areServerProfileIdentifiersEquivalent(homeFamilyScope.serverId, workspace.serverId)) {
+                    throw new PluginError({ code: 'plugin_resource_request_invalid' });
+                }
+                const targetMachineId = workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId;
+                return createMachineServiceResourceEntry({ accountLifetime, reference, targetMachineId }).entry;
+            },
             async admit(reference, signal) {
                 const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal);
                 try {

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { createPluginUiResourceStore, pluginUiResourceReferenceKey, type PluginUiResourceClient, type PluginUiResourceEntry, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
+import { readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createPluginContextualResourceReadClient } from '@/components/plugins/surfaces/pluginSurfaceResourceRead';
@@ -33,24 +34,32 @@ function resourceKey(reference: MachineReference, targetMachineId: string | unde
 const emptySnapshot = Object.freeze({ freshness: 'unknown' as const, pending: 'initial' as const,
     subscription: 'unsupported' as const });
 
-/** The existing Resource owner, usable by a mounted hook or the shared Environment controller. */
-export function createMachineServiceResourceBinding<T>(input: Readonly<{
-    accountLifetime: ServerAccountScopeLifetime; reference: MachineReference; projection: Projection<T>;
+type MachineBinding = Readonly<{
+    accountLifetime: ServerAccountScopeLifetime; reference: MachineReference;
     targetMachineId?: string; admissionKey?: string; createClient?: MachineResourceClientFactory;
-}>) {
+}>;
+
+/** The existing Resource owner, usable by a mounted hook or the shared Environment controller. */
+export function createMachineServiceResourceBinding<T>(input: MachineBinding & Readonly<{ projection: Projection<T> }>) {
+    const { entry, retain } = createMachineServiceResourceEntry(input);
+    return { retain, selection: entry.select<T, Snapshot<T>>(input.projection, snapshot => snapshot) };
+}
+
+export function createMachineServiceResourceEntry(input: MachineBinding) {
     const { reference } = input;
     const lifetime = readServerAccountScopeOwnerLifetime(input.accountLifetime);
     const key = resourceKey(reference, input.targetMachineId, input.admissionKey);
     const capture = reference.hostRead === 'telemetry.capture';
     const machineId = capture ? input.targetMachineId ?? null : reference.input.machineId;
     const serverId = capture ? lifetime.scope.serverId : reference.input.serverId;
-    const select = (store: PluginUiResourceStore) => store.getEntry(reference).select<T, Snapshot<T>>(input.projection, snapshot => snapshot);
-    let selected: Readonly<{ store: PluginUiResourceStore; selection: ReturnType<typeof select> }> | undefined;
-    const readSelection = () => {
+    let selected: Readonly<{ store: PluginUiResourceStore; entry: PluginUiResourceEntry }> | undefined;
+    const readEntry = () => {
         const store = resources.get(lifetime)?.get(key)?.store;
-        if (store && selected?.store !== store) selected = { store, selection: select(store) };
-        return selected?.selection;
+        if (!store) { selected = undefined; return; }
+        if (selected?.store !== store) selected = { store, entry: store.getEntry(reference) };
+        return selected.entry;
     };
+    const readAfterWatch = capture && readAllRetainedWorkbenchQueriesTarget(reference) !== null;
     // Construction happens during render. Only committed mounts and subscriptions
     // retain an Account store or register its retirement.
     const retain = () => {
@@ -64,6 +73,8 @@ export function createMachineServiceResourceBinding<T>(input: Readonly<{
                 && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, serverId);
             const resource = { machineId, serverId,
                 accountId: lifetime.scope.accountId, hostResource: reference };
+            const watcher = createPluginContextualResourceWatchClient({ resource, isCurrent: current,
+                subscriptionIdPrefix: `machine-service:${randomUUID()}` });
             const store = createPluginUiResourceStore({ accountLifetime: {
                 isCurrent: () => lifetime.isCurrent(),
                 onRetire: cancel => lifetime.onRetire(() => {
@@ -73,8 +84,15 @@ export function createMachineServiceResourceBinding<T>(input: Readonly<{
                 }),
             }, client: input.createClient?.({ machineId, scope: lifetime.scope }) ?? {
                 ...createPluginContextualResourceReadClient({ resource, isCurrent: current }),
-                ...createPluginContextualResourceWatchClient({ resource, isCurrent: current,
-                    subscriptionIdPrefix: `machine-service:${randomUUID()}` }),
+                ...watcher,
+                ...(readAfterWatch ? {
+                    skipInitialReadOnLiveWatch: true,
+                    async watchResource(...options) {
+                        const watch = await watcher.watchResource(...options);
+                        // Admission carries the digest. The one baseline read supplies bytes.
+                        return { dispose: watch.dispose };
+                    },
+                } : {}),
             } });
             retained = { store, consumers: 0 };
             registry.set(key, retained);
@@ -91,18 +109,37 @@ export function createMachineServiceResourceBinding<T>(input: Readonly<{
             held.store.dispose();
         };
     };
-    const selection = {
-        getSnapshot: (): Snapshot<T> => readSelection()?.getSnapshot() ?? emptySnapshot,
-        subscribe(listener: () => void, live: boolean) {
+    function subscribe(listener: () => void, live: boolean, getSelection: () => Pick<PluginUiResourceEntry, 'subscribe'> | undefined) {
+        const release = retain();
+        const unsubscribe = getSelection()?.subscribe(listener, live);
+        return () => { unsubscribe?.(); release(); };
+    }
+    const entry: PluginUiResourceEntry = {
+        getSnapshot: () => readEntry()?.getSnapshot() ?? emptySnapshot,
+        subscribe: (listener, live) => subscribe(listener, live, readEntry),
+        async refresh(options) {
             const release = retain();
-            const unsubscribe = readSelection()?.subscribe(listener, live) ?? (() => {});
-            return () => { unsubscribe(); release(); };
+            try { return await readEntry()?.refresh(options) ?? emptySnapshot; }
+            finally { release(); }
         },
-        async refresh(options?: Parameters<PluginUiResourceEntry['refresh']>[0]) {
-            await readSelection()?.refresh(options);
+        select(projection, selector) {
+            const unobserved = selector(emptySnapshot);
+            const select = (source: PluginUiResourceEntry) => source.select(projection, selector);
+            let current: Readonly<{ source: PluginUiResourceEntry; selection: ReturnType<typeof select> }> | undefined;
+            const getSelection = () => {
+                const source = readEntry();
+                if (!source) { current = undefined; return; }
+                if (current?.source !== source) current = { source, selection: select(source) };
+                return current.selection;
+            };
+            return {
+                getSnapshot: () => getSelection()?.getSnapshot() ?? unobserved,
+                subscribe: (listener, live) => subscribe(listener, live, getSelection),
+                async refresh(options) { await getSelection()?.refresh(options); },
+            };
         },
     };
-    return { retain, selection };
+    return { retain, entry };
 }
 
 /** One Account Resource binding shared by the native list and logs projections. */

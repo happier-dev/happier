@@ -374,7 +374,8 @@ describe('capture demanded Resource through real public Actions', () => {
         } finally { lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
     });
 
-    it('follows the admitted Worktree database with one access read and excludes other database rows', async () => {
+    it.each(['rolling', 'all-retained'])('follows %s Worktree database queries with one access read and excludes other database rows', async range => {
+        const windowMs = range === 'rolling' ? 60_000 : undefined;
         const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);
         // The daemon SQL handle and the Workbench Action transport are the host boundaries.
@@ -398,7 +399,7 @@ describe('capture demanded Resource through real public Actions', () => {
             chosenMachine: { machineId: source.machineId, installationId: 'installation' },
             daemonStorage: storage.daemon, readAction: admit,
             context: { kind: 'surface', mountInstanceKey: 'worktree-database', launchInput: {
-                view: 'queries', windowMs: 60_000, input: { source, databaseTarget: target, page: { limit: 20 } },
+                view: 'queries', ...(windowMs === undefined ? {} : { windowMs }), input: { source, databaseTarget: target, page: { limit: 1 } },
             } },
         });
         const row = (id: string, member: DatabaseWorktreeTargetV1 = target) => ({ id, kind: 'query' as const, source: 'wire' as const,
@@ -406,7 +407,9 @@ describe('capture demanded Resource through real public Actions', () => {
             databaseMemberKey: createCanonicalJsonSigningInput(member) });
         const other = (id: string) => row(id, { ...target, source: { ...target.source, variable: 'OTHER_DATABASE_URL' } });
         try {
-            await lease.runtime.store.write([row('selected'), other('other')]);
+            const retained = { ...row('retained'), at: Date.now() - 120_000 };
+            const selected = { ...row('selected'), at: Date.now() - 100 };
+            await lease.runtime.store.write([selected, retained, other('other')]);
             const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
             if (!resource?.createProducer) throw new Error('Capture Resource is missing');
             const producer = await resource.createProducer(options);
@@ -414,14 +417,16 @@ describe('capture demanded Resource through real public Actions', () => {
             const watch = await producer.observe(notify, options);
             try {
                 const read = async () => database.DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(String(await producer.read(options))));
-                expect(await read()).toMatchObject({ view: 'queries', result: { ok: true, items: [{ id: 'selected' }] } });
+                const baseline = await read();
+                expect(baseline).toMatchObject({ view: 'queries', result: { ok: true, items: [{ id: 'selected' }] } });
+                if (baseline.view !== 'queries' || !baseline.result.ok) throw new Error('Expected an admitted query page');
+                expect(baseline.result.nextCursor).toEqual(windowMs === undefined ? { at: selected.at, id: selected.id } : undefined);
                 await lease.runtime.store.write([other('other-arrival')]);
                 expect(notify).not.toHaveBeenCalled();
-                const next = row('next');
+                const next = { ...row('next'), at: windowMs === undefined ? Date.now() + 100 : selected.at + 1 };
                 await lease.runtime.store.write([next]);
                 expect(notify).toHaveBeenCalledOnce();
-                expect(await read()).toMatchObject({ view: 'queries', result: { ok: true,
-                    items: expect.arrayContaining([expect.objectContaining({ id: 'next' }), expect.objectContaining({ id: 'selected' })]) } });
+                expect(await read()).toMatchObject({ view: 'queries', result: { ok: true, items: [{ id: 'next' }] } });
                 await lease.runtime.store.write([next]);
                 expect(notify).toHaveBeenCalledOnce();
                 expect(admit).toHaveBeenCalledOnce();

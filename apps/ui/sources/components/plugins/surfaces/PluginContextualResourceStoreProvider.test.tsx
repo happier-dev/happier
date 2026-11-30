@@ -68,7 +68,10 @@ import { createPluginRegistrationScope } from '@/sync/domains/plugins/registrati
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
-import { DATABASE_CAPTURE_RESOURCE_REF_V1, TELEMETRY_REQUESTS_WINDOW_MS_V1 } from '@happier-dev/database-protocol';
+import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_PLUGIN_ID_V1, TELEMETRY_REQUESTS_WINDOW_MS_V1 } from '@happier-dev/database-protocol';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { projectTelemetryCaptureResourceDemandV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 
 it.each([
@@ -272,6 +275,77 @@ it.each([true, false])('publishes the selected collector’s Services snapshot w
         await screen.unmount();
         await followEnded.promise;
     } finally { await screen.unmount(); release.forEach(dispose => dispose()); original.mockRestore(); }
+});
+
+it('opens the mounted Workbench Queries host watch before one signed baseline and ends it on mount retirement', async () => {
+    installLiveResourceRpc();
+    const account = await createAccountLifetime({ accountId: 'workbench-requester' });
+    const { scope } = account.lifetime;
+    const fixture = createDatabaseDescriptorV1Fixture().target;
+    const action = parseQualifiedPluginActionId(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1);
+    if (fixture.kind !== 'worktree' || fixture.workspace.kind === 'managed' || !action) throw new Error('Expected a local database and Queries Action');
+    const databaseTarget = { ...fixture, accountId: scope.accountId, workspace: { ...fixture.workspace, serverId: scope.serverId } };
+    const { machineId, workspaceId } = databaseTarget.workspace;
+    const input = projectNativeJsonValueForTransport({ databaseTarget, page: { limit: 20 }, source: {
+        kind: 'worktree', serverId: scope.serverId, machineId, workspaceId, projectId: databaseTarget.projectKey,
+    } });
+    const reference = { hostRead: 'telemetry.capture' as const, input: { action, input } };
+    const resource = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId };
+    const transport = await import('@/sync/api/externalActionAccountTransport');
+    const methods: string[] = [];
+    let publish: (() => void) | undefined;
+    let watchSignal: AbortSignal | undefined;
+    const ended = createDeferred<void>();
+    let marker = 'a';
+    const signed = vi.spyOn(transport, 'executeOriginalAccountMachineAction').mockImplementation(async request => {
+        const continuation = request.resourceContinuation;
+        if (!continuation || continuation.params.resource.hostRead !== 'telemetry.capture') throw new Error('Expected signed Capture Resource');
+        expect(continuation.params.machineId).toEqual(machineId);
+        expect(projectTelemetryCaptureResourceDemandV1(continuation.params.resource)).toEqual({ view: 'queries', input });
+        methods.push(continuation.method);
+        if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+            return { ok: true, result: { ...resourceResponse(marker).result, resource, bytesBase64: Buffer.from(marker).toString('base64') } };
+        }
+        if (continuation.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) throw new Error('Expected a pushed watch');
+        const { subscriptionId } = continuation.params;
+        const opened = watchOpenResponse(subscriptionId, marker).result;
+        publish = () => request.onHostResourceFrame?.(invalidatedResponse(subscriptionId, marker).result);
+        request.onHostResourceFrame?.(opened);
+        watchSignal = request.signal;
+        if (!watchSignal?.aborted) await new Promise<void>(resolve => watchSignal?.addEventListener('abort', () => resolve(), { once: true }));
+        ended.resolve(undefined);
+        return { ok: true, result: opened };
+    });
+    const controller = createBoundPluginSurfaceController({ facts: {
+        pluginId: DATABASE_PLUGIN_ID_V1, contributionId: 'database-workbench', surfaceId: 'workbench-queries-native',
+        placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [],
+        accountLifetime: account.lifetime, machineId, serverId: scope.serverId, occurrenceId: 'workbench-occurrence',
+        interactionEnabled: true, daemonInteractionEnabled: true,
+    } });
+    try {
+        const entry = controller.resourceStore?.getEntry(reference);
+        if (!entry) throw new Error('Expected mounted Workbench Resource store');
+        expect(methods).toEqual([]);
+        const read = () => entry.getSnapshot().value?.digest;
+        const release = entry.subscribe(() => {}, true);
+        await vi.waitFor(() => expect(read()).toEqual(resourceResponse('a').result.digest));
+        expect(methods).toEqual([RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ]);
+        const releasePeer = entry.subscribe(() => {}, true);
+        release();
+        expect(watchSignal?.aborted).toBe(false);
+        marker = 'b';
+        publish?.();
+        await vi.waitFor(() => expect(read()).toEqual(resourceResponse('b').result.digest));
+        expect(methods).toEqual([RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ,
+            RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ]);
+        controller.dispose();
+        await ended.promise;
+        expect(watchSignal?.aborted).toBe(true);
+        expect(entry.getSnapshot().error?.code).toBe('plugin_surface_retired');
+        releasePeer();
+        expect(machineResourceRpc.read).not.toHaveBeenCalled();
+        expect(machineResourceRpc.next).not.toHaveBeenCalled();
+    } finally { controller.dispose(); signed.mockRestore(); }
 });
 
 it('batches mounted Services subjects once at the real Resource boundary and preserves measured zero and missing rows', async () => {

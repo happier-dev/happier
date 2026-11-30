@@ -8,6 +8,7 @@ import {
   DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
   DatabaseCaptureQueriesListResultV1Schema,
   DatabaseCaptureQueryGetResultV1Schema,
+  DatabaseCaptureResourceSnapshotV1Schema,
   DatabaseCaptureTraceGetResultV1Schema,
   type DatabaseActionIdV1,
   type DatabaseCaptureCursorV1,
@@ -22,9 +23,18 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { Button, ErrorState, Item, ItemGroup, LoadingState, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { CaptureQueries, displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
-import { usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
+import { useLivePluginResourceProjection, usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
+import { workbenchTargetKey } from '../../../targetIdentity.js';
 
 const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
+const emptyQueries: readonly DatabaseCaptureSummaryV1[] = [];
+const queryListProjection = {
+  decode({ bytes }: Readonly<{ bytes: Uint8Array }>) {
+    const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+    if (snapshot.view !== 'queries') throw new Error('Expected the Capture Queries snapshot');
+    return snapshot.result;
+  },
+};
 
 function selectedWorktree(databaseTarget: DatabaseWorktreeTargetV1) {
   const { workspace, projectKey } = databaseTarget;
@@ -50,31 +60,33 @@ function failureDetails(failure: DatabaseFailureV1) {
 /** Mount a finite read with its demand. Changing the selected item or closing the panel ends that read. */
 function useCaptureRead<TResult extends { ok: true }>(
   id: DatabaseActionIdV1,
-  input: object,
+  input: object | null,
   parse: (raw: unknown) => TResult | DatabaseFailureV1,
 ) {
   const host = usePluginHostApi();
-  const [state, setState] = React.useState<ReadState<TResult>>({ kind: 'pending' });
+  const [settled, setSettled] = React.useState<Readonly<{ input: object; attempt: number; state: ReadState<TResult> }> | null>(null);
   const [attempt, retry] = React.useReducer(value => value + 1, 0);
   React.useEffect(() => {
+    if (input === null) return;
+    const request = input;
     const controller = new AbortController();
     const { signal } = controller;
-    setState({ kind: 'pending' });
     async function read() {
       try {
         const result = parse(await host.executeAction({
           pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: databaseActionLocalIdV1(id),
-        }, projectNativeJsonValueForTransport(input), { signal }));
+        }, projectNativeJsonValueForTransport(request), { signal }));
         if (signal.aborted) return;
-        setState(result.ok ? { kind: 'ready', value: result } : { kind: 'failed', details: failureDetails(result) });
+        setSettled({ input: request, attempt, state: result.ok ? { kind: 'ready', value: result } : { kind: 'failed', details: failureDetails(result) } });
       } catch (error) {
         if (signal.aborted) return;
-        setState(isPluginError(error) ? { kind: 'failed', details: error.code } : { kind: 'failed' });
+        setSettled({ input: request, attempt, state: { kind: 'failed', ...(isPluginError(error) ? { details: error.code } : {}) } });
       }
     }
     void read();
     return () => controller.abort();
   }, [host, id, input, parse, attempt]);
+  const state: ReadState<TResult> = settled?.input === input && settled.attempt === attempt ? settled.state : { kind: 'pending' };
   return { state, retry };
 }
 
@@ -93,7 +105,7 @@ function CaptureReadStatus({ state, retry }: Readonly<{
 export function WorktreeCaptureQueries({ target }: Readonly<{ target: DatabaseWorktreeTargetV1 }>) {
   const selection = React.useMemo(() => selectedWorktree(target), [target]);
   // Another database starts its own list at the newest page.
-  return <CaptureQueryList key={JSON.stringify(selection.source)} selection={selection} />;
+  return <CaptureQueryList key={workbenchTargetKey(target)} selection={selection} />;
 }
 
 /**
@@ -102,30 +114,54 @@ export function WorktreeCaptureQueries({ target }: Readonly<{ target: DatabaseWo
  */
 function CaptureQueryList({ selection }: Readonly<{ selection: Selection }>) {
   const { locale } = useSurfaceContext();
-  const [before, setBefore] = React.useState<DatabaseCaptureCursorV1 | undefined>();
-  const [earlier, setEarlier] = React.useState<readonly DatabaseCaptureSummaryV1[]>([]);
   const [openId, setOpenId] = React.useState<string | null>(null);
-  const input = React.useMemo(() => ({
-    ...selection, page: { limit, ...(before ? { before } : {}) },
-  }), [selection, before]);
+  const [history, setHistory] = React.useState<Readonly<{
+    before: DatabaseCaptureCursorV1;
+    anchor: readonly DatabaseCaptureSummaryV1[];
+    items: readonly DatabaseCaptureSummaryV1[];
+  }> | null>(null);
+  const { value: head, refresh } = useLivePluginResourceProjection({
+    hostRead: 'telemetry.capture',
+    input: {
+      action: { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId,
+        localId: databaseActionLocalIdV1(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1) },
+      input: projectNativeJsonValueForTransport({ ...selection, page: { limit } }),
+    },
+  }, queryListProjection, snapshot => snapshot);
+  const baseline = head.value?.ok ? head.value : null;
+  const newest = baseline?.items ?? emptyQueries;
+  // A history page belongs to a contiguous current list. After a full turnover or
+  // clear, start paging from the new head so its intervening rows remain reachable.
+  const newestIds = React.useMemo(() => new Set(newest.map(item => item.id)), [newest]);
+  const detached = baseline && history && !history.anchor.some(item => newestIds.has(item.id));
+  if (detached) setHistory(null);
+  const held = detached ? null : history;
+  const input = React.useMemo(() => held ? { ...selection, page: { limit, before: held.before } } : null, [selection, held]);
   const { state, retry } = useCaptureRead<Extract<DatabaseCaptureQueriesListResultV1, { ok: true }>>(
     DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input, DatabaseCaptureQueriesListResultV1Schema.parse);
-  const page = state.kind === 'ready' ? state.value : null;
-  const items = React.useMemo(() => page ? [...earlier, ...page.items] : earlier, [earlier, page]);
+  const page = held && state.kind === 'ready' ? state.value : null;
+  const retained = React.useMemo(() => page ? [...(held?.items ?? []), ...page.items] : held?.items ?? emptyQueries, [held, page]);
+  const items = React.useMemo(() => {
+    if (!held) return newest;
+    return [...newest, ...held.anchor.filter(item => !newestIds.has(item.id)), ...retained.filter(item => !newestIds.has(item.id))];
+  }, [held, newest, newestIds, retained]);
   const detail = React.useMemo(() => ({
     openId,
     onOpenChange: setOpenId,
     render: (query: DatabaseCaptureSummaryV1) => <CaptureQueryDetail key={query.id} selection={selection} query={query} />,
   }), [openId, selection]);
-  const next = page?.nextCursor;
+  const next = held ? page?.nextCursor : baseline?.nextCursor;
   const more = next
-    ? { onPress: () => { setEarlier(items); setBefore(next); }, busy: false }
-    : state.kind === 'pending' && earlier.length ? { onPress: () => undefined, busy: true } : null;
-  if (state.kind === 'failed' && !earlier.length) return <CaptureReadStatus state={state} retry={retry} />;
+    ? { onPress: () => setHistory({ before: next, anchor: held?.anchor ?? newest, items: retained }), busy: false }
+    : held && state.kind === 'pending' ? { onPress: () => undefined, busy: true } : null;
+  const failure = head.value && !head.value.ok ? failureDetails(head.value) : head.error?.code;
+  if (!baseline && (head.error || failure)) {
+    return <CaptureReadStatus state={{ kind: 'failed', details: failure }} retry={refresh} />;
+  }
   return <Stack gap="medium" grow>
-    <CaptureQueries items={items} loading={state.kind === 'pending' && !earlier.length} locale={locale}
-      detail={detail} more={more} />
-    {state.kind === 'failed' ? <CaptureReadStatus state={state} retry={retry} /> : null}
+    <CaptureQueries items={items} loading={!baseline} locale={locale} detail={detail} more={more} />
+    {head.error ? <CaptureReadStatus state={{ kind: 'failed', details: failure }} retry={refresh} /> : null}
+    {held && state.kind === 'failed' ? <CaptureReadStatus state={state} retry={retry} /> : null}
   </Stack>;
 }
 

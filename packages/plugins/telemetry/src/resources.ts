@@ -163,6 +163,8 @@ export function createCaptureResourceRuntime(options: Readonly<{
             const capture = database.DatabaseCaptureResourceInputV1Schema.parse(context.context.launchInput);
             const follow = capture?.view === 'status' && capture.input.source.kind === 'environment'
                 ? { kind: 'status' as const, input: capture }
+                : capture.view === 'queries' && capture.input.databaseTarget && capture.windowMs === undefined
+                    ? { kind: 'all-retained-queries' as const, input: capture }
                 : capture && isRollingCaptureDemand(capture) && capture.windowMs !== undefined
                     ? { kind: 'rolling' as const, input: capture, windowMs: capture.windowMs }
                     : null;
@@ -189,7 +191,7 @@ export function createCaptureResourceRuntime(options: Readonly<{
                             throw new PluginError({ code: 'plugin_resource_aborted' });
                         }
                         stop = options.subscribe([admission.partition], () => invalidate?.(),
-                            follow.kind === 'rolling' ? { kinds: rollingCaptureKinds[follow.input.view], databaseMember: admission.databaseMember } : undefined);
+                            follow.kind === 'status' ? undefined : { kinds: rollingCaptureKinds[follow.input.view], databaseMember: admission.databaseMember });
                         return { readers: createCaptureSelectedSourceReaders(admission), admission };
                     });
                 // The host calls observe before its baseline read. Keep the first typed failure for that read.
@@ -201,6 +203,9 @@ export function createCaptureResourceRuntime(options: Readonly<{
                         invocation.signal.throwIfAborted();
                         if (follow.kind === 'status') {
                             return JSON.stringify({ view: follow.input.view, result: await readers.captureStatus(follow.input.input) });
+                        }
+                        if (follow.kind === 'all-retained-queries') {
+                            return JSON.stringify({ view: follow.input.view, result: await readers.listCapturedQueries(follow.input.input) });
                         }
                         const page = await readRollingCapturePage(follow.input, readers, admission, follow.windowMs);
                         return JSON.stringify('window' in page ? { ...page, coverage: admission.runtime.ingest.coverage(admission.partition) } : page);
