@@ -997,4 +997,16 @@ describe('the Session Info page Automations section', () => {
     });
   });
 
+  it('W4-08: uses deferred Link/Sharing/Deployment controller in SessionSetupSections while Link sheet is closed', async () => {
+    answer([]);
+    const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
+    await settle();
+    const { SubjectTriggersSectionContent } = await import('./SubjectTriggersSection');
+    await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
+    const contentProps = screen.findByType(SubjectTriggersSectionContent).props;
+    // Closed Link sheet defers the 9 Link/Sharing/Deployment hooks to DeferredResourceLinkWorkflowSheet.
+    expect(contentProps.automations.link).toBeUndefined();
+    expect(contentProps.automations.deferredLink).toBeDefined();
+  });
+
 });

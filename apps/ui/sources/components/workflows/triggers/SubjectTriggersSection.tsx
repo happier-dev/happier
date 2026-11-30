@@ -141,7 +141,7 @@ export type SubjectTriggersSectionProps = Readonly<{
 
 /** A selected resource's Automations, borrowing the physical host's Account and presentation demand. */
 export const SubjectTriggersSection = React.memo(function SubjectTriggersSection(props: SubjectTriggersSectionProps
-  & Readonly<{ subject: TriggerSubject | AutomationSubjectV1; automations?: ReturnType<typeof useResourceAutomationsSection> }>) {
+  & Readonly<{ subject: TriggerSubject | AutomationSubjectV1; automations?: React.ComponentProps<typeof SubjectTriggersSectionContent>['automations'] }>) {
   const { automations, ...section } = props;
   return automations
     ? <SubjectTriggersSectionContent {...section} automations={automations} />

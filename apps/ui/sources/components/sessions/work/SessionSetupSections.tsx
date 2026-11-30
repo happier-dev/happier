@@ -16,7 +16,12 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SessionTriggerHistoryScope } from '@/components/workflows/triggers/SessionTriggerHistoryScope';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { SessionWritesHereSection } from '@/components/workflows/triggers/SessionWritesHereSection';
-import { useResourceAutomationPreview, useResourceAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
+import {
+  useResourceAutomationPreview,
+  useResourceAutomationsSectionDeferred,
+  type ResourceAutomationsSectionDeferredRead,
+  type ResourceAutomationsSectionRead,
+} from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { parseExactTurnAutomationPrefillRoute } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
@@ -173,7 +178,7 @@ export type SessionHabitsFrameProps = Readonly<{
     serverId: string;
     sessionId: string;
     title: string;
-    automations: ReturnType<typeof useResourceAutomationsSection>;
+    automations: ResourceAutomationsSectionDeferredRead | ResourceAutomationsSectionRead;
     children: React.ReactNode;
 }>;
 
@@ -214,7 +219,7 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
   const [title] = useSessionDisplayTitles([{ sessionId, serverId: props.serverId }]);
   const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: props.homeId, sessionId }), [props.homeId, sessionId]);
   // One intake for the section and what writes here: the shared hook owns the Session watcher once.
-  const automations = useResourceAutomationsSection({ subject, subjectName: title ?? '' });
+  const automations = useResourceAutomationsSectionDeferred({ subject, subjectName: title ?? '' });
   const session = automations.session;
   const sessionSets = session?.sets ?? NO_SETS;
   const destination = useWorkflowRunWindow(`destination:${sessionId}`);
@@ -308,7 +313,7 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
 function useSessionReviewHabit(params: Readonly<{
   sessionId: string;
   homeId: string;
-  automations: ReturnType<typeof useResourceAutomationsSection>;
+  automations: ResourceAutomationsSectionDeferredRead | ResourceAutomationsSectionRead;
   habitRow: AccountTriggerRow | null;
   reviewers: ReturnType<typeof readReviewHabitReviewers>;
   serverId: string | null;
