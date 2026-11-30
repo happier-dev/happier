@@ -439,4 +439,144 @@ describe('Machine capability observation during unsigned approval replay', () =>
       expect(localRead).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { mode: 'authenticated-local-root', expected: 'forwarded' },
+    { mode: 'admitted-local-machine-admission', expected: 'forwarded' },
+    { mode: 'admitted-local-action', expected: 'forwarded' },
+    { mode: 'unadmitted-local', expected: 'omitted' },
+    { mode: 'foreign-local-custody', expected: 'omitted' },
+    { mode: 'foreign-external-action', expected: 'remote' },
+  ] as const)(
+    'forwards scmPullRequestComparisonRead only for admitted local SCM diff-summary captures (%s)',
+    async ({ mode, expected }) => {
+      const target = { kind: 'machine' as const, machineId: 'machine' };
+      const scmPullRequestComparisonRead = {
+        sourceAction: {
+          action: { pluginId: 'happier.scm-github', localId: 'triage/list-changes' },
+          input: { v: 1, entryRef: { kindId: 'pull-request', entryId: '170' } },
+        },
+        readPage: vi.fn(async () => ({
+          kind: 'changedFiles' as const,
+          rows: [],
+          omittedRowCount: 0,
+          projectionTruncated: false,
+        })),
+      };
+      const machineAdmission = {
+        actorAccountId: 'owner',
+        custodianAccountId: 'owner',
+        machineId: 'machine',
+        installationId: 'installation',
+        role: 'manage' as const,
+        encryptionMode: 'plain' as const,
+      };
+      const authorizationFor = (machineId: string) => ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1,
+        token: 'fixture-admission',
+        binding: {
+          accountId: 'owner',
+          custodianAccountId: 'owner',
+          authentication: { kind: 'account', tokenEpoch: 0 },
+          accountEncryptionMode: 'plain',
+          serverIdentityId: 'srv_home',
+          actionId: RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+          requestId: 'pr-review-capture',
+          machineId,
+          installationId: 'installation',
+          target: { kind: 'machine', machineId },
+          requestEnvelopeDigest: 'a'.repeat(43),
+        },
+      });
+      const context: RpcActionExecutorContext = mode === 'authenticated-local-root'
+        ? {
+            surface: 'plugin',
+            authority: 'present_user',
+            serverId: 'home-profile',
+            authenticatedLocalRootCustody: {
+              serverIdentityId: 'srv_home',
+              accountId: 'owner',
+              machineId: 'machine',
+              installationId: 'installation',
+            },
+          }
+        : mode === 'admitted-local-machine-admission'
+          ? {
+              surface: 'plugin',
+              authority: 'present_user',
+              serverId: 'home-profile',
+              machineAdmission,
+            }
+          : mode === 'admitted-local-action'
+            ? {
+                surface: 'plugin',
+                authority: 'present_user',
+                serverId: 'home-profile',
+                actionRequestId: 'pr-review-capture',
+                machineAdmission,
+                externalActionExecutionAuthorization: authorizationFor('machine'),
+                externalActionTarget: target,
+              }
+            : mode === 'unadmitted-local'
+              ? {
+                  surface: 'plugin',
+                  authority: 'present_user',
+                  serverId: 'home-profile',
+                }
+              : mode === 'foreign-local-custody'
+                ? {
+                    surface: 'plugin',
+                    authority: 'present_user',
+                    serverId: 'home-profile',
+                    authenticatedLocalRootCustody: {
+                      serverIdentityId: 'srv_home',
+                      accountId: 'owner',
+                      machineId: 'other-machine',
+                      installationId: 'installation',
+                    },
+                  }
+                : {
+                    surface: 'plugin',
+                    authority: 'present_user',
+                    serverId: 'home-profile',
+                    actionRequestId: 'pr-review-capture',
+                    externalActionExecutionAuthorization: authorizationFor('other-machine'),
+                    externalActionTarget: { kind: 'machine', machineId: 'other-machine' },
+                  };
+      const local = vi.fn<MachineActionDirectTargetTransport['invoke']>().mockResolvedValue({ success: true });
+      const remote = vi.spyOn(machineRpc, 'callExactMachineRpc').mockResolvedValue({ success: true });
+      const transport = createCliMachineActionTransport({
+        credentials: { token: 'fixture-owner', encryption: null, credentialProvenance: 'stored_session' },
+        serverId: 'home-profile',
+        serverIdentityId: 'srv_home',
+        serverHttpBaseUrl: 'https://home.example.test',
+        externalActionMachineInstallationId: 'installation',
+        externalActionMachineRequestPrivateKey: new Uint8Array(64),
+        machineActionDirectTargetTransport: { machineId: 'machine', invoke: local },
+      });
+      await transport.callMachineAction({
+        machineId: 'machine',
+        serverId: 'home-profile',
+        method: RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+        effectActionId: RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+        exactMachine: true,
+        context,
+        scmPullRequestComparisonRead,
+        request: { cwd: '/repo' },
+      });
+      if (expected === 'remote') {
+        expect(local).not.toHaveBeenCalled();
+        expect(remote).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(remote).not.toHaveBeenCalled();
+      expect(local).toHaveBeenCalledOnce();
+      const forwarded = local.mock.calls[0]?.[2]?.localActionContext?.scmPullRequestComparisonRead;
+      if (expected === 'forwarded') {
+        expect(forwarded).toBe(scmPullRequestComparisonRead);
+      } else {
+        expect(forwarded).toBeUndefined();
+      }
+    },
+  );
 });

@@ -383,6 +383,11 @@ export function createCliMachineActionTransport(
       const localExecutionAuthorization = retainedLocalRequester
         ? retainedRequester?.authorization
         : input.context?.externalActionExecutionAuthorization;
+      const host = input.context;
+      const authenticatedLocalRequester = host?.authenticatedLocalRootCustody?.machineId === input.machineId
+        && !externalRequest && canUseAuthenticatedLocalRequesterForScmRpc(input.method);
+      const admittedLocalPrComparisonRead = retainedLocalRequester || admittedLocalRequesterAction || admittedLocalAction
+        || authenticatedLocalRequester || (!externalRequest && host?.machineAdmission?.machineId === input.machineId);
       const localActionContext: RpcLocalActionContext = {
         ...(input.context?.presentUserApproval ? { presentUserApproval: input.context.presentUserApproval } : {}),
         ...(input.context?.handoffTargetReplacementApproval
@@ -396,7 +401,7 @@ export function createCliMachineActionTransport(
         ...(admittedProcessRead ? { processEnvironmentRead: input.processEnvironmentRead } : {}),
         ...(retainedLocalRequester && input.scmSessionWorkspace
           ? { scmSessionWorkspace: input.scmSessionWorkspace } : {}),
-        ...(retainedLocalRequester && input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && input.scmPullRequestComparisonRead
+        ...(admittedLocalPrComparisonRead && input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && input.scmPullRequestComparisonRead
           ? { scmPullRequestComparisonRead: input.scmPullRequestComparisonRead } : {}),
         ...(admittedLocalRequester && input.effectActionId === 'session.open'
           && input.context?.actionCaller?.kind === 'session' && input.request
@@ -431,9 +436,6 @@ export function createCliMachineActionTransport(
       const hasLocalActionContext = Object.keys(localActionContext).length > 0;
       // A host child keeps the receiving hop's admission. Local Action authority
       // alone cannot stand in for that fact (interactive terminals require both).
-      const host = input.context;
-      const authenticatedLocalRequester = host?.authenticatedLocalRootCustody?.machineId === input.machineId
-        && !externalRequest && canUseAuthenticatedLocalRequesterForScmRpc(input.method);
       const rpcContext = host && (host.machineAdmission || retainedLocalRequester || authenticatedLocalRequester) ? {
         machineAdmission: host.machineAdmission,
         verifyMachineAdmissionCurrent: host.verifyMachineAdmissionCurrent,
