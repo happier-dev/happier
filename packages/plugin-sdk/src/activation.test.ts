@@ -123,6 +123,7 @@ describe('plugin activation contract', () => {
             | 'readAccounting'
             | 'resolveManagedEndpointService'
             | 'materializeTranscriptMedia'
+            | 'localHistory'
         >();
         expectTypeOf<AgentExternalSessionsContribution>().not.toHaveProperty('status');
         expectTypeOf<AgentExternalSessionsContribution>().not.toHaveProperty('follow');

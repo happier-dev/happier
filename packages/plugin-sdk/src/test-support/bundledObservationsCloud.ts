@@ -8,7 +8,6 @@ import { createSuperserveNativeClient } from '../../../plugins/machine-superserv
 import { createUpstashBoxNativeClient } from '../../../plugins/machine-upstash-box/src/machine/nativeClient.js';
 import { createFreestyleNativeClient } from '../../../plugins/machine-freestyle/src/machine/nativeClient.js';
 import { createE2bNativeClient } from '../../../plugins/machine-e2b/src/machine/nativeClient.js';
-import { createVercelNativeClient } from '../../../plugins/machine-vercel/src/machine/nativeClient.js';
 import { createDaytonaNativeClient } from '../../../plugins/machine-daytona/src/machine/nativeClient.js';
 import { createRailwayNativeClient } from '../../../plugins/machine-railway/src/machine/nativeClient.js';
 import { PLUGIN as BOAT_PLUGIN, PLUGIN_MANIFEST as BOAT_MANIFEST } from '../../../plugins/machine-boat/src/manifest.js';
@@ -160,34 +159,6 @@ const railway = [
     entry('railway', 'GraphQL read failed over HTTP 200', unavailable, () => railwayInspect(response({ errors: [{ message: 'vendor detail' }], data: { sandbox: null } }))),
 ];
 
-const vercelResource = { name, managedId, createdAt: observedAt - 1000, teamId: 'team-1', projectId: 'project-1' };
-const vercelInspect = (request: typeof fetch) => createVercelNativeClient({ teamId: vercelResource.teamId, projectId: vercelResource.projectId }, request, signal(), observedAt).inspect(vercelResource);
-function vercelResponse(state: 'running' | 'stopped' | 'stopping', snapshot: 'retained' | 'lost' | 'expired' | 'unavailable' | 'none' = 'none'): typeof fetch {
-    return async input => {
-        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-        if (path.includes('/snapshots/')) return snapshot === 'unavailable' ? json({}, 503) : json({ snapshot: {
-            id: 'snapshot-1', sourceSessionId: 'session-1', status: snapshot === 'lost' ? 'deleted' : 'created', createdAt: observedAt,
-            expiresAt: snapshot === 'expired' ? observedAt - 1 : expiryMs,
-        } });
-        return json({ sandbox: { name, createdAt: vercelResource.createdAt, tags: { 'happier-managed-id': managedId }, currentSessionId: 'session-1',
-            ...(snapshot === 'none' ? {} : { currentSnapshotId: 'snapshot-1' }), persistent: true, status: state, expiresAt: expiryMs, vcpus: 4, memory: 8192 },
-            session: { id: 'session-1', sourceSandboxName: name, projectId: vercelResource.projectId, createdAt: observedAt, vcpus: 2, memory: 4096 } });
-    };
-}
-const vercel = [
-    entry('vercel', 'running', { ...present('running'), nativeExpiry: expiryMs, size: { cpuCores: 2, memoryBytes: 4096 * MiB } }, () => vercelInspect(vercelResponse('running'))),
-    entry('vercel', 'stopping', { ...present('unknown', 'unknown'), size: { cpuCores: 2, memoryBytes: 4096 * MiB } }, () => vercelInspect(vercelResponse('stopping'))),
-    ...(['retained', 'lost', 'expired', 'unavailable', 'none'] as const).map(snapshot => entry('vercel', 'stopped; snapshot ' + snapshot,
-        { ...present('stopped', snapshot === 'retained' ? 'retained' : snapshot === 'unavailable' ? 'unknown' : 'lost'), size: { cpuCores: 2, memoryBytes: 4096 * MiB } },
-        () => vercelInspect(vercelResponse('stopped', snapshot)))),
-    ...failures('vercel', vercelInspect).filter(test => test.state !== 'absent'),
-    entry('vercel', 'absent; attachment absence established', absent, () => vercelInspect(async input => {
-        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-        return path.endsWith('/snapshots') ? json({ snapshots: [], pagination: { next: null } }) : json({}, 404);
-    })),
-    entry('vercel', 'absent VM; attachment read failed', unavailable, () => vercelInspect(response({}, 404))),
-];
-
 async function boatObserve(value: unknown, status = 200, transportFailure = false): Promise<MachineProvisionerObservationV1> {
     const http = createPluginHttpFixture({ async request(request) {
         if (transportFailure) throw new Error('simulated HTTP transport failure');
@@ -219,5 +190,5 @@ const boat = [
 ];
 
 export const CLOUD_OBSERVATION_CASES: readonly ObservationCase[] = [
-    ...agent37, ...maritime, ...maritimeSandbox, ...superserve, ...upstash, ...freestyle, ...e2b, ...vercel, ...daytona, ...railway, ...boat,
+    ...agent37, ...maritime, ...maritimeSandbox, ...superserve, ...upstash, ...freestyle, ...e2b, ...daytona, ...railway, ...boat,
 ];

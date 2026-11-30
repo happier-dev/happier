@@ -3300,10 +3300,10 @@ void 0; /* @sdk-negative-type-case-end */
             const declaredAccountPurpose: AuthoredAccountPurpose = {
                 purpose: 'primary', service: 'account', credentialKinds: ['token'],
             };
-            // @ts-expect-error Newly authored purposes must declare their accepted producer kinds.
-            const missingCredentialKinds: AuthoredAccountPurpose = { purpose: 'primary', service: 'account' };
+            // @ts-expect-error Authored purposes can only name known credential kinds.
+            const unknownCredentialKind: AuthoredAccountPurpose = { purpose: 'primary', service: 'account', credentialKinds: ['unknown-kind'] };
             void declaredAccountPurpose;
-            void missingCredentialKinds;
+            void unknownCredentialKind;
             const registrationOwnedLocator = {
                 module: './agent/runtime/factory.js',
                 export: 'createAgentRuntime',

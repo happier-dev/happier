@@ -114,7 +114,7 @@ it.each(['daemon', 'account'] as const)('refuses native credential material in a
 
 it('lets an authored Account Action materialize its selected purpose through supplied host services', async () => {
   const selectedAccount = { service: { pluginId: 'acme.cloud', localId: 'account' }, accountId: 'selected-account' };
-  const request = { kind: 'httpHeaders' as const, origins: ['https://cloud.example.test'], headerNames: ['authorization'] };
+  const request = { kind: 'httpHeaders' as const, origin: 'https://cloud.example.test', headerNames: ['authorization'] };
   const nativeCapabilities = ['exec', 'fs', 'managedServices', 'sessions'];
   function unavailable(): never {
     throw new PluginError({ code: 'plugin_test_service_unavailable' });

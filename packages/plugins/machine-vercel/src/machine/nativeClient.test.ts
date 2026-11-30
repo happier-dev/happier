@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { describe, expect, it } from 'vitest';
 import { createVercelNativeClient } from './nativeClient.js';
-import { MachineProvisionerPowerResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { RECONCILIATION, reference, ROLE_SCHEMAS, VercelOperationSchema, VercelResourceSchema, type VercelOperation } from './schemas.js';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedControllerReportV1Schema, projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -29,6 +29,54 @@ const snapshot = { id: 'snap_one', sourceSessionId: session.id, status: 'created
 const emptyPage = { snapshots: [], pagination: { count: 0, next: null } };
 const command = { id: 'cmd_one', sessionId: session.id, exitCode: null, args: ['-c', 'cat > /payload'],
   cwd: '/vercel/sandbox', name: 'sh', startedAt: 2000 };
+
+function vercelResponse(state: 'running' | 'stopped' | 'stopping', snapshot: 'retained' | 'lost' | 'expired' | 'unavailable' | 'none' = 'none'): (url: URL) => Response {
+    return ({ pathname: path }) => {
+        if (path.includes('/snapshots/')) return snapshot === 'unavailable' ? json({}, 503) : json({ snapshot: {
+            id: 'snapshot-1', sourceSessionId: 'session-1', status: snapshot === 'lost' ? 'deleted' : 'created', createdAt: 2000,
+            expiresAt: snapshot === 'expired' ? 1999 : 301000,
+        } });
+        return json({ sandbox: { name: resource.name, createdAt: resource.createdAt, tags: { 'happier-managed-id': resource.managedId }, currentSessionId: 'session-1',
+            ...(snapshot === 'none' ? {} : { currentSnapshotId: 'snapshot-1' }), persistent: true, status: state, expiresAt: 301000, vcpus: 4, memory: 8192 },
+            session: { id: 'session-1', sourceSandboxName: resource.name, projectId: scope.projectId, createdAt: 2000, vcpus: 2, memory: 4096 } });
+    };
+}
+describe('Vercel Machine provisioner observation', () => {
+  it.each([
+    ['running', 'none', 'running', 'retained'],
+    ['stopping', 'none', 'unknown', 'unknown'],
+    ['stopped', 'retained', 'stopped', 'retained'],
+    ['stopped', 'lost', 'stopped', 'lost'],
+    ['stopped', 'expired', 'stopped', 'lost'],
+    ['stopped', 'unavailable', 'stopped', 'unknown'],
+    ['stopped', 'none', 'stopped', 'lost'],
+  ] as const)('reports %s with %s snapshot evidence', async (state, attachment, power, storage) => {
+    const { client } = fixture(vercelResponse(state, attachment));
+    const observation = MachineProvisionerObservationV1Schema.parse(await client.inspect(resource));
+    expect(observation).toMatchObject({
+      availability: 'present', power, storage,
+      size: { cpuCores: 2, memoryBytes: 4096 * 1024 ** 2 },
+      ...(state === 'running' ? { nativeExpiry: 301000 } : {}),
+    });
+  });
+
+  it.each([
+    ['failed HTTP read', () => json({}, 503)],
+    ['failed transport', () => { throw new Error('simulated HTTP transport failure'); }],
+    ['malformed response', () => json({})],
+    ['missing VM with unresolved attachments', () => json({}, 404)],
+  ] as const)('reports unavailable for %s', async (_label, respond) => {
+    const { client } = fixture(respond);
+    expect(MachineProvisionerObservationV1Schema.parse(await client.inspect(resource)))
+      .toMatchObject({ availability: 'unavailable' });
+  });
+
+  it('reports an absent VM only after establishing its attachments are absent', async () => {
+    const { client } = fixture(url => url.pathname.endsWith('/snapshots') ? json(emptyPage) : json({}, 404));
+    expect(MachineProvisionerObservationV1Schema.parse(await client.inspect(resource)))
+      .toMatchObject({ availability: 'absent' });
+  });
+});
 
 describe('Vercel enrollment recovery', () => {
   const stoppedCode = 'vercel_resource_stopped';

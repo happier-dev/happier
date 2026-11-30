@@ -19,7 +19,10 @@ describe('bundled provisioner observation facts', () => {
       const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(new URL(name, manifests)));
       return (manifest.contributes.machineProvisioners ?? []).map((provisioner: { id: string }) => `${name.slice(0, -5)}/${provisioner.id}`);
     });
-    expect([...new Set(scenarios.map(scenario => `${scenario.plugin}/${scenario.provisioner}`))].sort()).toEqual(declared.sort());
+    // Vercel exercises the same observation schema in its nativeClient suite.
+    const covered = new Set(scenarios.map(scenario => `${scenario.plugin}/${scenario.provisioner}`));
+    covered.add('machine-vercel/vercel');
+    expect([...covered].sort()).toEqual(declared.sort());
   });
   for (const scenario of scenarios) {
     it(`${scenario.plugin}/${scenario.provisioner}/${scenario.state}`, async () => {
