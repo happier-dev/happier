@@ -2755,6 +2755,13 @@ writes run as that member. Arbitrary Machine paths, replacing a non-empty
 folder, relationship replacement and worker clean copies still need Manage.
 Add Machine shows `machine_manage_required` for the last two instead of
 offering them.
+The remote Session handoff payload uses the prepared finite-transfer listener
+over Iroh `happier/machine/1`. The target installation signs its Home carrier
+request and opens the tunnel with its locally generated proof key. The source
+binds its retained Agent bundle and managed seed to the grant. Same-Account
+handoff can use V1 Machine relay when Iroh acquisition is unavailable and Home
+allows the relay. Cross-Account handoff requires Iroh.
+
 Session handoff with a workspace copy or new Sync link uses the same capture
 owner (owner ruling 2026-11-15). Before any workspace effect, the SOURCE
 coordinator calls `daemon.sessionHandoff.workspaceCapture.v3` on the TARGET.

@@ -399,6 +399,22 @@ Disabling the optional direct listener leaves this Home prepared-transfer owner
 available, but does not admit finite Iroh traffic through an endpoint used by
 other Machine applications.
 
+In 0.3 development, remote Session handoff uses the existing
+`happier/machine/1` finite-transfer carrier for the Agent bundle and the
+managed-directory seed. The receiving daemon creates an ephemeral proof key
+and sends its public key with its installation signature to Home. Home uses
+the same bounded carrier-grant minter as Workspace Sync seed, then asks the
+source to prepare the retained export for that grant. The source checks the
+admitted Session, handoff, requester, Machines and installations. The
+prepared HTTP listener accepts the export token only on a stream verified
+for that grant. The proof private key stays on the receiver.
+
+When Iroh acquisition is unavailable or Standard-only, Home may authorize
+the existing V1 Machine relay for a same-Account handoff. Cross-Account
+handoff returns `transport_unavailable` when it cannot acquire Iroh and
+sends zero Session bundle or managed seed bytes through the Home relay.
+Browser finite transfers keep the Home RPC phases described above.
+
 In current 0.3 development source, import finalization carries a closed domain
 or filesystem `errorCode` from the transfer lifecycle through the HTTP response
 to the requester. Exception messages and filesystem paths are replaced with

@@ -20,10 +20,10 @@ describe('existing native state target acquisition', () => {
       const request = { handoffId, sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target', targetPath,
         workspaceRootPath: activeServerDir, workspaceSessionRelativeCwd: 'absent-cwd',
         stateTransfer: 'existing' as const, sourceSessionStorageMode: 'persisted' as const, negotiatedTransportStrategy: 'direct_peer' as const, endpointCandidates: [] };
-      await runSessionHandoffPrepareTargetJob({ activeServerDir, runtimeConfig: { activeServerDir }, handoffId, jobId, createdAtMs: 1,
+      await runSessionHandoffPrepareTargetJob({ activeServerDir, handoffId, jobId, createdAtMs: 1,
         request, pendingStatus, actualTransportStrategy: 'direct_peer', prepareJobStore,
         sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }), prepareTargetJobLeaseOwnerId: 'target-test',
-        machineTransferChannel: undefined, directPeerTransfer: undefined,
+
         importSessionBundle: async () => { throw new Error('No-transfer target attempted native import'); },
         resolveExistingSessionState: async () => {
           if (outcome === 'missing') throw Object.assign(new Error('Native state absent'), { code: 'existing_session_state_unavailable' });

@@ -1,140 +1,167 @@
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { MachineTransferReceiveEnvelope, SessionHandoffPrepareTargetRequest } from '@happier-dev/protocol';
+import { HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, type HandoffFiniteExportPrepareV1 } from '@happier-dev/protocol/socketRpc';
+import { describe, expect, it } from 'vitest';
 
-import { describe, expect, it, vi } from 'vitest';
+import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
+import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
+import { registerServerRoutedTransferResponder, type MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
+import { createBufferTransferPayloadSource, resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
+import {
+  buildSessionHandoffAgentBundleTransferId,
+  buildSessionHandoffWorkspaceSeedTransferId,
+} from '@/session/handoff/agentBundle/transferPublication';
+import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
+import { prepareSessionHandoffFiniteSourceExport } from './prepareFiniteSourceExport';
+import { acquireHandoffPayloadTransport } from './prepareTransport';
 
-import { createSessionHandoffAgentBundlePayloadSource } from '../../../session/handoff/agentBundle/file';
-import { buildSessionHandoffAgentBundleTransferId } from '../../../session/handoff/agentBundle/transferPublication';
-import { resolvePrepareAgentBundle } from './prepareTransport';
-import { createMachineTransferRouteCache } from '../../../machines/transfer/transferRouteCache';
+const request: SessionHandoffPrepareTargetRequest = {
+  handoffId: 'handoff-finite-transfer', sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target',
+  targetPath: '/repo', sourceSessionStorageMode: 'persisted', negotiatedTransportStrategy: 'direct_peer', endpointCandidates: [],
+};
+const bundleId = buildSessionHandoffAgentBundleTransferId(request.handoffId);
+const managedSeedId = buildSessionHandoffWorkspaceSeedTransferId(request.handoffId);
+const bundle = createBufferTransferPayloadSource(Buffer.from('agent bundle'));
+const seed = createBufferTransferPayloadSource(Buffer.from('managed workspace seed'));
 
-describe('resolvePrepareAgentBundle', () => {
-  it('keeps finite session-bundle transport independent from the workspace machine carrier', async () => {
-    const admission = vi.fn(async () => undefined);
-    const existingAgentBundle = { agentId: 'claude', remoteSessionId: 'session-source' };
+function relayFixture() {
+  type Listener = (payload: MachineTransferReceiveEnvelope) => void;
+  const listeners = new Map<string, Listener>();
+  const frames: MachineTransferReceiveEnvelope[] = [];
+  const channel = (machineId: string): MachineTransferChannel => ({
+    onEnvelope(listener) {
+      listeners.set(machineId, listener);
+      return () => { listeners.delete(machineId); };
+    },
+    sendEnvelope(payload) {
+      const received = { ...payload, sourceMachineId: machineId };
+      frames.push(received);
+      listeners.get(payload.targetMachineId)?.(received);
+    },
+  });
+  const stop = registerServerRoutedTransferResponder({ machineTransferChannel: channel('source'),
+    loadTransferPayloadSource: ({ transferId }) => transferId === bundleId ? bundle : transferId === managedSeedId ? seed : null,
+  });
+  return { frames, machineTransferChannel: channel('target'), stop };
+}
 
-    await expect(resolvePrepareAgentBundle({
-      request: {
-        handoffId: 'handoff-finite-transfer',
-        sourceMachineId: 'machine-source',
-        targetMachineId: 'machine-target',
-        negotiatedTransportStrategy: 'server_routed_stream',
-        sourceSessionStorageMode: 'persisted',
-        targetPath: '/repo',
-        endpointCandidates: [],
-      },
-      actualTransportStrategy: 'server_routed_stream',
-      existingAgentBundle,
-      receivedAgentBundlePath: '/tmp/unused-agent-bundle.bin',
-      // Compatibility-shaped extras deliberately exercise the old admission
-      // path. The finite bundle owner must ignore them: only the workspace
-      // sync adapter may consume happier/machine/1 for Mutagen bytes.
-      machineCarrierRequired: true,
-      machineCarrierAdmission: admission,
-    } as Parameters<typeof resolvePrepareAgentBundle>[0] & {
-      machineCarrierRequired: boolean;
-      machineCarrierAdmission: typeof admission;
-    })).resolves.toBe(existingAgentBundle);
-    expect(admission).not.toHaveBeenCalled();
+async function expectPayloads(transport: Awaited<ReturnType<typeof acquireHandoffPayloadTransport>>) {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-handoff-transport-'));
+  try {
+    for (const [transferId, payload] of [[bundleId, bundle], [managedSeedId, seed]] as const) {
+      const destinationPath = join(directory, 'received-payload');
+      await transport.requestPayload({ transferId, destinationPath, expectedSizeBytes: payload.payload.length,
+        expectedManifestHash: await resolveTransferPayloadManifestHash(payload) });
+      expect(await readFile(destinationPath)).toEqual(payload.payload);
+    }
+  } finally {
+    await transport.release();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+describe('handoff finite payload transport', () => {
+  it('refuses another handoff, Session, or receiving Machine before publishing the stored export', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-export-authority-'));
+    const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    const claim: HandoffFiniteExportPrepareV1 = { t: 'session_handoff_finite_export_v1', handoffId: request.handoffId,
+      sessionId: 'session', actorAccountId: 'owner', carrierGrantId: 'grant',
+      exporter: { machineId: 'source', installationId: 'export-installation', custodianAccountId: 'owner' },
+      receiver: { machineId: 'target', installationId: 'receiving-installation', custodianAccountId: 'owner' },
+    };
+    const context: NonNullable<Parameters<typeof prepareSessionHandoffFiniteSourceExport>[0]['context']> = {
+      machineAdmission: { actorAccountId: 'owner', machineId: 'source', installationId: 'export-installation',
+        custodianAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
+      authorization: HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, signal: new AbortController().signal,
+    };
+    try {
+      const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId: request.handoffId,
+        agentBundle: { agentId: 'claude', remoteSessionId: 'native-session', transcriptBase64: 'e30K' } });
+      await sourceExportStore.save({ handoffId: request.handoffId, sessionId: 'session', sourceMachineId: 'source',
+        sourceInstallationId: 'export-installation', targetMachineId: 'target', exportedAtMs: Date.now(), agentBundle });
+      for (const mismatch of [{ ...claim, handoffId: 'other-handoff' }, { ...claim, sessionId: 'other-session' },
+        { ...claim, receiver: { ...claim.receiver, machineId: 'other-machine' } }]) {
+        await expect(prepareSessionHandoffFiniteSourceExport({ request: mismatch, context, sourceExportStore, lifecycle }))
+          .rejects.toMatchObject({ code: 'handoff_export_forbidden' });
+      }
+      const prepared = await prepareSessionHandoffFiniteSourceExport({ request: claim, context, sourceExportStore, lifecycle });
+      expect(prepared).toMatchObject({ transferId: agentBundle.transferId, sizeBytes: agentBundle.sizeBytes, manifestHash: agentBundle.manifestHash });
+    } finally {
+      await lifecycle.stop();
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
   });
 
-  it('keeps a received binary agent bundle available until its file slices are consumed', async () => {
-    const sourceDirectory = await mkdtemp(join(os.tmpdir(), 'happier-agent-bundle-source-'));
-    const targetDirectory = await mkdtemp(join(os.tmpdir(), 'happier-agent-bundle-target-'));
-    const sourceTranscriptPath = join(sourceDirectory, 'transcript.jsonl');
-    const receivedBundlePath = join(targetDirectory, 'received-agent-bundle.bin');
-    const transcript = Buffer.from('{"type":"session_meta"}\n{"type":"response_item"}\n', 'utf8');
-    await writeFile(sourceTranscriptPath, transcript);
-    const payloadSource = await createSessionHandoffAgentBundlePayloadSource({
-      agentId: 'claude',
-      remoteSessionId: 'claude_session_binary',
-      transcriptFile: {
-        t: 'happier.handoff.file.v1',
-        filePath: sourceTranscriptPath,
-        offsetBytes: 0,
-        sizeBytes: transcript.length,
-      },
-    });
-    if (payloadSource.kind !== 'file') throw new Error('Expected a file-backed agent bundle');
-    const handoffId = 'handoff_binary_agent_bundle';
-    const transferId = buildSessionHandoffAgentBundleTransferId(handoffId);
-    const onProgress = vi.fn();
-    const transferRouteCache = createMachineTransferRouteCache({ serverId: 'source-server' });
-    const endpointCandidates = [{
-      kind: 'http' as const,
-      url: `http://127.0.0.1:46001/machine-transfers/direct/${Buffer.from(transferId).toString('base64url')}`,
-      authorizationToken: 'test-token',
-      expiresAt: Date.now() + 30_000,
-    }];
-    transferRouteCache.recordDirectPeerRouteUnavailable({ remoteMachineId: 'machine_source', endpointCandidates }, 'previously unavailable');
-
+  it('prefers the admitted Iroh tunnel to an eligible V1 relay for both exports', async () => {
+    const relay = relayFixture();
+    const listener = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     try {
-      const bundle = await resolvePrepareAgentBundle({
-        request: {
-          handoffId,
-          sourceMachineId: 'machine_source',
-          targetMachineId: 'machine_target',
-          negotiatedTransportStrategy: 'direct_peer',
-          sourceSessionStorageMode: 'persisted',
-          targetPath: '/repo',
-          endpointCandidates: [],
+      const publication = await listener.publishTransferWhenReady({ transferId: bundleId, payloadSource: bundle,
+        onDemandScope: { maxResolvedTransfers: 1, allowTransferId: id => id === managedSeedId, resolvePayloadSourceOnOpen: async () => seed },
+      });
+      // The native TCP tunnel and Home request are the transport boundaries. The actual HTTP
+      // listener, on-demand seed publication, encrypted stream, and receiving file sink run here.
+      const transport = await acquireHandoffPayloadTransport({ request, machineTransferChannel: relay.machineTransferChannel,
+        openCarrier: async input => {
+          if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
+          await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+          return { localPort: listener.getState().port!, observedPath: 'direct', close: async () => undefined };
         },
-        actualTransportStrategy: 'direct_peer',
-        handoffMetadataV2: {
-          agentBundleTransferPublication: {
-            transferId,
-            sizeBytes: payloadSource.sizeBytes,
-            manifestHash: payloadSource.manifestHash,
-            endpointCandidates,
-          },
+        prepare: async carrierPublicKey => {
+          expect(carrierPublicKey).toBe('receiver-proof-key');
+          return { kind: 'ready', allowServerRelay: true, carrier: {} as never,
+            prepared: { success: true, transferId: bundleId, sizeBytes: bundle.payload.length, manifestHash: await resolveTransferPayloadManifestHash(bundle),
+              expiresAt: publication.expiresAt, endpointCandidates: [...publication.endpointCandidates] } };
         },
-        directPeerTransfer: {
-          publishTransfer: vi.fn(() => []),
-          requestPayloadFile: vi.fn(async ({ destinationPath, onProgress: reportProgress }) => {
-            await copyFile(payloadSource.filePath, destinationPath);
-            await reportProgress?.(payloadSource.sizeBytes);
-            return { destinationPath };
-          }),
-          clearPublishedTransfer: vi.fn(),
-        },
-        receivedAgentBundlePath: receivedBundlePath,
-        transferRouteCache,
-        onProgress,
-      } as Parameters<typeof resolvePrepareAgentBundle>[0] & { receivedAgentBundlePath: string });
-
-      expect(bundle?.agentId).toBe('claude');
-      expect(onProgress).toHaveBeenLastCalledWith(payloadSource.sizeBytes);
-      if (!bundle || bundle.agentId !== 'claude' || !bundle.transcriptFile) {
-        throw new Error('Expected a file-backed Claude agent bundle');
-      }
-      const transcriptFile = bundle.transcriptFile;
-      if (
-        typeof transcriptFile !== 'object'
-        || transcriptFile === null
-        || Array.isArray(transcriptFile)
-      ) {
-        throw new Error('Expected an exact file-backed transcript slice');
-      }
-      const transcriptFileRecord = transcriptFile as Record<string, unknown>;
-      if (
-        typeof transcriptFileRecord.filePath !== 'string'
-        || typeof transcriptFileRecord.offsetBytes !== 'number'
-        || typeof transcriptFileRecord.sizeBytes !== 'number'
-      ) {
-        throw new Error('Expected an exact file-backed transcript slice');
-      }
-      const artifact = await readFile(transcriptFileRecord.filePath);
-      expect(
-        artifact.subarray(
-          transcriptFileRecord.offsetBytes,
-          transcriptFileRecord.offsetBytes + transcriptFileRecord.sizeBytes,
-        ),
-      ).toEqual(transcript);
+      });
+      expect(transport.strategy).toBe('direct_peer');
+      await expectPayloads(transport);
+      expect(relay.frames).toEqual([]);
     } finally {
-      await payloadSource.dispose?.();
-      await rm(sourceDirectory, { recursive: true, force: true });
-      await rm(targetDirectory, { recursive: true, force: true });
+      relay.stop();
+      await listener.stop();
+    }
+  });
+
+  it.each(['standard_only', 'iroh_unavailable', 'iroh_unreachable'] as const)('uses V1 only after same-Account %s', async mode => {
+    const relay = relayFixture();
+    try {
+      const transport = await acquireHandoffPayloadTransport({ request, machineTransferChannel: relay.machineTransferChannel,
+        openCarrier: async input => {
+          if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
+          await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+          if (mode === 'iroh_unreachable') throw Object.assign(new Error('endpoint unreachable'), { code: 'transport' });
+          throw machineCarrierUnavailableError();
+        },
+        prepare: async () => ({ kind: 'unavailable', allowServerRelay: true }),
+      });
+      expect(transport.strategy).toBe('server_routed_stream');
+      await expectPayloads(transport);
+      expect(relay.frames.flatMap(frame => frame.envelope.kind === 'open' ? [frame.envelope.transferId] : [])).toEqual([bundleId, managedSeedId]);
+    } finally {
+      relay.stop();
+    }
+  });
+
+  it.each(['standard_only', 'iroh_unavailable', 'iroh_unreachable'] as const)('refuses cross-Account %s before either export sends a V1 frame', async mode => {
+    const relay = relayFixture();
+    try {
+      await expect(acquireHandoffPayloadTransport({
+        request: { ...request, allowServerRoutedFallback: true }, machineTransferChannel: relay.machineTransferChannel,
+        openCarrier: async input => {
+          if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
+          await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+          if (mode === 'iroh_unreachable') throw Object.assign(new Error('endpoint unreachable'), { code: 'transport' });
+          throw machineCarrierUnavailableError();
+        },
+        prepare: async () => ({ kind: 'unavailable', allowServerRelay: false }),
+      })).rejects.toMatchObject({ code: 'transport_unavailable' });
+      expect(relay.frames).toEqual([]);
+    } finally {
+      relay.stop();
     }
   });
 });

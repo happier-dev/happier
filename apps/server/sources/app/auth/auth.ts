@@ -15,7 +15,7 @@ import { projectDeploymentNativeAdmissionV1,
     createDeploymentCandidatePublicationV1, projectExternalActionDeploymentMetadataEnvironmentIdV1,
     projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1,
@@ -61,7 +61,11 @@ import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/api
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveMachineAdmission } from '@/app/machines/machineAccess';
+import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
 import { hasAdmittedExternalActionHandoffScope, readAdmittedExternalActionHandoffMachineInTx } from './externalActionHandoffAdmission';
 import { projectWorkspaceSyncAdmissionInputV1, type WorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readWorkspaceSyncAdmissionInTx } from './workspaceSyncAdmission';
@@ -1254,6 +1258,70 @@ class AuthModule {
                     handoffId: phase.handoffId } }) });
         if (!hasAdmittedExternalActionHandoffScope(binding)) throw refuse('scope');
         return this.issueExternalActionExecutionAuthorization(binding);
+    }
+
+    /** A receiving installation can acquire a carrier for the exact phase Home issued to it. */
+    async prepareExternalActionHandoffFiniteCarrier(
+        accountId: string,
+        claim: ReturnType<typeof HandoffFiniteCarrierClaimV1Schema.parse>,
+    ) {
+        const { machineSignature, ...body } = claim;
+        const { authorization } = body;
+        const binding = await this.verifyExternalActionExecutionAuthorization(authorization.token);
+        if (!binding || !sameStrictJsonValue(binding, authorization.binding)
+            || binding.actionId !== SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
+            || !binding.handoffContinuation || binding.handoffPreflight || !binding.handoffAdmission
+            || binding.machineId !== binding.handoffAdmission.targetMachineId || binding.custodianAccountId !== accountId
+            || !hasAdmittedExternalActionHandoffScope(binding)) return { kind: 'refused' as const };
+
+        const receiver = await db.machine.findFirst({
+            where: { id: binding.machineId, accountId, installationId: binding.installationId,
+                revokedAt: null, replacedByMachineId: null },
+            select: { installationPublicKey: true },
+        });
+        if (!receiver?.installationPublicKey || !verifyExternalActionMachineRequestV1({
+            authorizationToken: authorization.token, effectActionId: binding.actionId,
+            target: binding.target, installationId: binding.installationId, requestId: binding.requestId,
+            method: 'POST', path: bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), body,
+            publicKey: receiver.installationPublicKey, signature: machineSignature,
+        })) return { kind: 'refused' as const };
+
+        const exporter = await readAdmittedExternalActionHandoffMachineInTx(db, binding, binding.handoffAdmission.sourceMachineId);
+        if (!exporter) return { kind: 'unavailable' as const, allowServerRelay: false };
+        return prepareSessionHandoffFiniteCarrier({ exporter,
+            receiver: { machineId: binding.machineId, installationId: binding.installationId, custodianAccountId: accountId },
+            sessionId: binding.handoffAdmission.sessionId, handoffId: binding.handoffContinuation.handoffId,
+            root: { requestId: binding.handoffContinuation.rootRequestId, requestEnvelopeDigest: binding.handoffContinuation.rootRequestEnvelopeDigest },
+            carrierPublicKey: body.carrierPublicKey });
+    }
+
+    async prepareOwnedHandoffFiniteCarrier(
+        accountId: string,
+        accountToken: string,
+        claim: ReturnType<typeof OwnedHandoffFiniteCarrierClaimV1Schema.parse>,
+    ) {
+        const { machineSignature, ...body } = claim;
+        const receiver = await db.machine.findFirst({
+            where: { id: body.targetMachineId, accountId, installationId: body.targetInstallationId,
+                revokedAt: null, replacedByMachineId: null },
+            select: { installationPublicKey: true },
+        });
+        const action = SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1;
+        if (!receiver?.installationPublicKey || !verifyExternalActionMachineRequestV1({
+            authorizationToken: accountToken, effectActionId: action,
+            target: { kind: 'machine', machineId: body.targetMachineId }, installationId: body.targetInstallationId,
+            requestId: body.handoffId, method: 'POST', path: bindExternalActionExecutionAuthorizationHttpPathV1(action),
+            body, publicKey: receiver.installationPublicKey, signature: machineSignature,
+        })) return { kind: 'refused' as const };
+        const exporter = await resolveMachineAdmission({ actorAccountId: accountId, machineId: body.sourceMachineId,
+            rpcMethod: HANDOFF_RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, requireOnline: false });
+        if (exporter.kind !== 'admitted' || exporter.custodianAccountId !== accountId) {
+            return { kind: 'unavailable' as const, allowServerRelay: false };
+        }
+        const { kind: _kind, disconnectedDiagnostic: _diagnostic, ...admission } = exporter;
+        return prepareSessionHandoffFiniteCarrier({ exporter: admission,
+            receiver: { machineId: body.targetMachineId, installationId: body.targetInstallationId, custodianAccountId: accountId },
+            sessionId: body.sessionId, handoffId: body.handoffId, carrierPublicKey: body.carrierPublicKey });
     }
 
     async verifyExternalActionExecutionAuthorization(

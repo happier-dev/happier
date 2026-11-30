@@ -34,6 +34,7 @@ export {
   type SocketRpcSessionWriteClassificationV1,
 } from './socketSessionAuthorization.js';
 import { IrohEndpointDescriptorV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
+import { TransferEndpointCandidateSchema } from '../machines/transfer/transferStream.js';
 import { SignedDirectRouteGrantV2Schema, PeerRouteEphemeralPublicKeyV2Schema } from '../machines/peer/mediation/directRouteGrantV2.js';
 import {
   SessionPermissionDecisionActorV1Schema,
@@ -355,11 +356,44 @@ export const WorkspaceSyncSeedRoutingV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export type WorkspaceSyncSeedRoutingV1 = Readonly<z.infer<typeof WorkspaceSyncSeedRoutingV1Schema>>;
 
-export const WorkspaceSyncSeedCarrierV1Schema = lazyZodSchema(() => z.strictObject({
+export const AdmittedFiniteTransferCarrierV1Schema = lazyZodSchema(() => z.strictObject({
   endpoint: IrohEndpointDescriptorV1Schema,
   grant: SignedDirectRouteGrantV2Schema,
 }));
-export type WorkspaceSyncSeedCarrierV1 = Readonly<z.infer<typeof WorkspaceSyncSeedCarrierV1Schema>>;
+export type AdmittedFiniteTransferCarrierV1 = Readonly<z.infer<typeof AdmittedFiniteTransferCarrierV1Schema>>;
+export const WorkspaceSyncSeedCarrierV1Schema = AdmittedFiniteTransferCarrierV1Schema;
+export type WorkspaceSyncSeedCarrierV1 = AdmittedFiniteTransferCarrierV1;
+
+const handoffCarrierId = () => z.string().check(z.minLength(1));
+const handoffCarrierMachine = () => z.strictObject({
+  machineId: handoffCarrierId(),
+  installationId: handoffCarrierId(),
+  custodianAccountId: handoffCarrierId(),
+});
+export const HandoffFiniteExportPrepareV1Schema = lazyZodSchema(() => z.strictObject({
+  t: z.literal('session_handoff_finite_export_v1'),
+  sessionId: handoffCarrierId(),
+  handoffId: handoffCarrierId(),
+  actorAccountId: handoffCarrierId(),
+  exporter: handoffCarrierMachine(),
+  receiver: handoffCarrierMachine(),
+  carrierGrantId: handoffCarrierId(),
+  root: z.optional(z.strictObject({ requestId: handoffCarrierId(), requestEnvelopeDigest: handoffCarrierId() })),
+}));
+export type HandoffFiniteExportPrepareV1 = z.infer<typeof HandoffFiniteExportPrepareV1Schema>;
+export const HandoffFiniteExportPreparedV1Schema = lazyZodSchema(() => z.strictObject({
+  success: z.literal(true),
+  transferId: handoffCarrierId(),
+  expiresAt: z.number().check(z.int(), z.nonnegative()),
+  endpointCandidates: z.array(TransferEndpointCandidateSchema),
+  sizeBytes: z.number().check(z.int(), z.nonnegative()),
+  manifestHash: handoffCarrierId(),
+}));
+export const HANDOFF_FINITE_EXPORT_SERVER_ORIGIN = Object.freeze({ kind: 'handoff_finite_export_server_origin' as const });
+export function isHandoffFiniteExportServerOrigin(value: unknown): value is typeof HANDOFF_FINITE_EXPORT_SERVER_ORIGIN {
+  return value !== null && typeof value === 'object'
+    && Object.hasOwn(value, 'kind') && Reflect.get(value, 'kind') === HANDOFF_FINITE_EXPORT_SERVER_ORIGIN.kind;
+}
 
 export type SocketRpcRequestPayload = Readonly<{
   method: string;
@@ -565,6 +599,7 @@ export type SocketRpcAuthorizationContext =
   | SocketRpcActionApiServerOriginAuthorizationContext
   | SocketRpcMachineAccessLossServerOriginAuthorizationContext
   | SocketRpcLocalServicesPreviewAdmissionServerOriginAuthorizationContext
+  | typeof HANDOFF_FINITE_EXPORT_SERVER_ORIGIN
   | SocketRpcMachineReadServerOriginAuthorizationContextV1
   | SocketRpcCurrentSessionPresentationOriginAuthorizationContext;
 

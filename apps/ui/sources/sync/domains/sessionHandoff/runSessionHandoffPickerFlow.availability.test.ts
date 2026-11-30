@@ -67,15 +67,11 @@ describe('available session handoff entry', () => {
 
     it('surfaces the actual unavailability reason and takes no action without opening a picker or transferring', async () => {
         const execute = vi.fn(async (): Promise<ActionExecuteResult> => ({ ok: false, errorCode: 'unexpected', error: 'Unexpected transfer' }));
-        const availability = resolveSessionHandoffUiAvailability({ sessionId: 'session-a', serverId: 'home-a',
+        const availability = resolveSessionHandoffUiAvailability({ sessionId: 'session-a',
             session: createSessionFixture({ id: 'session-a', serverId: 'home-a' }),
-            sessionHandoffFeatureEnabled: true, runtimeAvailability: 'unavailable',
-            serverSnapshot: { status: 'ready', features: { capabilities: {}, features: {
-                sessions: { enabled: true, handoff: { enabled: true } },
-                machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true }, serverRouted: { enabled: false } } },
-            } } },
+            sessionHandoffFeatureEnabled: false,
         });
-        expect(availability).toEqual({ available: false, reason: 'runtime_direct_peer_unavailable' });
+        expect(availability).toEqual({ available: false, reason: 'handoff_feature_disabled' });
         const result = runSessionHandoffPickerFlow({ execute, sessionId: 'session-a', serverId: 'home-a',
             sourceMachineId: 'source', placement: 'session_info', availability,
         });

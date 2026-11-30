@@ -103,7 +103,7 @@ describe('session handoff start — source-derived transcript-storage authority'
         const handler = createSessionHandoffStartActionHandler({
           activeServerDir, createUuid: () => 'cause-test',
           loadSessionMetadata: async () => ({ path: activeServerDir, machineId: 'machine-source', externalSessionV1: VALID_LINK }),
-          machineTransferChannelPresent: true, directPeerTransfer: undefined,
+
           resolveServerFeaturesSnapshot: () => enabledServerFeaturesSnapshot,
           stopSessionForHandoff: async () => 'stopped',
           prepareJobStore: createSessionHandoffPrepareTargetJobStore({ activeServerDir }), sourceExportStore,
@@ -111,7 +111,7 @@ describe('session handoff start — source-derived transcript-storage authority'
             await exportSessionBundle(); return exportSessionBundle;
           } } : {}),
           prepareStartedState: async callInput => prepareStartedState({ activeServerDir, callInput,
-            sourceExportStore, exportSessionBundle, directPeerTransfer: undefined, buildStartPendingStatus }),
+            sourceExportStore, exportSessionBundle, buildStartPendingStatus }),
           exportSessionBundle, buildStartPendingStatus, buildStartRecoveryStatus, buildPrepareJobRecord, invalidRequest,
           sessionOperationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'cause-test' }),
           retainSessionOperationClaim: () => undefined, releaseSessionOperationClaim: async () => undefined,
@@ -145,7 +145,7 @@ describe('session handoff start — source-derived transcript-storage authority'
       const stop = vi.fn(async () => 'stopped' as const);
       const handler = createSessionHandoffStartActionHandler({
         activeServerDir, createUuid: () => 'early-export', loadSessionMetadata: async () => metadata,
-        machineTransferChannelPresent: true, directPeerTransfer: undefined,
+
         resolveServerFeaturesSnapshot: () => enabledServerFeaturesSnapshot,
         stopSessionForHandoff: stop,
         prepareJobStore: createSessionHandoffPrepareTargetJobStore({ activeServerDir }), sourceExportStore,
@@ -156,7 +156,7 @@ describe('session handoff start — source-derived transcript-storage authority'
           return prepared;
         },
         prepareStartedState: async callInput => await prepareStartedState({ activeServerDir, callInput,
-          sourceExportStore, exportSessionBundle, directPeerTransfer: undefined, buildStartPendingStatus }),
+          sourceExportStore, exportSessionBundle, buildStartPendingStatus }),
         exportSessionBundle, buildStartPendingStatus, buildStartRecoveryStatus, buildPrepareJobRecord, invalidRequest,
         sessionOperationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'early-export' }),
         retainSessionOperationClaim: () => undefined, releaseSessionOperationClaim: async () => undefined,
@@ -182,7 +182,6 @@ describe('session handoff start — source-derived transcript-storage authority'
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
     const handlers = new Map<string, RpcHandler<unknown, unknown>>();
-    const publishedTransfers: string[] = [];
     try {
       const configDir = join(activeServerDir, 'claude');
       const projectDir = join(configDir, 'projects', 'source-project');
@@ -207,10 +206,6 @@ describe('session handoff start — source-derived transcript-storage authority'
             source: { kind: 'claudeConfig', configDir, projectId: 'source-project' } } }),
         stopSessionForHandoff: stop, resolveServerFeaturesSnapshot: () => enabledServerFeaturesSnapshot,
         machineTransferChannel: { onEnvelope: () => () => undefined, sendEnvelope: () => undefined },
-        ...(strategy === 'direct_peer' ? { directPeerTransfer: {
-          publishTransfer: ({ transferId }: { transferId: string }) => { publishedTransfers.push(transferId); return []; },
-          clearPublishedTransfer: () => undefined,
-        } } : {}),
       });
       const result = await handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)!({
         sessionId: 'session', sourceMachineId: 'machine-source', targetMachineId: sameMachine ? 'machine-source' : 'machine-target',
@@ -234,7 +229,7 @@ describe('session handoff start — source-derived transcript-storage authority'
         return;
       }
       expect(result).toMatchObject({ handoffId: 'handoff_test', status: { status: 'pending' } });
-      if (strategy === 'direct_peer') expect(result).toMatchObject({ handoffMetadataV2: {
+      expect(result).toMatchObject({ endpointCandidates: [], handoffMetadataV2: {
         agentBundleTransferPublication: { transferId: 'session-handoff:handoff_test:provider-bundle-file' },
       } });
       expect(stop).toHaveBeenCalledTimes(1);
@@ -245,7 +240,6 @@ describe('session handoff start — source-derived transcript-storage authority'
       if (!record?.agentBundle) throw new Error('Source did not publish its native export');
       const bundle = await readSessionHandoffAgentBundleFile(record.agentBundle.filePath);
       expect(await readSessionHandoffAgentBundleRecords(bundle)).toEqual([{ type: 'assistant', text: 'after_stop' }]);
-      expect(publishedTransfers.filter(transferId => transferId.endsWith(':deferred-carrier'))).toEqual([]);
     } finally {
       await handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3)?.({ handoffId: 'handoff_test' });
       await runtime.dispose();
@@ -271,9 +265,6 @@ describe('session handoff start — source-derived transcript-storage authority'
         stopSessionForHandoff: stop,
         resolveServerFeaturesSnapshot: () => enabledServerFeaturesSnapshot,
         machineTransferChannel: { onEnvelope: () => () => undefined, sendEnvelope: () => undefined },
-        ...(strategy === 'direct_peer' ? { directPeerTransfer: {
-          publishTransfer: () => [], clearPublishedTransfer: () => undefined,
-        } } : {}),
       });
       const result = await handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)!({
         sessionId: 'session', sourceMachineId: 'machine-source', targetMachineId: 'machine-target',
@@ -309,12 +300,12 @@ describe('session handoff start — source-derived transcript-storage authority'
         ...(sameMachine ? { sessionWorkspaceLocationV1: { v: 1, machineId: 'machine-source',
           agentPath: 'relative/source', machinePath: sourcePath } } : {}),
       }),
-      machineTransferChannelPresent: true, directPeerTransfer: undefined,
+
       resolveServerFeaturesSnapshot: () => enabledServerFeaturesSnapshot,
       ...(sameMachine ? { admitExistingSessionState } : {}),
       stopSessionForHandoff: stop, prepareJobStore, sourceExportStore,
       prepareStartedState: async callInput => await prepareStartedState({ activeServerDir, callInput,
-        sourceExportStore, exportSessionBundle, directPeerTransfer: undefined, buildStartPendingStatus }),
+        sourceExportStore, exportSessionBundle, buildStartPendingStatus }),
       exportSessionBundle,
       buildStartPendingStatus, buildStartRecoveryStatus, buildPrepareJobRecord, invalidRequest,
       sessionOperationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'existing-admission-test' }),
@@ -343,8 +334,7 @@ describe('session handoff start — source-derived transcript-storage authority'
         machineId: 'machine-source',
         externalSessionV1: VALID_LINK,
       }),
-      machineTransferChannelPresent: true,
-      directPeerTransfer: undefined,
+
       resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
       stopSessionForHandoff,
       prepareJobStore: { write: vi.fn() } as never,
@@ -394,8 +384,7 @@ describe('session handoff start — source-derived transcript-storage authority'
         activeServerDir: '/tmp/happier-handoff-authority',
         createUuid: () => 'handoff-authority',
         loadSessionMetadata: async () => ownerMetadata as Record<string, unknown>,
-        machineTransferChannelPresent: true,
-        directPeerTransfer: undefined,
+
         resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
         stopSessionForHandoff,
         prepareJobStore: { write: vi.fn() } as never,

@@ -6,16 +6,10 @@ import { createManagedSessionDirectories } from '@/session/creation/managedSessi
 import { createWorkspaceSyncSeedExport, resolveWorkspaceSyncSeedTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { buildSessionHandoffWorkspaceSeedTransferId } from '@/session/handoff/agentBundle/transferPublication';
 
-import {
-  createFileTransferPayloadSource,
-  disposeTransferPayloadSource,
-  type TransferPayloadSource,
-} from '../../../machines/transfer/transferPayloadSource';
 import type { SessionHandoffAgentBundle } from '../../../session/handoff/types';
 import type { SessionHandoffAgentBundleTransferPublication } from '../../../session/handoff/agentBundle/transferPublication';
 import type { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 
-import type { SessionHandoffDirectPeerTransferHandle } from './prepareTransport';
 import type { PreparedSessionHandoffAgentBundleExport } from '@/session/handoff/agentBundle/export';
 
 export type PrepareStartedStateCallInput = Readonly<{
@@ -31,11 +25,6 @@ export type StoredHandoffState = Readonly<{
   status: SessionHandoffStatus;
   sourceMachineId?: string;
   targetMachineId?: string;
-  agentBundlePayloadSource?: TransferPayloadSource;
-  directPeerPayloadSources?: readonly Readonly<{
-    transferId: string;
-    payloadSource: TransferPayloadSource;
-  }>[];
   handoffMetadataV2?: SessionHandoffMetadataV2;
 }>;
 
@@ -43,17 +32,16 @@ export type PrepareStartedStateResult = Readonly<{
   targetPath: string;
   endpointCandidates: readonly TransferEndpointCandidate[];
   nextState: StoredHandoffState;
-  agentBundlePayloadSource?: TransferPayloadSource;
 }>;
 
 export async function prepareStartedState(input: Readonly<{
   activeServerDir?: string;
+  sourceInstallationId?: string;
   callInput: PrepareStartedStateCallInput;
   exportSessionBundle: (
     metadata: Record<string, unknown>,
   ) => Promise<Readonly<{ agentBundle: SessionHandoffAgentBundle; targetPath: string }>>;
   sourceExportStore: ReturnType<typeof createSessionHandoffSourceExportStore>;
-  directPeerTransfer?: SessionHandoffDirectPeerTransferHandle;
   buildStartPendingStatus: (input: Readonly<{
     handoffId: string;
     sourceStopState: 'stopped' | 'already_inactive';
@@ -69,6 +57,7 @@ export async function prepareStartedState(input: Readonly<{
       handoffId: callInput.handoffId,
       sessionId: callInput.request.sessionId,
       sourceMachineId: callInput.request.sourceMachineId,
+      ...(input.sourceInstallationId ? { sourceInstallationId: input.sourceInstallationId } : {}),
       targetMachineId: callInput.request.targetMachineId,
       stateTransfer: 'existing',
       exportedAtMs: Date.now(),
@@ -78,8 +67,6 @@ export async function prepareStartedState(input: Readonly<{
       sourceMachineId: callInput.request.sourceMachineId, targetMachineId: callInput.request.targetMachineId,
     } };
   }
-  let agentBundlePayloadSource: TransferPayloadSource | null = null;
-  let agentBundleTransferPublication: SessionHandoffAgentBundleTransferPublication | null = null;
   let workspaceSeed: Awaited<ReturnType<typeof input.sourceExportStore.writeWorkspaceSeedFiles>> | undefined;
   let managedSeedStarted = false;
 
@@ -101,22 +88,6 @@ export async function prepareStartedState(input: Readonly<{
         workspaceTransfer: resolveWorkspaceSyncSeedTransfer({ selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] }),
       });
       workspaceSeed = await input.sourceExportStore.writeWorkspaceSeedFiles({ handoffId: callInput.handoffId, transferId, seed });
-      if (callInput.request.negotiatedTransportStrategy === 'direct_peer' && input.directPeerTransfer) {
-        const manifest = workspaceSeed.files[transferId]!;
-        const files = workspaceSeed.files;
-        const endpointCandidates = await input.directPeerTransfer.publishTransfer({ transferId, payload: {},
-          payloadSource: createFileTransferPayloadSource(manifest),
-          onDemandScope: { allowTransferId: (id) => id !== transferId && Object.hasOwn(files, id),
-            maxResolvedTransfers: Object.keys(files).length - 1,
-            resolvePayloadSourceOnOpen: async ({ transferId: id }) => {
-              const file = Object.hasOwn(files, id) ? files[id] : undefined;
-              if (!file) throw new Error('Managed handoff seed blob is not authorized');
-              return createFileTransferPayloadSource(file);
-            },
-          },
-        });
-        workspaceSeed = { ...workspaceSeed, endpointCandidates };
-      }
     }
     const exported = await (callInput.exportSessionBundle?.() ?? input.exportSessionBundle(callInput.metadata));
 
@@ -126,57 +97,31 @@ export async function prepareStartedState(input: Readonly<{
       ...(callInput.onProgress ? { onProgress: callInput.onProgress } : {}),
     });
 
-    agentBundlePayloadSource = createFileTransferPayloadSource({
-        filePath: persistedAgentBundle.filePath,
-        sizeBytes: persistedAgentBundle.sizeBytes,
-        manifestHash: persistedAgentBundle.manifestHash,
-      });
-
-    const agentBundleEndpointCandidates: TransferEndpointCandidate[] =
-      callInput.request.negotiatedTransportStrategy === 'direct_peer' && input.directPeerTransfer
-        ? [...await input.directPeerTransfer.publishTransfer({
-                  transferId: persistedAgentBundle.transferId,
-                  payload: {},
-                  payloadSource: agentBundlePayloadSource,
-                })]
-        : [];
-
-    agentBundleTransferPublication = {
+    const agentBundleTransferPublication: SessionHandoffAgentBundleTransferPublication = {
       transferId: persistedAgentBundle.transferId,
       sizeBytes: persistedAgentBundle.sizeBytes,
       manifestHash: persistedAgentBundle.manifestHash,
-      ...(agentBundleEndpointCandidates.length > 0
-        ? { endpointCandidates: agentBundleEndpointCandidates }
-        : {}),
     };
 
     await input.sourceExportStore.save({
       handoffId: callInput.handoffId,
       sessionId: callInput.request.sessionId,
       sourceMachineId: callInput.request.sourceMachineId,
+      ...(input.sourceInstallationId ? { sourceInstallationId: input.sourceInstallationId } : {}),
       targetMachineId: callInput.request.targetMachineId,
       exportedAtMs: Date.now(),
-      agentBundle: {
-        ...persistedAgentBundle,
-        ...(agentBundleTransferPublication.endpointCandidates?.length
-          ? { endpointCandidates: [...agentBundleTransferPublication.endpointCandidates] }
-          : {}),
-      },
+      agentBundle: persistedAgentBundle,
       ...(workspaceSeed ? { workspaceSeed } : {}),
     });
 
-    const handoffMetadataV2: SessionHandoffMetadataV2 | undefined =
-      agentBundleTransferPublication
-        ? {
-            ...(agentBundleTransferPublication ? { agentBundleTransferPublication } : {}),
-            ...(workspaceSeed ? { workspaceSeedTransferPublication: {
-              transferId: workspaceSeed.transferId,
-              sizeBytes: workspaceSeed.files[workspaceSeed.transferId]!.sizeBytes,
-              manifestHash: workspaceSeed.files[workspaceSeed.transferId]!.manifestHash,
-              ...(workspaceSeed.endpointCandidates ? { endpointCandidates: workspaceSeed.endpointCandidates } : {}),
-            } } : {}),
-          }
-        : undefined;
+    const handoffMetadataV2: SessionHandoffMetadataV2 = {
+      agentBundleTransferPublication,
+      ...(workspaceSeed ? { workspaceSeedTransferPublication: {
+        transferId: workspaceSeed.transferId,
+        sizeBytes: workspaceSeed.files[workspaceSeed.transferId]!.sizeBytes,
+        manifestHash: workspaceSeed.files[workspaceSeed.transferId]!.manifestHash,
+      } } : {}),
+    };
 
     const status = input.buildStartPendingStatus({
       handoffId: callInput.handoffId,
@@ -185,23 +130,16 @@ export async function prepareStartedState(input: Readonly<{
 
     return {
       targetPath: exported.targetPath,
-      endpointCandidates: agentBundleEndpointCandidates,
-      ...(agentBundlePayloadSource ? { agentBundlePayloadSource } : {}),
+      endpointCandidates: [],
       nextState: {
         status,
         sourceMachineId: callInput.request.sourceMachineId,
         targetMachineId: callInput.request.targetMachineId,
-        ...(handoffMetadataV2 ? { handoffMetadataV2 } : {}),
-        ...(agentBundlePayloadSource ? { agentBundlePayloadSource } : {}),
+        handoffMetadataV2,
       },
     };
   } catch (error) {
-    if (workspaceSeed) input.directPeerTransfer?.clearPublishedTransfer(workspaceSeed.transferId);
     if (managedSeedStarted) await input.sourceExportStore.releaseTransferFiles(callInput.handoffId);
-    if (agentBundleTransferPublication?.endpointCandidates?.length) {
-      input.directPeerTransfer?.clearPublishedTransfer(agentBundleTransferPublication.transferId);
-    }
-    await disposeTransferPayloadSource(agentBundlePayloadSource);
     throw error;
   }
 }

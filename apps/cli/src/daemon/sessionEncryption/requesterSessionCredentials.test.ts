@@ -1970,11 +1970,12 @@ describe('requester Session lifecycle custody', () => {
           readMember,
         } });
       },
-      directPeerTransfer: { publishTransfer: () => [], clearPublishedTransfer: () => {},
-        requestPayloadFile: async () => {
+      acquirePayloadTransport: async () => ({ strategy: 'direct_peer', release: async () => {},
+        requestPayload: async () => {
           await transfer.promise;
           throw new Error('Fixture transfer closed');
-        } },
+        },
+      }),
     });
     const phase = (actionId: 'session.handoff.prepare_target' | 'session.handoff.status.get' | 'session.handoff.abort') => ({
       admissionResult: { ok: true as const },

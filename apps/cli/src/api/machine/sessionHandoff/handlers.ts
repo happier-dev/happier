@@ -48,7 +48,6 @@ import {
 } from '@/rpc/handlers/sessionLifecycle';
 import type { SessionHandoffAgentBundle } from '../../../session/handoff/types';
 import {
-  type SessionHandoffDirectPeerTransferHandle,
 } from './prepareTransport';
 import { createSessionHandoffStartActionHandler } from './start';
 import { prepareSessionHandoffAgentBundleExport } from '@/session/handoff/agentBundle/export';
@@ -120,7 +119,6 @@ export async function loadSessionHandoffRemoteMetadata(sessionId: string, contex
   return await readSessionHandoffRemoteMetadataAfterLifecycleCheck(sessionId, context);
 }
 
-export type { SessionHandoffDirectPeerTransferHandle } from './prepareTransport';
 
 type SessionHandoffExportBundleResult = Readonly<{
   agentBundle: SessionHandoffAgentBundle;
@@ -159,7 +157,9 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     resume: SessionHandoffResumePlan;
   }>>;
   machineTransferChannel?: MachineTransferChannel;
-  directPeerTransfer?: SessionHandoffDirectPeerTransferHandle;
+  clearHandoffExport?: (transferId: string) => void;
+  acquirePayloadTransport?: Parameters<typeof createSessionHandoffPrepareTargetActionHandler>[0]['acquirePayloadTransport'];
+  localInstallationId?: string;
   resolveServerFeaturesSnapshot?: () => Promise<CliServerFeaturesSnapshot | undefined> | CliServerFeaturesSnapshot | undefined;
   runtimeConfig?: SessionHandoffRuntimeConfig;
   runtimeDependencies?: Partial<SessionHandoffRuntimeDependencies>;
@@ -256,7 +256,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
       callInput,
       exportSessionBundle,
       sourceExportStore,
-      directPeerTransfer: params.directPeerTransfer,
+        sourceInstallationId: params.localInstallationId,
       buildStartPendingStatus,
     });
   };
@@ -322,37 +322,35 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     boundary: params.requesterBootstrapBoundary, handler: checkExistingState,
   }));
 
-	  if (params.machineTransferChannel) {
-	    registerServerRoutedTransferResponder({
-	      machineTransferChannel: params.machineTransferChannel,
-	      loadTransferPayloadSource: async (request) => {
-	        const workspaceSeedTransfer = parseSessionHandoffWorkspaceSeedTransferId(request.transferId);
-	        if (workspaceSeedTransfer) {
-	          const persisted = await sourceExportStore.load(workspaceSeedTransfer.handoffId);
-	          const files = persisted?.workspaceSeed?.files;
-	          const file = files && Object.hasOwn(files, request.transferId) ? files[request.transferId] : undefined;
-	          return file ? createFileTransferPayloadSource(file) : null;
-	        }
-	        const agentBundleTransfer = parseSessionHandoffAgentBundleTransferId(request.transferId);
-	        if (!agentBundleTransfer) return null;
-        const persisted = await sourceExportStore.load(agentBundleTransfer.handoffId);
-        if (!persisted?.agentBundle) return null;
-        return createFileTransferPayloadSource({
-	          filePath: persisted.agentBundle.filePath,
-	          sizeBytes: persisted.agentBundle.sizeBytes,
-	          manifestHash: persisted.agentBundle.manifestHash,
-	        });
-	      },
-	    });
-	  }
+  if (params.machineTransferChannel) {
+    registerServerRoutedTransferResponder({
+      machineTransferChannel: params.machineTransferChannel,
+      loadTransferPayloadSource: async (request) => {
+        const workspaceSeedTransfer = parseSessionHandoffWorkspaceSeedTransferId(request.transferId);
+        const transfer = workspaceSeedTransfer ?? parseSessionHandoffAgentBundleTransferId(request.transferId);
+        if (!transfer) return null;
+        const persisted = await sourceExportStore.load(transfer.handoffId);
+        if (!persisted || !persisted.sessionId || !persisted.sourceMachineId
+          || (params.localMachineId !== undefined && params.localMachineId !== persisted.sourceMachineId)
+          || persisted.targetMachineId !== request.requesterMachineId) return null;
+        const root = persisted.acceptedHandoffAuthorization?.binding;
+        if (root && root.accountId !== root.custodianAccountId) return null;
+        if (workspaceSeedTransfer) {
+          const files = persisted.workspaceSeed?.files;
+          const file = files && Object.hasOwn(files, request.transferId) ? files[request.transferId] : undefined;
+          return file ? createFileTransferPayloadSource(file) : null;
+        }
+        const bundle = persisted.agentBundle;
+        return bundle?.transferId === request.transferId ? createFileTransferPayloadSource(bundle) : null;
+      },
+    });
+  }
 
   const startHandler = createSessionHandoffStartActionHandler({
     activeServerDir: runtimeConfig.activeServerDir,
     createUuid,
     loadSessionMetadata,
-    machineTransferChannelPresent: params.machineTransferChannel !== undefined,
     ...(params.admitExistingSessionState ? { admitExistingSessionState: params.admitExistingSessionState } : {}),
-    directPeerTransfer: params.directPeerTransfer,
     ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
     stopSessionForHandoff: params.stopSessionForHandoff,
     prepareJobStore,
@@ -381,8 +379,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     activePrepareJobs,
     prepareTargetJobLeaseOwnerId,
     runtimeConfig,
-    machineTransferChannel: params.machineTransferChannel,
-    directPeerTransfer: params.directPeerTransfer,
+    acquirePayloadTransport: params.acquirePayloadTransport,
     importSessionBundle,
     existingStateSupported,
     ...(params.prepareManagedDirectoryPlacement ? { prepareManagedDirectoryPlacement: params.prepareManagedDirectoryPlacement } : {}),
@@ -402,7 +399,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     activeServerDir: runtimeConfig.activeServerDir,
     prepareJobStore,
     sourceExportStore,
-    directPeerTransfer: params.directPeerTransfer,
+    clearHandoffExport: params.clearHandoffExport,
     stopSessionForHandoff: params.stopSessionForHandoff,
     readPersistedPrepareJob,
     buildPrepareJobRecord,
@@ -426,7 +423,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     activeServerDir: runtimeConfig.activeServerDir,
     prepareJobStore,
     sourceExportStore,
-    directPeerTransfer: params.directPeerTransfer,
+    clearHandoffExport: params.clearHandoffExport,
     stopSessionForHandoff: params.stopSessionForHandoff,
     readPersistedPrepareJob,
     buildPrepareJobRecord,

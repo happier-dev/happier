@@ -22,7 +22,7 @@ describe('same-machine handoff terminal ownership', () => {
       }));
       let running = true;
       let stops = 0;
-      const deps = { activeServerDir, prepareJobStore, sourceExportStore, directPeerTransfer: undefined,
+      const deps = { activeServerDir, prepareJobStore, sourceExportStore,
         readPersistedPrepareJob, buildPrepareJobRecord, buildStartPendingStatus, buildSourceExportOnlyPrepareJobId,
         invalidRequest,
         stopSessionForHandoff: async () => { stops++; running = false; return 'stopped' as const; },

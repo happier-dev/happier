@@ -66,15 +66,18 @@ it.skipIf(process.platform !== 'linux')('holds admitted placement before ingress
     let importedPath = '';
     const handler = createSessionHandoffPrepareTargetActionHandler({ prepareJobStore, sourceExportStore, activePrepareJobs,
       prepareTargetJobLeaseOwnerId: 'placement-test', runtimeConfig: { activeServerDir: session.directory },
-      machineTransferChannel: undefined, directPeerTransfer: { publishTransfer: () => [], clearPublishedTransfer: () => undefined,
-        requestPayloadFile: async request => {
+      acquirePayloadTransport: async () => ({ strategy: 'direct_peer', release: async () => {},
+        requestPayload: async request => {
+          if (request.transferId === 'session-handoff:held:provider-bundle-file') {
+            await copyFile(agentBundle.filePath, request.destinationPath);
+            return;
+          }
           const payload = request.transferId === transferId ? seed.payloadSource
             : await seed.onDemandScope.resolvePayloadSourceOnOpen({ transferId: request.transferId, requestBody: undefined });
           if (payload.kind === 'buffer') await writeFile(request.destinationPath, payload.payload);
           else if (payload.kind === 'file') await copyFile(payload.filePath, request.destinationPath);
           else throw new Error('Unexpected native transfer');
-          return { destinationPath: request.destinationPath };
-        } },
+        } }),
       prepareManagedDirectoryPlacement: async (request, context) => {
         const prepared = await prepareDaemonAgentIsolationIdentity({ hasAgentRuntime: true,
           prepareAgentIsolationMember: createSessionAgentIsolationMemberPreparation({ machineId: session.bootstrap.attribution.machineId,

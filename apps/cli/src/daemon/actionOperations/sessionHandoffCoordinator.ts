@@ -435,11 +435,6 @@ export async function coordinateTrackedSessionHandoff(
     return settled;
   };
 
-  const negotiatedTransportStrategy = started.data.status.transportStrategy;
-  if (negotiatedTransportStrategy !== 'direct_peer' && negotiatedTransportStrategy !== 'server_routed_stream') {
-    return await settleFailedCutover({ ok: false, errorCode: 'transport_unavailable', error: 'transport_unavailable' });
-  }
-
   // `start()` has now quiesced the source session. Move the final workspace
   // delta before preparing or resuming the target so the target never observes
   // an empty/stale root. Finalize also durably publishes a newly-created
@@ -469,11 +464,11 @@ export async function coordinateTrackedSessionHandoff(
   const preparedRaw = await input.prepareTarget({
     handoffId,
     ...(input.input.stateTransfer ? { stateTransfer: input.input.stateTransfer } : {}),
-    ...(input.input.stateTransfer === 'existing' ? { sessionId: input.input.sessionId } : {}),
+    sessionId: input.input.sessionId,
     sourceMachineId: source.sourceMachineId,
     targetMachineId: input.input.targetMachineId,
     ...(input.input.targetDirectory?.kind === 'managed'
-      ? { targetDirectory: input.input.targetDirectory, operationId: input.input.operationId, sessionId: input.input.sessionId }
+      ? { targetDirectory: input.input.targetDirectory, operationId: input.input.operationId }
       : { targetPath: input.input.targetPath ?? started.data.targetPath }),
     ...(input.input.workspaceSyncTargetRootPath
       && input.input.workspaceSyncTargetSessionRelativeCwd !== undefined
@@ -482,12 +477,12 @@ export async function coordinateTrackedSessionHandoff(
           workspaceSessionRelativeCwd: input.input.workspaceSyncTargetSessionRelativeCwd,
         }
       : {}),
-    negotiatedTransportStrategy,
+    // V3 retains this wire field. The receiving daemon selects the carrier at prepare time.
+    negotiatedTransportStrategy: 'direct_peer',
     sourceSessionStorageMode: source.sessionStorageMode,
     ...(input.input.targetSessionStorageMode
       ? { targetSessionStorageMode: input.input.targetSessionStorageMode }
       : {}),
-    endpointCandidates: started.data.endpointCandidates,
     ...(started.data.handoffMetadataV2 ? { handoffMetadataV2: started.data.handoffMetadataV2 } : {}),
     ...(workspaceSyncAction ? { workspaceAction: workspaceSyncAction } : {}),
   }, input.signal);

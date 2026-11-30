@@ -10,6 +10,7 @@ import { ActionResolvedSessionTargetsV1Schema, type ActionResolvedSessionTargets
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
 import { MachineInstallationPrivateKeySchema, MachineInstallationPublicKeySchema } from '../machines/identity/installationIdentity.js';
+import { PeerRouteEphemeralPublicKeyV2Schema } from '../machines/peer/mediation/directRouteGrantV2.js';
 import { SOCKET_RPC_EVENTS, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSeedRoutingV1Schema,
   WorkspaceSyncSourceExecutionV1Schema, type WorkspaceSyncSourceExecutionV1,
   type WorkspaceSyncSourceRoutingV1, type WorkspaceSyncSourceWriterTargetRoutingV1, type WorkspaceSyncSeedRoutingV1 } from '../rpc/socket.js';
@@ -452,6 +453,26 @@ export function verifyExternalActionApprovalInputV1(input: ApprovalInput & Reado
     return verifyEd25519Signature(approvalInputBytes(input), signature, publicKey);
   } catch { return false; }
 }
+
+/** Redeems only a retained Home prepare phase, signed by the receiving installation. */
+export const HandoffFiniteCarrierClaimV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  kind: z.literal('handoff_finite_carrier'),
+  authorization: ExternalActionExecutionAuthorizationV1Schema,
+  carrierPublicKey: PeerRouteEphemeralPublicKeyV2Schema,
+  machineSignature: z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u)),
+}));
+export const OwnedHandoffFiniteCarrierClaimV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  kind: z.literal('owned_handoff_finite_carrier'),
+  handoffId: z.string().check(z.minLength(1)),
+  sessionId: z.string().check(z.minLength(1)),
+  sourceMachineId: z.string().check(z.minLength(1)),
+  targetMachineId: z.string().check(z.minLength(1)),
+  targetInstallationId: z.string().check(z.minLength(1)),
+  carrierPublicKey: PeerRouteEphemeralPublicKeyV2Schema,
+  machineSignature: z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u)),
+}));
 
 /** Uses the existing installation key; the Home authorization is never sufficient alone. */
 export function signExternalActionMachineRequestV1(input: MachineRequest & Readonly<{ privateKey: string | Uint8Array }>): string {

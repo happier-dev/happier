@@ -4,45 +4,31 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { importSessionHandoffAgentBundle } from '@/session/handoff/agentBundle/import';
-import {
-  releaseSessionHandoffPrepareTargetJobLease,
-  tryAcquireSessionHandoffPrepareTargetJobLease,
-} from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobLease';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 
 import { createSessionHandoffPrepareTargetActionHandler } from './prepareTarget';
+import { createSessionHandoffPrepareTargetResultGetActionHandler } from './prepareTargetResultGet';
+import { invalidRequest, isTerminalHandoffStatus, readPersistedPrepareJob } from './prepareTargetState';
+import { handoffTransportUnavailable } from './prepareTransport';
 
-describe('prepare-target direct-peer admission', () => {
-  it('rejects missing endpoints before accepting a job even when a competing runner holds the lease', async () => {
+describe('prepare-target carrier admission', () => {
+  it('publishes the transport refusal through the durable result', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-admission-'));
     const handoffId = 'handoff_missing_endpoints';
     const jobId = `prepare_${handoffId}`;
-    const ownerId = 'test-competing-handoff-runner';
     const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
-    const leaseAttempt = await tryAcquireSessionHandoffPrepareTargetJobLease({
-      activeServerDir, jobId, ownerId, nowMs: Date.now(),
-    });
-    if (!leaseAttempt.acquired) throw new Error('Expected isolated handoff runner lease');
+    const activePrepareJobs = new Map<string, Promise<void>>();
 
     try {
       const handler = createSessionHandoffPrepareTargetActionHandler({
         prepareJobStore,
         sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }),
-        activePrepareJobs: new Map(),
+        activePrepareJobs,
         prepareTargetJobLeaseOwnerId: 'test-target-runner',
         runtimeConfig: { activeServerDir },
-        machineTransferChannel: undefined,
-        directPeerTransfer: {
-          publishTransfer: () => [],
-          clearPublishedTransfer: () => undefined,
-          requestPayloadFile: async () => {
-            throw new Error('Missing endpoints must not reach the transport boundary');
-          },
-        },
-        importSessionBundle: (bundle, targetPath, sessionStorageMode) =>
-          importSessionHandoffAgentBundle({ bundle, targetPath, sessionStorageMode }),
+        acquirePayloadTransport: async () => { throw handoffTransportUnavailable(); },
+        importSessionBundle: async () => { throw new Error('A refused handoff must not import'); },
       });
 
       await expect(handler.handle({
@@ -54,21 +40,17 @@ describe('prepare-target direct-peer admission', () => {
         targetPath: '/repo',
         handoffMetadataV2: {
           agentBundleTransferPublication: {
-            transferId: `session-handoff:${handoffId}:agent-bundle-file`,
+            transferId: `session-handoff:${handoffId}:provider-bundle-file`,
             sizeBytes: 0,
             manifestHash: `sha256:${'0'.repeat(64)}`,
           },
         },
-      })).resolves.toEqual({
-        ok: false,
-        errorCode: 'direct_peer_transfer_unavailable',
-        error: 'Direct peer transfer is unavailable and server-routed fallback is disabled',
-      });
-      await expect(prepareJobStore.read(jobId)).resolves.toBeNull();
+      })).resolves.toMatchObject({ handoffId });
+      await activePrepareJobs.get(jobId);
+      const get = createSessionHandoffPrepareTargetResultGetActionHandler({ prepareJobStore, readPersistedPrepareJob,
+        isTerminalHandoffStatus, invalidRequest });
+      await expect(get({ handoffId })).resolves.toMatchObject({ ok: false, errorCode: 'transport_unavailable' });
     } finally {
-      await releaseSessionHandoffPrepareTargetJobLease({
-        activeServerDir, jobId, ownerId, leaseId: leaseAttempt.lease.leaseId,
-      });
       await rm(activeServerDir, { recursive: true, force: true });
     }
   });

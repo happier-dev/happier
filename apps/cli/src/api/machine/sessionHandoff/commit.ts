@@ -7,10 +7,9 @@ import {
   type SessionHandoffPrepareTargetJobRecordInput,
 } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
-import { buildSessionHandoffAgentBundleTransferId, buildSessionHandoffWorkspaceSeedTransferId } from '../../../session/handoff/agentBundle/transferPublication';
+import { buildSessionHandoffAgentBundleTransferId } from '../../../session/handoff/agentBundle/transferPublication';
 import { createManagedSessionDirectories } from '../../../session/creation/managedSessionDirectories';
 
-import type { SessionHandoffDirectPeerTransferHandle } from './prepareTransport';
 import { hasUnsupportedWorkspaceAction, workspaceSyncUpdateRequired } from './workspaceSyncGuard';
 
 type SessionHandoffPrepareTargetJobStore = ReturnType<typeof createSessionHandoffPrepareTargetJobStore>;
@@ -20,7 +19,7 @@ export type RegisterSessionHandoffCommitRpcHandlerInput = Readonly<{
   activeServerDir?: string;
   prepareJobStore: SessionHandoffPrepareTargetJobStore;
   sourceExportStore: SessionHandoffSourceExportStore;
-  directPeerTransfer: SessionHandoffDirectPeerTransferHandle | undefined;
+  clearHandoffExport?: (transferId: string) => void;
   stopSessionForHandoff?: (sessionId: string) => Promise<'stopped' | 'already_inactive' | 'failed'>;
   readPersistedPrepareJob: (params: Readonly<{
     handoffId: string;
@@ -57,7 +56,7 @@ export function createSessionHandoffCommitActionHandler(
   const {
     prepareJobStore,
     sourceExportStore,
-    directPeerTransfer,
+    clearHandoffExport,
     stopSessionForHandoff,
     readPersistedPrepareJob,
     buildPrepareJobRecord,
@@ -186,8 +185,7 @@ export function createSessionHandoffCommitActionHandler(
       }));
       status.jobId = jobId;
     }
-    directPeerTransfer?.clearPublishedTransfer(buildSessionHandoffAgentBundleTransferId(parsed.data.handoffId));
-    directPeerTransfer?.clearPublishedTransfer(buildSessionHandoffWorkspaceSeedTransferId(parsed.data.handoffId));
+    clearHandoffExport?.(buildSessionHandoffAgentBundleTransferId(parsed.data.handoffId));
     await sourceExportStore.releaseTransferFiles(parsed.data.handoffId, { preserveRequesterSessionCustody: mode === 'target' });
     return { handoffId: parsed.data.handoffId, status };
   };

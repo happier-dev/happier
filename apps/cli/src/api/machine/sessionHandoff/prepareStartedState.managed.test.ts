@@ -92,7 +92,7 @@ describe('managed handoff source ownership', () => {
       let retainedClaim: ExternalSessionOperationClaim | null = null;
       const handler = createSessionHandoffStartActionHandler({ activeServerDir, createUuid: () => 'missing_managed_source',
         loadSessionMetadata: async () => ({ path: '/unproven/source/path', sessionDirectoryV1: { v: 1, kind: 'managed' } }),
-        machineTransferChannelPresent: true, directPeerTransfer: undefined,
+
         resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {
           sessions: { enabled: true, handoff: { enabled: true } },
           machines: { enabled: true, transfer: { enabled: true, serverRouted: { enabled: true } } },

@@ -6,6 +6,7 @@ import { DaemonPluginUiArtifactBytesReadRequestSchema, type DaemonPluginUiArtifa
 import { WorkspaceSyncSeedExportPrepareV1Schema, WorkspaceSyncTargetConflictStageV1Schema, type WorkspaceSyncSeedExportPrepareV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { ComposerContentHandleV1, TransferEndpointCandidate, WorkspaceSyncTargetConflictStageV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { HandoffFiniteExportPrepareV1Schema, type HandoffFiniteExportPrepareV1 } from '@happier-dev/protocol/socketRpc';
 import { z } from 'zod/mini';
 import { extend } from 'zod/mini';
 
@@ -35,6 +36,7 @@ export type DirectTransferExportPrepareRequest =
         confinedToWorkingDirectory?: boolean;
     }>
     | Readonly<WorkspaceSyncSeedExportPrepareV1>
+    | Readonly<HandoffFiniteExportPrepareV1>
     | Readonly<{ t: 'workspace_sync_resolution_v1' } & WorkspaceSyncTargetConflictStageV1>
     | Readonly<{
         t: 'composer_media_stage_inspect_v1';
@@ -64,6 +66,7 @@ const DirectTransferExportPrepareRequestSchema = z.union([
         confinedToWorkingDirectory: z.optional(z.boolean()),
     }),
     asHostProtocolZod(WorkspaceSyncSeedExportPrepareV1Schema),
+    asHostProtocolZod(HandoffFiniteExportPrepareV1Schema),
     asHostProtocolZod(extend(WorkspaceSyncTargetConflictStageV1Schema, {
         t: z.literal('workspace_sync_resolution_v1'),
     })),
@@ -148,6 +151,7 @@ export function registerMachineDirectTransferExportRpcHandlers(params: Readonly<
             return {
                 success: false,
                 error: error instanceof Error ? error.message : 'Direct transfer export prepare failed',
+                ...(request.t === 'session_handoff_finite_export_v1' && errorCode ? { errorCode } : {}),
                 ...(request.t === 'workspace_sync_seed_v1' ? {
                     code: readFilesystemTransferErrorCode(error, 'action_failed'),
                     failureCause: projectActionFailureCauseV1(error, 'workspace.seed.export', { allowUnknownErrorCode: true }),

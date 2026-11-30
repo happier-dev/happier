@@ -2471,7 +2471,7 @@ export class ApiMachineClient {
         daemonServerWorkScheduler,
         machineTransferChannel,
         transferRelayV2Channel,
-        directPeerTransfer,
+        clearHandoffExport,
         directTransferImport,
         directTransferExport,
         preparedMachineTransfer,
@@ -2610,7 +2610,7 @@ export class ApiMachineClient {
                 ...(daemonServerWorkScheduler ? { daemonServerWorkScheduler } : {}),
                 ...(machineTransferChannel ? { machineTransferChannel } : {}),
                 ...(transferRelayV2Channel ? { transferRelayV2Channel } : {}),
-                ...(directPeerTransfer ? { directPeerTransfer } : {}),
+                ...(clearHandoffExport ? { clearHandoffExport } : {}),
                 ...(directTransferImport ? { directTransferImport } : {}),
                 ...(directTransferExport ? { directTransferExport } : {}),
                 ...(preparedMachineTransfer ? { preparedMachineTransfer: {

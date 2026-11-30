@@ -76,37 +76,35 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       flow: 'file_transfer',
       sourceMachineId: 'machine-source',
       targetMachineId: 'machine-target',
-      admittedSeed: {
-        async prepare(ephemeralPublicKeyBase64Url) {
-          const payload = {
-            v: 2 as const,
-            grantId: 'prepared-seed',
-            accountId,
-            machineId: 'machine-target',
-            routeKind: 'iroh_peer' as const,
-            flowKind: 'bounded_transfer' as const,
-            endpointFingerprint: targetEndpointId,
-            scope: { kind: 'bounded_transfer' as const, mode: 'carrier' as const },
-            iat: 1_000,
-            exp: 301_000,
-            aud: 'happier-daemon-route-grant' as const,
-            proofKind: 'ephemeral_ed25519' as const,
-            ephemeralPublicKeyBase64Url,
-            iroh: {
-              initiator: { kind: 'machine' as const, machineId: 'machine-source', endpointId: localEndpointId },
-              target: { machineId: 'machine-target', endpointId: targetEndpointId },
-              operationKind: 'finite_transfer' as const,
-            },
-          };
-          return { endpoint, grant: { payload, signature: {
-            keyId: 'key-1',
-            alg: 'Ed25519' as const,
-            valueBase64Url: base64url(tweetnacl.sign.detached(
-              Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
-              signingKeyPair.secretKey,
-            )),
-          } } };
-        },
+      async prepareAdmittedFiniteTransfer(ephemeralPublicKeyBase64Url) {
+        const payload = {
+          v: 2 as const,
+          grantId: 'prepared-seed',
+          accountId,
+          machineId: 'machine-target',
+          routeKind: 'iroh_peer' as const,
+          flowKind: 'bounded_transfer' as const,
+          endpointFingerprint: targetEndpointId,
+          scope: { kind: 'bounded_transfer' as const, mode: 'carrier' as const },
+          iat: 1_000,
+          exp: 301_000,
+          aud: 'happier-daemon-route-grant' as const,
+          proofKind: 'ephemeral_ed25519' as const,
+          ephemeralPublicKeyBase64Url,
+          iroh: {
+            initiator: { kind: 'machine' as const, machineId: 'machine-source', endpointId: localEndpointId },
+            target: { machineId: 'machine-target', endpointId: targetEndpointId },
+            operationKind: 'finite_transfer' as const,
+          },
+        };
+        return { endpoint, grant: { payload, signature: {
+          keyId: 'key-1',
+          alg: 'Ed25519' as const,
+          valueBase64Url: base64url(tweetnacl.sign.detached(
+            Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
+            signingKeyPair.secretKey,
+          )),
+        } } };
       },
     });
 

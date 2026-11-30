@@ -13,6 +13,7 @@ import {
   resolveTransferPayloadSizeBytes,
 } from '@/machines/transfer/transferPayloadSource';
 import type {
+  FiniteTransferMachineTunnel,
   WorkspaceSyncMachineTunnel,
   WorkspaceSyncMachineTunnelOpen,
 } from './workspaceSyncMachineCarrierStream';
@@ -81,7 +82,7 @@ export async function openDirectTransferPayloadEndpoint(input: Readonly<{
   transferId: string;
   localMachineId: string;
   sourceMachineId: string;
-  issuedTunnel?: WorkspaceSyncMachineTunnel;
+  issuedTunnel?: WorkspaceSyncMachineTunnel | FiniteTransferMachineTunnel;
   openCarrier?: WorkspaceSyncMachineTunnelOpen;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ endpointCandidates: readonly TransferEndpointCandidate[]; dispose(): Promise<void> }>> {
@@ -111,7 +112,7 @@ export async function fetchDirectTransferPayloadViaCarrier(input: Readonly<{
   createInvalidCommitmentError?: (message: string) => Error;
   localMachineId: string;
   sourceMachineId: string;
-  issuedTunnel?: WorkspaceSyncMachineTunnel;
+  issuedTunnel?: WorkspaceSyncMachineTunnel | FiniteTransferMachineTunnel;
   openCarrier?: WorkspaceSyncMachineTunnelOpen;
   fetchPayloadFile: DirectTransferPayloadFileFetcher;
   signal?: AbortSignal;

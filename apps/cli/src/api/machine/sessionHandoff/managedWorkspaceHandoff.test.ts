@@ -8,11 +8,10 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
-import { buildDirectPeerTransferEndpointPath } from '@/machines/transfer/directPeerTransport';
 import { prepareStartedState } from './prepareStartedState';
 import { runSessionHandoffPrepareTargetJob } from './prepareTargetRunJob';
 import { createSessionHandoffCommitActionHandler } from './commit';
-import type { SessionHandoffDirectPeerTransferHandle } from './prepareTransport';
+import type { HandoffPayloadTransport } from './prepareTransport';
 import { buildPrepareJobRecord, buildSourceExportOnlyPrepareJobId, buildStartPendingStatus, invalidRequest, readPersistedPrepareJob } from './prepareTargetState';
 
 describe('managed workspace handoff through real source and target owners', () => {
@@ -39,18 +38,15 @@ describe('managed workspace handoff through real source and target owners', () =
         const sourceStore = createSessionHandoffSourceExportStore({ activeServerDir: sourceRoot });
         // Only the peer network and the native Agent's export/import are substituted.
         // Reopening the real source store proves the receiver needs no process-local snapshot closure.
-        const peer: SessionHandoffDirectPeerTransferHandle = {
-          publishTransfer: ({ transferId }) => [{ kind: 'http',
-            url: `http://127.0.0.1:42001${buildDirectPeerTransferEndpointPath(transferId)}`,
-            authorizationToken: 'test-peer-token', expiresAt: Date.now() + 60_000,
-          }], clearPublishedTransfer: () => undefined,
-          requestPayloadFile: async ({ transferId, destinationPath }) => {
+        const peer: HandoffPayloadTransport = {
+          strategy: 'direct_peer',
+          release: async () => {},
+          requestPayload: async ({ transferId, destinationPath }) => {
             const persisted = await createSessionHandoffSourceExportStore({ activeServerDir: sourceRoot }).load(handoffId);
             const file = persisted?.agentBundle?.transferId === transferId ? persisted.agentBundle
               : persisted?.workspaceSeed?.files[transferId];
             if (!file) throw new Error('Network source rejected the requested transfer');
             await copyFile(file.filePath, destinationPath);
-            return { destinationPath };
           },
         };
         const started = await prepareStartedState({ activeServerDir: sourceRoot,
@@ -59,14 +55,14 @@ describe('managed workspace handoff through real source and target owners', () =
               sourceMachineId: sourceRoot, targetMachineId: targetRoot, sessionStorageMode: 'persisted',
               preferredTransportStrategies: ['direct_peer'], negotiatedTransportStrategy: 'direct_peer',
             }, metadata: { path: sourcePath, sessionDirectoryV1: { v: 1, kind: 'managed' } },
-          }, sourceExportStore: sourceStore, directPeerTransfer: peer, buildStartPendingStatus,
+          }, sourceExportStore: sourceStore, buildStartPendingStatus,
           exportSessionBundle: async () => ({ targetPath: sourcePath,
             agentBundle: { agentId: 'claude', remoteSessionId: 'native-source', transcriptBase64: 'e30K' },
           }),
         });
         const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir: targetRoot });
         const targetStore = createSessionHandoffSourceExportStore({ activeServerDir: targetRoot });
-        await runSessionHandoffPrepareTargetJob({ activeServerDir: targetRoot, runtimeConfig: { activeServerDir: targetRoot },
+        await runSessionHandoffPrepareTargetJob({ activeServerDir: targetRoot,
           handoffId, jobId, createdAtMs: 1,
           request: { handoffId, operationId, sessionId: 'session', targetDirectory: { kind: 'managed' },
             sourceMachineId: sourceRoot, targetMachineId: targetRoot, negotiatedTransportStrategy: 'direct_peer',
@@ -75,7 +71,7 @@ describe('managed workspace handoff through real source and target owners', () =
           }, actualTransportStrategy: 'direct_peer',
           pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', transportStrategy: 'direct_peer', recoveryActions: [] },
           prepareJobStore, sourceExportStore: targetStore, prepareTargetJobLeaseOwnerId: `cli-daemon:${process.pid}:round-trip`,
-          machineTransferChannel: undefined, directPeerTransfer: peer,
+          acquirePayloadTransport: async () => peer,
           importSessionBundle: async (_bundle, targetPath) => ({ remoteSessionId: 'native-target',
             directSource: { kind: 'claudeConfig', configDir: join(targetRoot, 'native-config') },
             resume: { directory: targetPath, agent: 'claude', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -87,7 +83,7 @@ describe('managed workspace handoff through real source and target owners', () =
         const targetPath = prepared!.prepareTargetResult!.resume.directory;
         expect(targetPath.startsWith(join(targetRoot, 'session-directories'))).toBe(true);
         await createSessionHandoffCommitActionHandler({ activeServerDir: targetRoot, prepareJobStore,
-          sourceExportStore: targetStore, directPeerTransfer: peer, readPersistedPrepareJob, buildPrepareJobRecord,
+          sourceExportStore: targetStore, readPersistedPrepareJob, buildPrepareJobRecord,
           buildStartPendingStatus, buildSourceExportOnlyPrepareJobId, invalidRequest,
         })({ handoffId, mode: 'target' });
         await sourceStore.releaseTransferFiles(handoffId);

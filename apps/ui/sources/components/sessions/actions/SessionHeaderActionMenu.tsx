@@ -192,10 +192,6 @@ function resolveSessionHandoffMenuSubtitle(handoffAvailability: ReturnType<typeo
       return t('session.actionMenu.handoffUnavailable.agentUnsupported');
     case 'session_ineligible':
       return t('session.actionMenu.handoffUnavailable.noSource');
-    case 'transport_unavailable':
-      return t('session.actionMenu.handoffUnavailable.noRoute');
-    case 'runtime_direct_peer_unavailable':
-      return t('session.actionMenu.handoffUnavailable.peerUnavailable');
   }
 }
 

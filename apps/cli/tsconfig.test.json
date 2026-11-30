@@ -2776,7 +2776,6 @@
     "src/machines/transfer/prepareWorkspaceFileExport.test.ts",
     "src/machines/transfer/preparedFilesystemEntryCopyDestination.test.ts",
     "src/machines/transfer/preparedFilesystemTransferClient.test.ts",
-    "src/machines/transfer/rewriteDirectPeerEndpointCandidatesForTransferId.test.ts",
     "src/machines/transfer/serverRoutedTransport.test.ts",
     "src/machines/transfer/tailscaleTransferServeLifecycle.test.ts",
     "src/machines/transfer/transferChunkEncryption.test.ts",

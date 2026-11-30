@@ -23,7 +23,7 @@ import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/mach
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionActionIdV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, externalActionExecutionAuthorizationRequestSchemaForActionV1, ExternalActionRequestEnvelopeSchema, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionServerPrincipalV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionRequestEnvelope, type PreparedExternalActionResponseEnvelope, projectExternalActionHttpError, projectExternalActionResponseEnvelopeV1, type ExternalActionHttpErrorCode, prepareExternalActionResponseEnvelopeV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExternalActionApprovalDecisionEnvelopeAdmissionV1,
     projectExternalActionPresetPreparationEnvelopeAdmissionV1,
     projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1,
@@ -52,7 +52,7 @@ import { MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, ManagedM
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { computeActionInputApprovalDigestV1, resolveCredentialActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import { ActionIdSchema, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -693,6 +693,23 @@ export function registerExternalActionRoutes(
         },
         async (request, reply) => {
             reply.header("cache-control", "no-store");
+            if (request.params.actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
+                && request.body && typeof request.body === 'object' && 'kind' in request.body
+                && (request.body.kind === 'handoff_finite_carrier' || request.body.kind === 'owned_handoff_finite_carrier')) {
+                if (request.externalActionExecutionAuthorized || request.sessionRuntimePrincipal
+                    || (request.authTokenKind !== 'account' && request.authTokenKind !== 'terminal')) {
+                    return sendExternalActionHttpError(reply, 'invalid_token');
+                }
+                const signed = HandoffFiniteCarrierClaimV1Schema.safeParse(request.body);
+                const owned = OwnedHandoffFiniteCarrierClaimV1Schema.safeParse(request.body);
+                const accountToken = /^Bearer (\S+)$/iu.exec(request.headers.authorization ?? '')?.[1];
+                const prepared = signed.success ? await auth.prepareExternalActionHandoffFiniteCarrier(request.userId, signed.data)
+                    : owned.success && accountToken ? await auth.prepareOwnedHandoffFiniteCarrier(request.userId, accountToken, owned.data)
+                        : { kind: 'refused' as const };
+                if (prepared.kind === 'refused') return sendExternalActionHttpError(reply, 'invalid_token');
+                if (prepared.kind === 'unavailable') return reply.code(503).send({ error: 'transport_unavailable', allowServerRelay: prepared.allowServerRelay });
+                return reply.code(200).send({ ...prepared.carrier, prepared: prepared.prepared, allowServerRelay: prepared.allowServerRelay });
+            }
             const actionId = ExternalActionActionIdV1Schema.safeParse(request.params.actionId);
             const body = externalActionExecutionAuthorizationRequestSchemaForActionV1(request.params.actionId).safeParse(request.body);
             let principal = readExternalActionRequestPrincipal(request, request.params.actionId, body.success ? body.data : undefined);

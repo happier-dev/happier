@@ -91,6 +91,9 @@ import { signMachineInstallationProof } from '@happier-dev/protocol/machines/ide
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema, projectExternalActionPendingResetStartAdmissionV1, projectExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { AdmittedFiniteTransferCarrierV1Schema, HandoffFiniteExportPreparedV1Schema } from '@happier-dev/protocol/socketRpc';
 import { openExternalActionRequestV2, openExternalActionResponseV2, projectExternalActionEncryptionBindingV2, sealExternalActionRequestV2,
   type ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -3185,6 +3188,64 @@ async function dispatchLocalManagedCreationAction(params: Omit<Parameters<typeof
     expectedOrigin: { actionId: params.actionId, requestId: params.context.actionRequestId!,
       accountId: params.custodianAccountId, serverIdentityId: params.homeId, machineId: params.input.machineId },
     observeRecordedApprovalExecution: params.observeRecordedApprovalExecution });
+}
+
+/** Use the receiving installation's own credential only for the carrier proof. */
+export async function prepareAdmittedExternalActionHandoffCarrier(input: Readonly<{
+  carrierPublicKey: string;
+  installation: Readonly<{ machineId: string; installationId: string; privateKey: ExternalActionMachineRequestSigningKey }>;
+  installedAccountToken: string;
+  serverHttpBaseUrl: string;
+  signal?: AbortSignal;
+}> & (Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; owned?: undefined }>
+  | Readonly<{ authorization?: undefined; owned: Readonly<{ handoffId: string; sessionId: string; sourceMachineId: string }> }>)) {
+  const { authorization, installation, signal } = input;
+  const binding = authorization?.binding;
+  const effectActionId = SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1;
+  if (binding && (binding.actionId !== effectActionId || binding.machineId !== installation.machineId
+    || binding.installationId !== installation.installationId || !binding.handoffContinuation)) {
+    throw Object.assign(new Error('Handoff carrier is not admitted for this installation'), { code: 'handoff_admission_mismatch' });
+  }
+  const path = bindExternalActionExecutionAuthorizationHttpPathV1(effectActionId);
+  const body = input.owned ? { v: 1, kind: 'owned_handoff_finite_carrier', ...input.owned,
+    targetMachineId: installation.machineId, targetInstallationId: installation.installationId,
+    carrierPublicKey: input.carrierPublicKey }
+    : { v: 1, kind: 'handoff_finite_carrier', authorization, carrierPublicKey: input.carrierPublicKey };
+  const claim = (input.owned ? OwnedHandoffFiniteCarrierClaimV1Schema : HandoffFiniteCarrierClaimV1Schema).parse({ ...body,
+    machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization?.token ?? input.installedAccountToken, effectActionId,
+      target: binding?.target ?? { kind: 'machine', machineId: installation.machineId },
+      installationId: installation.installationId, requestId: input.owned ? input.owned.handoffId : input.authorization.binding.requestId,
+      method: 'POST', path, body, privateKey: installation.privateKey }),
+  });
+  const result = await axios.post<unknown>(`${input.serverHttpBaseUrl}${path}`, claim, {
+    headers: { authorization: `Bearer ${input.installedAccountToken}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+    ...(signal ? { signal } : {}), validateStatus: () => true,
+  }).catch((error: unknown) => {
+    signal?.throwIfAborted();
+    if (axios.isAxiosError(error) && !error.response) {
+      throw Object.assign(new Error('Home is unavailable for the handoff carrier request'), { code: 'transport_unavailable' });
+    }
+    throw error;
+  });
+  const response = result.data;
+  if (result.status === 503 && typeof response === 'object' && response !== null
+    && 'error' in response && response.error === 'transport_unavailable'
+    && 'allowServerRelay' in response && typeof response.allowServerRelay === 'boolean') {
+    return { kind: 'unavailable' as const, allowServerRelay: response.allowServerRelay };
+  }
+  if (result.status !== 200) {
+    throw Object.assign(new Error('Home refused the installed handoff carrier claim'), { code: 'handoff_admission_mismatch' });
+  }
+  if (!response || typeof response !== 'object' || !('allowServerRelay' in response) || typeof response.allowServerRelay !== 'boolean'
+    || !('prepared' in response) || !('endpoint' in response) || !('grant' in response)) {
+    throw Object.assign(new Error('Home returned invalid handoff carrier data'), { code: 'handoff_admission_mismatch' });
+  }
+  return {
+    kind: 'ready' as const,
+    carrier: AdmittedFiniteTransferCarrierV1Schema.parse({ endpoint: response.endpoint, grant: response.grant }),
+    prepared: HandoffFiniteExportPreparedV1Schema.parse(response.prepared),
+    allowServerRelay: response.allowServerRelay,
+  };
 }
 
 /** Continue the accepted handoff after its original Session publisher quiesces. */

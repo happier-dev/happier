@@ -4,8 +4,9 @@ import { SessionHandoffTypedImportError, readSessionHandoffTypedImportFailureCod
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { RuntimeDescriptorV1, SessionHandoffPrepareTargetFailure, SessionHandoffPrepareTargetRequest, SessionHandoffPrepareTargetResultGetSuccessResponse, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
 
-import { ServerRoutedAbortTransferError, type MachineTransferChannel } from '../../../machines/transfer/serverRoutedTransport';
+import { ServerRoutedAbortTransferError } from '../../../machines/transfer/serverRoutedTransport';
 import { readSessionHandoffAgentBundleFile } from '../../../session/handoff/agentBundle/file';
+import { buildSessionHandoffAgentBundleTransferId } from '../../../session/handoff/agentBundle/transferPublication';
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import {
   createSessionHandoffPrepareTargetJobStore,
@@ -24,28 +25,20 @@ import { createManagedSessionDirectories } from '../../../session/creation/manag
 import type { ManagedSessionDirectoryPayloadPlacement } from '../../../session/creation/managedSessionDirectories';
 
 import {
-  canUseDirectPeerForSessionHandoffAgentBundle,
-  directPeerTransferUnavailable,
-  resolvePrepareAgentBundle,
   materializePrepareManagedWorkspaceSeed,
-  type SessionHandoffDirectPeerTransferHandle,
+  handoffTransportUnavailable,
 } from './prepareTransport';
 import {
   buildPrepareJobRecord,
   buildPreparePendingStatus,
-  missingHandoffMetadataV2,
 } from './prepareTargetState';
-import {
-  resolveSessionHandoffTransferTimeoutMs,
-  type SessionHandoffRuntimeConfig,
-} from './runtimeConfig';
 
 type SessionHandoffPrepareTargetJobStore = ReturnType<typeof createSessionHandoffPrepareTargetJobStore>;
 type SessionHandoffSourceExportStore = ReturnType<typeof createSessionHandoffSourceExportStore>;
+type HandoffPayloadTransport = import('./prepareTransport').HandoffPayloadTransport;
 
 export type RunSessionHandoffPrepareTargetJobInput = Readonly<{
   activeServerDir: string;
-  runtimeConfig: SessionHandoffRuntimeConfig;
   jobId: string;
   handoffId: string;
   createdAtMs: number;
@@ -56,8 +49,7 @@ export type RunSessionHandoffPrepareTargetJobInput = Readonly<{
   prepareJobStore: SessionHandoffPrepareTargetJobStore;
   sourceExportStore: SessionHandoffSourceExportStore;
   prepareTargetJobLeaseOwnerId: string;
-  machineTransferChannel: MachineTransferChannel | undefined;
-  directPeerTransfer: SessionHandoffDirectPeerTransferHandle | undefined;
+  acquirePayloadTransport?: (request: SessionHandoffPrepareTargetRequest) => Promise<HandoffPayloadTransport>;
   resolveExistingSessionState?: (request: SessionHandoffPrepareTargetRequest, targetPath: string) => Promise<ImportedSessionHandoffBundle>;
   managedDirectoryPayloadPlacement?: ManagedSessionDirectoryPayloadPlacement;
   /** Requester without Manage on a separate-users Machine: cwd and import run as the member. */
@@ -89,19 +81,14 @@ function resolveTypedImportFailureMessage(
     : 'The installed Agent version cannot safely import this handoff';
 }
 
-function resolvePrepareTargetFailureCode(message: string, error: unknown): string | undefined {
+function resolvePrepareTargetFailureCode(error: unknown): string | undefined {
   if (error instanceof ServerRoutedAbortTransferError && error.reason === 'transport_unavailable') {
     return error.reason;
   }
   if (error && typeof error === 'object' && 'code' in error
-    && (error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required')) {
+    && (error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required'
+      || error.code === 'transport_unavailable' || error.code === 'handoff_admission_mismatch')) {
     return error.code;
-  }
-  if (message === directPeerTransferUnavailable().error) {
-    return directPeerTransferUnavailable().errorCode;
-  }
-  if (message === missingHandoffMetadataV2().error) {
-    return missingHandoffMetadataV2().errorCode;
   }
   return undefined;
 }
@@ -121,16 +108,14 @@ export async function runSessionHandoffPrepareTargetJob(
     prepareJobStore,
     sourceExportStore,
     prepareTargetJobLeaseOwnerId,
-    machineTransferChannel,
-    directPeerTransfer,
     importSessionBundle,
   } = params;
-  const transferTimeoutMs = resolveSessionHandoffTransferTimeoutMs(params.runtimeConfig);
 
   let leaseId: string | undefined;
   let prepareTargetRequest: SessionHandoffPrepareTargetRequest | undefined = initialPrepareTargetRequest ?? request;
   let actualTransportStrategy = initialTransportStrategy;
   let agentBundle: SessionHandoffAgentBundle | null = null;
+  let payloadTransport: HandoffPayloadTransport | undefined;
   const managedDirectories = createManagedSessionDirectories({ activeServerDir, payloadPlacement: params.managedDirectoryPayloadPlacement });
   const managedIdentity = request.targetDirectory?.kind === 'managed'
     && typeof request.operationId === 'string' && typeof request.sessionId === 'string'
@@ -192,129 +177,83 @@ export async function runSessionHandoffPrepareTargetJob(
         return;
       }
 
-      actualTransportStrategy = request.negotiatedTransportStrategy;
       let localSourceExport: Awaited<ReturnType<SessionHandoffSourceExportStore['load']>> = null;
       if (request.stateTransfer !== 'existing') {
-      const requestResolvedHandoffMetadataV2 = request.handoffMetadataV2;
-      const allowServerRoutedFallback = request.allowServerRoutedFallback !== false;
-      const canFallbackToServerRouted = allowServerRoutedFallback
-        && machineTransferChannel !== undefined;
-      const directPeerRequester = directPeerTransfer?.requestPayloadFile;
-      localSourceExport = await sourceExportStore.load(handoffId);
-      const localAgentBundle =
-        localSourceExport?.agentBundle
-          ? await readSessionHandoffAgentBundleFile(localSourceExport.agentBundle.filePath).catch(() => null)
-          : null;
-      const localAgentBundleEndpointCandidates = localSourceExport?.agentBundle?.endpointCandidates;
-
-      const hasAgentBundleTransferPublication =
-        requestResolvedHandoffMetadataV2?.agentBundleTransferPublication !== undefined;
-      if (
-        actualTransportStrategy === 'direct_peer'
-        && !hasAgentBundleTransferPublication
-        && !localAgentBundle
-      ) {
-        if (canFallbackToServerRouted) {
-          actualTransportStrategy = 'server_routed_stream';
+        if (request.sourceMachineId === request.targetMachineId) {
+          localSourceExport = await sourceExportStore.load(handoffId);
+          if (!localSourceExport?.agentBundle || (request.sessionId !== undefined && localSourceExport.sessionId !== request.sessionId)
+              || localSourceExport.sourceMachineId !== request.sourceMachineId
+              || localSourceExport.targetMachineId !== request.targetMachineId) throw handoffTransportUnavailable();
+          agentBundle = await readSessionHandoffAgentBundleFile(localSourceExport.agentBundle.filePath);
         } else {
-          throw new Error(missingHandoffMetadataV2().error);
+          if (!params.acquirePayloadTransport) throw handoffTransportUnavailable();
+          payloadTransport = await params.acquirePayloadTransport(request);
+          actualTransportStrategy = payloadTransport.strategy;
+          const agentBundlePublicationForProgress = request.handoffMetadataV2?.agentBundleTransferPublication;
+          let lastAgentBundleProgressPersistedAtMs = 0;
+          const reportAgentBundleTransferProgress = agentBundlePublicationForProgress
+            ? async (receivedBytes: number): Promise<void> => {
+              const totalBytes = agentBundlePublicationForProgress.sizeBytes;
+              const nowMs = Date.now();
+              if (receivedBytes < totalBytes && nowMs - lastAgentBundleProgressPersistedAtMs < 250) {
+                return;
+              }
+              lastAgentBundleProgressPersistedAtMs = nowMs;
+              await persistJobRecord(buildPrepareJobRecord({
+                jobId,
+                handoffId,
+                createdAtMs,
+                updatedAtMs: nowMs,
+                status: buildPreparePendingStatus({
+                  handoffId,
+                  jobId,
+                  transportStrategy: actualTransportStrategy,
+                  recoveryActions: pendingStatus.recoveryActions,
+                  phaseDetail: receivedBytes < totalBytes ? 'transferring_session' : 'importing_session',
+                  sessionTransfer: {
+                    currentBytes: Math.min(receivedBytes, totalBytes),
+                    totalBytes,
+                  },
+                }),
+              }));
+            }
+            : undefined;
+          const destinationPath = await sourceExportStore.prepareReceivedAgentBundleFilePath(handoffId);
+          await payloadTransport.requestPayload({ transferId: buildSessionHandoffAgentBundleTransferId(handoffId), destinationPath,
+            ...(reportAgentBundleTransferProgress ? { onProgress: reportAgentBundleTransferProgress } : {}) });
+          agentBundle = await readSessionHandoffAgentBundleFile(destinationPath);
         }
-      }
-
-      if (actualTransportStrategy === 'direct_peer') {
-        const canUseDirectPeerForAgentBundle = canUseDirectPeerForSessionHandoffAgentBundle({
-          request,
-          directPeerRequesterAvailable: typeof directPeerRequester === 'function',
-          hasLocalAgentBundle: Boolean(localAgentBundle),
-          localAgentBundleEndpointCandidates,
-          nowMs: Date.now(),
-        });
-        if (!canUseDirectPeerForAgentBundle) {
-          if (canFallbackToServerRouted) {
-            actualTransportStrategy = 'server_routed_stream';
-          } else {
-            throw new Error(directPeerTransferUnavailable().error);
-          }
-        }
-      }
-
-      const agentBundlePublicationForProgress = requestResolvedHandoffMetadataV2?.agentBundleTransferPublication;
-      let lastAgentBundleProgressPersistedAtMs = 0;
-      const reportAgentBundleTransferProgress = agentBundlePublicationForProgress
-        ? async (receivedBytes: number): Promise<void> => {
-          const totalBytes = agentBundlePublicationForProgress.sizeBytes;
-          const nowMs = Date.now();
-          if (receivedBytes < totalBytes && nowMs - lastAgentBundleProgressPersistedAtMs < 250) {
-            return;
-          }
-          lastAgentBundleProgressPersistedAtMs = nowMs;
-          await persistJobRecord(buildPrepareJobRecord({
-            jobId,
-            handoffId,
-            createdAtMs,
-            updatedAtMs: nowMs,
-            status: buildPreparePendingStatus({
-              handoffId,
-              jobId,
-              transportStrategy: actualTransportStrategy,
-              recoveryActions: pendingStatus.recoveryActions,
-              phaseDetail: receivedBytes < totalBytes ? 'transferring_session' : 'importing_session',
-              sessionTransfer: {
-                currentBytes: Math.min(receivedBytes, totalBytes),
-                totalBytes,
-              },
-            }),
-          }));
-        }
-        : undefined;
-      const resolvedAgentBundle = await resolvePrepareAgentBundle({
-        request,
-        actualTransportStrategy,
-        handoffMetadataV2: requestResolvedHandoffMetadataV2,
-        machineTransferChannel,
-        directPeerTransfer,
-        transferTimeoutMs,
-        receivedAgentBundlePath: await sourceExportStore.prepareReceivedAgentBundleFilePath(handoffId),
-        ...(localAgentBundle ? { existingAgentBundle: localAgentBundle } : {}),
-        ...(reportAgentBundleTransferProgress ? { onProgress: reportAgentBundleTransferProgress } : {}),
-      });
-      if (!resolvedAgentBundle) {
-        throw new Error('Invalid session handoff provider bundle');
-      }
-      agentBundle = resolvedAgentBundle;
-      await persistJobRecord(buildPrepareJobRecord({
-        jobId,
-        handoffId,
-        createdAtMs,
-        updatedAtMs: Date.now(),
-        status: {
-          ...buildPreparePendingStatus({
+        await persistJobRecord(buildPrepareJobRecord({
+          jobId,
+          handoffId,
+          createdAtMs,
+          updatedAtMs: Date.now(),
+          status: buildPreparePendingStatus({
             handoffId,
             jobId,
             transportStrategy: actualTransportStrategy,
             recoveryActions: pendingStatus.recoveryActions,
             phaseDetail: 'importing_session',
           }),
-        },
-      }));
-
-      const afterImportJob = await prepareJobStore.read(jobId);
-      if (afterImportJob?.cancelRequestedAtMs) {
-        const abortedAtMs = Date.now();
-        await persistJobRecord(buildPrepareJobRecord({
-          jobId,
-          handoffId,
-          createdAtMs,
-          updatedAtMs: abortedAtMs,
-          cancelRequestedAtMs: afterImportJob.cancelRequestedAtMs,
-          abortedAtMs,
-          status: {
-            ...afterImportJob.status,
-            status: 'aborted',
-          },
         }));
-        return;
-      }
+
+        const afterImportJob = await prepareJobStore.read(jobId);
+        if (afterImportJob?.cancelRequestedAtMs) {
+          const abortedAtMs = Date.now();
+          await persistJobRecord(buildPrepareJobRecord({
+            jobId,
+            handoffId,
+            createdAtMs,
+            updatedAtMs: abortedAtMs,
+            cancelRequestedAtMs: afterImportJob.cancelRequestedAtMs,
+            abortedAtMs,
+            status: {
+              ...afterImportJob.status,
+              status: 'aborted',
+            },
+          }));
+          return;
+        }
       }
 
       const managedAllocation = managedIdentity ? await managedDirectories.allocateForHandoff(managedIdentity) : null;
@@ -326,8 +265,8 @@ export async function runSessionHandoffPrepareTargetJob(
       managedAllocationPrepared = managedIdentity !== null;
       if (managedIdentity && managedAllocation) {
         const seed = await managedDirectories.prepareSeed(managedAllocation.allocationId);
-        await materializePrepareManagedWorkspaceSeed({ request, targetPath, actualTransportStrategy,
-          localSourceExport, machineTransferChannel, directPeerTransfer, transferTimeoutMs,
+        await materializePrepareManagedWorkspaceSeed({ request, targetPath,
+          localSourceExport, payloadTransport,
           assertCanContinue: assertPrepareJobNotCancelled,
           prepareEntryAccess: seed.prepareEntryAccess,
         });
@@ -414,7 +353,7 @@ export async function runSessionHandoffPrepareTargetJob(
         : error instanceof Error
           ? error.message
           : 'Failed to prepare handoff target';
-      const lastErrorCode = typedImportFailure?.code ?? resolvePrepareTargetFailureCode(lastErrorMessage, error);
+      const lastErrorCode = typedImportFailure?.code ?? resolvePrepareTargetFailureCode(error);
       const { failure: _previousFailure, ...currentStatusWithoutFailure } =
         currentJob?.status ?? pendingStatus;
       const failedStatus: SessionHandoffStatus = {
@@ -454,6 +393,7 @@ export async function runSessionHandoffPrepareTargetJob(
     }
   } finally {
     try {
+      await payloadTransport?.release();
       if (managedIdentity && managedAllocationPrepared && !targetReady) {
         await managedDirectories.abortHandoff(managedIdentity);
       }

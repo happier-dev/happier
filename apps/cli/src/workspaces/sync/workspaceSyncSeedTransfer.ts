@@ -143,7 +143,7 @@ export async function prepareSignedWorkspaceSyncSeed(input: Readonly<{
     sourceMachineId: input.request.targetMachineId,
     targetMachineId: input.sourceMachineId,
     ...(input.signal ? { signal: input.signal } : {}),
-    admittedSeed: { prepare: async publicKey => {
+    prepareAdmittedFiniteTransfer: async publicKey => {
       let grant: WorkspaceSyncSeedCarrierV1 | undefined;
       result = await input.callExport({ ...descriptor, carrier: { publicKey, onGranted: value => { grant = value; } } }, context);
       assertWorkspaceSyncSeedExportSucceeded(result);
@@ -151,7 +151,7 @@ export async function prepareSignedWorkspaceSyncSeed(input: Readonly<{
         throw Object.assign(new Error('Workspace seed export does not match the admitted operation'), { code: 'peer_unavailable' });
       }
       return grant;
-    } },
+    },
   });
   return { result, tunnel };
 }

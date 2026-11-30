@@ -74,7 +74,6 @@ import {
 } from './rpcHandlers.externalSessions';
 import {
   registerMachineSessionHandoffRpcHandlers,
-  type SessionHandoffDirectPeerTransferHandle,
 } from './sessionHandoff/handlers';
 import { registerMachineSkillsRpcHandlers } from './rpcHandlers.skills';
 import {
@@ -268,7 +267,7 @@ export type MachineRpcHandlers = {
     onEnvelope: (listener: (payload: TransferRelayV2SendEnvelope) => void) => () => void;
     sendEnvelope: (payload: TransferRelayV2SendEnvelope) => void;
   }>;
-  directPeerTransfer?: SessionHandoffDirectPeerTransferHandle;
+  clearHandoffExport?: (transferId: string) => void;
   directTransferImport?: Readonly<{
     prepareImportSession: (input: DirectTransferImportOpenRequest, filesystemScope?: PreparedFilesystemTransferScope) => Promise<Readonly<{
       uploadId: string;
@@ -310,6 +309,8 @@ export type MachineRpcHandlerDeps = Readonly<{
   requesterSessionRuntime?: NonNullable<Parameters<typeof import('@/rpc/handlers/sessionLifecycle').registerSessionLifecycleRpcHandlers>[0]['requesterSessionRuntime']>;
   requesterBootstrapBoundary?: NonNullable<Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['requesterBootstrapBoundary']>;
   prepareManagedSessionHandoffDirectoryPlacement?: NonNullable<Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['prepareManagedDirectoryPlacement']>;
+  acquireSessionHandoffPayloadTransport?: NonNullable<Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['acquirePayloadTransport']>;
+  sessionHandoffLocalInstallationId?: string;
   accountReadRuntime?: MachineTerminalRpcHandlerDeps['accountReadRuntime'];
   managedActivity?: ManagedActivityRpcOwner;
   machineWorkSummary?: MachineWorkSummaryRpcOwner;
@@ -1128,6 +1129,8 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     rpcHandlerManager,
     readHandoffTargetMachineMetadata: params.deps?.sessionServerStart?.readMachineMetadataSnapshot,
     ...(params.deps?.prepareManagedSessionHandoffDirectoryPlacement ? { prepareManagedDirectoryPlacement: params.deps.prepareManagedSessionHandoffDirectoryPlacement } : {}),
+    acquirePayloadTransport: params.deps?.acquireSessionHandoffPayloadTransport,
+    localInstallationId: params.deps?.sessionHandoffLocalInstallationId,
     ...(params.deps?.currentMachineId ? { localMachineId: params.deps.currentMachineId } : {}),
     ...(admitExistingSessionState ? { admitExistingSessionState } : {}),
     ...(params.deps?.workspaceSync?.captureHandoffWorkspace ? { captureWorkspace: params.deps.workspaceSync.captureHandoffWorkspace } : {}),
@@ -1152,7 +1155,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     },
     ...(handlers.loadLocalSessionMetadata ? { loadLocalSessionMetadata: handlers.loadLocalSessionMetadata } : {}),
     ...(handlers.machineTransferChannel ? { machineTransferChannel: handlers.machineTransferChannel } : {}),
-    ...(handlers.directPeerTransfer ? { directPeerTransfer: handlers.directPeerTransfer } : {}),
+    ...(handlers.clearHandoffExport ? { clearHandoffExport: handlers.clearHandoffExport } : {}),
     ...(params.deps?.resolveServerFeaturesSnapshot
       ? { resolveServerFeaturesSnapshot: params.deps.resolveServerFeaturesSnapshot }
       : {}),

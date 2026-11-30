@@ -627,7 +627,10 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         : null;
     const failurePresentation = operationFailureCode
         ? presentWorkspaceSyncFailure({ ...carriedFailure, ok: false, errorCode: operationFailureCode },
-            review ? 'destination_open' : undefined, t('sessionHandoff.failure.message'))
+            review ? 'destination_open' : undefined,
+            operationFailureCode === 'transport_unavailable'
+                ? t('session.actionMenu.handoffUnavailable.noRoute')
+                : t('sessionHandoff.failure.message'))
         : null;
     const failureTechnicalDetails = failurePresentation?.technicalDetails
         .map(({ label, value }) => `${label}: ${value}`).join('\n');

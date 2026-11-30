@@ -3,16 +3,12 @@ import {
   type SessionHandoffResumePlan,
 } from '@happier-dev/protocol';
 
-import type { MachineTransferChannel } from '../../../machines/transfer/serverRoutedTransport';
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import {
   createSessionHandoffPrepareTargetJobStore,
 } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import type { SessionHandoffAgentBundle } from '../../../session/handoff/types';
 
-import {
-  type SessionHandoffDirectPeerTransferHandle,
-} from './prepareTransport';
 import type { SessionHandoffRuntimeConfig } from './runtimeConfig';
 import {
   createSessionHandoffPrepareTargetWorkflow,
@@ -22,7 +18,7 @@ import { hasUnsupportedWorkspaceAction, workspaceSyncUpdateRequired } from './wo
 import type { RunSessionHandoffPrepareTargetJobInput } from './prepareTargetRunJob';
 import type { ResolvePrepareTargetBootstrapInput } from './prepareTargetBootstrap';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { SessionHandoffPrepareTargetRequestSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
+import { SessionHandoffPrepareTargetRequestSchema, type SessionHandoffPrepareTargetRequest } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 
 type SessionHandoffPrepareTargetJobStore = ReturnType<typeof createSessionHandoffPrepareTargetJobStore>;
 type SessionHandoffSourceExportStore = ReturnType<typeof createSessionHandoffSourceExportStore>;
@@ -33,8 +29,9 @@ export type RegisterSessionHandoffPrepareTargetRpcHandlerInput = Readonly<{
   activePrepareJobs: Map<string, Promise<void>>;
   prepareTargetJobLeaseOwnerId: string;
   runtimeConfig: SessionHandoffRuntimeConfig;
-  machineTransferChannel: MachineTransferChannel | undefined;
-  directPeerTransfer: SessionHandoffDirectPeerTransferHandle | undefined;
+  acquirePayloadTransport?: (request: SessionHandoffPrepareTargetRequest, context?: RpcHandlerContext,
+    authorization?: RpcHandlerContext['callerInputAuthorization']) =>
+    ReturnType<NonNullable<RunSessionHandoffPrepareTargetJobInput['acquirePayloadTransport']>>;
   existingStateSupported?: boolean;
   prepareManagedDirectoryPlacement?: (request: Parameters<NonNullable<ResolvePrepareTargetBootstrapInput['prepareManagedDirectoryPlacement']>>[0], context?: RpcHandlerContext) => ReturnType<NonNullable<ResolvePrepareTargetBootstrapInput['prepareManagedDirectoryPlacement']>>;
   resolveExistingSessionState?: (request: Parameters<NonNullable<RunSessionHandoffPrepareTargetJobInput['resolveExistingSessionState']>>[0], targetPath: string, context?: RpcHandlerContext) => ReturnType<NonNullable<RunSessionHandoffPrepareTargetJobInput['resolveExistingSessionState']>>;
@@ -59,7 +56,19 @@ export type RegisterSessionHandoffPrepareTargetRpcHandlerResult = Readonly<{
 export function createSessionHandoffPrepareTargetActionHandler(
   params: RegisterSessionHandoffPrepareTargetRpcHandlerInput,
 ): RegisterSessionHandoffPrepareTargetRpcHandlerResult {
-  const createWorkflow = (context?: RpcHandlerContext) => createSessionHandoffPrepareTargetWorkflow({ ...params,
+  const createWorkflow = (context?: RpcHandlerContext, authorization?: RpcHandlerContext['callerInputAuthorization']) => createSessionHandoffPrepareTargetWorkflow({ ...params,
+    ...(authorization ? { prepareTargetAuthorization: authorization } : {}),
+    acquirePayloadTransport: params.acquirePayloadTransport
+      ? request => {
+        const resume = context?.callerInputAuthorization?.binding;
+        if (resume && (!authorization
+            || authorization.binding.accountId !== resume.accountId
+            || authorization.binding.handoffContinuation?.rootRequestId !== resume.handoffContinuation?.rootRequestId
+            || authorization.binding.handoffContinuation?.rootRequestEnvelopeDigest !== resume.handoffContinuation?.rootRequestEnvelopeDigest)) {
+          throw Object.assign(new Error('Handoff recovery does not match the retained prepare authority'), { code: 'handoff_admission_mismatch' });
+        }
+        return params.acquirePayloadTransport!(request, context, authorization);
+      } : undefined,
     ...(params.prepareManagedDirectoryPlacement ? { prepareManagedDirectoryPlacement: request => params.prepareManagedDirectoryPlacement!(request, context) } : {}),
     ...(params.resolveExistingSessionState ? { resolveExistingSessionState: (request, targetPath) => params.resolveExistingSessionState!(request, targetPath, context) } : {}),
     prepareMemberImport: params.prepareMemberImport
@@ -75,10 +84,10 @@ export function createSessionHandoffPrepareTargetActionHandler(
         if (params.existingStateSupported !== true) return { ok: false, errorCode: 'handoff_existing_state_update_required' } as const;
         return createWorkflow(context).handlePrepareTargetRaw(raw);
       }
-      return await createWorkflow(context).handlePrepareTargetRaw(raw);
+      return await createWorkflow(context, context?.callerInputAuthorization).handlePrepareTargetRaw(raw);
     },
     resumePersistedPrepareTarget: async (record, context) => {
-      await createWorkflow(context).resumePersistedPrepareTarget(record);
+      await createWorkflow(context, record.prepareTargetAuthorization).resumePersistedPrepareTarget(record);
     },
   };
 }

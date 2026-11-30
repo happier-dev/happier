@@ -1925,7 +1925,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       .toHaveBeenCalledWith('/session/sess_child?serverId=server-explicit');
   });
 
-  it('fails closed (does not surface session.handoff) when machine transfer is disabled on the selected server', async () => {
+  it('keeps handoff available when the selected server disables the legacy machine transfer feature', async () => {
     const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
     serverSnapshotState.current = {
       status: 'ready',
@@ -1964,112 +1964,12 @@ describe('SessionHeaderActionMenu handoff', () => {
       expect.arrayContaining([
         expect.objectContaining({
           id: 'session.handoff',
-          disabled: true,
-          // The reason itself, never the bare word "Unavailable".
-          subtitle: expect.stringMatching(/^session\.actionMenu\.handoffUnavailable\./),
         }),
       ]),
     );
+    expect(dropdown.props.items.find((item: any) => item?.id === 'session.handoff')?.disabled).not.toBe(true);
   });
 
-  it('fails closed when direct peer is runtime-unknown and the selected server only exposes direct-peer handoff transport', async () => {
-    const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
-    serverSnapshotState.current = {
-      status: 'ready',
-      features: FeaturesResponseSchema.parse({
-        features: {
-          sessions: { enabled: true, handoff: { enabled: true } },
-          machines: {
-            enabled: true,
-            transfer: {
-              enabled: true,
-              directPeer: { enabled: true },
-              serverRouted: { enabled: false },
-            },
-          },
-        },
-        capabilities: {},
-      }),
-    } as any;
-
-    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-
-    const screen = await renderOpenMenu(<SessionHeaderActionMenu
-          sessionId="sess_1"
-          session={{
-            id: 'sess_1',
-            metadata: {
-              machineId: 'machine_source',
-              flavor: 'claude',
-            },
-          } as any}
-        />);
-
-    const dropdown = screen.findByType('DropdownMenu' as any);
-    expect(Array.isArray(dropdown.props.items)).toBe(true);
-    expect(dropdown.props.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'session.handoff',
-          disabled: true,
-          // The reason itself, never the bare word "Unavailable".
-          subtitle: expect.stringMatching(/^session\.actionMenu\.handoffUnavailable\./),
-        }),
-      ]),
-    );
-  });
-
-  it('fails closed when direct peer viability is runtime-unknown and the selected server would otherwise downgrade through server-routed fallback', async () => {
-    const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
-    serverSnapshotState.current = {
-      status: 'ready',
-      features: FeaturesResponseSchema.parse({
-        features: {
-          sessions: { enabled: true, handoff: { enabled: true } },
-          machines: {
-            enabled: true,
-            transfer: {
-              enabled: true,
-              directPeer: { enabled: true },
-              serverRouted: { enabled: true },
-            },
-          },
-        },
-        capabilities: {},
-      }),
-    } as any;
-
-    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-
-    const screen = await renderOpenMenu(<SessionHeaderActionMenu
-          sessionId="sess_1"
-          session={{
-            id: 'sess_1',
-            metadata: {
-              machineId: 'machine_source',
-              flavor: 'claude',
-            },
-          } as any}
-        />);
-
-    const dropdown = screen.findByType('DropdownMenu' as any);
-    expect(Array.isArray(dropdown.props.items)).toBe(true);
-    expect(dropdown.props.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'session.handoff',
-          disabled: true,
-          // The reason itself, never the bare word "Unavailable".
-          subtitle: expect.stringMatching(/^session\.actionMenu\.handoffUnavailable\./),
-        }),
-      ]),
-    );
-  });
-
-  // Server-routed transport does not depend on direct-peer viability, so the
-  // canonical availability owner (`resolveSessionHandoffUiAvailability`)
-  // negotiates `server_routed_stream` and reports the entry point as available.
-  // The header must project that decision, not keep a stricter second reading.
   it('keeps session.handoff enabled when the selected server only offers server-routed handoff transport', async () => {
     const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
     serverSnapshotState.current = {
@@ -2117,54 +2017,13 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(specRows.filter((item: any) => item.subtitle !== undefined && descriptions.has(item.subtitle))).toEqual([]);
   });
 
-  it('reacts when machine-rpc direct-peer viability becomes available after mount', async () => {
-    preferredServerIdState.current = 'server_reactive_header';
-
-    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-
-    const screen = await renderOpenMenu(<SessionHeaderActionMenu
-          sessionId="sess_1"
-          session={{
-            id: 'sess_1',
-            metadata: {
-              machineId: 'machine_source',
-              flavor: 'claude',
-            },
-          } as any}
-        />);
-
-    let dropdown = screen.findByType('DropdownMenu' as any);
-    expect(dropdown.props.items).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'session.handoff',
-          disabled: true,
-          // The reason itself, never the bare word "Unavailable".
-          subtitle: expect.stringMatching(/^session\.actionMenu\.handoffUnavailable\./),
-        }),
-      ]),
-    );
-
-    const { recordCachedMachineRpcDirectRouteViable } = await import('@/sync/domains/transfers/runtime/transferRouteCache');
-    await act(async () => {
-      recordCachedMachineRpcDirectRouteViable({
-        serverId: 'server_reactive_header',
-        remoteMachineId: 'machine_source',
-      });
-    });
-    await flushHookEffects({ cycles: 1 });
-
-    dropdown = screen.findByType('DropdownMenu' as any);
-    expect(dropdown.props.items.some((item: any) => item?.id === 'session.handoff')).toBe(true);
-  });
-
   it('does not launch the handoff picker flow when session.handoff stays disabled by the canonical availability model', async () => {
     const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
     serverSnapshotState.current = {
       status: 'ready',
       features: FeaturesResponseSchema.parse({
         features: {
-          sessions: { enabled: true, handoff: { enabled: true } },
+          sessions: { enabled: true, handoff: { enabled: false } },
           machines: {
             enabled: true,
             transfer: {

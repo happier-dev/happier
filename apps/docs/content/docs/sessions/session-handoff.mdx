@@ -364,6 +364,16 @@ selectable and copyable. It stays out of the way until you ask for it.
 
 ## How the files travel
 
+In 0.3 development builds, the receiving machine uses an encrypted Iroh connection
+to fetch the Agent session data and, for managed directories, the workspace seed.
+If Iroh is unavailable or the machine uses a Standard-only connection, a handoff
+within one Account can use the Home relay when that relay is enabled. A handoff
+to a machine belonging to another Account needs Iroh. If the machines cannot
+connect over Iroh, the handoff reports that transfer is unavailable. Home never
+relays the session data or managed workspace seed for a cross-Account handoff.
+
+Ongoing Workspace Sync has its own connection lifecycle.
+
 Happier moves workspace bytes between the two machines over its own authenticated,
 encrypted machine connection, direct when the network allows it and relayed when it does not.
 There is nothing to configure and no transport to pick — you will not find a Mutagen, Iroh or

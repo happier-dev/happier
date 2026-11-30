@@ -29,15 +29,15 @@ it('retains the native import cause through durable settlement and result-get af
     const jobId = 'prepare_native_cause';
     const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId,
       agentBundle: { ...bundle, transcriptBase64: Buffer.from('{"changed":true}\n').toString('base64') } });
-    await sourceExportStore.save({ handoffId, exportedAtMs: 1, agentBundle });
+    await sourceExportStore.save({ handoffId, exportedAtMs: 1, sourceMachineId: 'source', targetMachineId: 'source', agentBundle });
     const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
-    const request = { handoffId, sourceMachineId: 'source', targetMachineId: 'target', targetPath,
+    const request = { handoffId, sourceMachineId: 'source', targetMachineId: 'source', targetPath,
       negotiatedTransportStrategy: 'server_routed_stream' as const, sourceSessionStorageMode: 'persisted' as const, endpointCandidates: [] };
-    await runSessionHandoffPrepareTargetJob({ activeServerDir, runtimeConfig: { activeServerDir }, jobId, handoffId,
+    await runSessionHandoffPrepareTargetJob({ activeServerDir, jobId, handoffId,
       createdAtMs: 1, request, actualTransportStrategy: 'server_routed_stream',
       pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', recoveryActions: [] },
       prepareJobStore, sourceExportStore, prepareTargetJobLeaseOwnerId: `test:${process.pid}`,
-      machineTransferChannel: undefined, directPeerTransfer: undefined,
+
       importSessionBundle: (bundle, targetPath, sessionStorageMode) => importSessionHandoffAgentBundle({ bundle, targetPath, sessionStorageMode }) });
     const diagnostics = [{ code: 'transcript_content_mismatch', details: { pathKind: 'transcript_file' } }];
     expect(await prepareJobStore.read(jobId)).toMatchObject({ diagnostics });

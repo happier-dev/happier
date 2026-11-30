@@ -1530,8 +1530,8 @@ describe('authorizeMachineRpcRequest', () => {
     async function dialSeedCarrier(input: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>): Promise<FiniteTransferMachineTunnel>;
     async function dialSeedCarrier(input: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>): Promise<WorkspaceSyncMachineTunnel>;
     async function dialSeedCarrier(input: WorkspaceSyncMachineTunnelOpenInput): Promise<FiniteTransferMachineTunnel | WorkspaceSyncMachineTunnel> {
-      if (input.flow !== 'file_transfer' || !input.admittedSeed) throw new Error('Expected the admitted seed carrier');
-      await input.admittedSeed.prepare(publicKey);
+      if (input.flow !== 'file_transfer' || !input.prepareAdmittedFiniteTransfer) throw new Error('Expected the admitted seed carrier');
+      await input.prepareAdmittedFiniteTransfer(publicKey);
       return { localPort: 43210, observedPath: 'direct', close: async () => {} };
     }
     const credentials = { token: 'target-fixture', encryption: null };

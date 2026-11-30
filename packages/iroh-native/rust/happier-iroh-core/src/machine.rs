@@ -331,14 +331,8 @@ async fn admit_stream(
         if !parsed.is_object() {
             return Err(MachineFailureCode::InvalidControl);
         }
-        let purpose = validate_handshake(text).map_err(|_| MachineFailureCode::InvalidControl)?;
-        authorize(
-            config.admission_target,
-            remote_endpoint_id,
-            &handshake,
-            purpose.requires_local_capability(),
-        )
-        .await
+        validate_handshake(text).map_err(|_| MachineFailureCode::InvalidControl)?;
+        authorize(config.admission_target, remote_endpoint_id, &handshake).await
     })
     .await;
     let application_target = match admitted {
@@ -401,7 +395,6 @@ async fn authorize(
     target: SocketAddr,
     remote_endpoint_id: &str,
     body: &[u8],
-    accepts_application_capability: bool,
 ) -> std::result::Result<MachineApplicationTarget, MachineFailureCode> {
     let mut socket = TcpStream::connect(target)
         .await
@@ -472,8 +465,7 @@ async fn authorize(
             // Duplicate (or comma-folded) application-port headers are
             // ambiguous and fail closed before any application connection.
             return Err(MachineFailureCode::AdmissionRejected);
-        } else if accepts_application_capability
-            && name.eq_ignore_ascii_case(IROH_MACHINE_APPLICATION_CAPABILITY_HEADER)
+        } else if name.eq_ignore_ascii_case(IROH_MACHINE_APPLICATION_CAPABILITY_HEADER)
             && application_capability.replace(value).is_some()
         {
             return Err(MachineFailureCode::AdmissionRejected);
@@ -1538,7 +1530,7 @@ async fn pump_local(
     if let MachineTunnelCarrier::Local(admission) = &carrier {
         _active.0.streams_opened.fetch_add(1, Ordering::Relaxed);
         let target = tokio::time::timeout(MACHINE_CONTROL_TIMEOUT, authorize(
-            admission.config.admission_target, &admission.endpoint_id, &handshake, true,
+            admission.config.admission_target, &admission.endpoint_id, &handshake,
         )).await;
         let target = match target {
             Ok(Ok(target)) => target,

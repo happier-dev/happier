@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { connect, type Socket } from 'node:net';
-import type { WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
+import type { AdmittedFiniteTransferCarrierV1 } from '@happier-dev/protocol/socketRpc';
+import type { MachineCarrierFailureDiagnostic } from '@/daemon/peer/iroh/machineCarrier';
 
 type WorkspaceSyncMachineTunnelTarget = Readonly<{
   sourceMachineId: string;
@@ -11,9 +12,7 @@ type WorkspaceSyncMachineTunnelTarget = Readonly<{
 export type WorkspaceSyncMachineTunnelOpenInput =
   | (WorkspaceSyncMachineTunnelTarget & Readonly<{
       flow: 'file_transfer';
-      admittedSeed?: Readonly<{
-        prepare: (publicKey: string) => Promise<WorkspaceSyncSeedCarrierV1 | undefined>;
-      }>;
+      prepareAdmittedFiniteTransfer?: (publicKey: string) => Promise<AdmittedFiniteTransferCarrierV1 | undefined>;
     }>)
   | (WorkspaceSyncMachineTunnelTarget & Readonly<{
       flow: 'workspace_sync';
@@ -28,6 +27,7 @@ type MachineTunnelLifecycle = Readonly<{
 
 export type FiniteTransferMachineTunnel = MachineTunnelLifecycle & Readonly<{
   localCapability?: never;
+  readFailureDiagnostic?(): Promise<MachineCarrierFailureDiagnostic | undefined>;
 }>;
 
 export type WorkspaceSyncMachineTunnel = MachineTunnelLifecycle & Readonly<{

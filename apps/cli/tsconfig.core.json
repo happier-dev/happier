@@ -401,6 +401,7 @@
     "src/api/machine/sessionHandoff/abort.ts",
     "src/api/machine/sessionHandoff/commit.ts",
     "src/api/machine/sessionHandoff/handlers.ts",
+    "src/api/machine/sessionHandoff/prepareFiniteSourceExport.ts",
     "src/api/machine/sessionHandoff/prepareStartedState.ts",
     "src/api/machine/sessionHandoff/prepareTarget.ts",
     "src/api/machine/sessionHandoff/prepareTargetBootstrap.ts",

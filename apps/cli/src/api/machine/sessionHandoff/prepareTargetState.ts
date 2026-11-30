@@ -35,14 +35,6 @@ export function buildStartPendingStatus(input: Readonly<{
   };
 }
 
-export function missingHandoffMetadataV2() {
-  return {
-    ok: false,
-    errorCode: 'missing_handoff_metadata_v2',
-    error: 'Handoff metadata V2 is required to prepare the target',
-  } as const;
-}
-
 export function invalidRequest() {
   return { ok: false, errorCode: 'invalid_request' } as const;
 }
@@ -100,6 +92,7 @@ export function buildPrepareJobRecord(input: Readonly<{
   handoffId: string;
   status: SessionHandoffStatus;
   prepareTargetRequest?: SessionHandoffPrepareTargetRequest;
+  prepareTargetAuthorization?: SessionHandoffPrepareTargetJobRecordInput['prepareTargetAuthorization'];
   prepareTargetResult?: SessionHandoffPrepareTargetResultGetSuccessResponse;
   createdAtMs: number;
   updatedAtMs?: number;
@@ -127,6 +120,7 @@ export function buildPrepareJobRecord(input: Readonly<{
     ...(input.failureCause ? { failureCause: input.failureCause } : {}),
     status: input.status,
     ...(input.prepareTargetRequest ? { prepareTargetRequest: input.prepareTargetRequest } : {}),
+    ...(input.prepareTargetAuthorization ? { prepareTargetAuthorization: input.prepareTargetAuthorization } : {}),
     ...(input.prepareTargetResult ? { prepareTargetResult: input.prepareTargetResult } : {}),
   };
 }

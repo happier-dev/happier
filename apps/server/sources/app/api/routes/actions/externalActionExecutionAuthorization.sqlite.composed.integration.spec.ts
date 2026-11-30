@@ -212,6 +212,7 @@ import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromS
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { getAccountSessionSocketRoom, getMachineSocketRoom } from "@/app/api/socketRooms";
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
+import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1,
     type ExternalActionRequesterAccountContextPurposeV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -324,6 +325,7 @@ import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/li
 import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
 import { resolveVerifiedMachineSocketInstallationId } from '@/app/api/socket/machineSocketInstallationProof';
 import { eventRouter } from '@/app/events/eventRouter';
+import type { ServerOwnedRpcForwardRequest } from '@/app/events/connectionEventRouter';
 import { readFoundSkillBundle } from '../../../../../../cli/src/prompts/skills/native/resolveFoundSkillDownloadSource';
 import { createDirectTransferServerLifecycle } from '../../../../../../cli/src/machines/transfer/directTransferServerLifecycle';
 import { registerMachinePreparedTransferRpcHandlers } from '../../../../../../cli/src/api/machine/rpcHandlers.preparedTransfers';
@@ -11538,6 +11540,61 @@ describe("external Action execution authorization", () => {
                 accountId: fixture.account.id, credentialId: pat.tokenId, authority: 'account_automation' });
             expect(authorization.binding).toMatchObject({ machineId: child.id, installationId: child.installationId,
                 custodianAccountId: custodian.id, handoffContinuation: { handoffId } });
+            if (scope === 'scoped') {
+                const endpoint = (key: Uint8Array) => ({ protocolVersions: [1], endpointId: Buffer.from(key).toString('hex'),
+                    directAddresses: ['127.0.0.1:7777'] });
+                const exporterEndpoint = endpoint(fixture.keyPair.publicKey);
+                const receiverEndpoint = endpoint(targetKey.publicKey);
+                await Promise.all([[fixture.machine.id, exporterEndpoint], [child.id, receiverEndpoint]].map(([machineId, irohMachineEndpoint]) =>
+                    db.machine.update({ where: { id: String(machineId) }, data: { operationProtocolCapabilitiesRevision: 2,
+                        operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, irohMachineEndpoint } } })));
+                const targetToken = await auth.createToken(custodian.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                const carrierPublicKey = Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url');
+                const claim = { v: 1, kind: 'handoff_finite_carrier', authorization, carrierPublicKey };
+                const redeem = (payload: typeof claim, privateKey = targetKey.secretKey, bearer = targetToken) => app.inject({ method: 'POST', url: path,
+                    headers: { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders }, payload: { ...payload,
+                        machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                            effectActionId: 'session.handoff.prepare_target', target: authorization.binding.target,
+                            installationId: authorization.binding.installationId, requestId: authorization.binding.requestId,
+                            method: 'POST', path, body: payload, privateKey }) } });
+                const prepareExport = vi.fn(async ({ callParams }: ServerOwnedRpcForwardRequest) => {
+                    expect(callParams).toMatchObject({
+                        sessionId: session.id, handoffId, actorAccountId: fixture.account.id,
+                        exporter: { machineId: fixture.machine.id, installationId: fixture.machine.installationId },
+                        receiver: { machineId: child.id, installationId: child.installationId, custodianAccountId: custodian.id },
+                        root: { requestId: root.binding.requestId, requestEnvelopeDigest: root.binding.requestEnvelopeDigest },
+                        carrierGrantId: expect.any(String),
+                    });
+                    const expiresAt = Date.now() + 60_000;
+                    return { ok: true as const, result: { success: true, transferId: `session-handoff:${handoffId}:provider-bundle-file`,
+                        sizeBytes: 1, manifestHash: 'published-digest', expiresAt,
+                        endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:7777/transfer', authorizationToken: 'publication-token', expiresAt }],
+                    } };
+                });
+                eventRouter.setIo(io, { forwardRpc: prepareExport });
+                const carrierResponse = await redeem(claim);
+                expect(carrierResponse.statusCode, carrierResponse.body).toBe(200);
+                const { endpoint: grantedEndpoint, grant, allowServerRelay } = carrierResponse.json();
+                expect(allowServerRelay).toBe(false);
+                const carrier = WorkspaceSyncSeedCarrierV1Schema.parse({ endpoint: grantedEndpoint, grant });
+                expect(carrier.grant.payload).toMatchObject({ accountId: fixture.account.id, ephemeralPublicKeyBase64Url: carrierPublicKey,
+                    scope: { kind: 'bounded_transfer', mode: 'carrier' }, iroh: { operationKind: 'finite_transfer',
+                        initiator: { machineId: child.id, endpointId: receiverEndpoint.endpointId },
+                        target: { machineId: fixture.machine.id, endpointId: exporterEndpoint.endpointId } } });
+                expect((await redeem(claim, fixture.keyPair.secretKey)).statusCode).toBe(401);
+                expect((await redeem(claim, targetKey.secretKey, accountToken)).statusCode).toBe(401);
+                expect((await redeem({ ...claim, authorization: { ...authorization, binding: { ...authorization.binding,
+                    handoffContinuation: { ...authorization.binding.handoffContinuation!, handoffId: 'wrong-handoff' } } } })).statusCode).toBe(401);
+                await db.machine.update({ where: { id: child.id }, data: { operationProtocolCapabilities: {
+                    requesterExecutionIsolation: { protocolVersions: [1] },
+                } } });
+                const unavailable = await redeem(claim);
+                expect(unavailable.statusCode, unavailable.body).toBe(503);
+                expect(unavailable.json()).toEqual({ error: 'transport_unavailable', allowServerRelay: false });
+                expect(prepareExport).toHaveBeenCalledTimes(1);
+                eventRouter.clearIo();
+            }
             const params = HandoffTargetReplacementPreflightV1Schema.parse({ v: 1, serverId: homeId, machineId: child.id,
                 operationId: handoffId, targetPath: '/child/target' });
             const execution = { v: 1 as const, authorization, effectActionId: 'session.handoff.prepare_target',
@@ -11580,6 +11637,71 @@ describe("external Action execution authorization", () => {
             expect(callback).toHaveBeenCalledWith({ ok: true, result: { type: 'not_required' } });
             expect(effect).toHaveBeenCalledTimes(2);
         } finally { await app.close(); }
+    });
+
+    it('authenticates an ordinary same-Account handoff receiver without an external Action root', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const receiverKeys = tweetnacl.sign.keyPair();
+        const endpoint = (key: Uint8Array) => ({ protocolVersions: [1], endpointId: Buffer.from(key).toString('hex'),
+            directAddresses: ['127.0.0.1:7777'] });
+        const receiver = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id, active: true,
+            metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(receiverKeys.publicKey),
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { irohMachineEndpoint: endpoint(receiverKeys.publicKey) },
+        } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { active: true,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { irohMachineEndpoint: endpoint(fixture.keyPair.publicKey) },
+        } });
+        const { app } = await createApp(fixture.team.id);
+        try {
+            const token = await auth.createToken(fixture.account.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const method = 'session.handoff.prepare_target';
+            const path = bindExternalActionExecutionAuthorizationHttpPathV1(method);
+            const claim = { v: 1, kind: 'owned_handoff_finite_carrier', handoffId: 'owned-handoff', sessionId: 'owned-session',
+                sourceMachineId: fixture.machine.id, targetMachineId: receiver.id, targetInstallationId: receiver.installationId!,
+                carrierPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
+            };
+            const sourceEffect = vi.fn(async (_event: string, packet: { params: unknown }) => {
+                expect(packet.params).toMatchObject({ handoffId: claim.handoffId, sessionId: claim.sessionId,
+                    actorAccountId: fixture.account.id, exporter: { machineId: claim.sourceMachineId },
+                    receiver: { machineId: claim.targetMachineId, installationId: claim.targetInstallationId },
+                });
+                expect(packet.params).not.toHaveProperty('root');
+                const expiresAt = Date.now() + 60_000;
+                return { success: true, transferId: 'owned-agent-bundle', sizeBytes: 1,
+                    manifestHash: 'published-digest', expiresAt,
+                    endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:7777/transfer', authorizationToken: 'publication-token', expiresAt }],
+                };
+            });
+            const sourceTarget = { id: 'owned-source-daemon', data: { userId: fixture.account.id, clientType: 'machine-scoped',
+                machineId: fixture.machine.id, verifiedMachineInstallationId: fixture.machine.installationId },
+                timeout: () => ({ emitWithAck: sourceEffect }) };
+            qualifyCurrentAccountStoredContentSocket(sourceTarget);
+            const exportMethod = `${fixture.machine.id}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`;
+            const sourceIo = createSocketRoomDiscoveryHarness(async room => room === sourceTarget.id
+                || room === `rpc:${fixture.account.id}:${exportMethod}` ? [sourceTarget] : []);
+            eventRouter.setIo(sourceIo, { forwardRpc: request => forwardRpcCall({ ...request, io: sourceIo }) });
+            const redeem = (privateKey: Uint8Array) => app.inject({ method: 'POST', url: path,
+                headers: { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders },
+                payload: { ...claim, machineSignature: signExternalActionMachineRequestV1({ authorizationToken: token,
+                    effectActionId: method, target: { kind: 'machine', machineId: receiver.id }, installationId: claim.targetInstallationId,
+                    requestId: claim.handoffId, method: 'POST', path, body: claim, privateKey }) },
+            });
+            expect((await redeem(fixture.keyPair.secretKey)).statusCode).toBe(401);
+            const response = await redeem(receiverKeys.secretKey);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ grant: { payload: { accountId: fixture.account.id,
+                ephemeralPublicKeyBase64Url: claim.carrierPublicKey, iroh: { initiator: { machineId: receiver.id },
+                    target: { machineId: fixture.machine.id }, operationKind: 'finite_transfer' },
+            } } });
+            expect(sourceEffect).toHaveBeenCalledTimes(1);
+        } finally {
+            eventRouter.clearIo();
+            await app.close();
+        }
     });
 
     it.each(['full', 'scoped'] as const)('relays a genuine Home-minted %s PAT handoff SOURCE carrier without widening original child authority', async scope => {

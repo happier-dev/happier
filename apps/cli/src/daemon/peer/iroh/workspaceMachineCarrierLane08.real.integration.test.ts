@@ -3,12 +3,13 @@ import { parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/pr
 import { createIrohNodeNativeModule, loadIrohNodeNativeAddon } from '@happier-dev/iroh-native/node';
 import { createIrohTestControllerFromNativeAddon } from '@happier-dev/iroh-native/test-controller';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
+import { createHomeIrohRealIntegrationPlan } from '../../../../../../packages/iroh-native/scripts/run-home-iroh-real-integration.mjs';
 
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { startPeerMediationLoopbackServer } from '../mediation/loopback/server';
@@ -17,6 +18,13 @@ import { connectWorkspaceSyncMachineTunnel } from '@/workspaces/sync/workspaceSy
 import { createWorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { createDaemonMachineIrohRuntime } from './daemonMachineIrohRuntime';
 import { createWorkspaceMachineCarrierTunnelOpen } from './workspaceMachineCarrierTunnelOpen';
+import { acquireHandoffPayloadTransport } from '@/api/machine/sessionHandoff/prepareTransport';
+import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
+import { createBufferTransferPayloadSource, resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
+import {
+  buildSessionHandoffAgentBundleTransferId,
+  buildSessionHandoffWorkspaceSeedTransferId,
+} from '@/session/handoff/agentBundle/transferPublication';
 
 const accountId = 'account-composed-machine-workspace';
 const sourceMachineId = 'machine-source';
@@ -25,6 +33,12 @@ const operationId = 'copy-once-native-operation';
 const sourceWorkspaceRefId = 'workspace-source';
 const targetWorkspaceRefId = 'workspace-target';
 const nowMs = 2_000;
+
+function loadMachineCarrierFixtureAddon() {
+  // The CLI test Home scrubs executable overrides. Use the source-build owner's artifact for this fixture.
+  const fixture = createHomeIrohRealIntegrationPlan().tests.machine.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH;
+  return loadIrohNodeNativeAddon(process.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH?.trim() || fixture);
+}
 
 function base64url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64url');
@@ -114,9 +128,7 @@ describe('production workspace opener -> native machine/1 -> Lane 08 ingress', (
       mkdir(targetRoot, { recursive: true }),
     ]);
 
-    const addonPath = process.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH?.trim();
-    if (!addonPath) throw new Error('The composed machine fixture requires an explicit test-feature addon path');
-    const rawAddon = loadIrohNodeNativeAddon(addonPath);
+    const rawAddon = loadMachineCarrierFixtureAddon();
     const testController = createIrohTestControllerFromNativeAddon(rawAddon);
     if (topology === 'direct') await testController.forceDirectOnly();
     else await testController.forceRelayOnly();
@@ -330,3 +342,84 @@ describe('production workspace opener -> native machine/1 -> Lane 08 ingress', (
     }
   }, 120_000);
 });
+
+it('moves a cross-Account Agent bundle and managed seed over native machine/1 without sending V1 frames', async () => {
+  const receiverAccountId = 'distinct-receiver-account';
+  const handoffId = 'cross-account-finite-handoff';
+  const bundleId = buildSessionHandoffAgentBundleTransferId(handoffId);
+  const seedId = buildSessionHandoffWorkspaceSeedTransferId(handoffId);
+  const bundle = createBufferTransferPayloadSource(Buffer.from('cross-Account agent bundle'));
+  const seed = createBufferTransferPayloadSource(Buffer.from('cross-Account managed seed'));
+  const directory = await mkdtemp(join(tmpdir(), 'happier-handoff-machine-carrier-'));
+  const rawAddon = loadMachineCarrierFixtureAddon();
+  const native = createIrohNodeNativeModule(rawAddon);
+  const testController = createIrohTestControllerFromNativeAddon(rawAddon);
+  const signing = tweetnacl.sign.keyPair();
+  const trustRoots = [{ keyId: 'composed-signing-key', publicKey: base64url(signing.publicKey) }];
+  const listener = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+  let exporter: Awaited<ReturnType<typeof createDaemonMachineIrohRuntime>> | undefined;
+  let receiver: Awaited<ReturnType<typeof createDaemonMachineIrohRuntime>> | undefined;
+  let admission: Awaited<ReturnType<typeof startPeerMediationLoopbackServer>> | undefined;
+  let transport: Awaited<ReturnType<typeof acquireHandoffPayloadTransport>> | undefined;
+  try {
+    await testController.forceDirectOnly();
+    const relayConfig = { relayPolicy: 'disabled' as const, relayUrls: [] };
+    exporter = await createDaemonMachineIrohRuntime({ happyHomeDir: join(directory, 'exporter'), relayConfig, native });
+    receiver = await createDaemonMachineIrohRuntime({ happyHomeDir: join(directory, 'receiver'), relayConfig, native });
+    if (!exporter.available || !receiver.available) throw new Error('The native Machine endpoints are required');
+    const exporterEndpoint = exporter.endpoint;
+    const receiverEndpoint = receiver.endpoint;
+    admission = await startPeerMediationLoopbackServer({ nowMs: () => nowMs, trustRoots, endpointExpiresAt: 301_000,
+      expected: { accountId, machineId: sourceMachineId, flowKind: 'machine_rpc', routeKind: 'loopback_direct',
+        endpointFingerprint: exporterEndpoint.endpointId },
+      irohMachineAdmission: { localEndpointId: exporterEndpoint.endpointId, role: 'acceptor', allowedFlows: ['finite_transfer'],
+        resolveApplicationTarget: ({ handshake, signal }) => listener.resolveFiniteTransferApplicationTarget(handshake.grant.payload.grantId, signal),
+      },
+    });
+    await exporter.startAttemptAcceptor({ admissionPort: Number(new URL(admission.url).port) });
+    const forbiddenCallerPath = async () => { throw new Error('Handoff requires its admitted Home continuation'); };
+    const openCarrier = createWorkspaceMachineCarrierTunnelOpen({ accountId: receiverAccountId, localMachineId: targetMachineId,
+      runtime: receiver, resolveTrustRoots: () => trustRoots, readTargetMachine: forbiddenCallerPath, mintGrant: forbiddenCallerPath,
+      nowMs: () => nowMs,
+    });
+    const sendEnvelope = vi.fn();
+    transport = await acquireHandoffPayloadTransport({
+      request: { handoffId, sessionId: 'session', sourceMachineId, targetMachineId, negotiatedTransportStrategy: 'direct_peer',
+        sourceSessionStorageMode: 'persisted', targetPath: '/repo', endpointCandidates: [] },
+      openCarrier, machineTransferChannel: { onEnvelope: () => () => undefined, sendEnvelope },
+      // Home signs the receiver-generated proof key and supplies the source's exact prepared export.
+      prepare: async publicKey => {
+        const grant = await createGrantMint(signing.secretKey)({ v: 2, kind: 'ephemeral_ed25519',
+          ephemeralPublicKeyBase64Url: publicKey, machineId: sourceMachineId, endpointFingerprint: exporterEndpoint.endpointId,
+          ttlMs: 300_000, routeKind: 'iroh_peer', flowKind: 'bounded_transfer', scope: { kind: 'bounded_transfer', mode: 'carrier' },
+          iroh: { initiator: { kind: 'machine', machineId: targetMachineId, endpointId: receiverEndpoint.endpointId },
+            target: { machineId: sourceMachineId, endpointId: exporterEndpoint.endpointId }, operationKind: 'finite_transfer' },
+        });
+        const publication = await listener.publishTransferWhenReady({ transferId: bundleId, payloadSource: bundle,
+          finiteCarrierGrantId: grant.payload.grantId,
+          onDemandScope: { maxResolvedTransfers: 1, allowTransferId: id => id === seedId, resolvePayloadSourceOnOpen: async () => seed },
+        });
+        return { kind: 'ready', allowServerRelay: false, carrier: { endpoint: exporterEndpoint, grant },
+          prepared: { success: true, transferId: bundleId, sizeBytes: bundle.payload.length,
+            manifestHash: await resolveTransferPayloadManifestHash(bundle), expiresAt: publication.expiresAt,
+            endpointCandidates: [...publication.endpointCandidates] },
+        };
+      },
+    });
+    expect(transport.strategy).toBe('direct_peer');
+    for (const [transferId, payload] of [[bundleId, bundle], [seedId, seed]] as const) {
+      const file = join(directory, transferId === bundleId ? 'bundle' : 'managed-seed');
+      await transport.requestPayload({ transferId, destinationPath: file, expectedSizeBytes: payload.payload.length,
+        expectedManifestHash: await resolveTransferPayloadManifestHash(payload) });
+      expect(await readFile(file)).toEqual(payload.payload);
+    }
+    expect(sendEnvelope).not.toHaveBeenCalled();
+  } finally {
+    await transport?.release();
+    await Promise.all([exporter?.shutdown(), receiver?.shutdown()]);
+    await admission?.stop();
+    await listener.stop();
+    await testController.restoreAutomatic();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 120_000);

@@ -151,7 +151,7 @@ describe('managed handoff target lifecycle', () => {
           : { status: 'attempted', attemptId: 'admitted-spawn-nonce', acceptedAtMs: 2 } }));
       let stopped = false;
       const abort = createSessionHandoffAbortActionHandler({ activeServerDir, prepareJobStore, sourceExportStore,
-        directPeerTransfer: undefined, readPersistedPrepareJob, buildPrepareJobRecord, buildStartPendingStatus,
+        readPersistedPrepareJob, buildPrepareJobRecord, buildStartPendingStatus,
         buildSourceExportOnlyPrepareJobId, invalidRequest,
         stopSessionForHandoff: async (sessionId: string, options?: Readonly<{ expectedSpawnNonce: string }>) => {
           expect(stopResult).not.toBe('preexisting_unowned');
@@ -188,7 +188,7 @@ describe('managed handoff target lifecycle', () => {
       await writeFile(join(child.directory, 'keep.txt'), 'fork files');
       const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
       const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
-      const deps = { activeServerDir, prepareJobStore, sourceExportStore, directPeerTransfer: undefined,
+      const deps = { activeServerDir, prepareJobStore, sourceExportStore,
         readPersistedPrepareJob, buildPrepareJobRecord, buildStartPendingStatus, buildSourceExportOnlyPrepareJobId,
         invalidRequest,
       };

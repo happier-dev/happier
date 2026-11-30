@@ -8,7 +8,6 @@ import {
   type SessionHandoffPrepareTargetJobRecordV2,
 } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
-import { readSessionHandoffAgentBundleFile } from '../../../session/handoff/agentBundle/file';
 
 import {
   buildPrepareJobId,
@@ -25,10 +24,6 @@ import {
   type SessionHandoffPrepareTargetErrorResponse,
   type SessionHandoffPrepareTargetResponse,
 } from './prepareTargetResponse';
-import {
-  canUseDirectPeerForSessionHandoffAgentBundle,
-  directPeerTransferUnavailable,
-} from './prepareTransport';
 import type { SessionHandoffRuntimeConfig } from './runtimeConfig';
 
 type SessionHandoffPrepareTargetJobStore = ReturnType<typeof createSessionHandoffPrepareTargetJobStore>;
@@ -53,13 +48,13 @@ export type SessionHandoffPrepareTargetBootstrapResult =
 export type ResolvePrepareTargetBootstrapInput = Readonly<{
   request: SessionHandoffPrepareTargetRequest;
   acceptedResumeJobId?: string;
+  prepareTargetAuthorization?: SessionHandoffPrepareTargetJobRecordV2['prepareTargetAuthorization'];
   prepareJobStore: SessionHandoffPrepareTargetJobStore;
   sourceExportStore: SessionHandoffSourceExportStore;
   activePrepareJobs: Map<string, Promise<void>>;
   prepareTargetJobLeaseOwnerId: string;
   runtimeConfig: SessionHandoffRuntimeConfig;
-  machineTransferChannel: SessionHandoffPrepareTargetJobInput['machineTransferChannel'];
-  directPeerTransfer: SessionHandoffPrepareTargetJobInput['directPeerTransfer'];
+  acquirePayloadTransport?: SessionHandoffPrepareTargetJobInput['acquirePayloadTransport'];
   importSessionBundle: SessionHandoffPrepareTargetJobInput['importSessionBundle'];
   resolveExistingSessionState?: SessionHandoffPrepareTargetJobInput['resolveExistingSessionState'];
   prepareManagedDirectoryPlacement?: (request: SessionHandoffPrepareTargetRequest) => Promise<SessionHandoffPrepareTargetJobInput['managedDirectoryPayloadPlacement']>;
@@ -138,23 +133,6 @@ export async function resolvePrepareTargetBootstrap(
     }
   }
 
-  if (input.request.stateTransfer !== 'existing' && input.request.negotiatedTransportStrategy === 'direct_peer'
-    && (input.request.allowServerRoutedFallback === false || !input.machineTransferChannel)) {
-    const localSourceExport = await input.sourceExportStore.load(input.request.handoffId);
-    const localAgentBundle = localSourceExport?.agentBundle
-      ? await readSessionHandoffAgentBundleFile(localSourceExport.agentBundle.filePath).catch(() => null)
-      : null;
-    if (!canUseDirectPeerForSessionHandoffAgentBundle({
-      request: input.request,
-      directPeerRequesterAvailable: typeof input.directPeerTransfer?.requestPayloadFile === 'function',
-      hasLocalAgentBundle: Boolean(localAgentBundle),
-      localAgentBundleEndpointCandidates: localSourceExport?.agentBundle?.endpointCandidates,
-      nowMs: Date.now(),
-    })) {
-      return { kind: 'response', response: directPeerTransferUnavailable() };
-    }
-  }
-
   const jobId = persistedJob?.jobId ?? buildPrepareJobId(input.request.handoffId);
   const existingActiveJob = input.activePrepareJobs.get(jobId);
   // Consume ingress custody before returning. The delayed job holds only its
@@ -217,13 +195,14 @@ export async function resolvePrepareTargetBootstrap(
     createdAtMs,
     updatedAtMs: pendingUpdatedAtMs,
     status: pendingStatus,
+    prepareTargetRequest: persistedJob?.prepareTargetRequest ?? input.request,
+    ...(input.prepareTargetAuthorization ? { prepareTargetAuthorization: input.prepareTargetAuthorization } : {}),
   }));
 
   let runJob = existingActiveJob;
   if (!runJob) {
     runJob = runSessionHandoffPrepareTargetJob({
       activeServerDir: input.runtimeConfig.activeServerDir,
-      runtimeConfig: input.runtimeConfig,
       jobId,
       handoffId: input.request.handoffId,
       createdAtMs,
@@ -234,8 +213,7 @@ export async function resolvePrepareTargetBootstrap(
       prepareJobStore: input.prepareJobStore,
       sourceExportStore: input.sourceExportStore,
       prepareTargetJobLeaseOwnerId: input.prepareTargetJobLeaseOwnerId,
-      machineTransferChannel: input.machineTransferChannel,
-      directPeerTransfer: input.directPeerTransfer,
+      acquirePayloadTransport: input.acquirePayloadTransport,
       importSessionBundle: input.importSessionBundle,
       ...(input.resolveExistingSessionState ? { resolveExistingSessionState: input.resolveExistingSessionState } : {}),
       ...(managedDirectoryPayloadPlacement ? { managedDirectoryPayloadPlacement } : {}),

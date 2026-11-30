@@ -22,7 +22,6 @@ import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import type { CliUpdateFacts } from '@happier-dev/protocol';
 import type { DaemonState, Machine, MachineMetadata } from '@/api/types';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import type { SessionHandoffDirectPeerTransferHandle } from '@/api/machine/sessionHandoff/handlers';
 import { createFileTransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
 import { readDaemonPluginUiArtifactBytes } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import type { DirectTransferExportPrepareRequest } from '@/api/machine/rpcHandlers.directTransferExports';
@@ -50,6 +49,14 @@ import { HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1, parseHostEventPayloadV
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { UpdateBodySchema } from '@happier-dev/protocol/updates';
 import type { SessionHandoffLocalMetadataSource } from '@/session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
+import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
+import { prepareSessionHandoffFiniteSourceExport } from '@/api/machine/sessionHandoff/prepareFiniteSourceExport';
+import { acquireHandoffPayloadTransport, handoffTransportUnavailable } from '@/api/machine/sessionHandoff/prepareTransport';
+import { prepareAdmittedExternalActionHandoffCarrier } from '@/api/externalActionExecutionAuthorization';
+import { createWorkspaceMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/workspaceMachineCarrierTunnelOpen';
+import { readSessionHandoffRuntimeConfig, resolveSessionHandoffTransferTimeoutMs } from '@/api/machine/sessionHandoff/runtimeConfig';
+import type { MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
+import { ApiClient } from '@/api/api';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
@@ -427,7 +434,7 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
           if (handshake.flow === 'finite_transfer') {
             if (!resolveDirectPeerServerEnabled()) return null;
             return params.directPeerServerLifecycle
-              ? { port: await params.directPeerServerLifecycle.ensureListening() }
+              ? await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(handshake.grant.payload.grantId, signal)
               : null;
           }
           if (handshake.flow !== 'workspace_sync') return null;
@@ -842,42 +849,6 @@ export async function bootstrapMachineSyncRuntime(
     }
   }
   const directPeerServerLifecycle = params.directPeerServerLifecycle;
-  const directPeerTransferHandlers: SessionHandoffDirectPeerTransferHandle | null = directPeerServerLifecycle
-    ? {
-        publishTransfer: async ({ transferId, payload: _payload, payloadSource, onDemandScope }) => {
-          if (!payloadSource) {
-            throw new Error('Direct peer handoff publish requires a file-backed payload source');
-          }
-          return (await directPeerServerLifecycle.publishTransferWhenReady({
-            transferId,
-            payloadSource,
-            ...(onDemandScope ? { onDemandScope } : {}),
-          })).endpointCandidates;
-        },
-        requestPayloadFile: async ({
-          transferId,
-          endpointCandidates,
-          destinationPath,
-          expectedSizeBytes,
-          expectedManifestHash,
-          openBody,
-          timeoutMs,
-          onProgress,
-        }) =>
-          await directPeerServerLifecycle.requestPayloadFile({
-            transferId,
-            endpointCandidates,
-            destinationPath,
-            ...(typeof expectedSizeBytes === 'number' ? { expectedSizeBytes } : {}),
-            ...(typeof expectedManifestHash === 'string' ? { expectedManifestHash } : {}),
-            ...(openBody !== undefined ? { openBody } : {}),
-            ...(typeof timeoutMs === 'number' ? { timeoutMs } : {}),
-            ...(onProgress ? { onProgress } : {}),
-          }),
-        clearPublishedTransfer: (transferId: string) => directPeerServerLifecycle.clearPublishedTransfer(transferId),
-      }
-    : null;
-
   const directTransferComposerMediaStageStore = createActiveDaemonComposerMediaStageStore({
     machineId: params.machineId,
   });
@@ -891,6 +862,12 @@ export async function bootstrapMachineSyncRuntime(
           filesystemScope?: PreparedFilesystemTransferScope,
           context?: RpcHandlerContext,
         ) => {
+          if (input.t === 'session_handoff_finite_export_v1') {
+            return await prepareSessionHandoffFiniteSourceExport({ request: input, context,
+              lifecycle: directPeerServerLifecycle,
+              sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir: configuration.activeServerDir }),
+            });
+          }
           if (input.t === 'plugin_ui_artifact_download_v1') {
             context?.signal?.throwIfAborted();
             const response = await readDaemonPluginUiArtifactBytes(input.request);
@@ -1327,6 +1304,44 @@ export async function bootstrapMachineSyncRuntime(
       },
     });
 
+    const machineTransferChannel: MachineTransferChannel = {
+      onEnvelope: listener => connectedApiMachine.onMachineTransferEnvelope(listener),
+      sendEnvelope: payload => connectedApiMachine.sendMachineTransferEnvelope(payload),
+    };
+    const handoffInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
+    const handoffAccountId = storedCredentials && readAccountIdFromToken(storedCredentials.token);
+    const handoffServerId = configuration.activeServerId;
+    const handoffOpenCarrier = storedCredentials && handoffAccountId ? createWorkspaceMachineCarrierTunnelOpen({
+      accountId: handoffAccountId, localMachineId: params.machineId, runtime: params.machineIrohRuntime,
+      resolveTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
+      readTargetMachine: async (id, signal) => (await ApiClient.create(storedCredentials)).getMachineOperationCapabilities(id, { signal }),
+      mintGrant: async (request, signal) => (await ApiClient.create(storedCredentials)).mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
+    }) : undefined;
+    const acquireSessionHandoffPayloadTransport: MachineRpcHandlerDeps['acquireSessionHandoffPayloadTransport'] = async (request, context, authorization) => {
+      const signer = readInstallationIdentityIfExistsSync();
+      const admission = context?.machineAdmission;
+      if (!handoffOpenCarrier || !storedCredentials || !handoffAccountId || !signer
+          || signer.installationId !== handoffInstallationId || configuration.activeServerId !== handoffServerId
+          || request.targetMachineId !== params.machineId || admission?.installationId !== signer.installationId
+          || admission.custodianAccountId !== handoffAccountId || admission.machineId !== params.machineId
+          || !request.sessionId) throw handoffTransportUnavailable();
+      if (authorization && (authorization.binding.accountId !== admission.actorAccountId
+          || authorization.binding.handoffContinuation?.handoffId !== request.handoffId
+          || authorization.binding.handoffAdmission?.sessionId !== request.sessionId
+          || authorization.binding.handoffAdmission?.sourceMachineId !== request.sourceMachineId)) {
+        throw Object.assign(new Error('Handoff carrier does not match the admitted prepare'), { code: 'handoff_admission_mismatch' });
+      }
+      if (!authorization && admission.actorAccountId !== handoffAccountId) throw handoffTransportUnavailable();
+      const owned = { handoffId: request.handoffId, sessionId: request.sessionId, sourceMachineId: request.sourceMachineId };
+      return acquireHandoffPayloadTransport({ request, openCarrier: handoffOpenCarrier, machineTransferChannel,
+        transferTimeoutMs: resolveSessionHandoffTransferTimeoutMs(readSessionHandoffRuntimeConfig()),
+        prepare: carrierPublicKey => prepareAdmittedExternalActionHandoffCarrier({
+          carrierPublicKey, installation: { machineId: params.machineId, installationId: signer.installationId, privateKey: signer.privateKey },
+          installedAccountToken: storedCredentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+          ...(authorization ? { authorization } : { owned }),
+        }),
+      });
+    };
     const machineRpcLifecycleRegistration = connectedApiMachine.setRPCHandlers(
       {
         spawnSession: params.spawnSession,
@@ -1354,18 +1369,15 @@ export async function bootstrapMachineSyncRuntime(
         },
         memory: roleRuntime.memoryExternalObservation,
         daemonServerWorkScheduler: params.daemonServerWorkScheduler,
-        machineTransferChannel: {
-          onEnvelope: (listener) => connectedApiMachine.onMachineTransferEnvelope(listener),
-          sendEnvelope: (payload) => connectedApiMachine.sendMachineTransferEnvelope(payload),
-        },
+        machineTransferChannel,
         transferRelayV2Channel: {
           machineId: params.machineId,
           onEnvelope: (listener) => connectedApiMachine.onTransferRelayV2Envelope(listener),
           sendEnvelope: (payload) => connectedApiMachine.sendTransferRelayV2Envelope(payload),
         },
-        ...(directPeerTransferHandlers ? { directPeerTransfer: directPeerTransferHandlers } : {}),
         ...(directPeerServerLifecycle
           ? {
+              clearHandoffExport: directPeerServerLifecycle.clearPublishedTransfer,
               preparedMachineTransfer: { request: directPeerServerLifecycle.requestPreparedTransfer },
               directTransferImport: {
                 prepareImportSession: directPeerServerLifecycle.prepareImportSession,
@@ -1380,6 +1392,8 @@ export async function bootstrapMachineSyncRuntime(
           : {}),
       },
       {
+        acquireSessionHandoffPayloadTransport,
+        sessionHandoffLocalInstallationId: handoffInstallationId,
         secretSources: params.secretSources,
         savedSecretOperationContext: params.savedSecretOperationContext,
         createRegistryHost:(signal,context)=>createCliRegistryHostV1({credentials:params.credentials,signal,

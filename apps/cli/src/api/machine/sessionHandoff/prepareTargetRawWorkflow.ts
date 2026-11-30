@@ -7,7 +7,6 @@ import {
   type ResolvePrepareTargetBootstrapInput,
 } from './prepareTargetBootstrap';
 import {
-  resolvePrepareTargetDirectPeerMetadataPreflight,
   type SessionHandoffPrepareTargetResponse,
 } from './prepareTargetResponse';
 
@@ -23,14 +22,6 @@ export async function resolvePrepareTargetResponseFromRaw(
 > {
   const parsed = SessionHandoffPrepareTargetRequestSchema.safeParse(input.raw);
   if (!parsed.success) return invalidRequest();
-
-  const directPeerMetadataPreflightResult = await resolvePrepareTargetDirectPeerMetadataPreflight({
-    request: parsed.data,
-    sourceExportStore: input.sourceExportStore,
-  });
-  if (directPeerMetadataPreflightResult) {
-    return directPeerMetadataPreflightResult;
-  }
 
   const bootstrap = await resolvePrepareTargetBootstrap({
     ...input,

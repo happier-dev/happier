@@ -39,12 +39,11 @@ describe('same-machine handoff admission', () => {
         agentBundle: { agentId: 'claude', remoteSessionId: 'native-session', transcriptBase64: 'e30K' },
       });
       await sourceExportStore.save({ handoffId, exportedAtMs: 1, sourceMachineId: 'local', targetMachineId: 'local', agentBundle });
-      await runSessionHandoffPrepareTargetJob({ activeServerDir, runtimeConfig: { activeServerDir }, jobId, handoffId, createdAtMs: 1,
+      await runSessionHandoffPrepareTargetJob({ activeServerDir, jobId, handoffId, createdAtMs: 1,
         request: { handoffId, sourceMachineId: 'local', targetMachineId: 'local', targetPath: `~/${basename(root)}/code/my-app`,
           negotiatedTransportStrategy: 'direct_peer', sourceSessionStorageMode: 'persisted', endpointCandidates: [] },
         actualTransportStrategy: 'direct_peer', pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', recoveryActions: [] },
         prepareJobStore, sourceExportStore, prepareTargetJobLeaseOwnerId: `local-home-test:${process.pid}`,
-        machineTransferChannel: undefined, directPeerTransfer: undefined,
         importSessionBundle: (bundle, directory, sessionStorageMode) =>
           importSessionHandoffAgentBundle({ bundle, targetPath: directory, sessionStorageMode }),
       });
@@ -76,7 +75,6 @@ describe('same-machine handoff admission', () => {
         runtimeConfig: { ...readSessionHandoffRuntimeConfig(), activeServerDir: join(root, 'server') },
         loadSessionMetadata: async () => ({ machineId: 'local', path: sourcePath }),
         stopSessionForHandoff: async () => { stopped = true; return 'stopped'; },
-        directPeerTransfer: { publishTransfer: () => [], clearPublishedTransfer: () => undefined },
         resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true } } } }, capabilities: {} }) }),
       });
       const start = registered.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3);

@@ -31,7 +31,7 @@ it('imports a Can use handoff through the member, inside the member folder, and 
           transcriptBase64: 'e30K',
         },
       });
-      await sourceExportStore.save({ handoffId, exportedAtMs: 1, agentBundle });
+      await sourceExportStore.save({ handoffId, exportedAtMs: 1, sourceMachineId: 'source', targetMachineId: 'source', agentBundle });
     }
     const prepareJobStore = createSessionHandoffPrepareTargetJobStore({
       activeServerDir,
@@ -74,14 +74,6 @@ it('imports a Can use handoff through the member, inside the member folder, and 
       activePrepareJobs,
       prepareTargetJobLeaseOwnerId: 'member-import-test',
       runtimeConfig: { activeServerDir },
-      machineTransferChannel: undefined,
-      directPeerTransfer: {
-        publishTransfer: () => [],
-        clearPublishedTransfer: () => undefined,
-        requestPayloadFile: async () => {
-          throw new Error('The local source export carries the bundle');
-        },
-      },
       importSessionBundle: hostImport,
       prepareMemberImport: async (context) => context?.machineAdmission
         ? prepareMemberSessionHandoffImport(context, { platform: 'linux' }) : memberImport,

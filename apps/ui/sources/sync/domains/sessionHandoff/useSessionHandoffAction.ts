@@ -3,11 +3,9 @@ import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentU
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveSessionHandoffSourceMachineId } from './resolveSessionHandoffSourceMachineId';
 import { resolveSessionHandoffUiAvailability } from './resolveSessionHandoffUiAvailability';
-import { useSessionHandoffSourceReachability } from './useSessionHandoffSourceReachability';
 import { runSessionHandoffPickerFlow } from './runSessionHandoffPickerFlow';
 import { probeSessionHandoffSourceReachability } from './probeSessionHandoffSourceReachability';
 
@@ -26,11 +24,9 @@ export function useSessionHandoffAction(input: Readonly<{
     const sourceMachineId = React.useMemo(() => resolveSessionHandoffSourceMachineId({
         reachableMachineId: input.reachableMachineId, sessionMetadata: ownerMetadata,
     }), [input.reachableMachineId, ownerMetadata]);
-    const serverSnapshot = useServerFeaturesSnapshotForServerId(input.serverId, { enabled: Boolean(input.serverId) });
-    const runtimeAvailability = useSessionHandoffSourceReachability({ serverId: input.serverId, sourceMachineId });
-    const availability = resolveSessionHandoffUiAvailability({ sessionId: input.sessionId, serverId: input.serverId,
+    const availability = resolveSessionHandoffUiAvailability({ sessionId: input.sessionId,
         reachableMachineId: input.reachableMachineId, session: input.session,
-        sessionHandoffFeatureEnabled: input.sessionHandoffFeatureEnabled, serverSnapshot, runtimeAvailability });
+        sessionHandoffFeatureEnabled: input.sessionHandoffFeatureEnabled });
     const run = React.useCallback(async () => {
         if (!availability.available) return null;
         const reachability = await probeSessionHandoffSourceReachability({ serverId: input.serverId, sourceMachineId });

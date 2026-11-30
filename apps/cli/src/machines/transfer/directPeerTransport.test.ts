@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -56,6 +56,56 @@ async function reserveFreeTcpPort(): Promise<number> {
 }
 
 describe('direct peer machine transfer', () => {
+  it('serves a carrier-bound prepared export only on the matching admitted stream', async () => {
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const transferId = 'handoff-bundle';
+      const publication = await lifecycle.publishTransferWhenReady({
+        transferId, payloadSource: createBufferTransferPayloadSource(Buffer.from('session')),
+        finiteCarrierGrantId: 'admitted-handoff-grant',
+      });
+      await lifecycle.publishTransferWhenReady({
+        transferId: 'different-handoff', payloadSource: createBufferTransferPayloadSource(Buffer.from('another session')),
+        finiteCarrierGrantId: 'another-admitted-handoff-grant',
+      });
+      const { deriveBoxPublicKeyFromSeed } = await import('@happier-dev/protocol');
+      const recipientKey = Buffer.from(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(7))).toString('base64');
+      const headers = { authorization: `Bearer ${publication.transferToken}`,
+        'x-happier-transfer-recipient-public-key': recipientKey };
+      const openPath = buildDirectPeerOpenUrl(transferId);
+      const chunkPath = buildDirectPeerChunkUrl(transferId, 0);
+      const rawPort = lifecycle.getState().port!;
+      expect((await fetch(`http://127.0.0.1:${rawPort}${openPath}`, { method: 'POST', headers })).status).toBe(401);
+      expect((await fetch(`http://127.0.0.1:${rawPort}${chunkPath}`, { headers })).status).toBe(401);
+
+      const signal = new AbortController().signal;
+      const exactPeer = await lifecycle.resolveFiniteTransferApplicationTarget('admitted-handoff-grant', signal);
+      expect(exactPeer.localCapability).toBeTruthy();
+      const send = async (target: typeof exactPeer, path: string, method = 'POST') => await new Promise<string>((resolve, reject) => {
+        // The native acceptor supplies this private prefix on its own loopback connection.
+        const socket = connect(target.port, '127.0.0.1');
+        socket.on('error', reject);
+        socket.on('connect', () => {
+          socket.write(`${target.localCapability}${method} ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n`
+            + `Authorization: ${headers.authorization}\r\nX-Happier-Transfer-Recipient-Public-Key: ${recipientKey}\r\nContent-Length: 0\r\n\r\n`);
+        });
+        const chunks: Buffer[] = [];
+        socket.on('data', chunk => chunks.push(chunk));
+        socket.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      });
+      expect(await send(exactPeer, openPath)).toMatch(/^HTTP\/1\.1 200\b/);
+      const exactPeerForChunk = await lifecycle.resolveFiniteTransferApplicationTarget('admitted-handoff-grant', signal);
+      expect(await send(exactPeerForChunk, chunkPath, 'GET')).toMatch(/^HTTP\/1\.1 200\b/);
+      const exactPeerForWrongExport = await lifecycle.resolveFiniteTransferApplicationTarget('admitted-handoff-grant', signal);
+      expect(await send(exactPeerForWrongExport, buildDirectPeerOpenUrl('other-handoff'))).toMatch(/^HTTP\/1\.1 401\b/);
+      const wrongPeer = await lifecycle.resolveFiniteTransferApplicationTarget('another-admitted-handoff-grant', signal);
+      expect(wrongPeer.localCapability).toBeTruthy();
+      expect(await send(wrongPeer, openPath)).toMatch(/^HTTP\/1\.1 401\b/);
+    } finally {
+      await lifecycle.stop();
+    }
+  });
+
   it.each(['default', 'explicit-zero'] as const)('keeps two daemon publications independently reachable with %s port allocation', async mode => {
     // Exercise real OS listeners and the daemon's config → lifecycle → advertised endpoint path.
     if (mode === 'explicit-zero') process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT = '0';

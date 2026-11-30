@@ -10053,6 +10053,23 @@ native process effects. Update both computers before retrying the move. The V2
 semantic adapter is removed; current V3 handoff retains its canonical lifecycle.
 This operation-scoped refusal leaves unrelated Machine and Session operations usable.
 
+### Session handoff carrier (development)
+
+For remote V3 handoff in 0.3 development, both Machines use the Iroh
+`happier/machine/1` prepared-transfer path for the Agent bundle and managed
+seed. Home can admit V1 relay fallback when both Machine installations and
+the requester belong to the same Account and Iroh acquisition is unavailable
+or Standard-only. A handoff across Accounts requires Iroh. Its target reports
+`transport_unavailable` when that carrier is unavailable, including for
+older peers that cannot provide the prepared Iroh path. Source recovery
+continues through the V3 handoff lifecycle.
+
+V3 readers still accept the legacy route labels and endpoint-candidate
+fields. Those fields no longer authorize raw HTTP handoff. An interrupted
+signed prepare retains its Home prepare authorization in the daemon's job
+record and acquires a fresh carrier on recovery. The carrier grant and proof
+private key stay out of job and Session records.
+
 A failed tracked Move can carry the optional `error.handoffRecovery` observation
 when the source reported that it stopped a running Session. The progress modal
 reuses the stopped-source explanation and offers the Session's ordinary Resume

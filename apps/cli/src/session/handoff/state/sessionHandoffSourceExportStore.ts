@@ -36,6 +36,7 @@ const SourceExportRecordSchemaV1 = lazyZodSchema(() => z.strictObject({
   handoffId: z.string().check(z.minLength(1)),
   sessionId: z.optional(z.string().check(z.minLength(1))),
   sourceMachineId: z.optional(z.string().check(z.minLength(1))),
+  sourceInstallationId: z.optional(z.string().check(z.minLength(1))),
   targetMachineId: z.optional(z.string().check(z.minLength(1))),
   stateTransfer: z.optional(z.enum(['transfer', 'existing'])),
   exportedAtMs: z.number().check(z.int(), z.nonnegative()),

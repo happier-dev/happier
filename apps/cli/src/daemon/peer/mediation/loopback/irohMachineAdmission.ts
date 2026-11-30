@@ -1,3 +1,4 @@
+import { verifyProviderBrokerActionRouteGrantV3 } from '../verifyProviderBrokerRouteGrantV1';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { IrohEndpointIdV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { IrohMachineHandshakeV1Schema } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
@@ -187,7 +188,6 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
         || !Number.isInteger(target.port)
         || target.port < 1
         || target.port > 65_535
-        || (finiteTransfer && target.localCapability !== undefined)
         || (target.localCapability !== undefined && !isFirstBytesLocalCapability(target.localCapability))
       ) return refuse('target_unavailable');
       let applicationTarget = target;
@@ -201,8 +201,8 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
         applicationTarget = { port: proxy.port, localCapability: proxy.localCapability };
       }
       signal.throwIfAborted();
-      // Prepared finite transfers already own their listener admission. Other
-      // applications keep their supplied or proxy-owned first-bytes capability.
+      // Prepared finite transfers optionally supply their own capability when
+      // a publication binds its bytes to this exact verified carrier.
       const response = reply.code(204)
         .header(IROH_MACHINE_REMOTE_ENDPOINT_HEADER, authenticatedRemoteEndpointId)
         .header(IROH_MACHINE_APPLICATION_PORT_HEADER, String(applicationTarget.port));
@@ -251,7 +251,12 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
         // callback's decision: an expired authority may still open a stream
         // that can only release the exact claim it already holds (L10/04
         // §5.6, L10/11 A3), which cannot be told apart before the request.
-        const verification = providerHandshake.v === 2 ? verifyProviderBrokerRouteGrantV2({
+        const verification = providerHandshake.v === 3 ? verifyProviderBrokerActionRouteGrantV3({
+          authority: providerHandshake.authority,
+          trustRoots: options.admission.resolveTrustRoots?.() ?? options.trustRoots,
+          nowMs: options.nowMs(),
+          authenticatedRemoteEndpointId,
+        }) : providerHandshake.v === 2 ? verifyProviderBrokerRouteGrantV2({
           authority: providerHandshake.authority,
           trustRoots: options.admission.resolveTrustRoots?.() ?? options.trustRoots,
           nowMs: options.nowMs(),

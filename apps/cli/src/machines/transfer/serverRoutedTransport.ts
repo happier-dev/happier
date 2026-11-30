@@ -60,6 +60,7 @@ export type MachineTransferChannel = Readonly<{
 }>;
 
 export type ServerRoutedTransferOpenRequest = Readonly<{
+  requesterMachineId: string;
   transferId: string;
   openPayload: unknown | undefined;
 }>;
@@ -499,6 +500,7 @@ export function registerServerRoutedTransferResponder(params: Readonly<{
         try {
           try {
             transferPayloadSource = await params.loadTransferPayloadSource({
+              requesterMachineId: payload.sourceMachineId,
               transferId: envelope.transferId,
               openPayload,
             });

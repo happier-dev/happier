@@ -416,6 +416,8 @@ const SessionHandoffPrepareTargetResultGetFailureResponseSchema = lazyZodSchema(
       'reconciliation_required',
       'workspace_sync_update_required',
       'handoff_existing_state_update_required',
+      'transport_unavailable',
+      'handoff_admission_mismatch',
     ]),
     error: z
       .string().check(z.minLength(1), z.maxLength(SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH)),

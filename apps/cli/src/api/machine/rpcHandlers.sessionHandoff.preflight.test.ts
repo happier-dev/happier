@@ -92,8 +92,7 @@ describe('installed source handoff preflight', () => {
       handlers: { spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'Unexpected launch' }),
         stopSession: async () => { stopped = true; return { status: 'stopped' }; },
         isSessionActive: async () => true, requestShutdown: () => undefined,
-        loadLocalSessionMetadata: async () => ({ exportMetadata: { machineId: 'source', path: '/source', transcriptStorage: 'persisted' } }),
-        directPeerTransfer: { publishTransfer: () => [], clearPublishedTransfer: () => undefined } },
+        loadLocalSessionMetadata: async () => ({ exportMetadata: { machineId: 'source', path: '/source', transcriptStorage: 'persisted' } }), },
       deps: {
         sessionHandoffPreflight: { readCredentials: async () => ({ token: 'requester', encryption: null }), callMachine },
         requesterBootstrapBoundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', happyHomeDir: filesystem.root,
@@ -149,7 +148,6 @@ describe('installed source handoff preflight', () => {
     const events: string[] = [];
     const controller = new AbortController();
     const visitedModes: unknown[] = [];
-    const publishedExport = vi.fn(() => []);
     const readCredentials = vi.fn(async () => ({ token: 'installed-token', encryption: null }));
     let requesterContext: RpcHandlerContext | undefined;
     let handoffAuthorization: Parameters<typeof createSessionHandoffPreflightMachineRpc>[0]['authorization'];
@@ -239,8 +237,7 @@ describe('installed source handoff preflight', () => {
       handlers: { spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'Unexpected launch' }),
         stopSession: async () => { events.push('stop'); return { status: 'stopped' }; },
         isSessionActive: async () => true, requestShutdown: () => undefined,
-        loadLocalSessionMetadata: async () => ({ exportMetadata: metadata }),
-        directPeerTransfer: { publishTransfer: publishedExport, clearPublishedTransfer: () => undefined } },
+        loadLocalSessionMetadata: async () => ({ exportMetadata: metadata }), },
       deps: {
         currentMachineId: 'source',
         sessionHandoffPreflight: { readCredentials, callMachine: createSessionHandoffPreflightMachineRpc({ callMachine, authorization: handoffAuthorization }) },
@@ -277,7 +274,6 @@ describe('installed source handoff preflight', () => {
       ...(outcome === 'prepare' ? ['stop', 'prepare'] : []),
     ]);
     expect(visitedModes).toEqual(skipsNative ? [] : ['direct']);
-    expect(publishedExport).not.toHaveBeenCalled();
     if (requesterContext) expect(readCredentials).not.toHaveBeenCalled();
   });
 

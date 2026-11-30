@@ -1,5 +1,6 @@
 import { readSessionHandoffImportDiagnostics } from '../agentBundle/importDiagnostics';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { lazyDefinition, lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rename } from 'node:fs/promises';
@@ -42,6 +43,7 @@ const SessionHandoffPrepareTargetJobRecordV1Schema = lazyZodSchema(() => z
     // Persist the validated prepare-target request so the daemon can resume/restart the job after a restart,
     // even when callers keep polling status/result without issuing a second PREPARE_TARGET call.
     prepareTargetRequest: z.optional(SessionHandoffPrepareTargetRequestSchema),
+    prepareTargetAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
     prepareTargetResult: z.optional(SessionHandoffPrepareTargetResultGetSuccessResponseSchema),
   }).check(z.superRefine((record, ctx) => {
     if (record.status.handoffId !== record.handoffId) {
@@ -171,6 +173,7 @@ const sessionHandoffPrepareTargetJobV2CommonShape = lazyDefinition(() => ({
     diagnostics: z.optional(z.pipe(z.unknown(), z.transform(readSessionHandoffImportDiagnostics))),
   status: SessionHandoffStatusSchema,
   prepareTargetRequest: z.optional(SessionHandoffPrepareTargetRequestSchema),
+  prepareTargetAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   prepareTargetResult: z.optional(SessionHandoffPrepareTargetResultGetSuccessResponseSchema),
   transitionRevision: z.number().check(z.int(), z.minimum(0)),
   prepareRecovery: z._default(SessionHandoffPrepareRecoveryStateV2Schema, { status: 'not_attempted' }),
@@ -323,6 +326,9 @@ function assertV2Identity(
   }
   if (!isDeepStrictEqual(next.prepareTargetRequest, current.prepareTargetRequest)) {
     throw new Error('Session handoff prepare-target semantic request is immutable');
+  }
+  if (!isDeepStrictEqual(next.prepareTargetAuthorization, current.prepareTargetAuthorization)) {
+    throw new Error('Session handoff prepare-target authority is immutable');
   }
   if (next.transitionRevision !== current.transitionRevision + 1) {
     throw new Error('Session handoff v2 transition revision must advance exactly once');
@@ -790,6 +796,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
           return;
         }
         const parsed = SessionHandoffPrepareTargetJobRecordV1Schema.parse({
+          ...(current?.prepareTargetAuthorization ? { prepareTargetAuthorization: current.prepareTargetAuthorization } : {}),
           ...record,
           schemaVersion: SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V1,
         });

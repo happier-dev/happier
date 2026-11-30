@@ -48,6 +48,7 @@ import {
 } from '@happier-dev/protocol/socketRpc';
 import {
   isSocketRpcMachineReadServerOriginAuthorizationContext,
+  isHandoffFiniteExportServerOrigin,
   SOCKET_RPC_SERVER_ORIGIN_MACHINE_READ_METHODS,
 } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -1885,6 +1886,11 @@ export async function authorizeMachineRpcRequest(
       ))
   )
     return forbidden();
+  const isHandoffExport = isHandoffFiniteExportServerOrigin(request.authorization);
+  if (isHandoffExport && (source !== 'authenticated_home_socket' || !machine || !request.machineAdmission
+      || request.method !== `${machine.machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`)) {
+    return forbidden('machine_admission');
+  }
   const isAccessLoss = request.method.endsWith(
     `:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`,
   );
@@ -2067,6 +2073,7 @@ export async function authorizeMachineRpcRequest(
       if (installationId !== machine.resolveInstallationId())
         return forbidden('machine_installation');
       if (request.signal?.aborted) return forbidden('request_cancelled');
+      if (isHandoffExport) return { ok: true };
       // These native bind phases do not launch requester processes. Home has
       // just verified the exact child/controller route; the workspace owner
       // must still map its own current native root before any copy, and retain

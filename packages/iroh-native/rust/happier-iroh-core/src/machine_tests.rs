@@ -1935,6 +1935,15 @@ async fn machine_acceptor_presents_and_strips_the_admission_selected_local_capab
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn finite_transfer_connects_the_prepared_port_without_an_application_capability_prefix() {
+    assert_finite_transfer_application_prefix(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn finite_transfer_forwards_an_acceptor_selected_application_capability() {
+    assert_finite_transfer_application_prefix(Some("e".repeat(64))).await;
+}
+
+async fn assert_finite_transfer_application_prefix(application_capability: Option<String>) {
     let server = endpoint(IrohCapProfile::MachineBulk).await;
     let client = endpoint(IrohCapProfile::MachineBulk).await;
     let app_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -1959,11 +1968,14 @@ async fn finite_transfer_connects_the_prepared_port_without_an_application_capab
         .expect("bind admission");
     let admission_target = admission_listener.local_addr().expect("admission addr");
     let expected_remote = client.id().to_string();
+    let capability_header = application_capability
+        .as_ref()
+        .map(|value| format!("{IROH_MACHINE_APPLICATION_CAPABILITY_HEADER}: {value}\r\n"))
+        .unwrap_or_default();
     tokio::spawn(async move {
         let (mut socket, _request) = accept_admission_request(&admission_listener).await;
         let response = format!(
-            "HTTP/1.1 204 No Content\r\nX-Happier-Iroh-Remote-Endpoint-Id: {expected_remote}\r\n{IROH_MACHINE_APPLICATION_PORT_HEADER}: {app_port}\r\n{IROH_MACHINE_APPLICATION_CAPABILITY_HEADER}: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            "e".repeat(64),
+            "HTTP/1.1 204 No Content\r\nX-Happier-Iroh-Remote-Endpoint-Id: {expected_remote}\r\n{IROH_MACHINE_APPLICATION_PORT_HEADER}: {app_port}\r\n{capability_header}Content-Length: 0\r\nConnection: close\r\n\r\n",
         );
         socket
             .write_all(response.as_bytes())
@@ -1993,7 +2005,9 @@ async fn finite_transfer_connects_the_prepared_port_without_an_application_capab
         b"prepared-transfer-payload",
     )
     .await;
-    assert_eq!(echoed, b"prepared-transfer-payload");
+    let mut expected = application_capability.unwrap_or_default().into_bytes();
+    expected.extend_from_slice(b"prepared-transfer-payload");
+    assert_eq!(echoed, expected);
 
     tunnel.stop();
     acceptor.stop();

@@ -651,7 +651,6 @@
     "src/machines/managed/nativeCredentialComposer.testkit.ts",
     "src/machines/reachability/nativeCaddyRoutes.ts",
     "src/machines/transfer/approvedTransferCustody.testkit.ts",
-    "src/machines/transfer/rewriteDirectPeerEndpointCandidatesForTransferId.ts",
     "src/machines/transfer/transferPayloadCodec.ts",
     "src/machines/transfer/transferRouteCache.ts",
     "src/machines/transfer/types.ts",

@@ -46,8 +46,8 @@ describe('session handoff start operation exclusion', () => {
       // A real filesystem obstruction makes the durable source publisher fail.
       await writeFile(join(activeServerDir, 'session-handoff'), 'not a directory');
       const handler = createSessionHandoffStartActionHandler({ activeServerDir, createUuid: () => 'source-publication',
-        loadSessionMetadata: async () => ({ path: '/source' }), machineTransferChannelPresent: true,
-        directPeerTransfer: { publishTransfer: () => [], clearPublishedTransfer: () => undefined },
+        loadSessionMetadata: async () => ({ path: '/source' }),
+
         resolveServerFeaturesSnapshot: () => enabledServerFeaturesSnapshot, stopSessionForHandoff: stop,
         sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }),
         prepareJobStore: createSessionHandoffPrepareTargetJobStore({ activeServerDir }),
@@ -95,8 +95,7 @@ describe('session handoff start operation exclusion', () => {
       activeServerDir: '/tmp/happier-handoff-transport-negotiation-test',
       createUuid: () => 'transport-negotiation',
       loadSessionMetadata: async () => ({ path: '/tmp/project' }),
-      machineTransferChannelPresent: true,
-      directPeerTransfer: undefined,
+
       resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
       stopSessionForHandoff: vi.fn(async () => 'already_inactive' as const),
       prepareJobStore: { write: vi.fn() },
@@ -146,8 +145,7 @@ describe('session handoff start operation exclusion', () => {
       activeServerDir: '/tmp/happier-handoff-transport-unavailable-test',
       createUuid: () => 'transport-unavailable',
       loadSessionMetadata,
-      machineTransferChannelPresent: false,
-      directPeerTransfer: undefined,
+
       resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
       stopSessionForHandoff,
       prepareJobStore: { write: vi.fn() },
@@ -210,8 +208,7 @@ describe('session handoff start operation exclusion', () => {
       activeServerDir,
       createUuid: () => 'handoff-barrier-cancel',
       loadSessionMetadata: async () => ({ path: '/tmp/project' }),
-      machineTransferChannelPresent: true,
-      directPeerTransfer: undefined,
+
       resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
       stopSessionForHandoff,
       prepareJobStore: { write: vi.fn() },
@@ -291,8 +288,7 @@ describe('session handoff start operation exclusion', () => {
       activeServerDir: '/tmp/happier-handoff-operation-exclusion-test',
       createUuid: () => 'handoff-operation-exclusion',
       loadSessionMetadata: async () => ({ path: '/tmp/project' }),
-      machineTransferChannelPresent: true,
-      directPeerTransfer: undefined,
+
       resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
       stopSessionForHandoff,
       prepareJobStore: { write: vi.fn() },
@@ -345,8 +341,7 @@ describe('session handoff start operation exclusion', () => {
       activeServerDir: '/tmp/happier-handoff-server-policy-test',
       createUuid: () => 'server-policy',
       loadSessionMetadata,
-      machineTransferChannelPresent: true,
-      directPeerTransfer: undefined,
+
       resolveServerFeaturesSnapshot: vi.fn(async () => ({
         status: 'ready' as const,
         features: FeaturesResponseSchema.parse({
@@ -403,8 +398,7 @@ describe('session handoff start operation exclusion', () => {
       activeServerDir: '/tmp/happier-handoff-server-policy-test',
       createUuid: () => 'server-policy',
       loadSessionMetadata,
-      machineTransferChannelPresent: true,
-      directPeerTransfer: undefined,
+
       resolveServerFeaturesSnapshot: async () => ({
         status: 'ready' as const,
         features: FeaturesResponseSchema.parse({

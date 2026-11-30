@@ -7,14 +7,12 @@ import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabl
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { SessionHandoffMetadataV2, SessionHandoffStartRequest, SessionHandoffStatus, TransferEndpointCandidate } from '@happier-dev/protocol';
 import { SessionHandoffStartRequestSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import { resolveMachineTransferRoute } from '@happier-dev/transfers';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { SessionHandoffPrepareTargetJobRecordInput } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import type { SessionHandoffSourceExportRecord } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import type { SessionHandoffAgentBundle } from '../../../session/handoff/types';
-import type { SessionHandoffDirectPeerTransferHandle } from './prepareTransport';
 import type {
   ExternalSessionOperationClaim,
   ExternalSessionOperationExclusion,
@@ -62,8 +60,6 @@ export type RegisterSessionHandoffStartRpcHandlerInput = Readonly<{
     sourceMachineId?: string,
     context?: RpcHandlerContext,
   ) => Promise<Record<string, unknown> | null>;
-  machineTransferChannelPresent: boolean;
-  directPeerTransfer: SessionHandoffDirectPeerTransferHandle | undefined;
   resolveServerFeaturesSnapshot?: () => Promise<CliServerFeaturesSnapshot | undefined> | CliServerFeaturesSnapshot | undefined;
   admitExistingSessionState?: (peerMachineId: string, context?: RpcHandlerContext, checkRequest?: SessionHandoffExistingStateCheckRequestV3) => Promise<Readonly<{ ok: false; errorCode: string; error?: string }> | null>;
   stopSessionForHandoff?: (sessionId: string) => Promise<SessionHandoffSourceStopState>;
@@ -140,8 +136,6 @@ export function createSessionHandoffStartActionHandler(
   const {
     createUuid,
     loadSessionMetadata,
-    machineTransferChannelPresent,
-    directPeerTransfer,
     resolveServerFeaturesSnapshot,
     stopSessionForHandoff,
     sourceExportStore,
@@ -177,40 +171,12 @@ export function createSessionHandoffStartActionHandler(
         error: 'Session handoff is disabled on the selected server',
       } as const;
     }
-    const sameMachine = parsed.data.sourceMachineId === parsed.data.targetMachineId;
     if (parsed.data.stateTransfer === 'existing' && !params.admitExistingSessionState) {
       return { ok: false, errorCode: 'handoff_existing_state_update_required' } as const;
     }
-    const transport = sameMachine
-      ? { kind: 'available' as const, strategy: 'direct_peer' as const }
-      : resolveMachineTransferRoute({
-      serverFeatures,
-      preferredStrategies: parsed.data.negotiatedTransportStrategy
-        ? [parsed.data.negotiatedTransportStrategy, ...parsed.data.preferredTransportStrategies]
-        : parsed.data.preferredTransportStrategies,
-      directPeerAvailable: directPeerTransfer !== undefined,
-    });
-    if (transport.kind === 'unavailable') {
-      return {
-        ok: false,
-        errorCode: transport.reasonCode,
-        error: 'Machine transfer is disabled on the selected server',
-      } as const;
-    }
-    if (transport.strategy === 'server_relay_stream' && !machineTransferChannelPresent) {
-      return {
-        ok: false,
-        errorCode: 'transport_unavailable',
-        error: 'transport_unavailable',
-      } as const;
-    }
-    const negotiatedTransportStrategy = transport.strategy === 'server_relay_stream'
-      ? 'server_routed_stream'
-      : transport.strategy;
-    let request: SessionHandoffStartRequest = {
-      ...parsed.data,
-      negotiatedTransportStrategy,
-    };
+    const sameMachine = parsed.data.sourceMachineId === parsed.data.targetMachineId;
+    // Keep the V3 wire label until the receiving daemon acquires the actual payload transport.
+    let request: SessionHandoffStartRequest = { ...parsed.data, negotiatedTransportStrategy: 'direct_peer' };
 
     const reportBundleProgress = (label: string) => (
       progress: Readonly<{ currentBytes: number; totalBytes: number }>,

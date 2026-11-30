@@ -9,7 +9,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { createSessionHandoffPrepareTargetJobStore } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import { runSessionHandoffPrepareTargetJob } from './prepareTargetRunJob';
-import type { MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
+import { requestServerRoutedTransferToFile, type MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
 import { createSessionHandoffPrepareTargetResultGetActionHandler } from './prepareTargetResultGet';
 import { isTerminalHandoffStatus, readPersistedPrepareJob } from './prepareTargetState';
 import { createWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
@@ -40,14 +40,19 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
       };
       const importMember = vi.fn(async () => { throw new Error('Unexpected member import'); });
       await runSessionHandoffPrepareTargetJob({
-        activeServerDir, runtimeConfig: { activeServerDir }, handoffId, jobId, createdAtMs: 1,
+        activeServerDir, handoffId, jobId, createdAtMs: 1,
         request: { handoffId, sourceMachineId: 'foreign-source', targetMachineId: 'destination',
           targetPath: activeServerDir, stateTransfer: 'transfer', sourceSessionStorageMode: 'persisted',
           negotiatedTransportStrategy: 'server_routed_stream', endpointCandidates: [] },
         actualTransportStrategy: 'server_routed_stream',
         pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', recoveryActions: [] },
         prepareJobStore, sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }),
-        prepareTargetJobLeaseOwnerId: `row33:${process.pid}`, machineTransferChannel, directPeerTransfer: undefined,
+        prepareTargetJobLeaseOwnerId: `row33:${process.pid}`,
+        acquirePayloadTransport: async () => ({ strategy: 'server_routed_stream', release: async () => {},
+          requestPayload: async input => {
+            await requestServerRoutedTransferToFile({ ...input, machineTransferChannel, sourceMachineId: 'foreign-source' });
+          },
+        }),
         memberImport: { agentUid: 997, workspaceRoot: activeServerDir, import: importMember },
         importSessionBundle: async () => { throw new Error('Unexpected host import'); },
       });
@@ -71,17 +76,16 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
       const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId,
         agentBundle: { agentId: 'claude', remoteSessionId: 'remote_source', transcriptBase64: 'e30K' },
       });
-      await sourceExportStore.save({ handoffId, exportedAtMs: 1, agentBundle });
+      await sourceExportStore.save({ handoffId, exportedAtMs: 1, sourceMachineId: 'machine', targetMachineId: 'machine', agentBundle });
       const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
       let importedPath: string | undefined;
       await runSessionHandoffPrepareTargetJob({
-        activeServerDir, runtimeConfig: { activeServerDir }, handoffId, jobId, createdAtMs: 1,
+        activeServerDir, handoffId, jobId, createdAtMs: 1,
         request: { handoffId, sourceMachineId: 'machine', targetMachineId: 'machine', targetPath: '~/workspace',
           sourceSessionStorageMode: 'persisted', negotiatedTransportStrategy: 'direct_peer', endpointCandidates: [] },
         actualTransportStrategy: 'direct_peer',
         pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', recoveryActions: [] },
         prepareJobStore, sourceExportStore, prepareTargetJobLeaseOwnerId: `home:${process.pid}`,
-        machineTransferChannel: undefined, directPeerTransfer: undefined,
         importSessionBundle: async (_bundle, targetPath) => {
           importedPath = targetPath;
           return { remoteSessionId: 'remote_target', directSource: { kind: 'claudeConfig', configDir: activeServerDir },
@@ -110,19 +114,18 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
       const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId,
         agentBundle: { agentId: 'claude', remoteSessionId: 'remote_source', transcriptBase64: 'e30K' },
       });
-      await sourceExportStore.save({ handoffId, exportedAtMs: 1, agentBundle });
+      await sourceExportStore.save({ handoffId, exportedAtMs: 1, sourceMachineId: 'source', targetMachineId: 'source', agentBundle });
       const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
       let importedStorage: string | undefined;
       await runSessionHandoffPrepareTargetJob({
-        activeServerDir, runtimeConfig: { activeServerDir }, handoffId, jobId, createdAtMs: 1,
-        request: { handoffId, sourceMachineId: 'source', targetMachineId: 'target', targetPath: activeServerDir,
+        activeServerDir, handoffId, jobId, createdAtMs: 1,
+        request: { handoffId, sourceMachineId: 'source', targetMachineId: 'source', targetPath: activeServerDir,
           sourceSessionStorageMode, ...(targetSessionStorageMode ? { targetSessionStorageMode } : {}),
           negotiatedTransportStrategy: 'direct_peer', endpointCandidates: [],
         },
         actualTransportStrategy: 'direct_peer',
         pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', recoveryActions: [] },
         prepareJobStore, sourceExportStore, prepareTargetJobLeaseOwnerId: `storage:${process.pid}`,
-        machineTransferChannel: undefined, directPeerTransfer: undefined,
         importSessionBundle: async (_bundle, targetPath, sessionStorageMode) => {
           importedStorage = sessionStorageMode;
           return { remoteSessionId: 'remote_target', directSource: { kind: 'claudeConfig', configDir: activeServerDir },
@@ -152,7 +155,7 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
     let observedFiles: string | null = null;
     let importedPath = '';
     try {
-      await runSessionHandoffPrepareTargetJob({ activeServerDir, runtimeConfig: { activeServerDir }, jobId, handoffId, createdAtMs: 1,
+      await runSessionHandoffPrepareTargetJob({ activeServerDir, jobId, handoffId, createdAtMs: 1,
         request: { handoffId, operationId: 'operation_managed_seed', sessionId: 'session_managed_seed', targetDirectory: { kind: 'managed' },
           sourceMachineId: 'source', targetMachineId: 'target', targetPath: '/untrusted/client/path', negotiatedTransportStrategy: 'direct_peer',
           sourceSessionStorageMode: 'persisted', endpointCandidates: [], handoffMetadataV2: { workspaceSeedTransferPublication: {
@@ -160,16 +163,19 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
           } },
         }, actualTransportStrategy: 'direct_peer', pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', transportStrategy: 'direct_peer', recoveryActions: [] },
         prepareJobStore: createSessionHandoffPrepareTargetJobStore({ activeServerDir }), sourceExportStore,
-        prepareTargetJobLeaseOwnerId: `seed-test:${process.pid}`, machineTransferChannel: undefined,
-        directPeerTransfer: { publishTransfer: () => [], clearPublishedTransfer: () => undefined,
-          requestPayloadFile: async (request) => {
+        prepareTargetJobLeaseOwnerId: `seed-test:${process.pid}`,
+        acquirePayloadTransport: async () => ({ strategy: 'direct_peer', release: async () => {},
+          requestPayload: async (request) => {
+            if (request.transferId === `session-handoff:${handoffId}:provider-bundle-file`) {
+              await copyFile(agentBundle.filePath, request.destinationPath);
+              return;
+            }
             const payload = request.transferId === transferId ? seed.payloadSource : await seed.onDemandScope.resolvePayloadSourceOnOpen({ transferId: request.transferId, requestBody: undefined });
             if (payload.kind === 'buffer') await writeFile(request.destinationPath, payload.payload);
             else if (payload.kind === 'file') await copyFile(payload.filePath, request.destinationPath);
             else throw new Error('Unexpected native payload in fixture');
-            return { destinationPath: request.destinationPath };
           },
-        },
+        }),
         importSessionBundle: async (_bundle, targetPath) => {
           importedPath = targetPath;
           observedFiles = await readFile(join(targetPath, 'notes.txt'), 'utf8').catch(() => null);
@@ -194,7 +200,7 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
     const request = {
       handoffId,
       sourceMachineId: 'machine_source',
-      targetMachineId: 'machine_target',
+      targetMachineId: 'machine_source',
       negotiatedTransportStrategy: 'server_routed_stream' as const,
       sourceSessionStorageMode: 'persisted' as const,
       targetPath,
@@ -222,9 +228,6 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
 
       await runSessionHandoffPrepareTargetJob({
         activeServerDir,
-        runtimeConfig: {
-          activeServerDir,
-        },
         jobId,
         handoffId,
         createdAtMs: 1,
@@ -235,6 +238,7 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
         prepareJobStore,
         sourceExportStore: {
           load: vi.fn(async () => ({
+            sourceMachineId: 'machine_source', targetMachineId: 'machine_source',
             agentBundle: { filePath: bundlePath },
           })),
           prepareReceivedAgentBundleFilePath: vi.fn(async () => join(
@@ -243,8 +247,6 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
           )),
         } as never,
         prepareTargetJobLeaseOwnerId: `cli-daemon:${process.pid}:typed-import-failure`,
-        machineTransferChannel: undefined,
-        directPeerTransfer: undefined,
         importSessionBundle,
       });
 
@@ -275,7 +277,7 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
     const request = {
       handoffId,
       sourceMachineId: 'machine_source',
-      targetMachineId: 'machine_target',
+      targetMachineId: 'machine_source',
       negotiatedTransportStrategy: 'server_routed_stream' as const,
       sourceSessionStorageMode: 'persisted' as const,
       targetPath,
@@ -367,9 +369,6 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
 
       await runSessionHandoffPrepareTargetJob({
         activeServerDir,
-        runtimeConfig: {
-          activeServerDir,
-        },
         jobId,
         handoffId,
         createdAtMs: 1,
@@ -380,6 +379,7 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
         prepareJobStore,
         sourceExportStore: {
           load: vi.fn(async () => ({
+            sourceMachineId: 'machine_source', targetMachineId: 'machine_source',
             agentBundle: { filePath: bundlePath },
           })),
           prepareReceivedAgentBundleFilePath: vi.fn(async () => join(
@@ -388,8 +388,6 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
           )),
         } as never,
         prepareTargetJobLeaseOwnerId: `cli-daemon:${process.pid}:crash-convergence`,
-        machineTransferChannel: undefined,
-        directPeerTransfer: undefined,
         importSessionBundle,
       });
 
