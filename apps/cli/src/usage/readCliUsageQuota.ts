@@ -28,13 +28,17 @@ export async function readCliUsageQuota(input: Readonly<{
     else groups.set(key, { history, queries: [query] });
   }
   if (groups.size === 0) return new Map();
-  const registry = input.accounts.length > 0
-    ? await (await import('@/plugins/projection/registry/merged')).resolveMergedContributionRegistry({
+  const registry = input.accounts.length > 0 ? await (async () => {
+    const { readAdmittedAgentCatalogSnapshotForRequest } = await import('@/agent/catalog/snapshot');
+    const active = await readAdmittedAgentCatalogSnapshotForRequest();
+    if (active) return active;
+    const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/merged');
+    return resolveMergedContributionRegistry({
       pluginIds: [...new Set(input.accounts.map(account => account.ref.service.pluginId))],
-      // Read manifest facts only. A standalone Action can serve a different Account than the local login.
+      // A standalone Action can serve an Account other than the local login.
       accountStorageDependencies: { readCredentials: async () => null },
-    })
-    : undefined;
+    });
+  })() : undefined;
   const { accounts, unavailable } = projectUsageQuotaAccountSources(input.accounts, service => {
     const descriptor = registry?.connectedAccountDescriptorsById.get(buildQualifiedPluginContributionKey(service))?.definition;
     return descriptor ? descriptor.capabilities ?? [] : undefined;

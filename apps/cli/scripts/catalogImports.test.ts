@@ -11,6 +11,14 @@ const probe = join(repoRoot, 'apps/stack/scripts/perf/cli-startup-probe.cjs');
 
 const cases = [
   {
+    entry: 'apps/cli/src/api/accountServerActionDeps.ts',
+    consume: `
+      const deps = owner.createAccountServerActionDeps({ token: 'fixture', serverId: 'home', serverHttpBaseUrl: 'http://127.0.0.1' });
+      assert.equal(typeof deps.usageActions.query, 'function');
+    `,
+    unrelated: /\/(?:evaluateUsageCoach|buildUsageCoachRemedies|resolveUsagePageAggregation|usageAccountingReads|usageModelPriceCatalog)\.[jt]s$/u,
+  },
+  {
     entry: 'apps/cli/src/plugins/projection/registry/resolveContributionCatalogAgentId.ts',
     consume: `
       assert.equal(owner.normalizeBuiltInAgentId(' codex '), 'codex');
@@ -66,7 +74,9 @@ for (const { entry, consume, unrelated } of cases) {
         ${consume}
         console.log('catalog-consumed');
       `,
-    ], { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, CLISTART_TRACE: tracePath, CLISTART_IMPORT_TRACE: '1' } });
+    ], { cwd: repoRoot, encoding: 'utf8', env: { ...process.env,
+      ...(entry.endsWith('/accountServerActionDeps.ts') ? { TSX_TSCONFIG_PATH: join(repoRoot, 'apps/cli/tsconfig.json') } : {}),
+      CLISTART_TRACE: tracePath, CLISTART_IMPORT_TRACE: '1' } });
     // The development probe owns this JSON boundary.
     const trace = result.status === 0 ? JSON.parse(readFileSync(tracePath, 'utf8')) as {
       coverage: { url: string; functions: { ranges: { count: number }[] }[] }[];

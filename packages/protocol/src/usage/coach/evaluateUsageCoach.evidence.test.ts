@@ -5,6 +5,7 @@ import { UsageCoachFindingSchema, type UsageCoachEvaluationInput } from './coach
 import { USAGE_COACH_DETECTOR_IDS } from './coachDetectorIds.js';
 import { UsageAnalyticsQueryResponseSchema } from '../usageAnalyticsContracts.js';
 import { UsageModelPriceCatalogSchema } from '../usageModelPriceCatalog.js';
+import { repriceUsageAnalyticsResponse } from '../usageCostProjection.js';
 import { resolveUsageHowYouWork } from '../resolveUsageHowYouWork.js';
 
 const base = { queryKey: 'evidence', period: { startMs: 0, endMs: 1000 }, asOfMs: 1000, currentness: 'current' as const };
@@ -176,6 +177,26 @@ describe('research-grounded Coach rules', () => {
         const row = read({ detail: { coverage: 'partial', permissions: [permission] } }, 'approval_friction');
         expect(row).toMatchObject({ status: 'finding', finding: { basis: { method: expect.any(String),
             citations: [expect.objectContaining({ url: expect.stringMatching(/^https:\/\//), sourceKind: 'vendor_docs', asOf: '2026-10-10' })] } } });
+    });
+    it('uses the admitted period prices and prices only the request with a measured cache miss', () => {
+        let unrelatedLookups = 0;
+        const catalog = { ...prices, models: { ...prices.models, get unrelated() {
+            unrelatedLookups++;
+            return prices.models.model!;
+        } } };
+        const raw = accounting([0, ...Array.from({ length: 128 }, (_, index) => index)]);
+        raw.contributions = raw.contributions!.map((row, index) => index === 0 ? row : { ...row, modelId: 'unrelated' });
+        const priced = repriceUsageAnalyticsResponse(raw, catalog);
+        const fact = { ...cache, sessionId: 's', turnId: 't0', modelId: 'model', ttlMs: 300_000, idleMs: 300_000,
+            rebuildCause: 'unexpected' as const };
+        const detail = { coverage: 'complete' as const, nativeCache: [fact] };
+        const preferences = { v: 1 as const, modelSuggestion: 'off' as const,
+            disabledChecks: USAGE_COACH_DETECTOR_IDS.filter(id => id !== 'cache_economics') };
+        const expected = read({ accounting: { ...raw, priceCatalog: catalog }, detail, preferences }, 'cache_economics');
+        expect(expected).toMatchObject({ status: 'finding', finding: { measurements: expect.arrayContaining([expect.objectContaining({ metric: 'cache_replacement_premium' })]) } });
+        unrelatedLookups = 0;
+        expect(read({ accounting: priced, detail, preferences }, 'cache_economics')).toEqual(expected);
+        expect(unrelatedLookups).toBe(0);
     });
     it('owns priced unexpected cache misses once with a cause breakdown, excludes rebuild costs and has no hit target', () => {
         const fact = { ...cache, sessionId: 's', turnId: 't0', modelId: 'model', ttlMs: 300_000, idleMs: 300_000,

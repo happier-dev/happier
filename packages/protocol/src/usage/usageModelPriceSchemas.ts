@@ -37,6 +37,23 @@ export const UsageModelPriceCatalogSchema = lazyZodSchema(() => z.strictObject({
   provenance: UsageModelPriceProvenanceSchema,
 }));
 export type UsageModelPriceCatalog = z.infer<typeof UsageModelPriceCatalogSchema>;
+
+const retainedCatalogs = new WeakSet<UsageModelPriceCatalog>();
+
+/** Freeze a freshly owned catalog so repeated pricing can share its exact fingerprint. */
+export function retainUsageModelPriceCatalog(catalog: UsageModelPriceCatalog): UsageModelPriceCatalog {
+    if (retainedCatalogs.has(catalog)) return catalog;
+    for (const tariff of Object.values(catalog.models)) Object.freeze(tariff);
+    Object.freeze(catalog.models);
+    Object.freeze(catalog.provenance);
+    Object.freeze(catalog);
+    retainedCatalogs.add(catalog);
+    return catalog;
+}
+
+export function isRetainedUsageModelPriceCatalog(catalog: UsageModelPriceCatalog): boolean {
+  return retainedCatalogs.has(catalog);
+}
 export const UsageModelPriceOverrideSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(UsageModelPriceRatesSchema, { reasoningUsdPerMillion: true }), { kind: z.literal('rates') })),
   z.strictObject({ kind: z.literal('map'), modelId: z.string().check(z.trim(), z.minLength(1)) }),

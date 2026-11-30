@@ -525,6 +525,103 @@ describe('CLI and MCP personal usage Account transport', () => {
     } finally { await app.close(); }
   });
 
+  it('reads an installed quota manifest once across the head and history slices', async () => {
+    const fs = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { readCliUsageQuota } = await import('@/usage/readCliUsageQuota');
+    const { reloadConfiguration } = await import('@/configuration');
+    const { seedCurrentLocalPathPluginFixture } = await import('@/plugins/store/registry/currentState.testkit');
+    const { createPluginManifestV2Fixture } = await import('@/plugins/testkit/manifestV2Fixture');
+    const directory = await fs.mkdtemp(join(tmpdir(), 'happier-usage-manifest-'));
+    const pluginId = 'acme.quota-scan';
+    const home = join(directory, 'home');
+    const plugin = join(directory, 'plugin');
+    const manifest = join(plugin, '.happier-plugin', 'plugin.json');
+    let restoreReadFile: (() => void) | undefined;
+    try {
+      await fs.mkdir(join(plugin, '.happier-plugin'), { recursive: true });
+      await fs.writeFile(join(plugin, 'daemon.mjs'), 'export function activate() {}');
+      const authentication = { defaultModeId: 'manual', modes: [{
+        id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
+        fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }],
+      }] };
+      await fs.writeFile(manifest, JSON.stringify(createPluginManifestV2Fixture({ id: pluginId,
+        contributes: { connectedAccountDescriptors: [
+          { id: 'usage', title: 'Usage', capabilities: ['usage'], authentication },
+          { id: 'other', title: 'Other', authentication },
+        ] },
+      })));
+      await seedCurrentLocalPathPluginFixture({ happyHomeDir: home, pluginId, pluginRoot: plugin, manifestVersion: '1.0.0' });
+      vi.stubEnv('HAPPIER_HOME_DIR', home);
+      reloadConfiguration();
+      const boundary = vi.spyOn(fs, 'readFile');
+      restoreReadFile = () => boundary.mockRestore();
+      const readQuota = vi.fn(async () => ({ ok: false as const, errorCode: 'unsupported', error: 'unsupported' }));
+      const results = await readCliUsageQuota({
+        nowMs: 500, context: { surface: 'cli' }, readQuota,
+        accounts: ['usage', 'other'].map(localId => ({ ref: { service: { pluginId, localId }, accountId: localId },
+          status: 'connected' as const, authenticationModeId: 'manual',
+          revisionSemantics: 'legacy_unfenced' as const, credentialRevision: null, configurationReady: true, configurationRevision: null, scopes: [] })),
+        queries: [
+          normalizeUsageQuery({ includeAccounting: false, includeQuota: true }),
+          normalizeUsageQuery({ includeAccounting: false, includeQuota: true, includeQuotaHistory: true, period: { startMs: 100, endMs: 200 } }),
+          normalizeUsageQuery({ includeAccounting: false, includeQuota: true, includeQuotaHistory: true, period: { startMs: 200, endMs: 300 } }),
+        ],
+      });
+      expect(results.size).toBe(3);
+      expect(readQuota).toHaveBeenCalledTimes(3);
+      expect(boundary.mock.calls.filter(([path]) => String(path).startsWith(home) && String(path).endsWith(join('.happier-plugin', 'plugin.json')))).toHaveLength(1);
+    } finally {
+      restoreReadFile?.();
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+  it('requests only selected detail in one compact accounting batch', async () => {
+    const app = fastify();
+    let batches = 0;
+    let featureReads = 0;
+    const fetchFeatures = vi.fn(async () => {
+      featureReads++;
+      return Response.json({ features: { usage: { compactBatch: { enabled: true } } }, capabilities: {} });
+    });
+    vi.stubGlobal('fetch', fetchFeatures);
+    app.post('/v2/usage/query-batch', async (request, reply) => {
+      batches++;
+      const body = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      if (!body.contributionQueries) return { v: 1, results: body.queries.map(query => ({ query, value: response })) };
+      expect(body.contributionQueries).toHaveLength(1);
+      expect(body.sessionQueries).toEqual([]);
+      expect(request.headers.accept).toContain('application/x-ndjson; contribution-encoding=dictionary');
+      const { projectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery } =
+        await import('@happier-dev/protocol/usage/usageAnalyticsBatchDelivery');
+      const rows = Array.from({ length: 3 }, (_, index) => ({ id: `row-${index}`, observedAtMs: index,
+        eventCount: 1, modelId: 'test-model', sessionId: null, turnId: null, agentId: 'codex', machineId: null,
+        projectKey: null, workspaceId: null, source: 'runtime', tokens: response.totals.tokens, cost: response.totals.cost }));
+      const value = { ...response, v: 1 as const, contributions: rows };
+      const chunks = projectUsageAnalyticsBatchDelivery({ v: 1, results: body.queries.map(query => ({ query, value })) }, body, true);
+      return reply.type('application/x-ndjson').send([...chunks].map(chunk => JSON.stringify(encodeUsageAnalyticsBatchDelivery(chunk))).join('\n'));
+    });
+    cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage-compact-count.test' });
+    const deps = createAccountServerActionDeps({ token: 'owner-token', serverId: 'home', serverHttpBaseUrl: 'http://usage-compact-count.test' });
+    const query = { includeAccounting: true, includeComparison: false, includeQuota: false, includeSessionEvidence: false,
+      includeTranscriptEvidence: false, includeWorkEvidence: false, topLimit: 1 };
+    try {
+      const result = await deps.usageActions!.query({ queries: [
+        normalizeUsageQuery({ ...query, period: { startMs: 0, endMs: 100 }, includeContributions: true }),
+        normalizeUsageQuery({ ...query, period: { startMs: 100, endMs: 200 } }),
+      ] }, { surface: 'cli', serverId: 'home' });
+      expect({ batches, featureReads }).toEqual({ batches: 1, featureReads: 1 });
+      const slices = UsageQueryBatchResultSchema.parse(result).results;
+      expect(slices[0]?.accounting?.contributions).toHaveLength(3);
+      expect(slices[1]?.accounting?.contributions).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+      await app.close();
+    }
+  });
   it('acquires 51 accounting slices through one Usage batch request', async () => {
     const app = fastify();
     let scalarReads = 0;

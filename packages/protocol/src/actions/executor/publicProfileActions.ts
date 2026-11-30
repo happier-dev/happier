@@ -14,7 +14,7 @@ import { PublicProfilePreviewIntentV1Schema, PublicProfilePublishIntentV1Schema,
 import { type PublicProfilePreparationActionIdV1 } from '../../account/publicProfileActionIds.js';
 import { projectPublicProfilePreview, projectPublicProfileSnapshot, resolvePublicProfileUsageDemand, hasWiderPublicProfileUsageFields } from '../../account/projectPublicProfile.js';
 import { ScmCredentialFreeRepositorySelectorV1Schema, type ScmHostingRepositoryGetResponseV1 } from '../../scm/repositoryClone.js';
-import { UsageQueryBatchResultSchema, type UsageQueryResultSlice } from '../../usage/resolveUsagePageAggregation.js';
+import { UsageQueryBatchResultSchema, type UsageQueryResultSlice } from '../../usage/projectUsageQueryDelivery.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import type { UsageActionPorts } from './usageActions.js';

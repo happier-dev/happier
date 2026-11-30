@@ -23,7 +23,6 @@ import { observeProjectServicePlacementActualV1 } from '@happier-dev/protocol/wo
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { listCurrentAccountMachines, readCurrentAccountMachinePreparationCleanupHost } from '@/api/machine/resolveCurrentAccountMachineTarget';
-import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { createAccountServerMachineFinitePolicyClient } from '@/api/machine/accountServerMachineFinitePolicyClient';
 import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, AccountEmailChangeRequestResponseV1Schema, AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordMutationResponseV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
@@ -33,7 +32,6 @@ import { AccountSignInNotFoundSchema, AccountSignInsListOutputSchema, AccountSig
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { executeCliReviewHumanAction } from '@/api/reviewHumanAction';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds } from '@happier-dev/plugin-sdk/usage';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { bindPublicProfileActionPorts } from '@happier-dev/protocol/actions/executor/publicProfileActions';
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
@@ -86,13 +84,10 @@ import {
   type ExternalActionMachineRequestSigningKey,
 } from '@/api/externalActionExecutionAuthorization';
 import { captureSessionOrganizationDisplayHost } from '@/api/sessionOrganizationDisplayHost';
-import { getUsageQueryKey, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveSessionProjectScopeV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
-import { readUsageAccountingSnapshots } from './usageAccountingReads';
-import { UsageModelPriceCatalogSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { resolveUsagePageAggregation, resolveUsagePageAccountingReads, USAGE_COACH_PREFERENCES_READ_SOURCE, type UsageAccountingSourceSnapshot, type UsagePoolSourceSnapshot, type UsageQueryPoolSnapshot, type UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import type { resolveUsagePageAggregation, UsageAccountingSourceSnapshot, UsagePoolSourceSnapshot, UsageQueryPoolSnapshot, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetResultV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
@@ -100,12 +95,9 @@ import { PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/p
 import { USAGE_PUBLIC_RECAP_ACTION_IDS, isUsagePublicRecapActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { admitUsageCoachRemedies, applyUsageCoachPreferences } from '@happier-dev/protocol/usage/coach/evaluateUsageCoach';
-import { buildUsageCoachRemedies } from '@happier-dev/protocol/usage/coach/buildUsageCoachRemedies';
-import { loadMcpServerCatalogV1, type McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
-import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { createCliAccountKvJsonTransport, resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
-import { createUsageCoachSuppressionPort, USAGE_COACH_SUPPRESSIONS_KV_KEY, type UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
+import type { UsageCoachSuppressionPort, UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
@@ -359,6 +351,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     signal?: AbortSignal;
     sideEffectClass: ReturnType<typeof getActionSpec>['sideEffectClass'];
     replayAmbiguousOnce?: boolean;
+    accept?: string;
   }>): Promise<Readonly<{ ok: true; response: AxiosResponse<unknown> }> | ActionExecuteFailure> => {
     const mutation = params.sideEffectClass !== 'none' && params.sideEffectClass !== 'read';
     // An already-aborted signal proves this adapter has not handed request
@@ -374,7 +367,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         method: params.method,
         url: `${serverHttpBaseUrl}${params.path}`,
         ...(params.body === undefined ? {} : { data: params.body }),
-        headers: { ...params.headers, 'Content-Type': 'application/json' },
+        headers: { ...params.headers, 'Content-Type': 'application/json', ...(params.accept ? { Accept: params.accept } : {}) },
         // The Action signal owns cancellation; Home's transaction owner may
         // recover across several attempts. This phase has no shorter deadline.
         timeout: 0,
@@ -560,6 +553,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     if (isAuthenticationStatus(dispatched.response.status)) return homeAuthenticationRefused();
     if ([404, 405, 501].includes(dispatched.response.status)) return failure('unsupported');
     if (dispatched.response.status >= 400) return failure('usage_prices_read_failed');
+    const { UsageModelPriceCatalogSchema } = await import('@happier-dev/protocol/usage/usageModelPriceSchemas');
     const parsed = UsageModelPriceCatalogSchema.safeParse(dispatched.response.data);
     return parsed.success ? parsed.data : failure(refresh ? 'outcome_unknown' : 'usage_price_catalog_invalid');
   };
@@ -609,13 +603,20 @@ export function createAccountServerActionDeps(input: Readonly<{
       };
   const readPublishedUsageQuota = createQuotaReader(true);
   const coachSuppressions = (context: ActionExecutorContext,
-    effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? 'usage.coach.dismiss') => createUsageCoachSuppressionPort({
-    transport: createCliAccountKvJsonTransport({ credentials, key: USAGE_COACH_SUPPRESSIONS_KV_KEY, serverBaseUrl: serverHttpBaseUrl,
-      signal: context.signal, resolveAuthorizationHeaders: request => {
-        const authorization = resolveRequestHeaders({ context, effectActionId, ...request });
-        return requireExternalActionHeaders(authorization);
-      } }),
-  });
+    effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? 'usage.coach.dismiss'): UsageCoachSuppressionPort => {
+    const open = async () => {
+      const { createUsageCoachSuppressionPort, USAGE_COACH_SUPPRESSIONS_KV_KEY } =
+        await import('@happier-dev/protocol/usage/coach/coachActions');
+      return createUsageCoachSuppressionPort({
+        transport: createCliAccountKvJsonTransport({ credentials, key: USAGE_COACH_SUPPRESSIONS_KV_KEY, serverBaseUrl: serverHttpBaseUrl,
+          signal: context.signal, resolveAuthorizationHeaders: request => {
+            const authorization = resolveRequestHeaders({ context, effectActionId, ...request });
+            return requireExternalActionHeaders(authorization);
+          } }),
+      });
+    };
+    return { read: async () => (await open()).read(), edit: async request => (await open()).edit(request) };
+  };
   const openPrivateLabel = createCliPrivateLabelActionOpener(credentials.encryption);
   const deps: AccountServerActionDeps = {
     privateLabelPrepare: async (request, context) => {
@@ -685,6 +686,12 @@ export function createAccountServerActionDeps(input: Readonly<{
         if (mismatch) return mismatch;
         const retired = (): ActionExecuteFailure => ({ ok: false, errorCode: 'credential_scope_retired', error: 'credential_scope_retired' });
         if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return retired();
+        const [{ resolveUsagePageAggregation, resolveUsagePageAccountingReads, resolveUsageQuotaPageAggregation,
+          USAGE_COACH_PREFERENCES_READ_SOURCE }, { getUsageQueryKey, usageQueryToAnalyticsRequest },
+          { readUsageAccountingSnapshots }, { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds }] = await Promise.all([
+          import('@happier-dev/protocol/usage/resolveUsagePageAggregation'),
+          import('@happier-dev/protocol/inputs/usageQuery'), import('./usageAccountingReads'), import('@happier-dev/plugin-sdk/usage'),
+        ]);
         const accountingNowMs = Date.now();
         const appEnvironments = (query: (typeof request.queries)[number]) => readUsageAppCallsEnvironmentIds(query.sources);
         const reads = resolveUsagePageAccountingReads(request.queries, accountingNowMs);
@@ -709,12 +716,19 @@ export function createAccountServerActionDeps(input: Readonly<{
           }
         }
         const snapshots = await readUsageAccountingSnapshots({ reads: accountingReads, nowMs: accountingNowMs, projectScopeKeys,
-          post: async (path, body) => {
+          readCompactSupport: async () => {
+            const features = await input.resolveServerFeaturesSnapshot?.()
+              ?? await (await import('@/features/serverFeaturesClient')).fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal: context.signal });
+            if (features.status !== 'ready') return false;
+            const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
+            return readServerEnabledBit(features.features, 'usage.compactBatch') === true;
+          },
+          post: async (path, body, accept) => {
             const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', method: 'POST', path, body });
             if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
             if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return retired();
             const dispatched = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'POST', path, body,
-              signal: context.signal, sideEffectClass: 'read' });
+              signal: context.signal, sideEffectClass: 'read', accept });
             if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
             if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return retired();
             if (!dispatched.ok) return { sourceFailure: dispatched };
@@ -797,6 +811,7 @@ export function createAccountServerActionDeps(input: Readonly<{
                     },
                     callMachineAction: async request => {
                       await check();
+                      const { callExactMachineRpc } = await import('@/session/transport/rpc/machineRpc');
                       const result = await callExactMachineRpc({ credentials, serverUrl: serverHttpBaseUrl,
                         ...request, requireCurrentMachine: true });
                       await check();
@@ -906,16 +921,29 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
         let mcpCatalog: McpServerCatalogSnapshotV1 | undefined;
         if (accountStorage && !coachFailure && detail.howYouWork.some(row => row.detail.coach?.detail?.mcpUsage?.length)) {
+          const [{ loadMcpServerCatalogV1 }, { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema }] = await Promise.all([
+            import('@happier-dev/protocol/mcp/servers/serverCatalogV1'), import('@happier-dev/protocol/mcp/servers/serverRowsV1'),
+          ]);
           mcpCatalog = await loadMcpServerCatalogV1({ ...accountStorage, signal: context.signal,
             readRow: async () => McpServerCatalogRowReadResponseV1Schema.parse(await read(MCP_SERVER_CATALOG_ROWS_ROUTE_V1)) });
           await check();
         }
-        const { bundledUsageModelPriceCatalog } = await import('@happier-dev/protocol/usage/usageModelPriceCatalog');
-        const result = resolveUsagePageAggregation({ queries: request.queries, accountSettings, quota, quotaByQuery, pools, pricingOverrides, coachPreferences: preferences ?? null, nowMs: accountingNowMs,
+        const aggregation = { queries: request.queries, accountSettings, quota, quotaByQuery, pools, pricingOverrides, coachPreferences: preferences ?? null, nowMs: accountingNowMs,
           accounting, work: detail.work, howYouWork: detail.howYouWork, howYouWorkProgress: detail.howYouWorkProgress,
-          sources: [{ source: 'coach_preferences', status: preferences ? 'available' : 'unknown' },
-            { source: 'pricing_overrides', status: pricingOverrides === undefined ? 'unknown' : 'available' }],
-        }, bundledUsageModelPriceCatalog);
+          sources: [{ source: 'coach_preferences', status: preferences ? 'available' as const : 'unknown' as const },
+            { source: 'pricing_overrides', status: pricingOverrides === undefined ? 'unknown' as const : 'available' as const }],
+        };
+        const accountingQueries = request.queries.filter(query => query.includeAccounting);
+        if (accountingQueries.length === 0) return resolveUsageQuotaPageAggregation(aggregation);
+        const catalogsByQuery = new Map(accounting.map(snapshot => [getUsageQueryKey(snapshot.query), snapshot.value?.priceCatalog]));
+        const catalogs = accountingQueries.map(query => catalogsByQuery.get(getUsageQueryKey(query)));
+        const admittedCatalog = catalogs.every(catalog => catalog !== undefined) ? catalogs[0] : undefined;
+        const fallbackCatalog = admittedCatalog ?? (await import('@happier-dev/protocol/usage/usageModelPriceCatalog')).bundledUsageModelPriceCatalog;
+        const result = resolveUsagePageAggregation(aggregation, fallbackCatalog);
+        if (!result.results.some(slice => slice.coach)) return result;
+        const [{ admitUsageCoachRemedies, applyUsageCoachPreferences }, { buildUsageCoachRemedies }] = await Promise.all([
+          import('@happier-dev/protocol/usage/coach/evaluateUsageCoach'), import('@happier-dev/protocol/usage/coach/buildUsageCoachRemedies'),
+        ]);
         const nowMs = accountingNowMs;
         return { ...result, results: result.results.map(slice => {
           const coach = slice.coach;
@@ -997,7 +1025,7 @@ export function createAccountServerActionDeps(input: Readonly<{
                 purpose: 'admitted_mapping', machineIds });
             },
             isCurrent: async () => await isCurrent() && await observation.isCurrent(),
-            readSnapshot: snapshot => callExactMachineRpc({ credentials, serverUrl: serverHttpBaseUrl,
+            readSnapshot: async snapshot => (await import('@/session/transport/rpc/machineRpc')).callExactMachineRpc({ credentials, serverUrl: serverHttpBaseUrl,
               machineId: snapshot.machineId, method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
               request: snapshot, requireCurrentMachine: true, signal }),
           });

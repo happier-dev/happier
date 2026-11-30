@@ -1,7 +1,7 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { UsageQueryBatchInputSchema, UsageHistoryReadInputSchema, UsageHistoryReadStateSchema, USAGE_HISTORY_OPERATIONS } from '../../inputs/usageQuery.js';
 import { USAGE_HISTORY_ACTION_IDS } from '../../usage/usageActionIdsV1.js';
-import { UsageQueryBatchResultSchema } from '../../usage/resolveUsagePageAggregation.js';
+import { UsageQueryBatchResultSchema } from '../../usage/projectUsageQueryDelivery.js';
 import { UsageExportInputSchema, UsageFileResultSchema } from '../../usage/usageExport.js';
 import { UsageRecapPrivateComposeInputSchema, UsageRecapPublicComposeInputSchema, UsageRecapComposeResultSchema, UsageRecapExportResultSchema, UsageRecapPrivateDeliveryInputSchema, UsageRecapPublicDeliveryInputSchema, UsageRecapDeliveryResultSchema, USAGE_RECAP_STYLES, USAGE_RECAP_FORMATS } from '../../usage/usageRecap.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';

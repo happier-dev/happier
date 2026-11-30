@@ -3,7 +3,7 @@ import { resolveUsageCalendarInstant, resolveUsageBucketBounds } from '../usage/
 import { resolveUsageDayStreaks, projectUsageOrdinalLevels as levels } from '../usage/usageActivitySummary.js';
 import { summarizeUsageExecutionSources } from '../usage/usageSourceSummary.js';
 import { projectUsageAgentCalendar, resolveUsageAccountingCalendarPeriod, type UsageAgentCalendar } from '../usage/usageAgentCalendar.js';
-import { canRetainUsageReadFailure, resolveUsageAccountingAsOfMs, type UsageQueryResultSlice } from '../usage/resolveUsagePageAggregation.js';
+import { canRetainUsageReadFailure, resolveUsageAccountingAsOfMs, type UsageQueryResultSlice } from '../usage/projectUsageQueryDelivery.js';
 import { PublicProfileSnapshotV1Schema, type PublicProfilePolicyV1,
   type PublicProfileSnapshotV1 } from './publicProfile.js';
 import { projectPublicProfileSnapshot } from './projectPublicProfile.js';

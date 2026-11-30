@@ -7,7 +7,7 @@ import { UsageCoachApplyInputSchema, UsageCoachUndoInputSchema, UsageCoachDismis
 import { UsageCoachEvaluationSchema } from '../../usage/coach/coachFinding.js';
 import type { UsageCoachActionId } from '../specs/usageCoach.js';
 import type { UsageCoachSuppressionPort } from '../../usage/coach/coachActions.js';
-import { UsageQueryBatchResultSchema } from '../../usage/resolveUsagePageAggregation.js';
+import { UsageQueryBatchResultSchema } from '../../usage/projectUsageQueryDelivery.js';
 import { getUsageQueryKey } from '../../inputs/usageQuery.js';
 import { SessionModelSetResultV1Schema } from '../../sessions/control/modelTransitionV1.js';
 import { McpRulesSetOutputV1Schema } from '../specs/capabilityRules.js';

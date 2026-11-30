@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { UsageQuerySchema, type UsageQuery } from '../inputs/usageQuery.js';
 import { UsageAnalyticsTokensSchema, UsageAnalyticsCostFactValueSchema, UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
-import { UsageQuerySourceStatusSchema } from './resolveUsagePageAggregation.js';
+import { UsageQuerySourceStatusSchema } from './projectUsageQueryDelivery.js';
 import { UsageHowYouWorkSchema } from './resolveUsageHowYouWork.js';
 import { UsageFileResultSchema } from './usageExport.js';
 import { PublicProfileSnapshotV1Schema } from '../account/publicProfile.js';

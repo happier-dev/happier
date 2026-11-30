@@ -1,5 +1,5 @@
 import { normalizeUsageQuery, normalizeUsageQueryBatchInput, getUsageQueryKey, UsageQueryBatchInputSchema, type UsageQueryBatchInput } from '../../inputs/usageQuery.js';
-import { UsageQueryBatchResultSchema, type UsageQueryBatchResult } from '../../usage/resolveUsagePageAggregation.js';
+import { UsageQueryBatchResultSchema, type UsageQueryBatchResult } from '../../usage/projectUsageQueryDelivery.js';
 import { UsageExportInputSchema, buildUsageFileResult } from '../../usage/usageExport.js';
 import { hasApiTokenUsageAppCallsScopeV1, projectApiTokenUsageQueryV1 } from '../../auth/apiTokenGrant.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecutionResult.js';

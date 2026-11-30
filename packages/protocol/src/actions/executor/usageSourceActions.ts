@@ -4,7 +4,7 @@ import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, parseUsageSo
 import { parseActionExecuteFailure } from '../actionExecutionResult.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import type { ActionExecutorContext, ActionExecuteFailure } from './types.js';
-import { canRetainUsageReadFailure } from '../../usage/resolveUsagePageAggregation.js';
+import { canRetainUsageReadFailure } from '../../usage/projectUsageQueryDelivery.js';
 import { readRpcErrorCode } from '../../rpc/errors.js';
 
 export type UsageSourceActionRequest = { [K in UsageSourceActionId]: Readonly<{

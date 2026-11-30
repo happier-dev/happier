@@ -4,25 +4,15 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { UsageObservationTokens, UsagePricingPopulation } from './usageAnalyticsContracts.js';
 import type { UsageModelCostEstimate } from './usageCost.js';
 import type { UsageCostMode, UsageSelectedCostBasis } from './usageCostFacts.js';
-import { bundledUsageModelPriceCatalog, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
+import { isRetainedUsageModelPriceCatalog, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1 } from './usageModelPriceSchemas.js';
 import { restoreUsageMoneyProvenance, serializeUsageMoneyProvenance, type SerializedUsageMoneyProvenance } from './usageMoney.js';
 
 const retainedCatalogDigests = new WeakMap<UsageModelPriceCatalog, string | null>();
 
-/** Freeze a freshly owned catalog so repeated pricing can share its exact fingerprint. */
-export function retainUsageModelPriceCatalog(catalog: UsageModelPriceCatalog): UsageModelPriceCatalog {
-    if (retainedCatalogDigests.has(catalog)) return catalog;
-    for (const tariff of Object.values(catalog.models)) Object.freeze(tariff);
-    Object.freeze(catalog.models);
-    Object.freeze(catalog.provenance);
-    Object.freeze(catalog);
-    retainedCatalogDigests.set(catalog, null);
-    return catalog;
-}
+export { retainUsageModelPriceCatalog } from './usageModelPriceSchemas.js';
 
 function captureCatalogDigest(catalog: UsageModelPriceCatalog): () => string {
-    if (catalog === bundledUsageModelPriceCatalog) retainUsageModelPriceCatalog(catalog);
-    if (!retainedCatalogDigests.has(catalog)) {
+    if (!isRetainedUsageModelPriceCatalog(catalog)) {
         // Preserve the old capture's getters, optional fields and point-in-time values.
         const serialized = JSON.stringify(catalog);
         return () => computeSha256HexDigest(canonicalPriceInput(serialized));

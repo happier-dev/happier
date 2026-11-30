@@ -166,6 +166,22 @@ describe('evidence-bound usage coach', () => {
         expect(found).toMatchObject({ status: 'finding', finding: { summaryCode: 'redundant_unchanged_read_observed',
             measurements: [{ metric: 'unchanged_reads', value: 1, unit: 'count' }] } });
     });
+    it('visits compaction facts once per evidence set when matching redundant reads', () => {
+        const turns = 128;
+        let comparisons = 0;
+        const compactions = Array.from({ length: turns }, (_, index) => ({
+            evidenceId: `compact-${index}`, sessionId: 'session', observedAtMs: 15,
+            get turnId() { comparisons++; return `other-turn-${index}`; },
+        }));
+        const fileReads = Array.from({ length: turns }, (_, index) => {
+            const before = { evidenceId: `read-${index}`, observedAtMs: 10, turnId: `turn-${index}`,
+                fileKey: 'file', selectionKey: 'all', versionDigest: 'same', reason: 'redundant' as const };
+            return [before, { ...before, evidenceId: `reread-${index}`, observedAtMs: 20 }];
+        }).flat();
+        const detector = result({ detail: { coverage: 'complete', compactions, fileReads } }, 'repeated_file_reads');
+        expect(detector).toMatchObject({ status: 'finding', finding: { measurements: [{ value: turns }] } });
+        expect(comparisons).toBeLessThanOrEqual(turns * 2);
+    });
     it('reports witnessed compaction thrash without fabricating savings and deduplicates facts', () => {
         const c = { evidenceId: 'c1', observedAtMs: 10, sessionId: 's', turnId: 't', immediateRefillToLimit: true };
         const found = result({ detail: { coverage: 'partial', compactions: [c, c, { ...c, evidenceId: 'c2', observedAtMs: 20 },
