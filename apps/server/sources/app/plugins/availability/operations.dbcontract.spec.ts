@@ -178,17 +178,27 @@ describe("plugin Availability report transaction contract", () => {
         await db.account.create({ data: { id: accountId, encryptionMode: "plain" } });
         const pluginId = `com.acme.intent-write-${randomUUID()}`;
         const manifest = { schemaVersion: 2 as const, id: pluginId, version: "1.0.0",
-            displayName: "Intent storage", engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 }, contributes: {} };
+            displayName: "Intent storage", engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 }, contributes: {},
+            metadata: { body: "writer-claim-body" } };
         const operations = createPluginAvailabilityOperations();
         await operations.claimCollectionWriters({ accountId, input: { manifest } });
         const initial = await db.accountPluginIntent.findUniqueOrThrow({ where: { accountId_pluginId: { accountId, pluginId } } });
         const changed = await operations.claimCollectionWriters({ accountId, input: { manifest: { ...manifest, version: "1.0.1" } } });
         expect(changed.intent).toMatchObject({ revision: "1", desiredVersion: null, enabled: true, writableCollections: [] });
         const stored = await db.accountPluginIntent.findUniqueOrThrow({ where: { accountId_pluginId: { accountId, pluginId } } });
-        expect(stored.releaseLessDeclaration).toMatchObject({
-            schemaVersion: 3,
-            legacyDeclaration: { manifest: { version: "1.0.1" } },
+        const bodies = await db.accountPluginDeclarationBody.findMany({
+            where: { accountId, pluginId },
+            select: { declarationDigest: true, manifest: true },
         });
+        expect(bodies).toEqual([{
+            declarationDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+            manifest: expect.objectContaining({ id: pluginId, version: "1.0.1", metadata: manifest.metadata }),
+        }]);
+        expect(stored.releaseLessDeclaration).toMatchObject({
+            schemaVersion: 4,
+            legacyDeclaration: { manifestDigestSha256: bodies[0]?.declarationDigest, manifest: { version: "1.0.1" } },
+        });
+        expect(JSON.stringify(stored.releaseLessDeclaration)).not.toContain("writer-claim-body");
         expect(stored.updatedAt.getTime()).toBeGreaterThanOrEqual(initial.updatedAt.getTime());
         const facts = PluginReleaseFactsV1Schema.parse({ ref: { pluginId, version: manifest.version },
             archiveDigestSha256: `sha256:${"a".repeat(64)}`, normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
@@ -200,6 +210,7 @@ describe("plugin Availability report transaction contract", () => {
         const released = await db.accountPluginIntent.findUniqueOrThrow({ where: { accountId_pluginId: { accountId, pluginId } } });
         expect(released.releaseLessDeclaration).toBeNull();
         expect(released.writableCollections).toEqual([]);
+        await expect(db.accountPluginDeclarationBody.count({ where: { accountId, pluginId } })).resolves.toBe(0);
     });
 
     it("measures both kinds of hosted archives without reading their contents", async () => {
