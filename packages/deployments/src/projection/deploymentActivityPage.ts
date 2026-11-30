@@ -24,10 +24,15 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
 }>): Promise<DeploymentActivityPageV1> {
     const { scope, owners, signal } = input;
     const query = DeploymentActivityQueryV1Schema.parse(input.query);
+    // Both owners use exclusive end times. Keep the cursor's millisecond for the Activity id tie-breaker.
+    const end = query.cursor && Number.isFinite(new Date(query.cursor.requestedAtMs + 1).getTime())
+        ? Math.min(query.requestedAtToMs ?? Infinity, query.cursor.requestedAtMs + 1)
+        : query.requestedAtToMs;
     const receiptFilters = { actorAccountId: query.actorAccountId,
-        requestedAtFromMs: query.requestedAtFromMs, requestedAtToMs: query.requestedAtToMs };
+        // Mixed pages still need newer receipts to suppress their corresponding earlier operation.
+        requestedAtFromMs: query.requestedAtFromMs, requestedAtToMs: query.kind === 'receipt' ? end : query.requestedAtToMs };
     const operationFilters = { actorAccountId: query.actorAccountId,
-        createdAtFromMs: query.requestedAtFromMs, createdAtToMs: query.requestedAtToMs };
+        createdAtFromMs: query.requestedAtFromMs, createdAtToMs: end };
     const items: DeploymentActivityItemV1[] = [];
     const unavailableSources: Array<DeploymentActivityPageV1['unavailableSources'][number]> = [];
     let partial = false;

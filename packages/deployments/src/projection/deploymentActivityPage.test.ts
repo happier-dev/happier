@@ -15,10 +15,10 @@ const operation = (operationId: string, createdAt: number): ActionOperationSnaps
 function owners() {
     return {
         listEnvironments: vi.fn(async () => ({ items: [environment], nextCursor: null })),
-        listReceipts: vi.fn(async (_environmentId: string, cursor?: string) => ({
+        listReceipts: vi.fn<DeploymentActivityReadOwnersV1['listReceipts']>(async (_environmentId, cursor) => ({
             items: cursor ? [receipt('old', 10)] : [receipt('new', 30)], nextCursor: cursor ? null : 'older',
         })),
-        listOperations: vi.fn(async () => ({ items: [operation('restart', 20)], nextCursor: null })),
+        listOperations: vi.fn<DeploymentActivityReadOwnersV1['listOperations']>(async () => ({ items: [operation('restart', 20)], nextCursor: null })),
     } satisfies DeploymentActivityReadOwnersV1;
 }
 describe('deployment Activity history read', () => {
@@ -34,6 +34,29 @@ describe('deployment Activity history read', () => {
             query: { limit: 1, cursor: second.nextCursor! } });
         expect(third.items.map(item => item.id)).toEqual(['receipt:old']);
         expect(third.nextCursor).toBeNull();
+    });
+    it('starts continuation at the cursor time without dropping same-timestamp rows', async () => {
+        const source = owners();
+        const newer = Array.from({ length: 10 }, (_, index) => receipt(`new-${index}`, 30 + index));
+        source.listReceipts.mockImplementation(async (_environmentId, cursor, filters) =>
+            cursor || filters?.requestedAtToMs === 21
+                ? { items: [receipt('a', 20)], nextCursor: null }
+                : { items: newer, nextCursor: 'older' });
+        source.listOperations.mockImplementation(async (_machineId, cursor, filters) =>
+            cursor || filters?.createdAtToMs === 21
+                ? { items: [operation('a', 20)], nextCursor: null }
+                : { items: newer.map(row => operation(row.id, row.requestedAtMs)), nextCursor: 'older' });
+
+        const receipts = await readDeploymentActivityPageV1({ scope, owners: source, machineIds: ['machine-a'],
+            query: { kind: 'receipt', limit: 1, cursor: { requestedAtMs: 20, id: 'receipt:b' } } });
+        expect(receipts.items.map(item => item.id)).toEqual(['receipt:a']);
+        expect(source.listReceipts).toHaveBeenCalledTimes(1);
+
+        const operations = await readDeploymentActivityPageV1({ scope, owners: source, machineIds: ['machine-a'],
+            query: { kind: 'operation', limit: 1, cursor: { requestedAtMs: 20, id: 'operation:machine-a:b' } } });
+        expect(operations.items.map(item => item.id)).toEqual(['operation:machine-a:a']);
+        expect(source.listOperations).toHaveBeenCalledTimes(1);
+        expect(source.listReceipts.mock.lastCall?.[2]?.requestedAtToMs).toBeUndefined();
     });
     it('uses historical receipt placement and exact domain references for Project, Environment and Machine filters', async () => {
         const source = owners();
