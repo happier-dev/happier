@@ -476,7 +476,9 @@ export function DropdownMenu(props: DropdownMenuProps) {
         ? currentRow?.prompt ? currentRow : !selectedId && !currentRow ? menuItems.find(item => item.prompt) : undefined
         : undefined;
     const toSelectableItem = (item: DropdownMenuItem): SelectableMenuItem => {
-            const hasSubmenu = Boolean(item.submenu && (item.submenu.items.length > 0 || item.submenu.renderContent));
+            // A submenu with no rows still opens when it says why (its empty line) or loads them on open.
+            const hasSubmenu = Boolean(item.submenu && (item.submenu.items.length > 0 || item.submenu.renderContent
+                || item.submenu.emptyLabel || item.submenu.onOpen));
             return {
                 id: item.id,
                 testID: item.testID,

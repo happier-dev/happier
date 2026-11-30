@@ -400,11 +400,12 @@ function PropertyMoreMenu(props: Readonly<{ items: readonly WaitingProperty[]; d
       items: item.editor.choices.map((choice) => ({ ...propertyChoiceMenuItem(choice), id: `${item.id}${MORE_ID_SEPARATOR}${choice.id}` })),
       ...(item.editor.searchable === true ? { search: { placeholder: item.label } } : {}),
       ...(item.editor.directory?.onOpen === undefined ? {} : { onOpen: item.editor.directory.onOpen }),
-      ...(item.editor.directory === undefined || item.editor.directory.status === 'ready' ? {} : {
-        emptyLabel: item.editor.directory.status === 'loading'
-          ? translate('happier.plugin-ui.propertyList.loading', 'Loading\u2026')
-          : item.editor.directory.unavailableLabel ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded'),
-      }),
+      // Its empty line says why there is nothing to pick: still loading, unavailable, or nothing to choose yet.
+      emptyLabel: item.editor.directory?.status === 'loading'
+        ? translate('happier.plugin-ui.propertyList.loading', 'Loading\u2026')
+        : item.editor.directory?.status === 'unavailable'
+          ? item.editor.directory.unavailableLabel ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded')
+          : translate('happier.plugin-ui.propertyList.nothingToChoose', 'Nothing to choose yet'),
     },
   }));
   return (
