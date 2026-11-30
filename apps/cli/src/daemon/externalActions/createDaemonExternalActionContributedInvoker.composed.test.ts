@@ -3326,7 +3326,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       expect(diagnostic.mock.calls).toEqual([['[ExternalAction] Approved contributed Action replay failed',
         { code: failureCode, failureCause: expect.objectContaining({ phase: 'external_action.approved_replay',
           errorClass: kind === 'typed' ? 'Error' : 'TypeError',
-          errorCode: kind === 'native' ? 'ECONNRESET' : null }) }]]);
+          errorCode: kind === 'typed' ? failureCode : kind === 'native' ? 'ECONNRESET' : null }) }]]);
       expect(JSON.stringify([result, diagnostic.mock.calls])).not.toContain('PRIVATE_');
     } finally {
       diagnostic.mockRestore();
