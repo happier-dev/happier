@@ -438,7 +438,7 @@ export function TriageSourceCommentComposer({
     <TriageSourceWrites writes={writes} sourceName={sourceName} sourceUrl={sourceUrl} onSettled={onSettled}
       renderControls={false}>
       {({ held, settle, controls }) => {
-        const fallback = unavailable ?? (
+        const fallback = unavailable ? null : (
           <Card padding="small" testID="triage-source-comment-card">
             <Stack gap="small">
               <TextField presentation="document" multiline minLines={1}
@@ -448,7 +448,7 @@ export function TriageSourceCommentComposer({
             </Stack>
           </Card>
         );
-        if (internal === undefined) return fallback;
+        if (internal === undefined) return unavailable ?? fallback;
         const onSend = async (comment: string) => {
           if (held || unavailableReason != null || comment.trim() === '') return false;
           const input = buildInput(comment);
@@ -462,6 +462,7 @@ export function TriageSourceCommentComposer({
               placeholder, sendLabel, disabled: held || unavailableReason != null, pending: execution.status === 'pending', onSend, fallback,
             }}
             fallback={internalOn ? null : fallback} />
+          {!internalOn ? unavailable : null}
           {internalSwitch}
         </Stack>;
       }}

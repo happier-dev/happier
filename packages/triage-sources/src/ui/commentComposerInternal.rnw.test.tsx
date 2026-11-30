@@ -120,6 +120,20 @@ describe('TriageSourceCommentComposer Internal switch', () => {
     }
   });
 
+  it('shows the public source’s reason when it disables Publish comment', async () => {
+    const fixture = await mount(
+      <TriageSourceCommentComposer
+        action={ACTION}
+        sourceName="GitHub"
+        buildInput={(body) => ({ body })}
+        unavailableReason="GitHub needs comment permissions"
+        internal={{ anchor: ISSUE }}
+      />,
+    );
+    expect((await fixture.getByRole('button', { name: 'Publish comment' })).state?.disabled).toBe(true);
+    await expect(fixture.getByText('GitHub needs comment permissions')).resolves.toBeDefined();
+  });
+
   it('offers no switch where the source names no entry for private comments', async () => {
     const fixture = await mount(
       <TriageSourceCommentComposer
