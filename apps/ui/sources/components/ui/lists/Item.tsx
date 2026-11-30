@@ -423,14 +423,17 @@ const MENU_ROW_PADDING_STYLE = {
 } as const;
 const MENU_ROW_HIGHLIGHT_SHAPE = { marginHorizontal: MENU_ROW_SHAPE.marginHorizontal, borderRadius: MENU_ROW_SHAPE.borderRadius } as const;
 
+const WRAPPED_DETAIL_TEXT_STYLE: TextStyle & { overflowWrap?: 'anywhere' } =
+    Platform.OS === 'web' ? { overflowWrap: 'anywhere' } : {};
+
 type PageRowStyles = Readonly<{
     box: Readonly<{ minHeight: number }>;
     padding: Readonly<{ paddingVertical: number }>;
-    title: Readonly<Record<string, unknown>>;
-    subtitle: Readonly<Record<string, unknown>>;
+    title: Readonly<TextStyle>;
+    subtitle: Readonly<TextStyle>;
     /** A composed description (a masked secret, a placeholder bar, glyphs) stands in the description's own line box. */
     nodeSubtitle: Readonly<{ marginTop: number; minHeight: number; justifyContent: 'center' }>;
-    detail: Readonly<Record<string, unknown>>;
+    detail: Readonly<TextStyle>;
     accessoryBleed: Readonly<{ marginVertical: number }>;
 }>;
 
@@ -799,7 +802,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         ...ITEM_TITLE_TEXT_METRICS.comfortable,
         flexShrink: 1,
     },
-    detailWrapped: Platform.OS === 'web' ? ({ overflowWrap: 'anywhere' } as TextStyle) : {},
     detailCozy: {
         ...ITEM_TITLE_TEXT_METRICS.cozy,
     },
@@ -2104,7 +2106,7 @@ function ItemRow(props: ItemProps & Readonly<{
                                 { marginRight: rightElement || showAccessory ? 8 : 0 },
                                 subtitleInkStyle,
                                 detailStyle,
-                                wrapDetail ? styles.detailWrapped : null,
+                                wrapDetail ? WRAPPED_DETAIL_TEXT_STYLE : null,
                             ]}
                             numberOfLines={wrapDetail ? undefined : 1}
                             ellipsizeMode={detailEllipsizeMode}
@@ -2230,7 +2232,6 @@ function ItemRow(props: ItemProps & Readonly<{
         composedSubtitleTextStyle,
         styles.centerContent,
         styles.detail,
-        styles.detailWrapped,
         styles.inlineMarkRow,
         styles.inlineMarkText,
         styles.rightSection,

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View, type TextStyle } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
@@ -10,7 +10,8 @@ import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 
 /** A path or command has no spaces to break at; on web it wraps anywhere instead of running past the row. Native text already breaks long words. */
-const WRAP_LONG_TOKENS: TextStyle = Platform.OS === 'web' ? ({ overflowWrap: 'anywhere' } as TextStyle) : {};
+const WRAP_LONG_TOKENS: { overflowWrap?: 'anywhere' } =
+  Platform.OS === 'web' ? { overflowWrap: 'anywhere' } : {};
 
 /**
  * On web a path breaks after its separators, never inside a name: `<wbr>` adds the break chance without changing the
