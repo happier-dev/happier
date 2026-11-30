@@ -477,7 +477,7 @@ export function prepareLegacyProfileRecordsV1(raw: Readonly<Record<string, unkno
 export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly<{
   read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<ArtifactSharingResourceV1 | null>;
   readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) =>
-    Promise<readonly (ArtifactSharingResourceV1 | null)[]>;
+    Promise<readonly PromiseSettledResult<ArtifactSharingResourceV1 | null>[]>;
   list?: (options: Readonly<{ limit: number; kind?: string; cursor?: string; signal?: AbortSignal }>) => Promise<Readonly<{
     items: readonly ArtifactSharingResourceV1[]; nextCursor?: string;
   }>>;
@@ -514,8 +514,10 @@ export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly
     const rows = await store.readMany(orderedIds, signal ? { signal } : undefined);
     signal?.throwIfAborted();
     if (rows.length !== orderedIds.length) throw new Error('artifact_read_batch_invalid');
-    rows.forEach((artifact, index) => {
-      if (artifact?.artifactId === orderedIds[index]) artifacts.set(orderedIds[index]!, artifact);
+    rows.forEach((settled, index) => {
+      if (settled.status === 'fulfilled' && settled.value?.artifactId === orderedIds[index]) {
+        artifacts.set(orderedIds[index]!, settled.value);
+      }
     });
   } else {
     for (const id of orderedIds) {

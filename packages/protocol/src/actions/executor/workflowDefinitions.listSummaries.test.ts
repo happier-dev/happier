@@ -396,8 +396,11 @@ describe('workflow definition library summary read', () => {
         readManyCalls.push([...artifactIds]);
         return artifactIds.map(artifactId => {
           const row = rows.find(item => item.artifactId === artifactId);
-          if (!row) return null;
-          return { artifactId, header: row.header, body: bodies.get(artifactId) ?? null, ownerAccountId: 'account', access: 'owner' as const, revision: { headerVersion: 1, bodyVersion: 1 } };
+          if (!row) return { status: 'fulfilled' as const, value: null };
+          return {
+            status: 'fulfilled' as const,
+            value: { artifactId, header: row.header, body: bodies.get(artifactId) ?? null, ownerAccountId: 'account', access: 'owner' as const, revision: { headerVersion: 1, bodyVersion: 1 } },
+          };
         });
       },
       create: async () => {},
@@ -426,9 +429,12 @@ describe('workflow definition library summary read', () => {
       artifactStore: {
         ...store,
         readMany: async artifactIds => artifactIds.map(artifactId => {
-          if (artifactId === legacyIds[2]) return null;
+          if (artifactId === legacyIds[2]) return { status: 'fulfilled' as const, value: null };
           const row = rows.find(item => item.artifactId === artifactId)!;
-          return { artifactId, header: row.header, body: bodies.get(artifactId) ?? null, ownerAccountId: 'account', access: 'owner' as const, revision: { headerVersion: 1, bodyVersion: 1 } };
+          return {
+            status: 'fulfilled' as const,
+            value: { artifactId, header: row.header, body: bodies.get(artifactId) ?? null, ownerAccountId: 'account', access: 'owner' as const, revision: { headerVersion: 1, bodyVersion: 1 } },
+          };
         }),
       },
       encodeListCursor: row => row.artifactId,
@@ -442,5 +448,45 @@ describe('workflow definition library summary read', () => {
       [legacyIds[2], 'unavailable', null, 'not_found'],
       [modernId, 'available', 1, null],
     ]);
+  });
+
+  it('rethrows per-row 403 rejection from artifactStore.readMany instead of reporting not_found', async () => {
+    const allowedId = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001';
+    const deniedId = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000002';
+    const makeDef = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: [{ kind: 'wait', id: 'step-1', document: { text: 'Step 1', references: [], attachments: [] } }],
+    });
+    const rows = [allowedId, deniedId].map((artifactId, index) => ({
+      artifactId, headerVersion: 1, bodyVersion: 1, updatedAt: index + 1,
+      ownerAccountId: 'account', access: 'owner' as const,
+      header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: `Legacy ${index + 1}` } },
+    }));
+    const accessDeniedError = Object.assign(new Error('artifact_access_forbidden'), { code: 'artifact_access_forbidden', status: 403 });
+    const owner = createWorkflowDefinitionActions({
+      artifactStore: {
+        list: async () => ({ items: rows }),
+        read: async () => { throw new Error('Should use readMany'); },
+        readMany: async artifactIds => artifactIds.map(artifactId => {
+          if (artifactId === deniedId) return { status: 'rejected' as const, reason: accessDeniedError };
+          const row = rows.find(item => item.artifactId === artifactId)!;
+          return {
+            status: 'fulfilled' as const,
+            value: {
+              artifactId, header: row.header, body: JSON.stringify({ kind: 'workflow-definition.v1', definition: makeDef }),
+              ownerAccountId: 'account', access: 'owner' as const, revision: { headerVersion: 1, bodyVersion: 1 },
+            },
+          };
+        }),
+        create: async () => {},
+        update: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }),
+        delete: async () => ({ ok: true }),
+      },
+      encodeListCursor: row => row.artifactId,
+      assertDefinitionWriteAllowed: () => {},
+      readWorkflowTriggerSummaries: async () => new Map(),
+    });
+    await expect(owner.list({})).rejects.toBe(accessDeniedError);
   });
 });

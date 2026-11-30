@@ -108,12 +108,15 @@ export function createCliManagedMachineReferences(
             artifactId, ownerAccountId: '', access: 'view' as const, header: {}, headerVersion: 0,
             seq: 0, createdAt: 0, updatedAt: 0,
           })), options?.signal);
-          return rows.map((row, index) => row.artifactId === artifactIds[index]
-            && row.bodyVersion !== undefined && row.body !== undefined
-            ? { artifactId: row.artifactId, header: row.header, body: row.body,
-                ownerAccountId: row.ownerAccountId, access: row.access, publicAudience: row.publicAudience,
-                headerVersion: row.headerVersion, revision: { headerVersion: row.headerVersion, bodyVersion: row.bodyVersion } }
-            : null);
+          return rows.map((row, index) => ({
+            status: 'fulfilled' as const,
+            value: row.artifactId === artifactIds[index]
+              && row.bodyVersion !== undefined && row.body !== undefined
+              ? { artifactId: row.artifactId, header: row.header, body: row.body,
+                  ownerAccountId: row.ownerAccountId, access: row.access, publicAudience: row.publicAudience,
+                  headerVersion: row.headerVersion, revision: { headerVersion: row.headerVersion, bodyVersion: row.bodyVersion } }
+              : null,
+          }));
         } },
         readSettings: async () => {
           await readRawRoleSettings();

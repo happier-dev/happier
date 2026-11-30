@@ -847,9 +847,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 return document;
             },
             readMany: async (artifactIds, options) => (await readArtifactContents(artifactIds, options)).map(result => {
-                if (result.status !== 'fulfilled' || !result.value) return null;
+                if (result.status === 'rejected') return result;
+                if (!result.value) return { status: 'fulfilled' as const, value: null };
                 const { artifact: _artifact, ...document } = result.value;
-                return document;
+                return { status: 'fulfilled' as const, value: document };
             }),
             list: async options => {
                 let bodyCoveragePartial = false;

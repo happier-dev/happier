@@ -2168,4 +2168,68 @@ describe('scoped Account workflow Artifact operations', () => {
             expect([...(readBatchBodies[0]?.artifactIds ?? [])].sort()).toEqual([...ids].sort());
         } finally { context.dispose(); }
     });
+
+    it('preserves per-row 403 typed rejection from workflowArtifacts.readMany in definitions.list instead of collapsing to not_found', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://workflow-legacy-403.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(new Uint8Array(32).fill(27), 'base64url') });
+        const rows = new Map<string, Artifact>();
+        const deniedId = '33333332-3333-4333-8333-333333333333';
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const target = new URL(String(url));
+            if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
+            if (target.pathname === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (target.pathname === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const row: Artifact = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'e2ee',
+                    publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 10 + rows.size };
+                rows.set(row.id, row);
+                return json(row);
+            }
+            if (target.pathname === '/v1/artifacts') return createArtifactListHttpResponse(target, [...rows.values()]);
+            if (target.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), id => {
+                if (id === deniedId) {
+                    return { artifactId: id, ok: false, error: 'artifact_access_forbidden', status: 403, retryable: false };
+                }
+                const row = rows.get(id);
+                return row ? { artifactId: id, ok: true, artifact: row, recipientCensus: { artifactId: id, ownerAccountId: row.ownerAccountId,
+                    access: row.access, encryptionMode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey,
+                    callerDataEncryptionKey: row.dataEncryptionKey, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey,
+                    callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey, recipients: [] } }
+                    : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+            });
+            throw new Error(`Unexpected route ${target.pathname}`);
+        });
+        const context = await captureLazyActionAccountContext(home.id);
+        try {
+            const body = JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1,
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+            } });
+            const ids = ['33333331-3333-4333-8333-333333333333', deniedId];
+            for (const artifactId of ids) {
+                await context.workflowArtifacts.create({ artifactId, body,
+                    header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: artifactId } } });
+            }
+            const encryption = (await context.resolveAccountEncryption()).encryption!;
+            for (const row of rows.values()) {
+                const cipher = new ArtifactEncryption((await encryption.decryptEncryptionKey(row.dataEncryptionKey))!);
+                const { previewSteps: _previewSteps, ...legacyHeader } = (await cipher.decryptHeaderRaw(row.header))!;
+                rows.set(row.id, { ...row, header: await cipher.encryptHeader(legacyHeader) });
+            }
+            const { createWorkflowDefinitionActions } = await import('@happier-dev/protocol/actions');
+            const definitions = createWorkflowDefinitionActions({ artifactStore: context.workflowArtifacts,
+                encodeListCursor: context.encodeArtifactListCursor, assertDefinitionWriteAllowed: () => {},
+                readWorkflowTriggerSummaries: async () => new Map() });
+            await expect(definitions.list({})).rejects.toMatchObject({
+                code: 'artifact_access_forbidden',
+                status: 403,
+            });
+        } finally { context.dispose(); }
+    });
 });

@@ -75,10 +75,7 @@ export function readMachineReferenceFailureCauseV1(error: unknown): ActionFailur
 /** The keyholding host opens Pool labels before they enter the display-only census. */
 export type MachineReferencePoolListV1 = Readonly<{ pools: readonly MachinePoolViewV1[] }>;
 export type MachineReferenceCensusPortsV1 = Readonly<{
-  artifacts: Pick<WorkflowDefinitionArtifactOperations, 'read' | 'list'> & Readonly<{
-    readMany(artifactIds: readonly string[], options?: Parameters<WorkflowDefinitionArtifactOperations['read']>[1]):
-      Promise<readonly Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>[]>;
-  }>;
+  artifacts: Pick<WorkflowDefinitionArtifactOperations, 'read' | 'list'> & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>>;
   readSettings(): Promise<Readonly<Record<string, unknown>>>;
   readProfileCatalog?(settings: Readonly<Record<string, unknown>>): Promise<ProfileCatalogSnapshotV1>;
   readPools(): Promise<MachineReferencePoolListV1>;
@@ -169,7 +166,7 @@ export async function readMachineReferenceCensusV1(input: Readonly<{
         read: (artifactId, options) => ports.artifacts.read(artifactId, { ...options, fresh: true }),
         readMany: async (artifactIds, options) => {
           const rows = await ports.artifacts.readMany(artifactIds, { ...options, fresh: true });
-          if (rows.some((row, index) => !row || row.artifactId !== artifactIds[index])) unavailable.add('profiles');
+          if (rows.some((row, index) => row.status !== 'fulfilled' || !row.value || row.value.artifactId !== artifactIds[index])) unavailable.add('profiles');
           return rows;
         },
         list: async options => {

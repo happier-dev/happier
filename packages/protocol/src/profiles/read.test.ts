@@ -479,8 +479,11 @@ describe('readAiLaunchProfileCollection', () => {
       read: async () => { throw new Error('Exact body set must use one readMany'); },
       readMany: async ids => {
         bodies.push(...ids);
-        return ids.map(artifactId => ({ artifactId, access: artifactId === 'referenced' ? 'owner' as const : 'view' as const,
-          header: { kind: 'launch-profile.v1' }, body: '{}' }));
+        return ids.map(artifactId => ({
+          status: 'fulfilled' as const,
+          value: { artifactId, access: artifactId === 'referenced' ? 'owner' as const : 'view' as const,
+            header: { kind: 'launch-profile.v1' }, body: '{}' },
+        }));
       },
       list: options => listArtifactHeadersV1({ options, encodeCursor: item => item.artifactId,
         // Substitute only the physical header transport; selection and Profile discovery stay real.

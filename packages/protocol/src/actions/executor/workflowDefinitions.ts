@@ -64,7 +64,7 @@ export type WorkflowDefinitionArtifactReadResult = Readonly<{
 }>;
 export type WorkflowDefinitionArtifactOperations = Readonly<{
   read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
-  readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<readonly (WorkflowDefinitionArtifactReadResult | null)[]>;
+  readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<readonly PromiseSettledResult<WorkflowDefinitionArtifactReadResult | null>[]>;
   list: (options: ArtifactListSelectionOptionsV1) => Promise<Readonly<{
     items: readonly WorkflowDefinitionArtifactHeaderRow[]; nextCursor?: string;
     coverage?: 'complete' | 'partial';
@@ -387,7 +387,12 @@ export function createWorkflowDefinitionActions(params: Readonly<{
             const opened = await params.artifactStore.readMany(legacyIds);
             if (opened.length !== legacyIds.length) throw new Error('artifact_read_batch_invalid');
             legacyIds.forEach((definitionId, index) => {
-              const row = opened[index];
+              const settled = opened[index]!;
+              if (settled.status === 'rejected') {
+                legacyOpenings.set(definitionId, { ok: false, error: settled.reason });
+                return;
+              }
+              const row = settled.value;
               try {
                 if (!row || row.artifactId !== definitionId) throw contentUnavailable('not_found');
                 legacyOpenings.set(definitionId, { ok: true, definition: parseReadArtifact(definitionId, row).definition });

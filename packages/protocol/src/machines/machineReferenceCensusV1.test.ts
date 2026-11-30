@@ -55,7 +55,7 @@ describe('readMachineReferenceCensusV1', () => {
         list: async options => ({ coverage: 'complete', items: options.kind === 'launch-profile.v1' && failure === 'missing-shared-body'
           ? [{ artifactId: 'shared', header: { kind: 'launch-profile.v1' }, headerVersion: 1,
               ownerAccountId: 'another-account', access: 'view' }] : [] }),
-        read: async () => null, readMany: async ids => ids.map(() => null),
+        read: async () => null, readMany: async ids => ids.map(() => ({ status: 'fulfilled' as const, value: null })),
       },
       readSettings: async () => failure === 'malformed-source' ? { profiles: 'unreadable' } : {},
       readProfileCatalog: async () => ({ status: 'ready', source: failure === 'malformed-source' ? 'legacy' : 'destination',
@@ -158,7 +158,7 @@ describe('readMachineReferenceCensusV1', () => {
         },
         async readMany(artifactIds, options) {
           readManyCalls.push({ artifactIds, fresh: options?.fresh });
-          return artifactIds.map(artifactId => artifacts.get(artifactId) ?? null);
+          return artifactIds.map(artifactId => ({ status: 'fulfilled' as const, value: artifacts.get(artifactId) ?? null }));
         },
       },
       readDeployments: async input => ({ ...input, coverage: 'complete', references: [], nextCursor: null }),
