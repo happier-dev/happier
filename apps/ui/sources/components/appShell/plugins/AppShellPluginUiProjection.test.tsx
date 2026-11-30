@@ -4,6 +4,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import {
     PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
 import {
+    buildDeferredDaemonProjectionSections,
+    DaemonContributionRegistryProjectionDescribeRequestSchema,
     PluginProjectionV2Schema,
     type PluginProjectionV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import {
@@ -359,6 +361,7 @@ type SupportedMachineContributionRegistryProjectionDescribeResult = Extract<
 const projectionDescribeSpy = vi.hoisted(() => vi.fn<
     MachineContributionRegistryProjectionModule['machineContributionRegistryProjectionDescribe']
 >());
+const deferredProjectionDescribe = vi.hoisted(() => vi.fn<(params: ServerScopedMachineRpcParams<unknown>) => unknown>());
 const artifactByteRead = vi.hoisted(() => vi.fn<(
     params: ServerScopedMachineRpcParams<unknown>,
 ) => Promise<DaemonPluginUiArtifactBytesReadResponse>>());
@@ -438,7 +441,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
                     ? uiResourceRead(params)
                 : params.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ
                     ? targetedProjectionRead(params)
-                : describe(params)
+                    : deferredProjectionDescribe.getMockImplementation()
+                        ? deferredProjectionDescribe(params)
+                        : describe(params)
         ),
     };
 });
@@ -502,6 +507,7 @@ afterEach(async () => {
     retireActiveServerAccountScopeLifetime();
     persistentStorage.setState(initialPersistentStorageState, true);
     projectionDescribeSpy.mockReset();
+    deferredProjectionDescribe.mockReset();
     artifactByteRead.mockReset();
     uiResourceRead.mockReset();
     targetedProjectionRead.mockReset();
@@ -1111,6 +1117,50 @@ function pluginUiProjectionWithClientAction(input: Readonly<{
 }
 
 describe('AppShellPluginUiProjectionProvider', () => {
+    it('reads only the Voice catalog at boot when a contributed provider is selected', async () => {
+        const machineId = 'machine-voice';
+        storageState.machines = [createLiveMachine(machineId)];
+        storageState.voiceExecutionMachine = { mode: 'fixed', machineId };
+        persistentStorage.setState(state => ({ settings: { ...state.settings,
+            voiceSettingsV1: { ...state.settings.voiceSettingsV1, providerId: 'acme.voice/conversation' },
+        } }));
+        const raw = projection({});
+        const snapshot = buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
+                ...raw,
+                familiesById: { ...raw.familiesById, voiceProviders: { family: 'voiceProviders', entriesById: {} } },
+                resourcesById: Object.fromEntries(Array.from({ length: 512 }, (_, index) => [
+                    `acme.review/unused-${index}`,
+                    { id: `unused-${index}`, pluginId: 'acme.review', resourceKind: 'config' as const, scope: 'global' as const, contentType: 'application/json' },
+                ])),
+            },
+        });
+        let manifestCount = 0;
+        const readDigests = new Set<string>();
+        deferredProjectionDescribe.mockImplementation(params => {
+            expect(params.machineId).toBe(machineId);
+            const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(params.payload);
+            if (!('sectionRead' in request) || !request.sectionRead) {
+                manifestCount += 1;
+                return snapshot.manifest;
+            }
+            const { digest, offset, includeDigests } = request.sectionRead;
+            readDigests.add(digest);
+            for (const included of includeDigests ?? []) readDigests.add(included);
+            return snapshot.read(digest, offset, includeDigests);
+        });
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { readObservedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await vi.waitFor(() => expect(readObservedDaemonMergedProjectionCacheEntry({
+            machineId, serverId: storageState.activeServer.serverId, sections: ['familiesById.voiceProviders'],
+        })?.kind).toBe('ready'));
+        const demanded = Object.entries(snapshot.manifest.sections).filter(([, digest]) => readDigests.has(digest)).map(([section]) => section);
+        expect(deferredProjectionDescribe, `Sections read: ${demanded.sort().join(', ')}`).toHaveBeenCalledTimes(2);
+        expect(demanded.sort()).toEqual(['base', 'familiesById.voiceProviders', 'installedPackagesById']);
+        expect(manifestCount).toBe(1);
+    });
+
     it('keeps large boot Machine report-only publications from committing the App Shell', async () => {
         const machineIds = Array.from({ length: 370 }, (_, index) => `machine-census-${index}`);
         storageState.machines = machineIds.map(createLiveMachine);

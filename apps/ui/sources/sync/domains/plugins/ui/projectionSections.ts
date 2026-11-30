@@ -24,6 +24,7 @@ export const APP_SHELL_PRESENTATION_SECTIONS = Object.freeze(
 // Account descriptors, Store registry sources, backup destinations, Voice catalog authority and translation Resource declarations.
 // Other catalogues retain separate demand.
 export const CONNECTED_ACCOUNT_PROJECTION_SECTIONS = ['familiesById.connectedAccounts'] as const;
+export const VOICE_PROVIDER_PROJECTION_SECTIONS = ['familiesById.voiceProviders'] as const;
 // Collection extensions describe columns and row details without invoking Actions or Resources.
 export const LIST_EXTENSION_PROJECTION_SECTIONS = ['familiesById.pluginUi'] as const;
 export const THEME_PROJECTION_SECTIONS = ['familiesById.themes'] as const;
@@ -33,7 +34,7 @@ export const SKILL_PROJECTION_SECTIONS = ['familiesById.skills'] as const;
 export const CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS = ['actionsById', 'resourcesById',
     ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS, 'familiesById.machineProvisioners'] as const;
 export const PLUGIN_UI_SECTIONS = ['actionsById', ...LIST_EXTENSION_PROJECTION_SECTIONS, 'familiesById.pluginBrowser',
-    ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS, 'familiesById.inputTypes', 'familiesById.voiceProviders',
+    ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS, 'familiesById.inputTypes', ...VOICE_PROVIDER_PROJECTION_SECTIONS,
     'familiesById.subjectKinds', 'familiesById.storeKinds', 'familiesById.registrySources', ...THEME_PROJECTION_SECTIONS, 'familiesById.backupDestinations', 'resourcesById'] as const;
 /**
  * Store registry source declarations alone (Deploy an app's starters). A Machine publishes them as soon as

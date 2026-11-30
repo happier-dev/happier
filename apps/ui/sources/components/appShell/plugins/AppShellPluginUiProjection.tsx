@@ -15,6 +15,8 @@ import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_I
 
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { VOICE_PROVIDER_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -595,35 +597,32 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     const clientExecutablePlatform = resolvePluginUiClientExecutablePlatform();
     const voiceProviderIds = useVoiceProviderRuntimeDemand();
     const selectedVoiceProviderId = useSettingsSelector(settings => resolveStoredVoiceProviderId(settings.voiceSettingsV1.providerId), ['voiceSettingsV1']);
-    // Selection needs declarations for discovery and Start admission, even while
-    // no attempt demands the provider's executable adapter.
+    // A selected Voice provider needs its catalog at startup. Only an active
+    // adapter needs the owning plugin's renderer and bundle declarations.
+    const voiceSections = React.useMemo(() => {
+        const pluginIds = new Set([...voiceProviderIds].flatMap(id => {
+            const identity = parseQualifiedPluginContributionKey(id);
+            return identity ? [identity.pluginId] : [];
+        }));
+        return pluginIds.size === 0 ? VOICE_PROVIDER_PROJECTION_SECTIONS : Object.freeze([
+            ...VOICE_PROVIDER_PROJECTION_SECTIONS,
+            ...[...pluginIds].sort().map(pluginId => daemonProjectionPluginSectionId('familiesById.pluginUi', pluginId)),
+        ]);
+    }, [voiceProviderIds]);
     const voiceProjectionDemand = (selectedVoiceProviderId !== null && parseQualifiedPluginContributionKey(selectedVoiceProviderId) !== null)
-        || Array.from(voiceProviderIds).some((id) => parseQualifiedPluginContributionKey(id) !== null);
-    // Voice execution stays bound to the USER-selected execution machine. When
-    // that machine is already a union member its observer owns acquisition; a
-    // voice machine outside the eligible set (active but past the presence
-    // grace) uses dedicated currentness. A selected or active contributed
-    // provider demands the declarations needed by generic executable activation.
-    const voiceMachineIsUnionMember = Boolean(voiceExecutionMachineId) && projectionTargets.some(
-        (projectionTarget) => projectionTarget.machineId === voiceExecutionMachineId,
-    );
-    const voiceUnionMember = voiceMachineIsUnionMember ? voiceCurrentness : undefined;
-    // Target membership, not currentness settlement: a member whose observer has
-    // not published yet does not need a second subscription. The
-    // disabled dedicated hook is exactly the inert placeholder for that gap.
-    // First publish the source's target set; an unpublished membership is not
-    // evidence that this Voice machine needs another observer.
-    const requiresDedicatedVoiceProjection = declarationReady && Boolean(voiceExecutionMachineId) && !voiceMachineIsUnionMember;
-    const dedicatedVoiceProjectionCurrentness = usePluginUiProjectionCurrentness({
+        || voiceSections !== VOICE_PROVIDER_PROJECTION_SECTIONS;
+    // Settings can also acquire the same catalog. Keep the Shell's wider
+    // presentation observer passive and share Machine currentness and bytes.
+    const scopedVoiceCurrentness = usePluginUiProjectionCurrentness({
         machineId: voiceExecutionMachineId,
         serverId: activeServer.serverId,
-        enabled: requiresDedicatedVoiceProjection,
-        load: voiceProjectionDemand,
+        enabled: declarationReady && voiceProjectionDemand,
+        sections: voiceSections,
     });
-    const voiceProjectionCurrentness = voiceUnionMember ?? dedicatedVoiceProjectionCurrentness;
+    const voiceProjectionCurrentness = voiceCurrentness && (!voiceProjectionDemand || voiceCurrentness.phase === 'current')
+        ? voiceCurrentness : scopedVoiceCurrentness;
     const voiceProjectionAcquiring = voiceProjectionDemand && Boolean(voiceExecutionMachineId) && (
         !declarationReady
-        || (voiceMachineIsUnionMember && !voiceUnionMember)
         || voiceProjectionCurrentness.phase === 'establishing'
     );
     const {
@@ -930,7 +929,6 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
                     key={`${currentAccountLifetimeKey}:${projectionTarget.serverId ?? 'default'}:${projectionTarget.machineId}`}
                     machineId={projectionTarget.machineId}
                     serverId={projectionTarget.serverId}
-                    load={voiceProjectionDemand && projectionTarget.machineId === voiceExecutionMachineId}
                     accountLifetime={accountLifetime}
                     onCurrentness={publishMachineProjectionCurrentness}
                 />
@@ -1019,7 +1017,6 @@ function AppShellPluginSurfaceNavigationOwners(): null {
 const AppShellPluginUiMachineProjection = React.memo(function AppShellPluginUiMachineProjection(props: Readonly<{
     machineId: string;
     serverId: string | null;
-    load: boolean;
     accountLifetime: ActiveServerAccountScopeLifetime | null;
     onCurrentness: (
         machineId: string,
@@ -1030,7 +1027,7 @@ const AppShellPluginUiMachineProjection = React.memo(function AppShellPluginUiMa
     const currentness = usePluginUiProjectionCurrentness({
         machineId: props.machineId,
         serverId: props.serverId,
-        load: props.load,
+        load: false,
     });
     const { accountLifetime, machineId, onCurrentness } = props;
     // Publish retained presentation before paint, so the first rail fit uses
