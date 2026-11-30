@@ -24954,6 +24954,12 @@ export type ActionDtoShape_82f40e6f0e8e2370 = [
         deploymentEnvironment?: ActionDtoShape_52a84a02529948b0;
     }
 ][0];
+export type ActionDtoShape_82fb5f70e6525d59 = [
+    {
+        value: ActionDtoShape_d1bd0ffea13a85f9;
+        label: string;
+    }
+][0];
 export type ActionDtoShape_82fb9529c74d8afd = [
     {
         usersAllowlist: string[];
@@ -39772,6 +39778,9 @@ export type ActionDtoShape_d1b0a544a0fd4210 = [
 ][0];
 export type ActionDtoShape_d1b60eb971e55468 = [
     undefined | ActionDtoShape_186085fffa50fa7e[]
+][0];
+export type ActionDtoShape_d1bd0ffea13a85f9 = [
+    ActionDtoShape_8d1c121da3206070 | ActionDtoShape_4b1f6ee474272fca
 ][0];
 export type ActionDtoShape_d1bf0ef4afaa45b4 = [
     ActionDtoShape_2f3a203c153bef47 | ActionDtoShape_18beb1929e92ccfc | ActionDtoShape_0a769fc42eb75501

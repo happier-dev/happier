@@ -18,7 +18,7 @@ import { PluginDeclaredExecutableRefSchema } from './agentAcpTransport.js';
 import { PluginJsonSchemaV2Schema, PluginLocalizedStringV2Schema, type PluginJsonSchemaV2 } from './publicTypes.js';
 import { PluginJsonValueV2Schema } from './jsonSchema.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
-import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { ConnectedAccountActionFormSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
 import { ManagedControllerV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { DevcontainerEffectReviewV1Schema } from '../../machines/managed/devcontainerV1.js';
 import { ManagedGuestCliBuildInputV1Schema as managedGuestCliBuildInputSchema,
@@ -471,7 +471,7 @@ export const MachineProvisionersListResultV1Schema = lazyZodSchema(() => z.stric
   descriptor: MachineProvisionerContributionV1Schema,
   credentialPurposes: z.optional(z.array(z.strictObject({
     purpose: QualifiedConnectedAccountPurposeV1Schema,
-    options: z.array(z.strictObject({ value: asProtocolZod(QualifiedConnectedAccountRefSchema), label: z.string().check(z.minLength(1)) })),
+    options: z.array(z.strictObject({ value: ConnectedAccountActionFormSelectionV1Schema, label: z.string().check(z.minLength(1)) })),
   }))),
 })) }).check(z.superRefine((result, context) => {
   result.provisioners.forEach((entry, entryIndex) => {

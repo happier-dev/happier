@@ -2743,7 +2743,11 @@ describe('opaque managed preset admission', () => {
             activatePurposeBindings: credentialOwner.activatePurposeBindings,
             // The Team broker is the only substituted boundary. The custody,
             // opaque-review policy and contributed-action dispatcher stay real.
-            executeTeamCredentialBrokerAction: async ({ subject, beforeHandlerInvocation }) => {
+            executeTeamCredentialBrokerAction: async ({ subject, teamResourceSelections, beforeHandlerInvocation }) => {
+                expect(teamResourceSelections).toEqual([expect.objectContaining({
+                    teamId: launch.credentials[0]!.teamId,
+                    selection: launch.credentials[0]!.selection,
+                })]);
                 await beforeHandlerInvocation?.();
                 brokeredRoles.push(subject.consumer.localId);
                 return { ok: true, result: roleResult(subject.consumer.localId) };
@@ -3657,7 +3661,8 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             expect(catalog).not.toHaveProperty('provisioners.0.credentialPurposes');
         }
         else {
-            await expect(result).resolves.toMatchObject({ controller, provisioners: [input.selection.launch.provider,
+            const catalog = MachineProvisionersListResultV1Schema.parse(await result);
+            expect(catalog).toMatchObject({ controller, provisioners: [input.selection.launch.provider,
                 { ...input.selection.launch.provider, localId: 'vm-z' }].map(contribution => ({
                 contribution, occurrenceId: expect.any(String), credentialPurposes: purposes.slice(0, 2).map(({ purpose, service }) => ({
                     purpose: { consumer: contribution, purpose }, options: [{

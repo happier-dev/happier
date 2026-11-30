@@ -14876,6 +14876,11 @@ readers retain their closed validation. This declaration comparison replaces
 field-specific diagnostic exceptions, without a new wire field, schema-reference
 registry, migration or reverse-development-binary compatibility promise.
 
+The unreleased 0.3 host Action `machines.provisioners.list` accepts both personal
+Connected Account references and Team selections in credential option values.
+Personal-only results remain valid. Team results require matching development
+hosts and SDK declarations under the direct cut.
+
 The same unreleased managed-machine controller report adds optional
 `configurationFacts` using the existing `ManagedConfigurationFactsV1` shape. New
 servers accept reports without it. A new controller needs the matching server:
