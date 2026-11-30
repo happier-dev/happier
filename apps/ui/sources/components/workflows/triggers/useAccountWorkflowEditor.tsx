@@ -47,6 +47,8 @@ export function useAccountWorkflowEditor(props: Readonly<{
     read: Pick<ReturnType<typeof useWorkflowTriggerSets>, 'sets' | 'retry' | 'attachedPage'>;
     /** A selected Session attachment can arrive before its admitted lifetime page. */
     lifetimeSessionId?: string;
+    /** Callers that do not render workflow target titles while popovers are closed pass `false`. */
+    titlesEnabled?: boolean;
 }>) {
     const { sets, retry: refresh } = props.read;
     const captureLifetime = () => props.accountLifetime === undefined
@@ -54,7 +56,13 @@ export function useAccountWorkflowEditor(props: Readonly<{
     const actionOptions = props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime };
     // History is the open settings' pushed page (the same shell, popover or sheet), so it opens where the person is.
     const [open, setOpen] = React.useState<AccountWorkflowEditorOpenState | null>(null);
-    const thenOptions = useTriggerThenOptions({ ...actionOptions, libraryEnabled: open !== null, sets, attachedPage: props.read.attachedPage });
+    const thenOptions = useTriggerThenOptions({
+        ...actionOptions,
+        libraryEnabled: open !== null,
+        ...(props.titlesEnabled === undefined ? {} : { titlesEnabled: props.titlesEnabled }),
+        sets,
+        attachedPage: props.read.attachedPage,
+    });
     const openTriggerAsWorkflow = useOpenTriggerAsWorkflow(props.accountLifetime);
     const add = React.useCallback(async (request: Parameters<typeof addWorkflowTrigger>[0],
         accountLifetime: ServerAccountScopeLifetime | null | undefined) => {

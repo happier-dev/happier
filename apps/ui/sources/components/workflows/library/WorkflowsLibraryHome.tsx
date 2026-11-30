@@ -174,7 +174,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const history = useWorkflowRunWindow('all', { enabled: libraryIsEmpty });
     const allRows = libraryView.rows;
     const rows = React.useMemo(() => allRows.filter((row): row is LibraryRow => row.group !== 'builtin'), [allRows]);
-    const accountEditor = useAccountWorkflowEditor({ read: libraryView.accountWorkflows });
+    const accountEditor = useAccountWorkflowEditor({ read: libraryView.accountWorkflows, titlesEnabled: false });
     const openers = React.useRef(new Map<string, () => void>());
     const register = React.useCallback((key: string, open: () => void) => {
         openers.current.set(key, open);

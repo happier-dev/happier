@@ -421,7 +421,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
         [props.libraryView.visibleLibraryRows, sectionOf]);
     // One Library (Q7): saved workflows and the Account's step-holding triggers, in the owner's one
     // order and count. An Account Workflow opens its settings popover where it stands.
-    const accountEditor = useAccountWorkflowEditor({ read: accountWorkflows });
+    const accountEditor = useAccountWorkflowEditor({ read: accountWorkflows, titlesEnabled: false });
     // One opener for every row: the library's rows keep their identity, so an update re-renders only changed rows.
     const openHref = useEventCallback((href: string) => { router.push(href as never); });
     // Shared and plugin workflows are rows of the same projection the page reads, so every row draws the same facts.

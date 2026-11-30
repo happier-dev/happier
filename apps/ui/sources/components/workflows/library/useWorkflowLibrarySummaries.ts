@@ -56,6 +56,7 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
         queueMicrotask(() => {
             queued = false;
             if (!lifetime.isCurrent()) return;
+            for (const key of pending) if (!demands.has(key)) pending.delete(key);
             const keys = [...pending].filter(key => !inFlight.has(key));
             const sourceKeys = keys.filter(key => key.startsWith('source:'));
             const automationKeys = keys.filter(key => key.startsWith('automation:'));

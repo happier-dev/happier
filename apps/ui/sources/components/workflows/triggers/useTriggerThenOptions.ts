@@ -23,7 +23,7 @@ import type { TriggerWorkflowOption } from './TriggerPopover';
  * library), from the existing reference owners: the built-in catalog the Run-a-workflow step lists
  * and the Account's definition list. Rows read a workflow's name through the same resolver.
  */
-export function useTriggerThenOptions(options?: Readonly<{ libraryEnabled?: boolean; accountLifetime?: ServerAccountScopeLifetime | null;
+export function useTriggerThenOptions(options?: Readonly<{ libraryEnabled?: boolean; titlesEnabled?: boolean; accountLifetime?: ServerAccountScopeLifetime | null;
     sets?: readonly WorkflowTriggerSetV1[]; attachedPage?: AttachedTriggerPage }>): Readonly<{
     workflowOptions: readonly TriggerWorkflowOption[];
     resolveWorkflowTitle: (ref: string) => string | null;
@@ -41,7 +41,8 @@ export function useTriggerThenOptions(options?: Readonly<{ libraryEnabled?: bool
         }),
         ...(options?.attachedPage?.attached ?? []).flatMap(row => row.workflowDefinitionId === null ? [] : [row.workflowDefinitionId]),
     ], [options?.sets, options?.attachedPage]);
-    const { title: resolveWorkflowTitle, isPending: isWorkflowTitlePending } = useWorkflowReferenceTitleRead(references, true, options?.accountLifetime);
+    const titlesEnabled = libraryEnabled || (references.length > 0 && (options?.titlesEnabled ?? true));
+    const { title: resolveWorkflowTitle, isPending: isWorkflowTitlePending } = useWorkflowReferenceTitleRead(references, titlesEnabled, options?.accountLifetime);
     const workflowOptions = React.useMemo((): readonly TriggerWorkflowOption[] => [
         ...(libraryEnabled ? listBuiltinWorkflowReferenceOptions() : [])
             .filter((option) => !isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: option.ref }))

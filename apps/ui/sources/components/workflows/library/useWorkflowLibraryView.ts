@@ -119,17 +119,19 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
     accountWorkflowsRef.current = accountWorkflows;
     const split = React.useMemo(() => enabled ? splitLibraryDefinitions(library.definitions, library.pluginWorkflows) : EMPTY_SPLIT,
         [enabled, library.definitions, library.pluginWorkflows]);
+    // Hold summary demand until both library and Account inventory legs leave initial loading so
+    // cold /workflows loads coalesce source and automation demands into one combined NDP-06 POST.
+    const savedLibraryIncomplete = library.status === 'loading' || library.hasMore;
+    const inventoryPending = library.status === 'loading' || accountWorkflows.status === 'loading';
     // The same per-definition summary read for every reader (one request owner, shared demand).
     const summaryIds = React.useMemo(() => enabled ? [...split.library, ...split.sharedWithYou].map((definition) => definition.definitionId) : EMPTY_STRING_IDS,
         [enabled, split.library, split.sharedWithYou]);
-    const summaryObservation = enabled && observesSummaries ? demand : UNOBSERVED;
+    const summaryObservation = enabled && observesSummaries ? (activeFocus && !inventoryPending ? DEMANDED : UNDEMANDED) : UNOBSERVED;
     const { summaries } = useWorkflowLibrarySummaries(summaryIds, summaryObservation);
     const automationIds = React.useMemo(() => enabled ? accountWorkflows.sets.map(set => set.automationId) : EMPTY_STRING_IDS,
         [enabled, accountWorkflows.sets]);
     const automationSummaries = useWorkflowAutomationSummaries(automationIds, summaryObservation);
     const lifetime = useActiveServerAccountScopeLifetime();
-    const savedLibraryIncomplete = library.status === 'loading' || library.hasMore;
-    const inventoryPending = library.status === 'loading' || accountWorkflows.status === 'loading';
     const previousRecords = React.useRef<Readonly<{
         lifetime: ServerAccountScopeLifetime | null;
         rows: readonly WorkflowLibraryRecordRow[];

@@ -7,6 +7,7 @@ import { createNearViewportTracker, isSpanNearViewport } from '@/components/widg
 import { t } from '@/text';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -695,18 +696,28 @@ describe('unified Workflow Library', () => {
         const lastRun = createWorkflowAutomationLastRunSummaryFixture({ id: 'account-last-run', state: 'running',
             attentionRequired: true, invocationAttentionRequired: true });
         home.answer(serverId, route, { select: input => {
-            const request = input && typeof input === 'object' && 'request' in input ? input.request : null;
-            if (request && typeof request === 'object' && 'automationIds' in request && Array.isArray(request.automationIds)) return { body: {
-                automationSummaries: request.automationIds.map(automationId => ({ automationId, lastRun })), remainingAutomationIds: [],
+            const request = input && typeof input === 'object' && 'request' in input && input.request !== null && typeof input.request === 'object'
+                ? input.request as Record<string, unknown>
+                : null;
+            const hasSources = request && Array.isArray(request.sourceArtifactIds);
+            const hasAutomations = request && Array.isArray(request.automationIds);
+            return { body: {
+                ...(hasSources ? {
+                    summaries: ids.map(sourceArtifactId => ({ sourceArtifactId, lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null })),
+                    remainingSourceArtifactIds: [],
+                } : {}),
+                ...(hasAutomations ? {
+                    automationSummaries: (request.automationIds as string[]).map(automationId => ({ automationId, lastRun })),
+                    remainingAutomationIds: [],
+                } : {}),
             } };
-            return { body: { summaries: ids.map(sourceArtifactId => ({ sourceArtifactId, lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null })), remainingSourceArtifactIds: [] } };
         } });
         const readStart = home.requests.length;
         const hook = await renderHook(() => {
             const view = useWorkflowLibraryView(true);
             // The next renderer consumes this same read; mounting its incumbent editor must not
             // create another membership/options read or one read per Workflow row.
-            const editor = useAccountWorkflowEditor({ read: view.accountWorkflows });
+            const editor = useAccountWorkflowEditor({ read: view.accountWorkflows, titlesEnabled: false });
             return { ...view, editor };
         });
         await waitForHomeGovernance(() => expect(hook.getCurrent().libraryRows).toHaveLength(definitionCount + triggerCount));
@@ -723,11 +734,11 @@ describe('unified Workflow Library', () => {
         const inventories = () => home.requests.filter(request => request.path.startsWith('/v1/artifacts?') || request.path.startsWith('/v3/automations?') || request.path === '/v3/automations/query');
         expect(artifactInventoryReads()).toHaveLength(1);
         expect(inventories()).toHaveLength(3); // One definition page, its existing enrichment and one Account census.
-        expect(home.requestsFor(route)).toHaveLength(2); // Existing source and Automation summary batches, never per row.
+        expect(home.requestsFor(route)).toHaveLength(1); // Coalesced NDP-06 combined source + Automation summary POST.
         const recordReads = home.requests.slice(readStart).filter(request => request.path.startsWith('/v1/artifacts') || request.path.startsWith('/v3/automations'));
         // Every record read is counted, so N singleton detail reads cannot hide. The list is
         // header-only (rows carry `previewSteps`), so it opens no definition bodies.
-        expect(recordReads).toHaveLength(5);
+        expect(recordReads).toHaveLength(4);
         expect(recordReads.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(0);
         const before = home.requests.length;
         await act(async () => hook.getCurrent().setView('running'));
@@ -2424,5 +2435,126 @@ describe('Automation attention through real HTTP and the shared Run store', () =
         expect(scopedHook.getCurrent().definitions.map(d => d.definitionId)).toEqual([definitionId]);
         await scopedHook.unmount();
         await catalogHook.unmount();
+    });
+
+    it('W4-07: skips eager /v1/artifacts/read workflow reference title fetches when trigger popover is closed and titlesEnabled is false', async () => {
+        const target = getActiveServerSnapshot();
+        const credentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+        if (!credentials) throw new Error('Expected saved Account credentials');
+        const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        await restoreConnectionToActiveServer(credentials);
+        const { sync } = await import('@/sync/sync');
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        await storage.getState().activateSettingsScope({ serverId, accountId });
+        await saved(definitionId, 'Scheduled target');
+        storage.setState({ artifacts: {} });
+        const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+        const { useAccountWorkflowEditor } = await import('../triggers/useAccountWorkflowEditor');
+        const { useTriggerThenOptions } = await import('../triggers/useTriggerThenOptions');
+        const sets = [WorkflowTriggerSetV1Schema.parse({
+            automationId: 'scheduled-saved',
+            revision: 1,
+            enabled: true,
+            health: 'available',
+            target: { kind: 'workflow', ref: definitionId },
+            triggers: [],
+        })];
+        const read = { sets, attachedPage: undefined, status: 'ready' as const, retry() {} };
+        const readStart = home.requests.length;
+
+        const editorHook = await renderHook(() => useAccountWorkflowEditor({ read, titlesEnabled: false }));
+        const optionsHook = await renderHook(() => useTriggerThenOptions({ libraryEnabled: false, titlesEnabled: false, sets }));
+        await flushHookEffects({ cycles: 6 });
+
+        const headerReads = home.requests.slice(readStart).filter(request =>
+            new URL(request.path, request.serverUrl).pathname === '/v1/artifacts/read',
+        );
+        expect(headerReads).toHaveLength(0);
+        await optionsHook.unmount();
+        await editorHook.unmount();
+    });
+
+    it('W4-07: coalesces useWorkflowLibraryView source and automation summaries into 1 combined POST even when inventory responses land in separate ticks, and recovers on leg failure', async () => {
+        const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { AutomationStoredWorkflowDefinitionRecipeV2Schema } = await import('@happier-dev/protocol/automations/automationWorkflowRecipeV2');
+        const { createWorkflowAutomationLastRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } =
+            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        await storage.getState().activateSettingsScope({ serverId, accountId });
+        storage.setState({ settingsVersion: 1 });
+        await saved(definitionId, 'Saved workflow');
+        const autoId = 'habit-split-tick';
+        const triggers = [AutomationDefinitionDetailSchema.parse({
+            id: autoId, name: 'Split tick habit', description: null, enabled: true, workflowDefinitionId: null,
+            scopeSessionId: null, templateVersion: 1, targetType: null, existingSessionId: null, lastRunAt: null,
+            createdAt: 1, updatedAt: 20,
+            assignments: [{ machineId: 'machine-one', enabled: true, priority: 0, updatedAt: 1 }], triggers: [],
+            executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+                v: 2, templateVersion: 1,
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: content } },
+                triggerEvidence: null,
+            }),
+        })];
+        const queryDeferred = createDeferred<void>();
+        let failAutomations = false;
+        home.answer(serverId, 'POST /v3/automations/query', { select: async (input) => {
+            const isDefinitionEnrichment = input !== null && typeof input === 'object'
+                && ('workflowDefinitionIds' in input || 'workflowDefinitionId' in input);
+            if (!isDefinitionEnrichment) {
+                if (failAutomations) return { status: 503, body: { error: 'unavailable' } };
+                await queryDeferred.promise;
+            }
+            return { body: input && typeof input === 'object' && 'details' in input && input.details === true
+                ? selectWorkflowAutomationDetailsFixture(triggers, input)
+                : selectWorkflowAutomationListFixture(triggers, input) };
+        } });
+        const lastRun = createWorkflowAutomationLastRunSummaryFixture({ id: 'split-tick-run', state: 'running' });
+        home.answer(serverId, route, { select: (input) => {
+            const request = input && typeof input === 'object' && 'request' in input ? input.request as Record<string, unknown> : {};
+            return { body: {
+                ...(Array.isArray(request.sourceArtifactIds) ? {
+                    summaries: request.sourceArtifactIds.map((sourceArtifactId: string) => ({
+                        sourceArtifactId, lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null,
+                    })),
+                    remainingSourceArtifactIds: [],
+                } : {}),
+                ...(Array.isArray(request.automationIds) ? {
+                    automationSummaries: request.automationIds.map((automationId: string) => ({ automationId, lastRun })),
+                    remainingAutomationIds: [],
+                } : {}),
+            } };
+        } });
+
+        const hook = await renderHook(() => useWorkflowLibraryView(true));
+        // Wait for library HTTP response to settle in tick 1 while /v3/automations/query is still in flight.
+        await waitForHomeGovernance(() => expect(hook.getCurrent().library.status).toBe('loaded'));
+        await new Promise(resolve => setTimeout(resolve, 25));
+        await flushHookEffects({ cycles: 5 });
+        expect(home.requestsFor(route)).toHaveLength(0);
+
+        // Now resolve /v3/automations/query in tick 2 -> must emit ONE combined summary POST covering both.
+        await act(async () => { queryDeferred.resolve(); await queryDeferred.promise; });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.has(definitionId)).toBe(true));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().automationSummaries.summaries?.has(autoId)).toBe(true));
+        const combinedPosts = home.requestsFor(route);
+        expect(combinedPosts).toHaveLength(1);
+        expect(combinedPosts[0]?.input).toMatchObject({
+            request: { sourceArtifactIds: [definitionId], automationIds: [autoId] },
+        });
+        await hook.unmount();
+
+        // Leg failure fallback: when one leg fails with 503, the surviving leg's summaries still resolve once it settles.
+        resetWorkflowLibraryReadsForTests();
+        retireActiveServerAccountScopeLifetime();
+        storage.getState().resetWorkflowTriggerSets();
+        failAutomations = true;
+        const postsBeforeFailure = home.requestsFor(route).length;
+        const failureHook = await renderHook(() => useWorkflowLibraryView(true));
+        await waitForHomeGovernance(() => expect(failureHook.getCurrent().accountWorkflows.status).toBe('failed'));
+        await waitForHomeGovernance(() => expect(failureHook.getCurrent().summaries?.has(definitionId)).toBe(true));
+        const failurePosts = home.requestsFor(route).slice(postsBeforeFailure);
+        expect(failurePosts).toHaveLength(1);
+        expect(failurePosts[0]?.input).toMatchObject({ request: { sourceArtifactIds: [definitionId] } });
+        await failureHook.unmount();
     });
 });
