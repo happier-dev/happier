@@ -8,6 +8,7 @@ import {
     type LiveActivityRemoteUpdateCapabilityDiagnostics,
 } from '@happier-dev/protocol';
 
+import { createActivityLiveSessionTarget, createLiveActivityAskTarget } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import type { LiveActivitySnapshot } from '../liveActivities/buildLiveActivitySnapshots';
@@ -2433,6 +2434,73 @@ describe('ActivitySurfacesRuntime', () => {
         expect(liveActivityUpdate.mock.lastCall?.[0]).toMatchObject({
             ask: null, pendingAction: null, work: { bucket: 'working' },
         });
+        await act(async () => { screen.tree.unmount(); });
+    });
+
+    it('handles a buffered native permission tap after cold-start data is ready and shows transport failure', async () => {
+        await configureVerifiedLocalServerContext('server-a');
+        const acknowledgement = createDeferred<{ ok: true }>();
+        pendingPermissionResponse = acknowledgement.promise;
+        dataReadyState.value = false;
+        localSettingsState.value = createLocalSettingsState({
+            attentionDeviceOverridesV1: { v: 1, liveActivities: { privacyMode: 'include_preview' } },
+        });
+        const choiceId = 'deny-once';
+        const session = createSessionFixture({
+            id: 'permission', serverId: 'server-a', encryptionMode: 'plain', active: true, presence: 'online',
+            seq: 10, lastViewedSessionSeq: 10, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: Date.now(),
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
+            agentState: { controlledByUser: null, requests: {
+                'request-1': { kind: 'permission', tool: 'Bash', arguments: { command: 'pwd' }, createdAt: Date.now(),
+                    nativeChoices: { requirementId: 'requirement', source: 'native-agent', choices: [
+                        { id: choiceId, label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+                    ] },
+                },
+            } },
+            metadata: { flavor: 'claude', path: '/repo', host: 'tester', machineId: 'machine_1' },
+        });
+        const sessionTarget = createActivityLiveSessionTarget(session.id, 'server-a');
+        const target = createLiveActivityAskTarget(sessionTarget, 'request-1', choiceId);
+        const delivery = createDeferred<void>();
+        let delivered = false;
+        addUserInteractionListener.mockImplementationOnce(listener => {
+            widgetInteractionsState.listener = listener;
+            // Expo posts the buffered native event back to the JS event emitter.
+            void delivery.promise.then(() => {
+                widgetInteractionsState.listener?.({
+                    source: 'HappierFocusLiveActivity', target,
+                    timestamp: Date.now(), type: 'ExpoWidgetsUserInteraction',
+                });
+                delivered = true;
+            });
+            return { remove: () => {
+                if (widgetInteractionsState.listener === listener) widgetInteractionsState.listener = null;
+            } };
+        });
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(<ActivitySurfacesRuntime />);
+        await act(async () => {});
+        expect(addUserInteractionListener).not.toHaveBeenCalled();
+        expect(actionExecutorExecute).not.toHaveBeenCalled();
+
+        await act(async () => {
+            sessionsState.value = [session];
+            dataReadyState.value = true;
+        });
+        expect(liveActivityStart.mock.lastCall?.[0].ask?.choices).toContainEqual(expect.objectContaining({ id: choiceId, kind: 'deny', target }));
+        expect(addUserInteractionListener).toHaveBeenCalled();
+        expect(delivered).toBe(false);
+        await act(async () => { delivery.resolve(); });
+        expect(delivered).toBe(true);
+        expect(actionExecutorExecute).toHaveBeenCalledTimes(1);
+        expect(actionExecutorExecute).toHaveBeenCalledWith('session.permission.respond',
+            expect.objectContaining({ requestId: 'request-1', sessionId: 'permission' }),
+            { surface: 'ui', defaultSessionId: 'permission', serverId: 'server-a' });
+        await act(async () => { acknowledgement.reject(new Error('Home unavailable')); });
+        expect(liveActivityUpdate.mock.lastCall?.[0]).toMatchObject({
+            pendingAction: { phase: 'failed', choiceId },
+        });
+        expect(actionExecutorExecute).toHaveBeenCalledTimes(1);
         await act(async () => { screen.tree.unmount(); });
     });
 

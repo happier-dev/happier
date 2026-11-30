@@ -1127,7 +1127,8 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
     }, []);
 
     React.useEffect(() => {
-        if (Platform.OS !== 'ios') return;
+        // Expo drains buffered Live Activity intents on subscription. Wait until the current ask can be resolved.
+        if (Platform.OS !== 'ios' || !isDataReady) return;
 
         let subscription: { remove: () => void };
         try {
@@ -1241,6 +1242,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
             subscription.remove();
         };
     }, [
+        isDataReady,
         liveActivityPolicy,
         previewableLiveActivityKeys,
         liveActivityAdmission.items,
