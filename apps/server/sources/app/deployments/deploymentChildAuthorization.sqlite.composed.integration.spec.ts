@@ -154,7 +154,8 @@ import { auth } from '@/app/auth/auth';
 import { readExternalActionDeploymentDomainPurpose } from '@/app/auth/externalActionDeploymentDomainPurpose';
 import * as loginEligibility from '@/app/auth/enforceLoginEligibility';
 import { hasCurrentExternalActionWorkflowOriginInTx, verifyExternalActionMachineRpcExecution, verifyExternalActionDomainExecutionRequest,
-    isDeploymentNativeHttpPurpose, isDeploymentReadPreparation, readAdmittedFiniteOperationPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
+    isDeploymentNativeHttpPurpose, isDeploymentReadPreparation, readAdmittedFiniteOperationPrincipal,
+    resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { isDeploymentPreparationHttpPurposeInTx, isDeploymentReadOperandInAdmittedScopeInTx,
     isDeploymentEnvironmentHttpReadInAdmittedScopeInTx, readDeploymentSourceReadOperands } from './deploymentPreparationAuthorization';
 import { db } from '@/storage/db';
@@ -7106,6 +7107,171 @@ describe('deployment children retain their controller Action authority', () => {
             const stale = await open(teammateReplacement, teammateDomain.contentArtifactId);
             expect(stale.statusCode, stale.body).toBe(403);
             expect(stale.json()).toMatchObject({ error: 'credential_scope_denied' });
+        }, { authentication: 'real' });
+    });
+
+    it('admits a Team admin with view/use Machine access for HTTP maintenance toggle while refusing authored domains and plain members', async () => {
+        const f = await fixture('team', 'account', { separateControllerCustodian: true });
+        const teammate = await fixture();
+        await db.teamMembership.update({ where: { teamId_accountId: { teamId: f.team!.id, accountId: f.account.id } },
+            data: { role: 'admin' } });
+        await db.teamMembership.create({ data: { teamId: f.team!.id, accountId: teammate.account.id, role: 'member' } });
+        expect(f.controller.accountId).not.toBe(f.account.id);
+
+        const actionId = 'deployments.domains.add' as const;
+        const target = { kind: 'machine' as const, machineId: f.controller.id };
+        const domainRef = await f.content('deployment-domain.v1', {
+            hostname: 'maintained-http.example.test', target: { service: 'web', containerPort: 3000 }, maintenancePage: true,
+        });
+        const domain = await db.deploymentDomain.create({ data: {
+            ...domainRef, environmentId: f.environment.id, targetLinkId: f.link.id, state: 'active', createdByAccountId: f.account.id,
+        } });
+        const adminBearer = await auth.createToken(f.account.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const memberBearer = await auth.createToken(teammate.account.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+
+        const dispatched: Parameters<ExternalActionDaemonDispatcher>[0][] = [];
+        const dispatch: ExternalActionDaemonDispatcher = async request => {
+            dispatched.push(request);
+            return { kind: 'placement_error', code: 'target_unavailable' };
+        };
+
+        await withAuthenticatedTestApp(app => {
+            registerExternalActionRoutes(app, { dispatch });
+            registerDeploymentRoutes(app);
+            artifactsRoutes(app);
+        }, async app => {
+            const mintRoute = `/v1/actions/${actionId}/execution-authorization`;
+            const relayRoute = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`;
+
+            for (const maintenancePage of [false, true] as const) {
+                const envelope = {
+                    v: 1 as const,
+                    requestId: crypto.randomUUID(),
+                    target,
+                    input: {
+                        serverId,
+                        environmentId: f.environment.id,
+                        domainId: domain.id,
+                        expectedRevision: f.environmentRevision,
+                        targetLinkId: f.link.id,
+                        expectedTargetLinkRevision: f.link.revision,
+                        requestKey: crypto.randomUUID(),
+                        contentArtifactId: domain.contentArtifactId,
+                        contentHeaderVersion: domain.contentHeaderVersion,
+                        contentBodyVersion: domain.contentBodyVersion,
+                        expectedDomainRevision: domain.revision,
+                        maintenancePage,
+                    },
+                };
+                const minted = await app.inject({
+                    method: 'POST',
+                    url: mintRoute,
+                    headers: { authorization: `Bearer ${adminBearer}` },
+                    payload: { v: 1, machineId: f.controller.id, envelope },
+                });
+                expect(minted.statusCode, minted.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                expect(authorization.binding.admittedMachineRole).toBe('use');
+
+                const relayAdmission = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                    actorAccountId: f.account.id,
+                    machineId: f.controller.id,
+                    actionId,
+                    carrier: 'home_relay',
+                    executionBinding: authorization.binding,
+                }));
+                expect(relayAdmission).toMatchObject({ kind: 'admitted', role: 'use', machineId: f.controller.id });
+
+                const relayed = await app.inject({
+                    method: 'POST',
+                    url: relayRoute,
+                    headers: { authorization: `Bearer ${adminBearer}` },
+                    payload: ExternalActionExecutionAuthorizationRequestV1Schema.parse({
+                        v: 1, machineId: f.controller.id, envelope, executionAuthorization: authorization,
+                    }),
+                });
+                expect(dispatched.at(-1)?.executionAuthorization?.token, relayed.body).toBe(authorization.token);
+
+                const artifactPath = `/v1/artifacts/${domain.contentArtifactId}`;
+                const opened = await app.inject({
+                    method: 'GET',
+                    url: artifactPath,
+                    headers: createExternalActionAuthorizedRequestHeaders({
+                        authorization,
+                        effectActionId: actionId,
+                        target,
+                        method: 'GET',
+                        path: artifactPath,
+                        installationId: f.controller.installationId,
+                        privateKey: f.controller.keys.secretKey,
+                    }),
+                });
+                expect(opened.statusCode, opened.body).toBe(200);
+            }
+
+            // Negative control 1: authored deployments.domains.add (no maintenanceSource) still requires Machine manage.
+            const authoredRef = await f.content('deployment-domain.v1', {
+                hostname: 'authored-new.example.test', target: { service: 'web', containerPort: 3000 },
+            });
+            const authoredEnvelope = {
+                v: 1 as const,
+                requestId: crypto.randomUUID(),
+                target,
+                input: {
+                    serverId,
+                    environmentId: f.environment.id,
+                    domainId: crypto.randomUUID(),
+                    expectedRevision: f.environmentRevision,
+                    targetLinkId: f.link.id,
+                    expectedTargetLinkRevision: f.link.revision,
+                    requestKey: crypto.randomUUID(),
+                    ...authoredRef,
+                },
+            };
+            const authoredMinted = await app.inject({
+                method: 'POST',
+                url: mintRoute,
+                headers: { authorization: `Bearer ${adminBearer}` },
+                payload: { v: 1, machineId: f.controller.id, envelope: authoredEnvelope },
+            });
+            expect(authoredMinted.statusCode, authoredMinted.body).toBe(403);
+            expect(authoredMinted.json()).toMatchObject({
+                error: 'credential_scope_denied',
+                failureCause: { errorCode: 'machine_manage_required' },
+            });
+
+            // Negative control 2: plain Team member (role: member, canManage: false) is still refused for maintenance toggle.
+            const memberEnvelope = {
+                v: 1 as const,
+                requestId: crypto.randomUUID(),
+                target,
+                input: {
+                    serverId,
+                    environmentId: f.environment.id,
+                    domainId: domain.id,
+                    expectedRevision: f.environmentRevision,
+                    targetLinkId: f.link.id,
+                    expectedTargetLinkRevision: f.link.revision,
+                    requestKey: crypto.randomUUID(),
+                    contentArtifactId: domain.contentArtifactId,
+                    contentHeaderVersion: domain.contentHeaderVersion,
+                    contentBodyVersion: domain.contentBodyVersion,
+                    expectedDomainRevision: domain.revision,
+                    maintenancePage: false,
+                },
+            };
+            const memberMinted = await app.inject({
+                method: 'POST',
+                url: mintRoute,
+                headers: { authorization: `Bearer ${memberBearer}` },
+                payload: { v: 1, machineId: f.controller.id, envelope: memberEnvelope },
+            });
+            expect(memberMinted.statusCode, memberMinted.body).toBe(403);
+            expect(memberMinted.json()).toMatchObject({ error: 'credential_scope_denied' });
         }, { authentication: 'real' });
     });
 

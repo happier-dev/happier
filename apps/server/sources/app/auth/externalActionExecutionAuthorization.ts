@@ -235,7 +235,7 @@ import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/p
 import { SessionBoardMutationV1Schema } from '@happier-dev/protocol/sessions/board/mutations';
 import { SessionSystemRecordAddressSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordAddress';
 import { projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { projectExternalActionDeploymentReadEnvelopeAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionDeploymentNativeEnvelopeAdmissionV1, projectExternalActionDeploymentReadEnvelopeAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isEnvironmentDatabaseAdmissionV1, isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { SCM_REVIEWED_MARKS_KV_PREFIX, buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -530,6 +530,24 @@ function isEnvironmentDatabaseAction(input: ExternalActionExecutionMachineAdmiss
     return isEnvironmentDatabaseAdmissionV1(admission);
 }
 
+/** A stored-Domain maintenance replacement (`deployments.domains.add` carrying `maintenanceSource`),
+ * whose Environment manager authority and retained Domain revision are decided by the deployment
+ * root admission and Domain owners rather than controller Machine `manage` custody. */
+function isDeploymentDomainMaintenanceAction(input: ExternalActionExecutionMachineAdmissionInput): boolean {
+    if (input.actionId !== 'deployments.domains.add') return false;
+    let admission: ExternalActionExecutionAuthorizationBindingV1['deploymentNativeAdmission'];
+    try {
+        admission = input.envelope
+            ? projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId: input.actionId, envelope: input.envelope })
+            : input.executionBinding?.actionId === input.actionId ? input.executionBinding.deploymentNativeAdmission : undefined;
+    } catch {
+        return false;
+    }
+    return isDeploymentDomainNativeAdmissionV1(admission)
+        && admission.actionId === 'deployments.domains.add'
+        && admission.maintenanceSource !== undefined;
+}
+
 async function resolveExternalActionExecutionMachineAccessInTx(
     reader: Tx, input: ExternalActionExecutionMachineAdmissionInput,
 ): Promise<ExternalActionExecutionMachineAdmission | InvalidExternalActionMachineEnvelope> {
@@ -619,7 +637,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     // Exact native binding admission is mandatory even for a controller manager.
     if (input.actionId === 'machines.managed.credentials.install') return resolveManagedNativeCredentialActionMachineAdmissionInTx(reader, { ...input, actionId: input.actionId });
     if (input.actionId === MANAGED_EXEC_ACTION_ID_V1) return resolveManagedActionMachineAdmissionInTx(reader, input);
-    if (isEnvironmentDatabaseAction(input)) {
+    if (isEnvironmentDatabaseAction(input) || isDeploymentDomainMaintenanceAction(input)) {
         // P3 M7: the Environment owner admits the person for its database target at
         // mint, and the receiving daemon runs only that exact Action and target.
         // This Machine carries it with Use, like other stored deployment work.
