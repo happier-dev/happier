@@ -446,42 +446,48 @@ test('apps/server, apps/cli and apps/ui are selected when the range touches the 
   assert.deepEqual(commitTypecheckApps({ repo, base: `${unrelatedSha}^`, tree: unrelatedSha }), []);
 });
 
-test('an app scope keeps a per-file, per-code baseline: only a count increase is new, and it is attributed to the commit that raised it', async t => {
+test('an app reports a new diagnostic when the same commit fixes another error with the same code', async t => {
   const { repo } = await workspace(t);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-app-typecheck-'));
   t.after(() => rm(state, { recursive: true, force: true }));
   t.after(() => { try { git('worktree', 'unlock', join(state, 'worktree')); git('worktree', 'remove', '--force', join(state, 'worktree')); } catch {} });
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
-  const step = async (label, files) => {
-    for (const [path, content] of Object.entries(files)) await writeFile(join(repo, path), content);
-    await writeFile(join(repo, '.tree-marker'), `${label}\n`);
+  const step = async (label, source) => {
+    const lines = source.trim().split('\n');
+    const diagnostics = lines.flatMap((line, index) => {
+      const match = /\/\/ TS(\d+) (.+)$/u.exec(line);
+      return match ? [(index + 1) + ':' + match[1] + ':' + match[2]] : [];
+    });
+    await writeFile(join(repo, 'apps/cli/src/index.ts'), lines.join('\n') + '\n');
+    await writeFile(join(repo, 'apps/cli/errors.txt'), diagnostics.join('\n') + '\n');
+    await writeFile(join(repo, '.tree-marker'), label + '\n');
     git('add', '-A');
     git('commit', '--quiet', '-m', label);
     return git('rev-parse', 'HEAD');
   };
-  // The app already has errors at HEAD (apps/server: 3,520 at 2026-11-16); they are the baseline, never posted.
-  await step('c0', { 'apps/cli/src/index.ts': 'export const a = 0;\n', 'apps/cli/errors.txt': '10:2322:old a\n20:2322:old b\n30:2339:old c\n' });
-  // The first pass checks the newest commit against its parent, so start from a commit that adds nothing.
-  const c0 = await step('c0b', { 'apps/cli/src/index.ts': 'export const a = 10;\n' });
+  const source = [
+    'export const a: number = "a"; // TS2322 old a',
+    'export const b: number = "b"; // TS2322 old b',
+    'export const c = a.missing; // TS2339 old c',
+  ].join('\n');
+  const c0 = await step('c0', source);
   const compiled = [];
   const posts = [];
   const options = { repo, env, scope: 'apps/cli', compile: fakeCompiler(compiled), bootstrap: () => {}, remote: null, post: entry => posts.push(entry), boardPaths: [], log: () => {} };
   await rollingHeadTypecheckPass(options);
   assert.equal(posts.length, 0, 'existing app errors are the baseline');
-  // c1 only shifts every line (an edit above them): the per-file, per-code counts are unchanged.
-  const c1 = await step('c1', { 'apps/cli/src/index.ts': 'export const a = 1;\n', 'apps/cli/errors.txt': '15:2322:old a\n25:2322:old b\n35:2339:old c\n' });
-  // c2 adds one TS2322 in the same file; c3 shifts again.
-  const c2 = await step('c2', { 'apps/cli/src/index.ts': 'export const a = 2;\n', 'apps/cli/errors.txt': '15:2322:old a\n25:2322:old b\n35:2339:old c\n40:2322:new d\n' });
-  await step('c3', { 'apps/cli/src/index.ts': 'export const a = 3;\n', 'apps/cli/errors.txt': '16:2322:old a\n26:2322:old b\n36:2339:old c\n41:2322:new d\n' });
+  const shifted = '// A comment moves the existing errors.\n' + source;
+  await step('c1', shifted);
+  const replaced = shifted.replace('export const b: number = "b"; // TS2322 old b', 'export const b = 0;')
+    + '\nexport const d: number = "d"; // TS2322 new d';
+  const c2 = await step('c2', replaced);
+  await step('c3', '// The new error survives another line shift.\n' + replaced);
   const red = await rollingHeadTypecheckPass(options);
   assert.equal(red.base, c0);
-  assert.deepEqual(red.attributions.map(entry => [entry.commit, entry.rows.map(row => `${row.file}:TS${row.code}`)]),
-    [[c2, ['apps/cli/src/index.ts:TS2322']]], `c1 (line shift only) is never blamed; got ${JSON.stringify(red.attributions)}`);
+  assert.deepEqual(red.attributions.map(entry => [entry.commit, entry.rows.map(row => row.text)]), [[c2, ['new d']]]);
   assert.equal(posts.length, 1);
   assert.match(posts[0], new RegExp(c2.slice(0, 11)));
-  void c1;
-  // The packages scope keeps its own recorded HEAD: the app pass did not advance it.
   assert.equal(existsSync(join(state, 'rolling-head')), false);
 });
 

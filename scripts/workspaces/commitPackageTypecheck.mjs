@@ -22,7 +22,7 @@
 // HEAD, own admission identity via --projects, so the broker sizes each from its own recorded peak). An
 // app scope compiles only when the range since its last check touches the app or a package it depends
 // on, once per range (never per commit). Apps carry thousands of known errors, so their baseline is
-// per file and error code: only a count increase is new, and it is bisected to the raising commit.
+// by remapped source occurrence, and any additions are bisected to the introducing commit.
 //
 // The commit gate (commitGateTypecheck, entry commitGateTypecheck.mjs; P03-GATE-TC 2026-11-18) reuses this owner per
 // packet: the packages/* and packages/plugins/* workspaces the packet itself touches (no dependents), its tree against
@@ -649,22 +649,6 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
   return { rowsAt, rowsAtMany, timings };
 }
 
-/** App baseline: per file and error code. Where the head has more rows than the base, the excess (its
- * last rows in source order) is new; line moves never are. Monotone, so bisection can find the raising commit. */
-function countIncreases(base, head) {
-  const key = row => `${row.file}\0${row.code}`;
-  const baseCounts = new Map();
-  for (const row of base) baseCounts.set(key(row), (baseCounts.get(key(row)) ?? 0) + 1);
-  const groups = new Map();
-  for (const row of head) groups.set(key(row), [...(groups.get(key(row)) ?? []), row]);
-  const fresh = [];
-  for (const [group, rows] of groups) {
-    const excess = rows.length - (baseCounts.get(group) ?? 0);
-    if (excess > 0) fresh.push(...[...rows].sort((a, b) => a.line - b.line || a.column - b.column).slice(-excess));
-  }
-  return fresh;
-}
-
 /** The head rows (same objects) new against the base, per package (commitTypeCoherenceDiagnostics owns the comparison). */
 function freshBetween(git, baseTree, headTree, packages, baseRows, headRows) {
   // Hunks only for files the range changes; unchanged files keep every position.
@@ -679,7 +663,6 @@ function freshBetween(git, baseTree, headTree, packages, baseRows, headRows) {
     // complete base nothing can be judged: every head diagnostic would look new.
     if (!head) { (base ? incomplete : unavailable).push(dir); continue; }
     if (!base) { unavailable.push(dir); continue; }
-    if (isAppScope(dir)) { for (const row of countIncreases(base, head)) fresh.push({ dir, row }); continue; }
     const files = new Set(base.map(row => row.file).filter(file => changedFiles.has(file)));
     const hunks = new Map([...files].map(file => [file, diagnosticHunks(git(['diff', '--no-ext-diff', '--no-textconv',
       '--no-color', '--no-renames', '--unified=0', baseTree, headTree, '--', file]))]));
