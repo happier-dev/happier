@@ -12908,6 +12908,7 @@ export async function startDaemonSessionControlRuntime(
       ...(params.isShuttingDown
         ? { isShuttingDown: params.isShuttingDown }
         : {}),
+      purgeBrowserStorageForLogout: async () => { await devicesRole()?.browser.purgeForLogout(); },
       beforeShutdown: async () => {
         const beforeShutdown = params.beforeShutdown;
         await runControlRuntimeShutdownPhases(

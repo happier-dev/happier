@@ -17,7 +17,6 @@ import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalo
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { continueConfidentialActionInputs, continueConfidentialSecretFill, type ConfidentialActionInputsContinuationResult,
     type ConfidentialSecretContinuationResult } from '@/sync/ops/actions/confidentialSecretContinuation';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import { t } from '@/text';
 import { resolveConfidentialFillOutcome, resolveConfidentialInputsOutcome, resolveConfidentialSecretSaveName, resolveConfidentialSubmitOutcome,
     type ConfidentialActionInput, type ConfidentialActionInputsApproval, type ConfidentialSecretApproval as ReviewedFill } from './confidentialSecretApprovalModel';
@@ -26,9 +25,10 @@ type Account = Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
 type SavedChoice = Extract<PrivateSecretChoiceV1, { kind: 'saved' }>;
 type SelectSaved = (choice: SavedChoice, name: string | null) => void;
 
-function SavedCatalogRows(props: Readonly<{ account: Account; personal: readonly SavedSecret[];
+/** The picker consumes the captured Account's resource catalog directly. */
+function SavedChoicePicker(props: Readonly<{ account: Account;
     selected: SavedChoice | null; disabled: boolean; onSelect: SelectSaved }>) {
-    const catalog = useSavedSecretCatalog({ scope: props.account.accountLifetime.scope, personalSecrets: props.personal });
+    const catalog = useSavedSecretCatalog({ scope: props.account.accountLifetime.scope });
     return <SecretsList secrets={catalog.personalSecrets} sharedEntries={catalog.sharedEntries}
         resolveSharedReference={catalog.resolveReference} sharedCatalogError={catalog.errorCause}
                 sharedCatalogStale={catalog.stale}
@@ -45,21 +45,6 @@ function SavedCatalogRows(props: Readonly<{ account: Account; personal: readonly
         }} />;
 }
 
-/** Demand-mounted: the catalog is read only once the person opens "Use a saved secret". */
-function SavedChoicePicker(props: Readonly<{ account: Account; selected: SavedChoice | null;
-    disabled: boolean; onSelect: SelectSaved }>) {
-    const [personal, setPersonal] = React.useState<readonly SavedSecret[] | null>(null);
-    const [failed, setFailed] = React.useState(false);
-    React.useEffect(() => {
-        let current = true;
-        void props.account.readSettings().then(settings => {
-            if (current && props.account.accountLifetime.isCurrent()) setPersonal(settings.secrets);
-        }, () => { if (current) setFailed(true); });
-        return () => { current = false; };
-    }, [props.account]);
-    return personal ? <SavedCatalogRows {...props} personal={personal} />
-        : <Item title={t(failed ? 'approvals.confidential.unavailable' : 'approvals.confidential.loading')} mode="info" showChevron={false} />;
-}
 
 type ReviewedApproval = ReviewedFill | ConfidentialActionInputsApproval;
 type Draft = Readonly<{ value: string; saved: Readonly<{ choice: SavedChoice; name: string | null }> | null;

@@ -43,6 +43,7 @@ import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } f
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storage';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
@@ -85,6 +86,7 @@ let rememberOutcomeUnknown = false;
 let holdPrivateReply: Promise<void> | null = null;
 let rememberedResource: SharedSavedSecretCreateInputV1 | null = null;
 let savedResourceForChoice = false;
+let legacySettingsUnavailable = false;
 const savedResourceRef = formatSharedSavedSecretRefV1('secret-1');
 let sessionInventory: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>[] = [];
 
@@ -124,11 +126,13 @@ describe('confidential approval human continuation', () => {
     beforeAll(loadSyncSingletonForTests);
     beforeEach(async () => {
         savedResourceForChoice = false;
+        legacySettingsUnavailable = false;
         sessionInventory = [];
         deliveries = []; writes = []; uncertain = false; submitUnknown = false; refusal = null; rememberSucceeds = false; rememberOutcomeUnknown = false; rememberedResource = null; holdPrivateReply = null;
         connection = await restoreServerAccountForTest({ serverUrl: 'https://confidential-approval.example.test',
             serverIdentityId: 'srv_confidential-home', accountId: 'account-a', request: createSessionReadBatchFetchBoundary(async (url, init) => {
                 const path = new URL(String(url)).pathname;
+                if (legacySettingsUnavailable && path === '/v2/account/settings') return new Response('{}', { status: 503 });
                 if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
                     id => id === 'machine-1' ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
                 if (sessionInventory.length > 0 && (init?.method ?? 'GET') === 'GET' && (path === '/v2/sessions' || path === '/v2/sessions/active')) {
@@ -368,6 +372,12 @@ describe('confidential approval human continuation', () => {
 
     it('passes a Saved Secret reference and fingerprint, never the hydrated catalog value', async () => {
         savedResourceForChoice = true;
+        // The resource catalog is available even when legacy settings cannot be read.
+        const settingsScope = storage.getState().settingsScope;
+        storage.setState({ settingsScope: null });
+        const persisted = getPersistenceStorage();
+        for (const key of persisted.getAllKeys()) if (key.startsWith('account-settings')) persisted.delete(key);
+        legacySettingsUnavailable = true;
         const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
         const screen = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" />);
         await enterOnceValue(screen);
@@ -377,6 +387,7 @@ describe('confidential approval human continuation', () => {
         await screen.pressByTestIdAsync('approvals.secret-saved.header');
         await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${savedResourceRef}`)).toBeTruthy());
         await act(async () => { screen.pressByTestId(`saved-secret:${savedResourceRef}`); });
+        storage.setState({ settingsScope });
         // Picking it replaces the typed value; there is nothing new to save.
         expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
         expect(screen.findByTestId('approvals.secret-remember')).toBeFalsy();

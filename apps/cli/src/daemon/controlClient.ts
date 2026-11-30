@@ -1354,10 +1354,12 @@ export async function checkExecutionRunConnectedServicesGenerationCurrent(
 }
 
 export async function stopDaemonHttp(params: {
+  logout?: boolean;
   stopSessions?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<void> {
   const result = await daemonPost('/stop', {
+    ...(params.logout === true ? { logout: true } : {}),
     ...(params.stopSessions === true ? { stopSessions: true } : {}),
   }, { signal: params.signal });
   if (result?.error) {
@@ -1699,6 +1701,7 @@ export async function forceStopKnownDaemonPid(pid: number): Promise<DaemonStopRe
 }
 
 export async function stopDaemon(params: {
+  logout?: boolean;
   stopSessions?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<DaemonStopResult> {
@@ -1732,6 +1735,7 @@ export async function stopDaemon(params: {
     // Try HTTP graceful stop
     try {
       await stopDaemonHttp({
+        logout: params.logout,
         stopSessions: params.stopSessions === true,
         signal: params.signal,
       });

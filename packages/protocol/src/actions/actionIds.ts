@@ -1323,3 +1323,12 @@ export function keepsReviewedRequestOnConfirmV1(actionId: string): boolean {
     || isWorkspaceSyncRelationshipWriteActionId(actionId)
     || actionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1;
 }
+
+/** Inspection and retirement use the retained source even after provider removal. */
+export const COMPUTER_RECOVERY_ACTION_IDS_V1 = [
+  'computer.target.get', 'computer.control.status', 'computer.control.interrupt',
+  'computer.control.handBack', 'computer.target.close',
+] as const;
+export function isComputerRecoveryActionIdV1(actionId: string): actionId is typeof COMPUTER_RECOVERY_ACTION_IDS_V1[number] {
+  return (COMPUTER_RECOVERY_ACTION_IDS_V1 as readonly string[]).includes(actionId);
+}

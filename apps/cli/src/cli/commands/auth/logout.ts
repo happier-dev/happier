@@ -70,7 +70,7 @@ export async function handleAuthLogout(args: string[], signal?: AbortSignal): Pr
         }
         let daemonStopIncomplete: Error | null = null;
         try {
-          const stopped = await stopDaemon();
+          const stopped = await stopDaemon({ logout: true, signal });
           if (stopped.status === 'stopped') {
             console.log(ok('Stopped the daemon'));
           }

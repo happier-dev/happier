@@ -1,9 +1,9 @@
 import type { RecordingStorageOwner } from '../recording/service';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { COMPUTER_RECORDING_ACTION_IDS_V1, isComputerRecordingActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { COMPUTER_RECORDING_ACTION_IDS_V1, isComputerRecordingActionIdV1, isComputerRecoveryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/computer';
 import { createComputerRecording, type ComputerRecordingOptions, type ComputerRecordingActionInput } from './recording';
-import { ComputerInputRequestV1Schema, ComputerTargetRequestV1Schema, ComputerTargetsListRequestV1Schema, ComputerMachineRequestV1Schema, ComputerTargetSelectRequestV1Schema, ComputerOpenSettingsRequestV1Schema, computerSourceIdentityKeyV1, resolveComputerAccess } from '@happier-dev/protocol/computer/v1';
+import { ComputerInputRequestV1Schema, ComputerTargetRequestV1Schema, ComputerTargetsListRequestV1Schema, ComputerTargetSelectRequestV1Schema, ComputerOpenSettingsRequestV1Schema, computerSourceIdentityKeyV1, resolveComputerAccess } from '@happier-dev/protocol/computer/v1';
 import type { ComputerTargetV1, RuntimeActionExecute, RuntimeActionIdV1 } from '@happier-dev/protocol';
 import type { MachineLiveStreamCaptureRegistry, MachineLiveStreamRegisteredCaptureSource } from '../peer/mediation/stream/captureRegistry';
 import { computerTargetKey, createComputerCaptureSource } from './source';
@@ -151,12 +151,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       const clipboard = actionId === 'computer.clipboard.read' || actionId === 'computer.clipboard.write';
       const list = actionId === 'computer.targets.list';
       const requiresConsent = getActionSpec(actionId).approvalPolicy?.computerConsent === true || clipboard;
-      const parsed = (isComputerRecordingActionIdV1(actionId) ? COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId] : list ? ComputerTargetsListRequestV1Schema
-        : actionId === 'computer.target.get' ? ComputerMachineRequestV1Schema
-        : actionId === 'computer.target.select' ? ComputerTargetSelectRequestV1Schema
-        : actionId === 'computer.permissions.openSettings' ? ComputerOpenSettingsRequestV1Schema
-        : actionId === 'computer.clipboard.write' ? ComputerClipboardWriteRequestV1Schema : actionId === 'computer.input'
-        ? ComputerInputRequestV1Schema : ComputerTargetRequestV1Schema).safeParse(rawInput);
+      const parsed = COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS].safeParse(rawInput);
       if (!parsed.success) return failure('invalid_parameters');
       if (parsed.data.machineId !== input.machineId) return failure('computer_machine_mismatch');
       context.signal?.throwIfAborted();
@@ -189,7 +184,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       const selection = (provider: ComputerProviderIdV1) => selectionFor(sourceIdentity, provider, desktopKey);
       const settings = input.resolveProviderSettings?.();
       const requestedProvider = parsed.data.provider;
-      const recovery = ['computer.target.get', 'computer.control.status', 'computer.control.interrupt', 'computer.control.handBack', 'computer.target.close'].includes(actionId);
+      const recovery = isComputerRecoveryActionIdV1(actionId);
       const requestedSourceId = 'sourceId' in parsed.data ? parsed.data.sourceId : undefined;
       const recoverySource = recovery && requestedSourceId
         ? input.registry.list().find(entry => entry.computer && computerSourceIdentityKeyV1(entry.computer.sourceIdentity) === computerSourceIdentityKeyV1(sourceIdentity)

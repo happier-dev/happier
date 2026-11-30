@@ -740,6 +740,7 @@ export function createDaemonControlApp({
   spawnSession,
   requestShutdown,
   beforeShutdown,
+  purgeBrowserStorageForLogout,
   isShuttingDown,
   admissionDrain: suppliedAdmissionDrain,
   onHappySessionWebhook,
@@ -809,6 +810,7 @@ export function createDaemonControlApp({
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
   requestShutdown: () => void;
   beforeShutdown?: () => Promise<void>;
+  purgeBrowserStorageForLogout?: () => Promise<void>;
   // True once daemon shutdown / control-server stop has begun. Recovery handlers early-return when
   // set so switch/restart work is never run into a tearing-down daemon (a deferral, not an attempt).
   isShuttingDown?: () => boolean;
@@ -4535,6 +4537,7 @@ export function createDaemonControlApp({
     schema: {
       body: z.nullish(z.strictObject({
           stopSessions: z.optional(z.boolean()),
+          logout: z.optional(z.boolean()),
         })),
       response: {
         200: z.object({
@@ -4594,6 +4597,9 @@ export function createDaemonControlApp({
       }
     }
 
+    // Logout uses the live profile owner before shutdown retires its engines.
+    if (request.body?.logout === true) await purgeBrowserStorageForLogout?.();
+
     admissionDrain.beginShutdown();
 
     // Accepted Stop survives a lost caller, but teardown must not race a
@@ -4641,6 +4647,7 @@ export function startDaemonControlServer({
   spawnSession,
   requestShutdown,
   beforeShutdown,
+  purgeBrowserStorageForLogout,
   isShuttingDown,
   admissionDrain,
   onHappySessionWebhook,
@@ -4710,6 +4717,7 @@ export function startDaemonControlServer({
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
   requestShutdown: () => void;
   beforeShutdown?: () => Promise<void>;
+  purgeBrowserStorageForLogout?: () => Promise<void>;
   // True once daemon shutdown / control-server stop has begun. Recovery handlers early-return when
   // set so switch/restart work is never run into a tearing-down daemon (a deferral, not an attempt).
   isShuttingDown?: () => boolean;
@@ -4845,6 +4853,7 @@ export function startDaemonControlServer({
       spawnSession,
       requestShutdown,
       beforeShutdown,
+      purgeBrowserStorageForLogout,
       isShuttingDown,
       admissionDrain,
       onHappySessionWebhook,
