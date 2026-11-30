@@ -289,7 +289,7 @@ describe("review comment operations", () => {
             expect(current).toMatchObject({ state: transition.toState, reviewTriageStatus: decision });
             expect(current.transitions.at(-1)).toMatchObject({ reviewTriageStatus: decision,
                 transitionedBy: principal.actor, bulkActionId: result.bulkActionId });
-            expect((await operations.get({ ...principal, input: { projectId: "project-1", commentId: current.id, includeHistory: true } })).comment)
+            expect((await operations.get({ ...principal, input: { commentId: current.id, includeHistory: true } })).comment)
                 .toMatchObject({ reviewTriageStatus: decision, serverRevision: current.serverRevision });
         }
     });

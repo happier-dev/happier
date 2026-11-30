@@ -128,7 +128,7 @@ describe('Review comment structural SQL paging', () => {
         });
         const principal = { accountId, storageMode: 'plain' as const, actor: { kind: 'user' as const, userId: accountId },
             reviewAccess: { reviewId, ownerAccountId: accountId, level: 'owner' as const, encryptionMode: 'plain' as const } };
-        const comments = [];
+        const comments: Awaited<ReturnType<typeof operations.create>>['comment'][] = [];
         for (let index = 0; index < 10; index++) {
             comments.push((await operations.create({ ...principal, input: { reviewId,
                 anchor: { kind: 'file', filePath: `publication-${index}.ts` }, snapshot: { kind: 'none', capturedAt: 1 },
@@ -251,7 +251,7 @@ describe('Review comment structural SQL paging', () => {
         });
         const principal = { accountId, storageMode: 'plain' as const, actor: { kind: 'user' as const, userId: accountId },
             reviewAccess: { reviewId, ownerAccountId: accountId, level: 'owner' as const, encryptionMode: 'plain' as const } };
-        const comments = [];
+        const comments: Awaited<ReturnType<typeof operations.create>>['comment'][] = [];
         for (let index = 0; index < 3; index++) {
             comments.push((await operations.create({ ...principal, input: { reviewId,
                 anchor: { kind: 'file', filePath: `stale-${index}.ts` }, snapshot: { kind: 'none', capturedAt: 1 },

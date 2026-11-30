@@ -210,7 +210,7 @@ describe('Review finding ingestion database cost contract', () => {
                         reviewMetadata: { create: { subjectKind: 'comparison', sourceKind: 'direct',
                             state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1) } } } });
                     const otherContext = { ...context, resource: { ...resource, reviewId: otherReviewId,
-                        commitment: (purpose: Parameters<typeof resource.commitment>[0], input: unknown) => computeCanonicalDomainSeparatedDigest(
+                        commitment: (purpose: Parameters<typeof resource.commitment>[0], input: Parameters<typeof resource.commitment>[1]) => computeCanonicalDomainSeparatedDigest(
                             REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [otherReviewId, purpose, input]) } };
                     const shared = makeItem(21);
                     const other = (item: ReturnType<typeof makeItem>) => ({ ...item, context: otherContext,

@@ -73,7 +73,7 @@ export function decodeReviewCommentEventSensitiveFromStorage(params: Readonly<{
             ...event,
             event: {
                 ...event.event,
-                sensitiveEnvelope: stored.sensitive,
+                sensitiveEnvelope: { t: "encrypted", c: stored.sensitive.c },
             },
         };
     }

@@ -169,9 +169,15 @@ export async function readAdmittedReviewCountsInTx(tx: Tx, reviewIds: readonly s
             WHERE ${col('c', 'review_id')} IN (${prismaRuntime.join(chunk)}) AND ${roots('c')}
             GROUP BY ${col('c', 'review_id')}, ${col('c', 'finding_severity')}`));
     }
-    const counts = new Map(reviewIds.map(id => [id, {
-        total: 0, needsDecision: 0, blockingCount: 0, findingsBySeverity: {} as Partial<Record<ReviewFindingSeverity, number>>,
-    }] as const));
+    const counts = new Map<string, {
+        total: number;
+        needsDecision: number;
+        blockingCount: number;
+        findingsBySeverity: Partial<Record<ReviewFindingSeverity, number>>;
+    }>();
+    for (const id of reviewIds) {
+        counts.set(id, { total: 0, needsDecision: 0, blockingCount: 0, findingsBySeverity: {} });
+    }
     for (const row of rows) {
         const review = counts.get(row.reviewId)!;
         const total = Number(row.total);
