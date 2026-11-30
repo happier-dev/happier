@@ -28,7 +28,9 @@ export function createExternalActionRuntime(
     pluginId: string,
   ) => TargetActionApprovalReplayPlacementV1 | null,
   onServicesSeed?: (seed: PluginActionsServiceSeed) => void,
-  serviceOwners?: Pick<ReturnType<typeof createProductionPluginInvocationServiceOwners>, 'createServices' | 'resolveHostBinding'>,
+  serviceOwners?: Pick<ReturnType<typeof createProductionPluginInvocationServiceOwners>, 'createServices' | 'resolveHostBinding'>
+    & Partial<Pick<ReturnType<typeof createProductionPluginInvocationServiceOwners>,
+      'beginDiagnosticScope' | 'redactDiagnosticText' | 'completeDiagnosticScope'>>,
   dangerLevel: 'safe' | 'writesRemote' = 'safe',
   activationOnly?: () => void,
   actionOptions: Readonly<{
@@ -192,6 +194,9 @@ export function createExternalActionRuntime(
       scopedGrants: [],
       operatingSystemAuthorization: [],
     }),
+    beginDiagnosticScope: serviceOwners?.beginDiagnosticScope,
+    redactDiagnosticText: serviceOwners?.redactDiagnosticText,
+    completeDiagnosticScope: serviceOwners?.completeDiagnosticScope,
     resolveHostBinding: serviceOwners?.resolveHostBinding ?? createTargetActionHostBindingResolver(),
     resolveHostPolicy: createTargetActionHostPolicyResolver(),
     createServices: (seed, binding) => {

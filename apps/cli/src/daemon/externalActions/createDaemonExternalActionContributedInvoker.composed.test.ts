@@ -1138,7 +1138,9 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     { liveOnly: true, outcome: 'uncertain', lostDecisionRead: false },
     { liveOnly: true, outcome: 'receipt_unknown', lostDecisionRead: false },
   ] as const)('settles a shared contributed approval with the credential admitted through its real Plugin service (liveOnly=$liveOnly, outcome=$outcome, lostDecisionRead=$lostDecisionRead)', async ({ liveOnly, outcome, lostDecisionRead }) => {
-    const source = createSharedBotContributedContext('session');
+    const attribution = { requestRef: 'bob-original-request', requester: { serverId: 'server-external', accountId: 'bob' },
+      persona: { serverId: 'server-external', sessionId: 'original-manager-session' }, origin: null };
+    const source = createSharedBotContributedContext('session', undefined, attribution);
     const service = { pluginId: 'acme.external', localId: 'credentials' };
     const purpose = { consumer: { pluginId: 'acme.external', localId: 'inspect' }, purpose: 'release' };
     const account = { service, accountId: 'private-connected-profile' };
@@ -1168,7 +1170,9 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       expect(material).toEqual({ kind: 'environment', env: { RELEASE_TOKEN: 'private-release-token' } });
       effects += 1;
       if (outcome === 'failed') throw new PluginError({ code: 'release_refused', message: secret });
-      if (outcome === 'uncertain') controller.abort();
+      if (outcome === 'uncertain') {
+        throw new PluginError({ code: 'plugin_action_outcome_unknown', message: 'The provider lost the response after sending the update' });
+      }
     }, undefined, undefined, undefined, owners, 'writesRemote', undefined, { surfaces: ['agent'], hostAccess: [{
       id: 'release', capability: 'connectedAccounts', reason: 'Publish the approved release',
       scope: { serviceRefs: ['credentials'], operations: ['use'], materializationKinds: ['environment'] },
@@ -1194,14 +1198,16 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         },
       }),
     });
-    const attribution = { requestRef: 'bob-original-request', requester: { serverId: 'server-external', accountId: 'bob' },
-      persona: { serverId: 'server-external', sessionId: 'original-manager-session' }, origin: null };
     try {
       const pending = createExternalActionExecutor(invoker).execute('action.invoke', {
         action: { pluginId: 'acme.external', localId: 'inspect' }, input: { title: 'Approved release', ...(liveOnly ? { token: secret } : {}) },
       }, { ...source.context, signal: controller.signal, actionRequestAttributionV1: attribution });
       if (liveOnly) await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount('credential-write')).toBe(1));
-      else expect(await pending).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'credential-write' } });
+      else {
+        const created = await pending;
+        expect(created, JSON.stringify(created)).toMatchObject({ ok: true,
+          result: { kind: 'approval_request_created', artifactId: 'credential-write' } });
+      }
       expect(materializations).toBe(0);
       let readUnavailable = lostDecisionRead;
       let decisionWrites = 0;
@@ -1220,6 +1226,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
             const transition = stored && admitTargetActionApprovalTransition(stored, request);
             if (transition && !transition.ok) return transition;
             stored = TargetActionApprovalRequestV1Schema.parse(request);
+            if (readUnavailable && request.status === 'approved') throw new Error('Consent acknowledgement lost');
             return { ok: true };
           },
         },
@@ -1229,7 +1236,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
           actor: { kind: 'accountUser', accountId: 'bob', relationship: 'sharedApprover' }, isCurrent: async () => true } };
       if (lostDecisionRead) {
         await expect(replay({ artifactId: 'credential-write', decision: 'approve', context }))
-          .resolves.toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+          .resolves.toMatchObject({ ok: false, errorCode: 'approval_update_failed' });
         expect(stored).toMatchObject({ status: 'approved', decision: { kind: 'approve' } });
         expect(TargetActionApprovalRequestV1Schema.parse(stored).execution).toBeUndefined();
         expect(effects).toBe(0);
@@ -1801,7 +1808,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         runtime.targetActionInvocations?.dispose();
         await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(0));
         await expect(pending).resolves.toMatchObject({ ok: false });
-        await expect(replay({ artifactId, decision: 'approve' })).resolves.toMatchObject({ ok: false, errorCode: 'approval_stale' });
+        await expect(replay({ artifactId, decision: 'approve' })).resolves.toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable',
+          details: { reason: 'live_invocation_unavailable' } });
         expect(received).toBeUndefined();
         return;
       }
