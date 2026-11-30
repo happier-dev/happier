@@ -51,6 +51,9 @@ For a multi-replica deployment, each Happier process should run with:
 - `METRICS_ENABLED=true`
 - `METRICS_PORT=9090`
 
+In 0.3 development builds, setting `METRICS_ENABLED=false` also turns off
+long event-loop stall warnings that list in-flight HTTP routes and socket events.
+
 Prometheus should scrape:
 
 - every API replica directly

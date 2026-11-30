@@ -49,8 +49,55 @@ describe("runtime metric sampling demand", () => {
         }
     });
 
-    it.each([1500, 0])("reports a %ims stall with only the in-flight route template", async (blockMs) => {
+    it("starts no event-loop sampling for an in-flight HTTP request when metrics are disabled", async () => {
         vi.stubEnv("METRICS_ENABLED", "false");
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as HappierFastify;
+        try {
+            const { enableMonitoring } = await import("@/app/api/utils/enableMonitoring");
+            enableMonitoring(app);
+            let timersDuringRequest: number | undefined;
+            app.get("/diagnostic", async () => {
+                timersDuringRequest = vi.getTimerCount();
+                return { ok: true };
+            });
+
+            expect((await app.inject("/diagnostic")).statusCode).toBe(200);
+            expect(timersDuringRequest).toBe(0);
+        } finally {
+            await app.close();
+            const { initiateShutdown } = await import("@/utils/process/shutdown");
+            await initiateShutdown("runtime-metrics-disabled-request-test");
+            vi.useRealTimers();
+        }
+    });
+
+    it("leaves socket listener registration untouched when metrics are disabled", async () => {
+        vi.stubEnv("METRICS_ENABLED", "false");
+        const { trackRuntimeSocketHandlers } = await import("./runtimeMetrics");
+        const server = createServer();
+        const sockets = new SocketServer(server);
+        let registrationUnchanged: boolean | undefined;
+        sockets.on("connection", socket => {
+            const register = socket.on;
+            trackRuntimeSocketHandlers(socket);
+            registrationUnchanged = socket.on === register;
+            socket.on("diagnostic", acknowledge => acknowledge("ok"));
+        });
+        await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+        const { port } = server.address() as AddressInfo;
+        const client = connectSocket(`http://127.0.0.1:${port}`, { transports: ["websocket"], reconnection: false });
+        try {
+            expect(await client.timeout(10_000).emitWithAck("diagnostic")).toBe("ok");
+            expect(registrationUnchanged).toBe(true);
+        } finally {
+            client.close();
+            await sockets.close();
+        }
+    });
+
+    it.each([1500, 0])("reports a %ims stall with only the in-flight route template", async (blockMs) => {
+        vi.stubEnv("METRICS_ENABLED", "true");
         const { enableMonitoring } = await import("@/app/api/utils/enableMonitoring");
         const { log } = await import("@/utils/logging/log");
         vi.mocked(log).mockClear();
@@ -92,7 +139,7 @@ describe("runtime metric sampling demand", () => {
     });
 
     it.each([999, 1000])("applies the stall threshold at %ims and returns to idle", async (blockMs) => {
-        vi.stubEnv("METRICS_ENABLED", "false");
+        vi.stubEnv("METRICS_ENABLED", "true");
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
         let monotonicMs = 0;
         const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
@@ -136,7 +183,7 @@ describe("runtime metric sampling demand", () => {
     });
 
     it("keeps a registered socket event in flight across an asynchronous handler continuation", async () => {
-        vi.stubEnv("METRICS_ENABLED", "false");
+        vi.stubEnv("METRICS_ENABLED", "true");
         const { trackRuntimeSocketHandlers } = await import("./runtimeMetrics");
         const { log } = await import("@/utils/logging/log");
         vi.mocked(log).mockClear();

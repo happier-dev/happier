@@ -49,7 +49,9 @@ function stopLongBlockSamplingIfIdle(): void {
     }
 }
 
-onShutdown("runtime-metrics", async () => stopLongBlockSampling());
+if (runtimeMetricsEnabled) {
+    onShutdown("runtime-metrics", async () => stopLongBlockSampling());
+}
 
 function reportLongBlock(now: number): void {
     // Measuring from the last sample avoids missing a full second of blocking
@@ -68,6 +70,7 @@ function reportLongBlock(now: number): void {
 }
 
 export function trackRuntimeHttpRequest(response: ServerResponse, route: string, startedAtMs: number): void {
+    if (!runtimeMetricsEnabled) return;
     inFlightHttpRoutes.set(response, { route, startedAtMs });
     startLongBlockSampling();
     // A closed client may never produce a Fastify onResponse callback.
@@ -79,6 +82,7 @@ function finishClosedHttpRequest(this: ServerResponse): void {
 }
 
 export function finishRuntimeHttpRequest(response: ServerResponse): string | undefined {
+    if (!runtimeMetricsEnabled) return;
     const request = inFlightHttpRoutes.get(response);
     if (!request) return;
     // Recovery can finish the blocking request before the timer callback runs.
@@ -90,6 +94,7 @@ export function finishRuntimeHttpRequest(response: ServerResponse): string | und
 }
 
 export function trackRuntimeSocketHandlers(socket: Socket): void {
+    if (!runtimeMetricsEnabled) return;
     const registerHandler = socket.on;
     socket.on = function (event, handler) {
         // The application's registration supplies the template. Lifecycle listeners
