@@ -108,8 +108,52 @@ index caf1e05..45264d3 100644
          pushType: LiveActivityFactory.pushNotificationsEnabled ? .token : nil
        )
  
+diff --git a/ios/LiveActivityInteractionBuffer.swift b/ios/LiveActivityInteractionBuffer.swift
+new file mode 100644
+index 0000000..2e6ab38
+--- /dev/null
++++ b/ios/LiveActivityInteractionBuffer.swift
+@@ -0,0 +1,38 @@
++import Foundation
++
++// LiveActivityIntent performs in the app process, even before Expo observes the event.
++// Keep this separate from Home Screen widget notifications, which have a different lifecycle.
++final class LiveActivityInteractionBuffer {
++  static let shared = LiveActivityInteractionBuffer()
++
++  private let lock = NSLock()
++  private var pending: [[String: Any]] = []
++  private var observer: ObjectIdentifier?
++  private var deliver: (([String: Any]) -> Bool)?
++
++  func send(_ data: [String: Any]) {
++    lock.lock()
++    defer { lock.unlock() }
++    var event = data
++    event["type"] = WidgetsEventType.userEvent.rawValue
++    if deliver?(event) != true {
++      pending.append(event)
++    }
++  }
++
++  func startObserving(_ owner: AnyObject, deliver: @escaping ([String: Any]) -> Bool) {
++    lock.lock()
++    defer { lock.unlock() }
++    observer = ObjectIdentifier(owner)
++    self.deliver = deliver
++    pending.removeAll { deliver($0) }
++  }
++
++  func stopObserving(_ owner: AnyObject) {
++    lock.lock()
++    defer { lock.unlock() }
++    guard observer == ObjectIdentifier(owner) else { return }
++    observer = nil
++    deliver = nil
++  }
++}
 diff --git a/ios/Widgets/AppIntent.swift b/ios/Widgets/AppIntent.swift
-index 2c45354..5fbc5e1 100644
+index 2c45354..5f89526 100644
 --- a/ios/Widgets/AppIntent.swift
 +++ b/ios/Widgets/AppIntent.swift
 @@ -73,30 +73,86 @@ struct WidgetUserInteraction: AppIntent {
@@ -206,7 +250,7 @@ index 2c45354..5fbc5e1 100644
  }
 +
 +private func sendLiveActivityUserInteraction(source: String?, target: String?) {
-+  WidgetsEvents.shared.sendNotification(type: .userEvent, data: [
++  LiveActivityInteractionBuffer.shared.send([
 +    "source": source as Any,
 +    "target": target as Any,
 +    "timestamp": Int(Date().timeIntervalSince1970 * 1000)
@@ -252,10 +296,37 @@ index 9eae718..bd0bb36 100644
  
  @available(iOS 16.1, *)
 diff --git a/ios/WidgetsModule.swift b/ios/WidgetsModule.swift
-index 9620b9a..a4ac1db 100644
+index 9620b9a..f6e0742 100644
 --- a/ios/WidgetsModule.swift
 +++ b/ios/WidgetsModule.swift
-@@ -72,8 +72,8 @@ public final class WidgetsModule: Module {
+@@ -24,9 +24,15 @@ public final class WidgetsModule: Module {
+         name: onUserInteractionNotification,
+         object: nil
+       )
++      LiveActivityInteractionBuffer.shared.startObserving(self) { [weak self] event in
++        guard let self, (try? self.appContext?.runtime) != nil else { return false }
++        self.sendEvent(onUserInteraction, event)
++        return true
++      }
+     }
+ 
+     OnStopObserving(onUserInteraction) {
++      LiveActivityInteractionBuffer.shared.stopObserving(self)
+       NotificationCenter.default.removeObserver(
+         self,
+         name: onUserInteractionNotification,
+@@ -34,6 +40,10 @@ public final class WidgetsModule: Module {
+       )
+     }
+ 
++    OnDestroy {
++      LiveActivityInteractionBuffer.shared.stopObserving(self)
++    }
++
+     OnStartObserving(onPushToStartTokenReceived) {
+       if pushNotificationsEnabled {
+         observePushToStartToken()
+@@ -72,8 +82,8 @@ public final class WidgetsModule: Module {
          LiveActivityFactory(name: name, layout: layout)
        }
  
@@ -266,7 +337,7 @@ index 9620b9a..a4ac1db 100644
        }
  
        Function("getInstances") { (liveActivity: LiveActivityFactory) in
-@@ -82,8 +82,8 @@ public final class WidgetsModule: Module {
+@@ -82,8 +92,8 @@ public final class WidgetsModule: Module {
      }
  
      Class("LiveActivity", LiveActivity.self) {
@@ -318,6 +389,16 @@ index 39d4918..079ac57 100644
          [withAppInfoPlist_1.default, { frequentUpdates, groupIdentifier }],
          [withPushNotifications_1.default, { enablePushNotifications }],
          [withAppGroupEntitlements_1.default, { groupIdentifier }],
+diff --git a/plugin/build/types/WidgetConfig.type.d.ts b/plugin/build/types/WidgetConfig.type.d.ts
+index 76a7a8b..f7498bd 100644
+--- a/plugin/build/types/WidgetConfig.type.d.ts
++++ b/plugin/build/types/WidgetConfig.type.d.ts
+@@ -5,4 +5,5 @@ export type WidgetConfig = {
+     displayName: string;
+     description: string;
+     contentMarginsDisabled: boolean;
++    entryView?: string;
+ };
 diff --git a/plugin/build/withWidgetSourceFiles.d.ts b/plugin/build/withWidgetSourceFiles.d.ts
 index 995d794..b4d2a30 100644
 --- a/plugin/build/withWidgetSourceFiles.d.ts
@@ -336,7 +417,7 @@ index 995d794..b4d2a30 100644
  declare const withWidgetSourceFiles: ConfigPlugin<WidgetSourceFilesProps>;
  export default withWidgetSourceFiles;
 diff --git a/plugin/build/withWidgetSourceFiles.js b/plugin/build/withWidgetSourceFiles.js
-index 4cbe4da..7e66234 100644
+index 4cbe4da..779086e 100644
 --- a/plugin/build/withWidgetSourceFiles.js
 +++ b/plugin/build/withWidgetSourceFiles.js
 @@ -40,7 +40,7 @@ const plist_1 = __importDefault(require("@expo/plist"));
@@ -395,7 +476,16 @@ index 4cbe4da..7e66234 100644
    }
  }`;
  const widgetSwift = (widget) => `import WidgetKit
-@@ -134,4 +135,34 @@ const infoPlist = (groupIdentifier) => `<?xml version="1.0" encoding="UTF-8"?>
+@@ -113,7 +114,7 @@ struct ${widget.name}: Widget {
+ 
+   var body: some WidgetConfiguration {
+     StaticConfiguration(kind: name, provider: WidgetsTimelineProvider(name: name)) { entry in
+-      WidgetsEntryView(entry: entry)
++      ${widget.entryView ?? 'WidgetsEntryView'}(entry: entry)
+     }
+     .configurationDisplayName("${widget.displayName}")
+     .description("${widget.description}")
+@@ -134,4 +135,37 @@ const infoPlist = (groupIdentifier) => `<?xml version="1.0" encoding="UTF-8"?>
  </dict>
  </plist>
  `;
@@ -420,7 +510,10 @@ index 4cbe4da..7e66234 100644
 +    for (const [assetName, svgPath] of svgAssets) {
 +        const imageSetPath = path.join(catalogPath, `${assetName}.imageset`);
 +        fs.mkdirSync(imageSetPath, { recursive: true });
-+        fs.copyFileSync(path.resolve(projectRoot, svgPath), path.join(imageSetPath, `${assetName}.svg`));
++        // A template image keeps only alpha, so `{{token}}` theme colour placeholders become currentColor.
++        // Left as is, a placeholder in a stroke makes WidgetKit fail to archive any view showing the mark.
++        const svg = fs.readFileSync(path.resolve(projectRoot, svgPath), 'utf8').replace(/\{\{[^}]*\}\}/g, 'currentColor');
++        fs.writeFileSync(path.join(imageSetPath, `${assetName}.svg`), svg);
 +        fs.writeFileSync(path.join(imageSetPath, 'Contents.json'), JSON.stringify({
 +            images: [{ filename: `${assetName}.svg`, idiom: 'universal' }],
 +            info: { author: 'xcode', version: 1 },
@@ -490,8 +583,20 @@ index ca400ba..05dd96c 100644
      [withAppInfoPlist, { frequentUpdates, groupIdentifier }],
      [withPushNotifications, { enablePushNotifications }],
      [withAppGroupEntitlements, { groupIdentifier }],
+diff --git a/plugin/src/types/WidgetConfig.type.ts b/plugin/src/types/WidgetConfig.type.ts
+index 3a0365a..5c35b1e 100644
+--- a/plugin/src/types/WidgetConfig.type.ts
++++ b/plugin/src/types/WidgetConfig.type.ts
+@@ -6,4 +6,7 @@ export type WidgetConfig = {
+   displayName: string;
+   description: string;
+   contentMarginsDisabled: boolean;
++  // A native SwiftUI view `init(entry: WidgetsTimelineEntry)` that draws the timeline entry in place of
++  // the JavaScript-evaluated WidgetsEntryView. Its source goes in `liveActivity.sourceFiles`.
++  entryView?: string;
+ };
 diff --git a/plugin/src/withWidgetSourceFiles.ts b/plugin/src/withWidgetSourceFiles.ts
-index 450e2c8..8b652ef 100644
+index 450e2c8..1b8ee65 100644
 --- a/plugin/src/withWidgetSourceFiles.ts
 +++ b/plugin/src/withWidgetSourceFiles.ts
 @@ -10,11 +10,21 @@ type WidgetSourceFilesProps = {
@@ -583,7 +688,16 @@ index 450e2c8..8b652ef 100644
    }
  }`;
  
-@@ -125,4 +151,50 @@ const infoPlist = (groupIdentifier: string) => `<?xml version="1.0" encoding="UT
+@@ -102,7 +128,7 @@ struct ${widget.name}: Widget {
+ 
+   var body: some WidgetConfiguration {
+     StaticConfiguration(kind: name, provider: WidgetsTimelineProvider(name: name)) { entry in
+-      WidgetsEntryView(entry: entry)
++      ${widget.entryView ?? 'WidgetsEntryView'}(entry: entry)
+     }
+     .configurationDisplayName("${widget.displayName}")
+     .description("${widget.description}")
+@@ -125,4 +151,53 @@ const infoPlist = (groupIdentifier: string) => `<?xml version="1.0" encoding="UT
  </plist>
  `;
  
@@ -613,7 +727,10 @@ index 450e2c8..8b652ef 100644
 +  for (const [assetName, svgPath] of svgAssets) {
 +    const imageSetPath = path.join(catalogPath, `${assetName}.imageset`);
 +    fs.mkdirSync(imageSetPath, { recursive: true });
-+    fs.copyFileSync(path.resolve(projectRoot, svgPath), path.join(imageSetPath, `${assetName}.svg`));
++    // A template image keeps only alpha, so `{{token}}` theme colour placeholders become currentColor.
++    // Left as is, a placeholder in a stroke makes WidgetKit fail to archive any view showing the mark.
++    const svg = fs.readFileSync(path.resolve(projectRoot, svgPath), 'utf8').replace(/\{\{[^}]*\}\}/g, 'currentColor');
++    fs.writeFileSync(path.join(imageSetPath, `${assetName}.svg`), svg);
 +    fs.writeFileSync(
 +      path.join(imageSetPath, 'Contents.json'),
 +      JSON.stringify(
