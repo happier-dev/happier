@@ -176,10 +176,11 @@ export function useActionAutomationsSection(props: Readonly<{ actionId: Extract<
 }
 
 function useResourceAutomationSelection(props: Pick<ResourceSectionInput,
-    'subject' | 'serverId' | 'accountLifetime' | 'deploymentEnvironment' | 'contextSubjects'>) {
+    'serverId' | 'accountLifetime' | 'deploymentEnvironment' | 'contextSubjects'> & Readonly<{ subject: ResourceSectionInput['subject'] | null }>) {
     const activeScope = useActiveServerAccountScope();
-    const legacySubject = 'serverId' in props.subject ? null : props.subject;
-    const serverId = 'serverId' in props.subject ? props.subject.serverId
+    const legacySubject = props.subject && !('serverId' in props.subject) ? props.subject : null;
+    const serverId = !props.subject ? undefined
+        : 'serverId' in props.subject ? props.subject.serverId
         : props.serverId ?? props.deploymentEnvironment?.serverId ?? activeScope?.serverId;
     const { binding: capturedBinding, resolution } = useServerCredentialAccountScopeBinding(props.accountLifetime === undefined ? serverId : '');
     const binding = props.accountLifetime === undefined ? capturedBinding : props.accountLifetime;
@@ -191,7 +192,8 @@ function useResourceAutomationSelection(props: Pick<ResourceSectionInput,
         ? { retry: resolution.kind === 'unavailable' ? retryAccount : undefined } : undefined;
     const demanded = useLayoutPresentationActive();
     // The retained service page is explicitly its Machine's view; service is not a canonical subject.
-    const subject: AutomationSubjectV1 | null = 'serverId' in props.subject ? props.subject : !serverId ? null
+    const subject: AutomationSubjectV1 | null = !props.subject ? null
+        : 'serverId' in props.subject ? props.subject : !serverId ? null
         : props.subject.kind === 'environment' ? { kind: 'environment', serverId, environmentId: props.subject.environmentId }
             : { kind: 'machine', serverId, machineId: props.subject.machineId };
     const read = useWorkflowTriggerSets(
@@ -270,7 +272,9 @@ export type ResourceAutomationsSectionDeferredRead = SelectedAutomationsSectionR
 }>;
 
 /** Resource section data without eagerly mounting the 9 Link/Sharing/Deployment hooks while Link sheet is closed. */
-export function useResourceAutomationsSectionDeferred(props: ResourceSectionInput): ResourceAutomationsSectionDeferredRead {
+export function useResourceAutomationsSectionDeferred(
+    props: Omit<ResourceSectionInput, 'subject'> & Readonly<{ subject: ResourceSectionInput['subject'] | null }>,
+): ResourceAutomationsSectionDeferredRead {
     const { subject, serverId, legacySubject, binding, accountLifetime, demanded, read } = useResourceAutomationSelection(props);
     const sessionContext = useSessionWorkflowContext(subject?.kind === 'session' ? subject.sessionId : null,
         { demanded, accountLifetime });

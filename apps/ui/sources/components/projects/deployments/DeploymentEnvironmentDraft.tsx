@@ -427,7 +427,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         })();
     const targetKey = pickedTargetKey ?? lastUsedOffered ?? (stepped ? soleOfferedTarget : OWN_SERVER_TARGET);
     const platformTarget = props.platformAvailable === true ? platformTargets.find((target) => target.key === targetKey) ?? null : null;
-    React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, chosen?.id, source?.revision]);
+    React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, source?.revision]);
     const recommendation = resolvePublishTargetRecommendation({ ...recommendationInput,
       explicitTarget: targetKey !== null && targetKey !== OWN_SERVER_TARGET ? { id: targetKey, targetClass: 'platform' } : undefined });
     const offeredPlatformTargets = platformTargets.filter(target => recommendation.offeredTargetIds.includes(target.key));
@@ -1121,9 +1121,9 @@ export const DeploymentEnvironmentDraft = React.memo(
       : [pickedDelivery, defaultDelivery].find((method): method is DeploymentSourceMethodV1 => method != null && deliveryMethods.includes(method))
         ?? deliveryMethods[0];
     const renderPlatformEditor = (renderSetup?: React.ComponentProps<typeof DeploymentPlatformTargetEditor>['renderSetup']) => platformTarget && platformDefinitionAccepted && platformEnvironment && props.lifetime && actions ? (
-            <DeploymentPlatformTargetEditor key={`${platformTarget.key}:${chosen?.id ?? ''}:${source?.revision ?? ''}`}
+            <DeploymentPlatformTargetEditor key={`${platformTarget.key}:${source?.revision ?? ''}`}
               name={name} environment={platformEnvironment} ownerAccountId={props.lifetime.scope.accountId}
-              lifetime={props.lifetime} actions={actions}
+              lifetime={props.lifetime} actions={actions} platforms={platforms}
               {...(stepped ? { presentation: 'card' as const, ...(delivery ? { sourceMethod: delivery } : {}) } : {})}
               initialTargetKey={platformTarget.key} onPrepared={setPlatformProvider}
               onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} renderSetup={renderSetup}

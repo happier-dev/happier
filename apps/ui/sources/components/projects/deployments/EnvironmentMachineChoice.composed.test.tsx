@@ -337,3 +337,44 @@ it.each(['satisfied', 'drifted'] as const)('uses the reviewed Docker %s fact aft
     } finally { await screen.unmount(); }
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });
+
+it('preserves settled host readiness by (lifetime, machineId) across target toggles without re-running machines.setup.plan', async () => {
+  const { useDeployHostReadiness } = await import('./EnvironmentMachineChoice');
+  const serverId = await homes.addHome({ name: 'Host cache', serverUrl: 'https://deploy-host-cache.test',
+    accountId: 'alice', serverIdentityId: `srv_${'5'.repeat(32)}`, currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const previous = storage.getState();
+  let planCalls = 0;
+  try {
+    storage.getState().setEndpointConnectivity({ status: 'online', reason: null, attempt: 0,
+      nextRetryAt: null, lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'host', installationId: 'host-installation',
+      actionId: 'machines.setup.plan', tokenEpoch: 0, requesterInvocation: 'none', execute: raw => {
+        planCalls++;
+        const input = ManagedMachineActionInputSchemasV1['machines.setup.plan'].parse(raw);
+        if (!('targets' in input)) throw new Error('Expected combined Plan request');
+        const target = input.targets[0]!;
+        return { targets: [{ homeId: target.homeId, machineId: target.machineId, plan: {
+          desiredRevision: 0, sources: [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }], exclusions: [],
+          support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
+        } }], review: { machineId: 'host', machines: [{ machineId: 'host', online: true }] } };
+      } });
+    let latestReadiness: string | null = null;
+    function Probe(props: Readonly<{ lifetime: typeof account.accountLifetime | null; machineId: string | null }>) {
+      latestReadiness = useDeployHostReadiness(props.lifetime, props.machineId).readiness;
+      return null;
+    }
+    const screen = await renderScreen(<Probe lifetime={account.accountLifetime} machineId="host" />);
+    try {
+      await waitForHomeGovernance(() => expect(latestReadiness).toBe('ready'));
+      expect(planCalls).toBe(1);
+      // Toggle to a platform tile -> null lifetime / null machineId
+      await screen.update(<Probe lifetime={null} machineId={null} />);
+      expect(latestReadiness).toBeNull();
+      // Toggle back to Own Server -> must reuse settled readiness immediately with 0 extra RPCs
+      await screen.update(<Probe lifetime={account.accountLifetime} machineId="host" />);
+      expect(latestReadiness).toBe('ready');
+      expect(planCalls).toBe(1);
+    } finally { await screen.unmount(); }
+  } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+});

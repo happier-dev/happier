@@ -268,4 +268,90 @@ describe('DeploymentEnvironmentDetail lazy tabs and sheets (F8)', () => {
     await screen.unmount();
     controller.retire();
   });
+
+  it('starts single-host machine services and trigger reads as soon as detail lands while keeping arrival.body visually held', async () => {
+    const { createDeferred } = await import('@/dev/testkit');
+    const machineServicesModule = await import('@/components/machines/services/useMachineServicesList');
+    const automationsModule = await import('@/components/workflows/triggers/useResourceAutomationsSection');
+    const servicesSpy = vi.spyOn(machineServicesModule, 'useMachineServicesList');
+    const automationsSpy = vi.spyOn(automationsModule, 'useResourceAutomationsSectionDeferred');
+
+    const baseDetail = createDeploymentEnvironmentDetailV1();
+    const hostMachineId = baseDetail.environment.controllerMachineId;
+    const hostLink = baseDetail.targetLinks[0]!.targetLink;
+    const detail = {
+      ...baseDetail,
+      environment: {
+        ...baseDetail.environment,
+        runtimeTargetLinkId: hostLink.id,
+      },
+      targetLinks: [{
+        ...baseDetail.targetLinks[0]!,
+        targetLink: {
+          ...hostLink,
+          source: { kind: 'host' as const },
+          activeDeploymentId: 'dep-active',
+          machines: [hostMachineId],
+          members: [{ machineId: hostMachineId, installationId: 'inst-1', state: 'active' as const }],
+        },
+      }],
+    };
+    const pendingReceipt = createDeferred<Awaited<ReturnType<DeploymentReadTransportV1['readReceipt']>>>();
+    const pendingHistory = createDeferred<Awaited<ReturnType<DeploymentReadTransportV1['listHistory']>>>();
+    const transport: DeploymentReadTransportV1 = {
+      listDomains: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      listEnvironments: async () => ({
+        ok: true,
+        value: { items: [{ environment: detail.environment, title: detail.content.name }], nextCursor: null },
+      }),
+      readEnvironment: async () => ({ ok: true, value: detail }),
+      listHistory: () => pendingHistory.promise,
+      readReceipt: () => pendingReceipt.promise,
+    };
+    const controller = createDeploymentReadControllerV1({
+      scope: {
+        serverId: detail.environment.serverId,
+        accountId: 'alice',
+        projectSourceId: detail.environment.projectSourceId,
+      },
+      transport,
+    });
+    try {
+      const screen = await renderScreen(
+        <DeploymentEnvironmentDetail
+          controller={controller}
+          environmentId={detail.environment.id}
+          demand={{ mounted: true, visible: true, focused: true }}
+          accountId="alice"
+          serverId={detail.environment.serverId}
+          phone={false}
+          onOpenReceipt={() => {}}
+          deploy={null}
+          review={{ pendingId: null, open: () => {}, request: () => {} }}
+        />,
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(screen.findByTestId('project-deployments.environment.body.loading')).not.toBeNull();
+        });
+        expect(servicesSpy).toHaveBeenCalledWith(expect.objectContaining({
+          serverId: detail.environment.serverId,
+          machineId: hostMachineId,
+          environmentId: detail.environment.id,
+          active: true,
+        }));
+        expect(automationsSpy).toHaveBeenCalledWith(expect.objectContaining({
+          subject: { kind: 'environment', machineId: hostMachineId, environmentId: detail.environment.id },
+        }));
+      } finally {
+        pendingReceipt.resolve({ ok: false, failure: { code: 'not_found', retryable: false } });
+        pendingHistory.resolve({ ok: true, value: { ok: true, items: [], nextCursor: null } });
+        await screen.unmount();
+      }
+    } finally {
+      servicesSpy.mockRestore();
+      automationsSpy.mockRestore();
+      controller.retire();
+    }
+  });
 });

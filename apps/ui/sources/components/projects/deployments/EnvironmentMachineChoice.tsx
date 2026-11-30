@@ -33,8 +33,16 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
   const [reviewState, setReviewState] = React.useState<Readonly<{ current: HostCurrentState; pending: boolean;
     prepared: MachineSetupPreparedApply | null }> | null>(null);
   const reviewController = React.useRef<AbortController | null>(null);
+  const settledByLifetime = React.useRef(new WeakMap<ServerAccountScopeLifetime, Map<string, HostCurrentState>>());
+  const readSettled = (targetLifetime: ServerAccountScopeLifetime | null, targetMachineId: string | null) =>
+    targetLifetime && targetMachineId ? settledByLifetime.current.get(targetLifetime)?.get(targetMachineId) ?? null : null;
   React.useEffect(() => {
     if (!lifetime || !machineId) return;
+    const cached = readSettled(lifetime, machineId);
+    if (cached) {
+      setState(previous => previous === cached ? previous : cached);
+      return () => { reviewController.current?.abort(); };
+    }
     const controller = new AbortController();
     const serverId = lifetime.scope.serverId;
     const homeId = getServerProfileById(serverId)?.serverIdentityId ?? serverId;
@@ -53,8 +61,17 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
     };
     const settle = (result: HostCurrentState['result'], readiness: DeployHostReadiness = 'unknown') => {
       if (!isCurrent()) return;
-      setState({ lifetime, machineId, result, readiness,
-        setup: { items: [result.ok ? readDeployHostRecipe(result.plan, machineId)?.item ?? DEPLOY_HOST_DOCKER_ITEM : DEPLOY_HOST_DOCKER_ITEM] } });
+      const next: HostCurrentState = { lifetime, machineId, result, readiness,
+        setup: { items: [result.ok ? readDeployHostRecipe(result.plan, machineId)?.item ?? DEPLOY_HOST_DOCKER_ITEM : DEPLOY_HOST_DOCKER_ITEM] } };
+      if (result.ok) {
+        let byMachine = settledByLifetime.current.get(lifetime);
+        if (!byMachine) {
+          byMachine = new Map();
+          settledByLifetime.current.set(lifetime, byMachine);
+        }
+        byMachine.set(machineId, next);
+      }
+      setState(next);
     };
     async function observe() {
       const primary = await readPlan(buildDeployHostObserveTargetV1(target));
@@ -67,7 +84,9 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
     void observe().catch(error => settle(readHostReadinessFailure(error)));
     return () => { controller.abort(); reviewController.current?.abort(); };
   }, [lifetime, machineId]);
-  const current = state?.machineId === machineId && state.lifetime === lifetime ? state : null;
+  const current = state?.machineId === machineId && state.lifetime === lifetime
+    ? state
+    : readSettled(lifetime, machineId);
   const currentReadiness = current?.readiness ?? null;
   const activeReview = reviewState?.current === current ? reviewState : null;
   const prepared = activeReview?.prepared ?? (current?.result.ok === false ? current.result : null);
@@ -83,7 +102,16 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
     if (!current) return;
     reviewController.current?.abort();
     setReviewState(null);
-    setState(previous => previous === current ? { ...current, setup } : previous);
+    const next = { ...current, setup };
+    if (current.result.ok) {
+      let byMachine = settledByLifetime.current.get(current.lifetime);
+      if (!byMachine) {
+        byMachine = new Map();
+        settledByLifetime.current.set(current.lifetime, byMachine);
+      }
+      byMachine.set(current.machineId, next);
+    }
+    setState(previous => previous === current || previous === null ? next : previous);
   };
   const review = async () => {
     if (!current?.result.ok || !canReview) return;

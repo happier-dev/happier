@@ -125,6 +125,23 @@ export function projectDeploymentReceiptHistoryEntryV1({ content, deployment }: 
             member.steps.map(step => ({ ...step, machineId: member.machineId })))] };
 }
 
+const openedHistoryReceipts = new WeakMap<object, DeploymentReceiptDetailV1>();
+const openedHistoryFacts = new WeakMap<object, DeploymentReceiptFactsV1>();
+
+/** Lazily projects full receipt facts from an already-opened history item without a second Home read. */
+export function readOpenedDeploymentHistoryReceiptFactsV1(
+    item: DeploymentReceiptHistoryV1['items'][number] | null | undefined,
+): DeploymentReceiptFactsV1 | null {
+    if (!item) return null;
+    const cached = openedHistoryFacts.get(item);
+    if (cached) return cached;
+    const detail = openedHistoryReceipts.get(item);
+    if (!detail) return null;
+    const facts = projectDeploymentReceiptFactsV1(detail);
+    openedHistoryFacts.set(item, facts);
+    return facts;
+}
+
 /** Project the opened rows once for Fleet Activity and Environment history. */
 export function projectDeploymentReceiptHistoryPageV1(
     page: Readonly<{ items: readonly DeploymentReceiptHeaderV1[]; nextCursor: string | null }>,
@@ -142,8 +159,10 @@ export function projectDeploymentReceiptHistoryPageV1(
         const opened = readDeploymentReceiptArtifactV1(receipt, documents[index] ?? null);
         if (!opened.ok) { coverage = 'partial'; continue; }
         const facts = projectDeploymentReceiptHistoryEntryV1({ deployment: receipt, content: opened.content });
-        items.push({ ...receipt, actor: opened.content.actor ?? null, title: facts.historyTitle ?? opened.title, source: facts.source, failure: facts.failure,
-            machineIds: [...facts.machineIds], steps: [...facts.steps] });
+        const entry = { ...receipt, actor: opened.content.actor ?? null, title: facts.historyTitle ?? opened.title, source: facts.source, failure: facts.failure,
+            machineIds: [...facts.machineIds], steps: [...facts.steps] };
+        openedHistoryReceipts.set(entry, { deployment: receipt, content: opened.content });
+        items.push(entry);
     }
     return { ok: true, ...page, items, ...(coverage === undefined ? {} : { coverage }) };
 }

@@ -363,4 +363,86 @@ describe('failed deployment migration recovery', () => {
       await act(async () => { controller.retire(); account.dispose(); });
     }
   });
+
+  it('starts useDeploymentNoticeHeaders as soon as a failed receipt settles, overlapping pending environment and history reads', async () => {
+    const { createDeferred } = await import('@/dev/testkit');
+    const noticeHeadersModule = await import('@/hooks/inbox/useDeploymentNoticeHeaders');
+    const noticeSpy = vi.spyOn(noticeHeadersModule, 'useDeploymentNoticeHeaders');
+    const homeId = `srv_${'b'.repeat(32)}`;
+    const accountId = 'account-owner';
+    const serverId = await homes.addHome({ name: 'Notice overlap', serverUrl: 'https://receipt-notice-overlap.test',
+      serverIdentityId: homeId, accountId, currentAccount: true });
+    const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const base = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
+      content: { ...base.content, machines: ['machine-a'], steps: [], machineResults: [] },
+    });
+    const pendingEnvironment = createDeferred<{ ok: true; value: typeof environment }>();
+    const pendingHistory = createDeferred<{ ok: true; value: { ok: true; items: []; nextCursor: null } }>();
+    const scope = { serverId: homeId, accountId, projectSourceId: 'source-app' };
+    const controller = createDeploymentReadControllerV1({
+      scope,
+      transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: () => pendingEnvironment.promise,
+        listHistory: () => pendingHistory.promise,
+        readReceipt: async () => ({ ok: true, value: receipt }),
+      },
+    });
+    try {
+      const screen = await renderScreen(
+        <DeploymentReceiptDetail
+          controller={controller}
+          environmentId={environment.environment.id}
+          deploymentId={receipt.deployment.id}
+          environmentName="Production"
+          demand={{ mounted: true, visible: true, focused: true }}
+          accountId={accountId}
+          serverId={serverId}
+          readLogs={null}
+          onBack={() => {}}
+          rollback={null}
+          cancel={null}
+          deploy={null}
+          phone={false}
+          linkPath={null}
+          review={{ pendingId: null, request() {}, open() {} }}
+          onOpenReceipt={() => {}}
+        />,
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(noticeSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ serverId: homeId, accountId }),
+            environment.environment.id,
+            true,
+            receipt.deployment.id,
+          );
+        });
+        // Both environment and history are still pending; notice headers already started.
+        const activeCallsBeforeSettle = noticeSpy.mock.calls.filter(call => call[2] === true).length;
+        expect(activeCallsBeforeSettle).toBeGreaterThan(0);
+
+        noticeSpy.mockClear();
+        await act(async () => {
+          pendingEnvironment.resolve({ ok: true, value: environment });
+          pendingHistory.resolve({ ok: true, value: { ok: true, items: [], nextCursor: null } });
+        });
+        await vi.waitFor(() => {
+          expect(screen.findByTestId('project-deployments.receipt.header')).not.toBeNull();
+        });
+        // DeploymentNoticeRecoveryBody must not issue a second active read when notices are preloaded.
+        const bodyCallsWithNullScope = noticeSpy.mock.calls.filter(call => call[0] === null && call[2] === false);
+        expect(bodyCallsWithNullScope.length).toBeGreaterThan(0);
+      } finally {
+        pendingEnvironment.resolve({ ok: true, value: environment });
+        pendingHistory.resolve({ ok: true, value: { ok: true, items: [], nextCursor: null } });
+        await screen.unmount();
+      }
+    } finally {
+      noticeSpy.mockRestore();
+      controller.retire();
+    }
+  });
 });

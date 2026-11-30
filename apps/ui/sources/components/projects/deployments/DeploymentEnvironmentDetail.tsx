@@ -3,8 +3,9 @@ import * as React from 'react';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentTargetLinkRequiresTeardownV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
+import { deploymentTargetLinkRequiresTeardownV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
+import { useResourceAutomationsSectionDeferred } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
@@ -491,6 +492,30 @@ export const DeploymentEnvironmentDetail = React.memo(
     const activeValue = active.snapshot.value;
     const activeReceipt = activeValue?.content ? activeValue : null;
     const services = React.useMemo(() => activeReceipt ? deploymentServices(activeReceipt.content) : NO_SERVICES, [activeReceipt]);
+    // Decouple Wave-1-ready data subscriptions from the visual arrival.body / arrival.tail layout-stability gates
+    // so they overlap Wave 2 (activeReceipt, projectSource, platform targets) instead of serializing into Wave 3.
+    const singleHostMachineId = machineIds.length === 1 && runtime?.source.kind === 'host' ? machineIds[0]! : null;
+    const machineServicesList = useMachineServicesList({
+      serverId: props.serverId,
+      machineId: singleHostMachineId ?? '',
+      environmentId: props.environmentId,
+      active: overview && props.demand.mounted && props.demand.visible && singleHostMachineId !== null && activeId !== null
+        && (active.snapshot.status === 'idle' || active.snapshot.status === 'loading' || services.length > 0),
+    });
+    const triggerDeploymentEnvironment = React.useMemo(() => detail ? {
+      serverId: detail.environment.serverId,
+      projectSourceId: detail.environment.projectSourceId,
+      environmentId: detail.environment.id,
+    } : undefined, [detail?.environment.serverId, detail?.environment.projectSourceId, detail?.environment.id]);
+    const triggerSubjectName = detail ? (props.environmentTitle?.(props.environmentId) ?? detail.content.name) : undefined;
+    const triggerAutomations = useResourceAutomationsSectionDeferred({
+      subject: overview && detail !== null && triggerSubject !== null && props.demand.mounted && props.demand.visible
+        ? triggerSubject : null,
+      contextSubjects: backupContext,
+      subjectName: triggerSubjectName,
+      deploymentEnvironment: triggerDeploymentEnvironment,
+      sourceAudience: projectSource.audience,
+    });
 
     if (!detail) {
       // Shaped like the page while the Environment read settles (R5); a failed read is one card with Retry.
@@ -1113,10 +1138,11 @@ export const DeploymentEnvironmentDetail = React.memo(
       const openRun = { label: t('projects.deployments.overviewStatus.openReceipt'), testID: 'project-deployments.environment.run.receipt',
         onPress: () => props.onOpenReceipt(runId) };
       const running = attention.kind === 'deploying';
+      const settledFacts = !running && latest?.id === runId ? readOpenedDeploymentHistoryReceiptFactsV1(latest) : null;
       const band = (placement: StyleProp<ViewStyle>) => (
         <DeploymentReceiptLogBand testID="project-deployments.environment.run.log" serverId={props.serverId}
           controller={props.controller} environmentId={detail.environment.id} deploymentId={runId} demand={props.demand}
-          running={running} readLogs={props.readLogs ?? null} lines={RUN_LOG_LINES} style={placement} />
+          running={running} facts={settledFacts} readLogs={props.readLogs ?? null} lines={RUN_LOG_LINES} style={placement} />
       );
       if (running) {
         return {
@@ -1510,13 +1536,13 @@ export const DeploymentEnvironmentDetail = React.memo(
                     serverId={props.serverId}
                     environmentId={props.environmentId}
                     // Row operations act on one Machine's live rows; several servers keep the rows as facts.
-                    machineId={machineIds.length === 1 && runtime?.source.kind === 'host' ? machineIds[0]! : null}
+                    machineId={singleHostMachineId}
                     machineName={machineLabel}
                     place={props.environmentTitle?.(props.environmentId) ?? detail.content.name}
                     targetLinkId={runtime?.id ?? null}
                     restart={machineOnline === false ? null : props.restart ?? null}
                     review={review}
-                    active={props.demand.mounted && props.demand.visible}
+                    list={machineServicesList}
                     onOpenLogs={logsOffered ? openLogs : null}
                     connections={connections}
                   />
@@ -1634,9 +1660,9 @@ export const DeploymentEnvironmentDetail = React.memo(
               {triggerSubject ? (
                 <View ref={automationsReveal.hostRef} collapsable={false}>
                 <SubjectTriggersSection subject={triggerSubject} contextSubjects={backupContext}
+                  automations={triggerAutomations}
                   subjectName={props.environmentTitle?.(props.environmentId) ?? detail.content.name}
-                  deploymentEnvironment={{ serverId: detail.environment.serverId, projectSourceId: detail.environment.projectSourceId,
-                    environmentId: detail.environment.id }}
+                  deploymentEnvironment={triggerDeploymentEnvironment}
                   deploymentSourceName={projectSource.source?.source.name}
                   sourceAudience={projectSource.audience}
                   controllerMachineId={detail.environment.controllerMachineId}
@@ -2691,7 +2717,7 @@ function EnvironmentServiceRows(
     targetLinkId: string | null;
     restart: ReturnType<typeof createDeploymentActions>['restart'] | null;
     review: DeploymentReviewHandle;
-    active: boolean;
+    list: ReturnType<typeof useMachineServicesList>;
     /** Opens the Logs companion on this service (P11); null where it has nothing to show. */
     onOpenLogs: ((service: string) => void) | null;
     /** Declared Environment connections; a row names only the edges that name its service. */
@@ -2700,8 +2726,7 @@ function EnvironmentServiceRows(
 ) {
   const { theme } = useUnistyles();
   const router = useRouter();
-  const list = useMachineServicesList({ serverId: props.serverId, machineId: props.machineId ?? '',
-    environmentId: props.environmentId, active: props.active && props.machineId !== null });
+  const { list } = props;
   const rows = props.machineId ? list.rows : null;
   const [feedback, setFeedback] = React.useState(NO_RESTART_FEEDBACK);
   const onFeedback = useEventCallback((service: string, next: ServiceRestartFeedback) => setFeedback((current) => {

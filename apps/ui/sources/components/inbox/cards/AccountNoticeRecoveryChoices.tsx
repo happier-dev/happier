@@ -106,6 +106,8 @@ type DeploymentNoticeRecoveryProps = Readonly<{
   environmentId: string;
   deploymentId: string;
   testID: string;
+  /** Preloaded notice headers from the receipt page, avoiding a second inventory read after Wave 1 settles. */
+  notices?: readonly AccountNoticeArtifact[];
   /**
    * The receipt's own way back, shown only while the notice offers no decision of its own: a notice that offers a
    * rollback is that rollback, so the page never shows two (PAGE-ACCEPT-176 R14-D5).
@@ -123,7 +125,9 @@ export function DeploymentNoticeRecoveryChoices(props: DeploymentNoticeRecoveryP
 }
 
 function DeploymentNoticeRecoveryBody(props: DeploymentNoticeRecoveryProps) {
-  const { items } = useDeploymentNoticeHeaders(props.scope, props.environmentId, true, props.deploymentId);
+  const preloaded = props.notices !== undefined;
+  const read = useDeploymentNoticeHeaders(preloaded ? null : props.scope, props.environmentId, !preloaded, props.deploymentId);
+  const items = props.notices ?? read.items;
   const recovery = useAccountNoticeInvestigation();
   const entry = findInboxDeploymentNotice(items.filter(candidate => isOpenAccountNotice(candidate.header)), props.deploymentId);
   const decides = entry !== null && recovery.readRecoveryChoices(entry)

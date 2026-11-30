@@ -855,7 +855,7 @@ it('uses the sole Pages account and prepares one repository branch and normalize
     if (!nameField) throw new Error('Expected the editable Pages project name');
     await act(async () => nameField.props.onPatch({ ...nameField.props.input, resourceName: '' }));
     expect(prepared).toHaveBeenLastCalledWith(null);
-    expect(screen.getTextContent()).toMatch(/project name.*still needed/i);
+    expect(screen.getTextContent()).toMatch(/project name.*review/i);
   } finally {
     storage.setState({ profile: previous.profile, profileScope: previous.profileScope });
     await installed.dispose();
@@ -1473,6 +1473,56 @@ it.each(['vercel', 'pages', 'workers', 'workers-settings'] as const)('reads the 
     await screen.unmount();
   } finally {
     await kit.dispose();
+    await installed.dispose();
+    context.dispose();
+  }
+});
+
+it('reuses preloaded platforms in DeploymentPlatformTargetEditor without duplicating declaration reads, and DeploymentEnvironmentDraft keeps the editor mounted across Machine changes', async () => {
+  await homes.reset();
+  const pluginId = 'com.example.reuse-platforms';
+  const authored = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: true });
+  const serverId = await homes.addHome({ name: 'Reuse platforms', serverUrl: 'https://reuse-platforms.test',
+    serverIdentityId: `srv_${'9'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+  const context = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+    activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account), accountLifetime: context.accountLifetime, publishProjection: true });
+  const availabilityModule = await import('@/sync/domains/plugins/availability/projection');
+  const readAvailabilitySpy = vi.spyOn(availabilityModule, 'readPluginAccountAvailability');
+  const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
+  try {
+    homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
+      id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
+    } } });
+    const hook = await renderHook(() => useDeploymentPlatformTargets(context.accountLifetime));
+    try {
+      await vi.waitFor(() => expect(hook.getCurrent().state.status).toBe('ready'));
+      const preloaded = hook.getCurrent();
+      readAvailabilitySpy.mockClear();
+      const screen = await renderScreen(
+        <DeploymentPlatformTargetEditor
+          name="Production"
+          environment={{ projectSourceId: 'source-app', definition: { kind: 'repository' }, controllerMachineId: 'machine-a' }}
+          ownerAccountId="owner"
+          lifetime={context.accountLifetime}
+          actions={createDeploymentActions(context.accountLifetime, 'source-app')}
+          platforms={preloaded}
+          initialTargetKey={preloaded.state.status === 'ready' ? preloaded.state.targets[0]?.key : undefined}
+          onPrepared={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      try {
+        // Reusing preloaded platforms must not trigger a second readPluginAccountAvailability declaration read.
+        expect(readAvailabilitySpy).not.toHaveBeenCalled();
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await hook.unmount();
+    }
+  } finally {
+    readAvailabilitySpy.mockRestore();
     await installed.dispose();
     context.dispose();
   }

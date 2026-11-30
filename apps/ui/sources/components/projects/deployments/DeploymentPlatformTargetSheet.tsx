@@ -243,6 +243,8 @@ export function DeploymentPlatformTargetEditor(
      * (lab dt11/dt12), so the editor neither draws nor asks for it and every draft it builds carries this method.
      */
     sourceMethod?: DeploymentSourceMethodV1;
+    /** Preloaded platform targets from the host draft, avoiding a duplicate declaration read. */
+    platforms?: ReturnType<typeof useDeploymentPlatformTargets>;
     onWaitingForChange?: (waitingFor: string | null) => void;
   }>,
 ) {
@@ -324,8 +326,8 @@ export function DeploymentPlatformTargetEditor(
     });
     return () => { live = false; };
   }, [linkOperations, props.environment.revision]);
-  const { state: platformsState, retry: retryPlatforms } =
-    useDeploymentPlatformTargets(props.lifetime);
+  const ownPlatforms = useDeploymentPlatformTargets(props.platforms ? null : props.lifetime);
+  const { state: platformsState, retry: retryPlatforms } = props.platforms ?? ownPlatforms;
   const sourceKind = readDeploymentDefinitionSourceKindV1(props.environment.definition);
   const { targets, sourceRefusals } = React.useMemo(() => {
     const sourceRefusals = new Map<string, typeof DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION>();
@@ -364,6 +366,16 @@ export function DeploymentPlatformTargetEditor(
   const [outcome, setOutcome] = React.useState<PlatformInspectOutcome | null>(
     null,
   );
+  // Changing controllerMachineId invalidates an existing-mode Check without remounting the editor.
+  const previousControllerMachineId = React.useRef(props.environment.controllerMachineId);
+  React.useEffect(() => {
+    if (previousControllerMachineId.current === props.environment.controllerMachineId) return;
+    previousControllerMachineId.current = props.environment.controllerMachineId;
+    if (mode === 'existing') {
+      setOutcome(null);
+      props.onPrepared?.(null);
+    }
+  }, [props.environment.controllerMachineId, mode, props.onPrepared]);
   const [busy, setBusy] = React.useState<'check' | 'link' | null>(null);
   const [linkRefused, setLinkRefused] = React.useState<Readonly<{ code: string; details?: unknown; failureCause?: ActionExecuteFailure['failureCause'] }> | null>(null);
   // Add a token runs the one shared connect flow for this service; its account becomes this link's account,

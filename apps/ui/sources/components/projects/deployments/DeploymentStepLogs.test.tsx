@@ -275,4 +275,79 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
       await homes.reset();
     }
   });
+
+  it('reuses pre-opened settled receipt facts in DeploymentReceiptLogBand without calling readReceipt, while keeping live readReceipt for running deploys', async () => {
+    const { DeploymentReceiptLogBand } = await import('./DeploymentStepLogs');
+    const { createDeploymentReadControllerV1 } = await import('@happier-dev/deployments');
+    const serverId = await homes.addHome({ name: 'Band settled', serverUrl: 'https://deploy-band-settled.test',
+      accountId: 'alice', serverIdentityId: `srv_${'c'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const machine = createMachineFixture({ id: 'band-machine', installationId: 'band-installation',
+      active: true, activeAt: Date.now(), storageMode: 'plain' });
+    const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();
+    receipt.content.machines = [machine.id];
+    receipt.content.steps = [];
+    const reference = { kind: 'build' as const, environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
+      targetLinkId: receipt.deployment.targetLinkId, machineId: machine.id, installationId: 'band-installation' };
+    const facts = { ...projectDeploymentReceiptFactsV1(receipt), placement: 'machine' as const,
+      logs: [{ scope: 'operation' as const, reference, excerpt: null }] };
+    const readReceipt = vi.fn(async () => ({ ok: true as const, value: receipt }));
+    const controller = createDeploymentReadControllerV1({
+      scope: { serverId, accountId: 'alice', projectSourceId: 'source-app' },
+      transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: false, failure: { code: 'not_found', retryable: false } }),
+        listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+        readReceipt,
+      },
+    });
+    const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptLogBand>['readLogs']>>(async input => ({
+      ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+        sourceRevision: 'page-1', text: 'settled error line\n', truncated: false, nextCursor: null,
+      } },
+    }));
+    const demand = { mounted: true, visible: true, focused: true };
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+      screen = await renderScreen(
+        <DeploymentReceiptLogBand
+          testID="settled-band"
+          serverId={serverId}
+          controller={controller}
+          environmentId={receipt.deployment.environmentId}
+          deploymentId={receipt.deployment.id}
+          demand={demand}
+          running={false}
+          facts={facts}
+          readLogs={readLogs}
+          lines={3}
+        />,
+      );
+      await vi.waitFor(() => expect(screen!.findByTestId('settled-band.log.lines')).not.toBeNull());
+      expect(readReceipt).toHaveBeenCalledTimes(0);
+      expect(readLogs).toHaveBeenCalledTimes(1);
+
+      await screen.update(
+        <DeploymentReceiptLogBand
+          testID="settled-band"
+          serverId={serverId}
+          controller={controller}
+          environmentId={receipt.deployment.environmentId}
+          deploymentId={receipt.deployment.id}
+          demand={demand}
+          running={true}
+          facts={facts}
+          readLogs={readLogs}
+          lines={3}
+        />,
+      );
+      await vi.waitFor(() => expect(readReceipt).toHaveBeenCalledTimes(1));
+    } finally {
+      await screen?.unmount();
+      controller.retire();
+      account.dispose();
+      await homes.reset();
+    }
+  });
 });

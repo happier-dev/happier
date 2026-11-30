@@ -100,6 +100,7 @@ import { DomainStateLine } from './DeploymentDomainRow';
 import { DeploymentUploadProvenance } from './DeploymentUploadProvenance';
 import { showDeploymentPromotionSheet, type DeploymentPromotionDestination } from './DeploymentPromotionSheet';
 import { useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
+import { useDeploymentNoticeHeaders } from '@/hooks/inbox/useDeploymentNoticeHeaders';
 import type { DeploymentReadLogs } from './useDeploymentStepLog';
 
 /**
@@ -234,6 +235,14 @@ export const DeploymentReceiptDetail = React.memo(
     // A failed receipt is evidence: Investigate hands this exact receipt to configured Triage (D5),
     // through the Account's one investigation owner, never a page-local investigator.
     const failed = opened?.deployment.state === 'failed';
+    // Start reading the receipt's notice headers as soon as a failed receipt settles so it overlaps
+    // pending environment and history reads instead of waiting for recoveryLeads.
+    const noticeHeaders = useDeploymentNoticeHeaders(
+      props.controller?.scope ?? null,
+      props.environmentId,
+      value?.deployment.state === 'failed' && props.demand.mounted && props.demand.visible,
+      props.deploymentId,
+    );
     const investigateSubject = React.useMemo(() => failed ? { kind: 'deploymentReceipt' as const,
       serverId: props.serverId, environmentId: props.environmentId, deploymentId: props.deploymentId } : null,
     [failed, props.serverId, props.environmentId, props.deploymentId]);
@@ -572,7 +581,7 @@ export const DeploymentReceiptDetail = React.memo(
     // A notice that offers its own rollback replaces the header's: one Roll back per page (R14-D5).
     const noticeRecovery = !pressAttention && deployment.state === 'failed' && !recoveryLeads && !restoredAfterFailure
       ? <DeploymentNoticeRecoveryChoices scope={props.controller?.scope ?? null} environmentId={environmentId}
-          deploymentId={deployment.id} testID="project-deployments.receipt.noticeRecovery" fallback={rollbackButton} onReview={review.request} /> : null;
+          deploymentId={deployment.id} notices={noticeHeaders.items} testID="project-deployments.receipt.noticeRecovery" fallback={rollbackButton} onReview={review.request} /> : null;
     const headerRecovery = noticeRecovery ?? rollbackButton;
     const headerActions = phone ? (
       <View style={styles.headerActions}>{headerRecovery}{menu}</View>

@@ -185,13 +185,17 @@ export function DeploymentReceiptLogBand(
     running: boolean;
     readLogs: DeploymentReadLogs | null;
     lines: number;
+    /** Pre-opened receipt facts from settled history; avoids a redundant receipts.get RTT when not running. */
+    facts?: DeploymentReceiptFactsV1 | null;
     style?: StyleProp<ViewStyle>;
   }>,
 ) {
-  const value = useReceiptRead(props.controller, props.environmentId, props.deploymentId, props.demand).snapshot.value;
-  if (!value?.content) return props.running && props.readLogs ? <DeploymentLogBandWaiting testID={props.testID} style={props.style} /> : null;
+  const needsRead = props.running || !props.facts;
+  const value = useReceiptRead(needsRead ? props.controller : null, props.environmentId, props.deploymentId, props.demand).snapshot.value;
+  const facts = props.running ? (value?.content ? value.facts : null) : (props.facts ?? (value?.content ? value.facts : null));
+  if (!facts) return props.running && props.readLogs ? <DeploymentLogBandWaiting testID={props.testID} style={props.style} /> : null;
   return (
-    <DeploymentLogBand testID={props.testID} serverId={props.serverId} facts={value.facts}
+    <DeploymentLogBand testID={props.testID} serverId={props.serverId} facts={facts}
       running={props.running} readLogs={props.readLogs} lines={props.lines}
       active={props.demand.mounted && props.demand.visible && props.demand.focused} style={props.style} />
   );
