@@ -4929,10 +4929,18 @@ describe('shared Account workflow run owner', () => {
         }
         if (operation.operation === 'invocations.list') {
           reads[operation.progressEnvelopes ? 'contentPages' : 'indexPages']++;
+          const hasParentFilter = Object.hasOwn(operation, 'parentRecordId');
+          const lifecycles = Array.isArray(operation.lifecycles) ? new Set(operation.lifecycles) : undefined;
+          const matching = rows.filter(row => {
+            if (hasParentFilter && row.index.parentRecordId !== operation.parentRecordId) return false;
+            if (operation.memberOrdinal !== undefined && row.index.memberOrdinal !== operation.memberOrdinal) return false;
+            if (lifecycles && !lifecycles.has(row.index.lifecycle)) return false;
+            return true;
+          });
           const start = Number(operation.cursor ?? 0);
-          const page = rows.slice(start, start + 64);
+          const page = matching.slice(start, start + 64);
           return { invocations: page.map(row => row.index), parentRevision: 2, keyCensus: snapshot.keyCensus,
-            ...(start + page.length < rows.length ? { nextCursor: String(start + page.length) } : {}),
+            ...(start + page.length < matching.length ? { nextCursor: String(start + page.length) } : {}),
             ...(operation.progressEnvelopes ? { progressEnvelopesByInvocationId:
               Object.fromEntries(page.map(row => [row.index.id, row.contentEnvelope])) } : {}) };
         }
@@ -4954,11 +4962,11 @@ describe('shared Account workflow run owner', () => {
       ...('restore' in scenario ? { restoreWorkspace: { kind: scenario.restore ? 'available' : 'unavailable' } } : {}),
     } } });
     if ('largeHistory' in scenario) {
-      expect(reads).toEqual({ exact: 1, indexPages: 0, contentPages: 3 });
+      expect(reads).toEqual({ exact: 1, indexPages: 0, contentPages: 2 });
       const ineligible = await owner.execute({ actionId: 'workflow.run.invocations.get',
         input: { runId, invocationId: history.at(-1)!.index.id }, context: {} });
       expect(ineligible).toMatchObject({ invocation: { recoveryAvailability: { retry: { kind: 'unavailable' } } } });
-      expect(reads).toEqual({ exact: 2, indexPages: 0, contentPages: 3 });
+      expect(reads).toEqual({ exact: 2, indexPages: 0, contentPages: 2 });
     }
     if ('workspace' in scenario && scenario.restore) {
       // The SCM boundary remains unavailable; reaching it proves admission

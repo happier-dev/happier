@@ -24,7 +24,7 @@ import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
-import { createWorkflowRunUsageAccumulatorV1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowProgressEnvelopeV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
+import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema, WorkflowRunAcceptedContextV1Schema, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
@@ -113,6 +113,24 @@ export type WorkflowInvocationRecoveryObservationInput = Readonly<{
   progress: WorkflowProgressEnvelopeV1;
   signal?: AbortSignal;
 }>;
+
+const RECOVERY_CANDIDATE_LIFECYCLES: readonly WorkflowInvocationLifecycleV1[] = WORKFLOW_INVOCATION_LIFECYCLES_V1.filter(
+  (lifecycle) => lifecycle !== 'completed' && lifecycle !== 'skipped' && lifecycle !== 'superseded',
+);
+const RECOVERY_CANDIDATE_LIFECYCLE_SET = new Set<string>(RECOVERY_CANDIDATE_LIFECYCLES);
+
+function isInvocationNotFound(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const recordError = error as {
+    status?: unknown;
+    code?: unknown;
+    response?: { status?: unknown; data?: { error?: unknown } };
+  };
+  return recordError.status === 404
+    || recordError.response?.status === 404
+    || recordError.code === 'invocation_not_found'
+    || recordError.response?.data?.error === 'invocation_not_found';
+}
 
 function isStructuralRecoveryFrame(kind: WorkflowProgressEnvelopeV1['blockKind']): boolean {
   switch (kind) {
@@ -1904,11 +1922,30 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return value;
   }
 
+  // Reuse the same scoped graph shape whether read via full scan or targeted recovery lineage.
+  type PriorInvocationRow = Awaited<ReturnType<typeof readPriorProgress>>;
+  type InvocationGraph = Map<string, PriorInvocationRow> & {
+    currentParents: Map<string, string | null>;
+    resolveInvocation?: (id: string) => Promise<PriorInvocationRow | undefined>;
+  };
+
   // The same storage-side byte budget bounds the index and private progress sidecar together.
-  const readRunInvocationProgressPage = async (runId: string, cursor: string | undefined, signal?: AbortSignal) => {
+  const readRunInvocationProgressPage = async (
+    runId: string,
+    cursor: string | undefined,
+    signal?: AbortSignal,
+    filter?: Readonly<{
+      parentRecordId?: string | null;
+      memberOrdinal?: string;
+      lifecycles?: readonly WorkflowInvocationLifecycleV1[];
+    }>,
+  ) => {
     try {
       return record(await deps.storage.execute({
         operation: 'invocations.list', runId, progressEnvelopes: true,
+        ...(filter && Object.hasOwn(filter, 'parentRecordId') ? { parentRecordId: filter.parentRecordId } : {}),
+        ...(filter?.memberOrdinal !== undefined ? { memberOrdinal: filter.memberOrdinal } : {}),
+        ...(filter?.lifecycles !== undefined ? { lifecycles: filter.lifecycles } : {}),
         ...(cursor ? { cursor } : {}),
         pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
       }, signal ? { signal } : {}));
@@ -1921,9 +1958,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     runId: string,
     resolvedEncryption: Readonly<{ accountId: string; enc: WorkflowRunEncryptionV1 }>,
     signal?: AbortSignal,
-    seed?: Awaited<ReturnType<typeof readPriorProgress>>,
-  ) => {
-    const graph = new Map<string, Awaited<ReturnType<typeof readPriorProgress>>>();
+    seed?: PriorInvocationRow,
+  ): Promise<InvocationGraph> => {
+    const graph = new Map<string, PriorInvocationRow>();
     if (seed) graph.set(seed.index.id, seed);
     let cursor: string | undefined;
     do {
@@ -1952,7 +1989,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     } while (cursor);
     // Reuse the admitted graph: resolving effective ancestry adds no storage
     // reads and never rewrites an authenticated physical parent binding.
-    const children = new Map<string | null, Awaited<ReturnType<typeof readPriorProgress>>[]>();
+    const children = new Map<string | null, PriorInvocationRow[]>();
     for (const row of graph.values()) {
       const siblings = children.get(row.index.parentRecordId) ?? [];
       siblings.push(row);
@@ -1983,7 +2020,166 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return Object.assign(graph, { currentParents });
   };
 
-  const isCurrentInvocation = (graph: Awaited<ReturnType<typeof readInvocationGraph>>, target: Awaited<ReturnType<typeof readPriorProgress>>) =>
+  /**
+   * Targeted recovery graph for `workflow.run.invocations.get`: reads only the root slot,
+   * the invocation's ancestor lineage, enclosing parallel/loop fail-stop containers' active
+   * members, and on-demand `previousAttemptRecordId` hops for same-conversation recovery.
+   */
+  const readInvocationRecoveryLineage = async (
+    runId: string,
+    resolvedEncryption: Readonly<{ accountId: string; enc: WorkflowRunEncryptionV1 }>,
+    seed: PriorInvocationRow,
+    signal?: AbortSignal,
+  ): Promise<InvocationGraph> => {
+    const graph = new Map<string, PriorInvocationRow>([[seed.index.id, seed]]);
+    const currentParents = new Map<string, string | null>();
+
+    const cacheRow = (
+      index: WorkflowRunInvocationIndexV1,
+      parentRevision: number,
+      rawEnvelope: unknown,
+    ): PriorInvocationRow => {
+      const existing = graph.get(index.id);
+      if (existing) {
+        if (existing.index.lifecycle !== index.lifecycle || existing.index.contentRevision !== index.contentRevision) {
+          throw workflowError('currentness_conflict');
+        }
+        return existing;
+      }
+      const opened: PriorInvocationRow = {
+        accountId: resolvedEncryption.accountId,
+        enc: resolvedEncryption.enc,
+        index,
+        parentRevision,
+        progress: openProgress(runId, index, rawEnvelope, resolvedEncryption),
+      };
+      graph.set(index.id, opened);
+      return opened;
+    };
+
+    const readRowById = async (id: string): Promise<PriorInvocationRow | undefined> => {
+      const cached = graph.get(id);
+      if (cached) return cached;
+      let detail: unknown;
+      try {
+        detail = await deps.storage.execute(
+          { operation: 'invocations.get', runId, invocationId: id },
+          signal ? { signal } : {},
+        );
+      } catch (error) {
+        if (isInvocationNotFound(error)) return undefined;
+        translateStorageError(error);
+      }
+      const body = record(detail);
+      const invocation = record(body.invocation);
+      const index = WorkflowRunInvocationIndexV1Schema.parse(invocation.index);
+      if (index.runId !== runId || index.id !== id) throw workflowError('content_unavailable');
+      return cacheRow(index, readProgressParentRevision(invocation.parentRevision), invocation.contentEnvelope);
+    };
+
+    const readScopedInvocations = async (query: Readonly<{
+      parentRecordId: string | null;
+      memberOrdinal?: string;
+      lifecycles?: readonly WorkflowInvocationLifecycleV1[];
+    }>): Promise<readonly PriorInvocationRow[]> => {
+      const newestByOrdinal = new Map<string, Readonly<{
+        index: WorkflowRunInvocationIndexV1;
+        parentRevision: number;
+        rawEnvelope: unknown;
+      }>>();
+      let cursor: string | undefined;
+      do {
+        const page = await readRunInvocationProgressPage(runId, cursor, signal, query);
+        if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
+        const envelopes = page.invocations.length > 0 ? record(page.progressEnvelopesByInvocationId) : {};
+        const parentRevision = readProgressParentRevision(page.parentRevision);
+        for (const raw of page.invocations) {
+          const index = WorkflowRunInvocationIndexV1Schema.parse(raw);
+          if (index.runId !== runId) throw workflowError('content_unavailable');
+          if (index.parentRecordId !== query.parentRecordId) continue;
+          if (query.memberOrdinal !== undefined && index.memberOrdinal !== query.memberOrdinal) continue;
+          const previous = newestByOrdinal.get(index.memberOrdinal);
+          if (!previous || BigInt(index.attempt) > BigInt(previous.index.attempt)) {
+            newestByOrdinal.set(index.memberOrdinal, { index, parentRevision, rawEnvelope: envelopes[index.id] });
+          }
+        }
+        cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
+      } while (cursor);
+      const lifecycleSet = query.lifecycles ? new Set<string>(query.lifecycles) : undefined;
+      const result: PriorInvocationRow[] = [];
+      for (const candidate of newestByOrdinal.values()) {
+        if (lifecycleSet && !lifecycleSet.has(candidate.index.lifecycle)) continue;
+        result.push(cacheRow(candidate.index, candidate.parentRevision, candidate.rawEnvelope));
+      }
+      return result;
+    };
+
+    const roots = await readScopedInvocations({ parentRecordId: null, memberOrdinal: '0' });
+    const currentRoot = roots.reduce<PriorInvocationRow | undefined>((selected, row) => !selected
+      || BigInt(row.index.attempt) > BigInt(selected.index.attempt) ? row : selected, undefined);
+    const ancestry = await readWorkflowCurrentInvocationAncestryV1({
+      invocation: seed,
+      currentRootRecordId: currentRoot?.index.id,
+      readInvocation: readRowById,
+      readCurrentRoot: async () => currentRoot,
+      readChildren: async ([parentId], ordinal) =>
+        parentId === undefined ? [] : readScopedInvocations({ parentRecordId: parentId, memberOrdinal: ordinal }),
+    });
+    if (!ancestry || ancestry.at(-1)?.index.id !== seed.index.id || seed.index.lifecycle === 'superseded') {
+      return Object.assign(graph, { currentParents, resolveInvocation: readRowById });
+    }
+    for (let i = 1; i < ancestry.length; i += 1) {
+      const parent = ancestry[i - 1]!;
+      const child = ancestry[i]!;
+      if (child.index.parentRecordId === parent.index.id) {
+        const slotMembers = await readScopedInvocations({
+          parentRecordId: parent.index.id,
+          memberOrdinal: child.index.memberOrdinal,
+        });
+        const latestInSlot = slotMembers.reduce<PriorInvocationRow | undefined>(
+          (best, row) => !best || BigInt(row.index.attempt) > BigInt(best.index.attempt) ? row : best,
+          undefined,
+        );
+        if (latestInSlot?.index.id !== child.index.id) {
+          return Object.assign(graph, { currentParents, resolveInvocation: readRowById });
+        }
+      }
+    }
+    for (let i = 0; i < ancestry.length; i += 1) {
+      currentParents.set(ancestry[i]!.index.id, i === 0 ? null : ancestry[i - 1]!.index.id);
+    }
+
+    const expandedContainers = new Set<string>();
+    const queue = ancestry.filter((row) => row.progress.blockKind === 'parallel' || row.progress.blockKind === 'loop');
+    while (queue.length > 0) {
+      const container = queue.shift()!;
+      if (expandedContainers.has(container.index.id)) continue;
+      expandedContainers.add(container.index.id);
+      const children = container.index.attempt === '0'
+        ? await readScopedInvocations({
+            parentRecordId: container.index.id,
+            lifecycles: RECOVERY_CANDIDATE_LIFECYCLES,
+          })
+        : (await readWorkflowInvocationMembersV1({
+            parentRecordIds: [container.index.id],
+            readParent: readRowById,
+            readChildren: async ([parentId]) =>
+              parentId === undefined ? [] : readScopedInvocations({ parentRecordId: parentId }),
+            indexOf: row => row.index,
+          })).get(container.index.id) ?? [];
+      for (const child of children) {
+        if (!RECOVERY_CANDIDATE_LIFECYCLE_SET.has(child.index.lifecycle)) continue;
+        currentParents.set(child.index.id, container.index.id);
+        if (isStructuralRecoveryFrame(child.progress.blockKind)) {
+          queue.push(child);
+        }
+      }
+    }
+
+    return Object.assign(graph, { currentParents, resolveInvocation: readRowById });
+  };
+
+  const isCurrentInvocation = (graph: InvocationGraph, target: PriorInvocationRow) =>
     graph.currentParents.has(target.index.id);
 
   const deriveRetryCausalSet = async (
@@ -2221,7 +2417,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const canRetainConversation = async (row: typeof prior, observation: WorkflowInvocationRecoveryEvidence) =>
       observation.canContinueConversation
         && await resolveWorkflowRetainedConversationAttemptV1({ invocation: row,
-          readInvocation: async id => currentGraph.get(id) }) !== undefined;
+          readInvocation: async id => (await currentGraph.resolveInvocation?.(id)) ?? currentGraph.get(id) }) !== undefined;
     let canContinueConversation = await canRetainConversation(prior, evidence);
     if (canContinueConversation && causalSet.kind === 'available') {
       const siblingSteps = causalSet.causalInvocationIds
@@ -3555,7 +3751,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       ]);
       const initialAvailability = deriveExactInvocationRecoveryAvailability({ run, index: opened.index, progress: opened.progress, evidence, restoreWorkspaces });
       const graph = initialAvailability.retry.kind === 'available' || initialAvailability.reattach.kind === 'available' || initialAvailability.restoreWorkspace.kind === 'available'
-        ? await readInvocationGraph(args.input.runId, { accountId, enc }, args.context.signal, opened) : undefined;
+        ? await readInvocationRecoveryLineage(args.input.runId, { accountId, enc }, opened, args.context.signal) : undefined;
       const retryCausalSet = initialAvailability.retry.kind === 'available' && graph
         ? await deriveRetryCausalSet(graph, opened.index.id, run, args.context.signal, undefined, observeCache)
         : initialAvailability.retry;

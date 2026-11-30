@@ -224,6 +224,7 @@ let supplementalRecoveryLookupEffect: (() => void | Promise<unknown>) | undefine
 const supplementalRecoveryLookupFailures: number[] = [];
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const storedRunDetails = new Map<string, Record<string, unknown>>();
+const keyedInvocationProgress = new Map<string, WorkflowProgressEnvelopeV1>();
 const disclosedProgressIds: string[] = [];
 const approvalArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let approvalRequired = false;
@@ -330,6 +331,8 @@ function invocationPage(invocations: readonly unknown[]) {
 /** The storage boundary answers the exact row, including structural graph reads. */
 function keyInvocationReads(invocations: readonly ReturnType<typeof createWorkflowInvocationIndexFixture>[],
     progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1> = new Map()) {
+    keyedInvocationProgress.clear();
+    for (const [id, progress] of progressById) keyedInvocationProgress.set(id, progress);
     const selectedReply = requireDefined(detailActions.getInvocation.getMockImplementation(), 'Expected the selected invocation reply');
     detailActions.getInvocation.mockImplementation(async (input: Readonly<{ invocationId: string }>, signal?: AbortSignal) => {
         const response = await selectedReply(input, signal);
@@ -518,12 +521,26 @@ async function renderRunScreen(overrides: Readonly<{
     detailActions.getRun.mockResolvedValue(detail);
     if (overrides.getRunFailure !== undefined) detailActions.getRun.mockRejectedValue(overrides.getRunFailure);
     if (overrides.invocationListFailure === undefined) {
-        detailActions.listInvocations.mockImplementation(async (input: Readonly<{ parentRecordId?: string; memberOrdinal?: string; lifecycles?: readonly string[]; includeContent?: boolean; cursor?: string }>) => (
-            input.memberOrdinal !== undefined ? {
-                ...invocationPage((overrides.memberInvocationDetails ?? []).filter(detail => detail.index.parentRecordId === input.parentRecordId
-                    && detail.index.memberOrdinal === input.memberOrdinal).map(detail => detail.index)),
-                invocationDetails: overrides.memberInvocationDetails ?? [],
-            } : input.lifecycles?.length === 1 && input.lifecycles[0] === 'failed'
+        detailActions.listInvocations.mockImplementation(async (input: Readonly<{ parentRecordId?: string; memberOrdinal?: string; lifecycles?: readonly string[]; includeContent?: boolean; cursor?: string }>) => {
+            if (input.memberOrdinal !== undefined) {
+                const knownDetails = [...(overrides.memberInvocationDetails ?? []), ...(overrides.invocationDetails ?? [])];
+                const candidateIndices = [
+                    ...(overrides.memberInvocationDetails ?? []).map(detail => detail.index),
+                    ...invocations.filter((raw) => {
+                        const row = fixtureRecord(raw);
+                        return !(overrides.memberInvocationDetails ?? []).some(detail => detail.index.id === row.id);
+                    }),
+                ];
+                return {
+                    ...invocationPage(candidateIndices.filter((raw) => {
+                        const row = fixtureRecord(raw);
+                        return (row.parentRecordId ?? null) === (input.parentRecordId ?? null)
+                            && row.memberOrdinal === input.memberOrdinal;
+                    })),
+                    invocationDetails: knownDetails,
+                };
+            }
+            return input.lifecycles?.length === 1 && input.lifecycles[0] === 'failed'
                 ? invocationPage(overrides.failedInvocation === undefined ? [] : [overrides.failedInvocation])
                 : input.cursor && overrides.historyContinuation ? overrides.historyContinuation() : {
                     ...invocationPage(input.cursor === undefined
@@ -537,8 +554,8 @@ async function renderRunScreen(overrides: Readonly<{
                     ...(input.cursor === undefined && input.lifecycles !== undefined && overrides.attentionNextCursor !== undefined
                         ? { nextCursor: overrides.attentionNextCursor }
                         : {}),
-                }
-        ));
+                };
+        });
     } else {
         detailActions.listInvocations.mockRejectedValue(overrides.invocationListFailure);
     }
@@ -886,7 +903,7 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
                     const index = createWorkflowInvocationIndexFixture(fixtureRecord(raw));
                     if (fields.knownProgressRevisions && fixtureRecord(fields.knownProgressRevisions)[index.id] === index.contentRevision) return [];
                     const detail = details.find(value => fixtureRecord(fixtureRecord(value).index).id === index.id) ?? {
-                        index, parentRevision: page.parentRevision ?? 1, progress: {
+                        index, parentRevision: page.parentRevision ?? 1, progress: keyedInvocationProgress.get(index.id) ?? {
                             kind: 'happier.workflow-progress.v1', blockKind: index.parentRecordId === null ? 'root' : 'step',
                             invocationPath: { blockId: index.parentRecordId === null ? '$root' : 'analyze', scope: [] },
                             attempt: index.attempt, logicalInvocationRecordId: index.id,
@@ -944,6 +961,7 @@ beforeEach(async (context) => {
     machineRpcSpy.mockResolvedValue({ ok: true });
     socketCancellations.splice(0);
     storedRunDetails.clear();
+    keyedInvocationProgress.clear();
     runStorageHomes.length = 0;
     sourceHeaderReads.length = 0;
     disclosedProgressIds.length = 0;
@@ -1069,7 +1087,6 @@ beforeEach(async (context) => {
                 }
                 try {
                     const response = await workflowStorageResponse(operation, init?.signal);
-                    if (operation.operation === 'invocations.get' && supplementalRecoveryLookupFailure) supplementalRecoveryLookupPending = true;
                     return Response.json(response);
                 }
                 catch (error) {
@@ -3589,6 +3606,7 @@ describe('WorkflowRunScreen', () => {
             const { createUiWorkflowAction } = await import('@/sync/ops/actions/workflowActionDeps');
             const account = await captureLazyActionAccountContext(servedHomeId);
             const controller = new AbortController();
+            supplementalRecoveryLookupPending = true;
             supplementalRecoveryLookupEffect = state === 'supplementalCancelled'
                 ? () => controller.abort()
                 : state === 'supplementalFocusRetired' ? () => retireActiveServerAccountScopeLifetime()

@@ -7,7 +7,7 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WorkflowActionOutputSchemasV1, WorkflowInvocationGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionExecutorDeps, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { createWorkflowActorConsentPortV1, isWorkflowTriggerAgentCallerV1, readWorkflowTriggerSessionCapabilities, type WorkflowTriggerActionsDependencies } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
@@ -397,10 +397,18 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         account.assertCurrent();
         return run.data;
     };
+    const prefetchedRunGets = new WeakMap<AbortSignal, Promise<unknown>>();
     const runs = createWorkflowAccountRunActionOwner({
         definitions,
         storage: {
             ...runStorage,
+            execute: async (operation, options) => {
+                if (operation.operation === 'get' && !operation.prepareAdmission && options?.signal) {
+                    const cachedGet = prefetchedRunGets.get(options.signal);
+                    if (cachedGet) return await cachedGet;
+                }
+                return await runStorage.execute(operation, options);
+            },
             observeChanges: (runId, onChange, onError) => {
                 account.assertCurrent();
                 const unsubscribe = subscribeVisibleWorkflowRunListInvalidation({
@@ -664,39 +672,71 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 if (!directSucceeded) {
                     result = await executeAccount(args);
                 }
+            } else if (ordinaryAccountCredential && !restrictedResource && args.actionId === 'workflow.run.invocations.get') {
+                // Resolve placement from one Account get upfront so interrupted Runs relay directly
+                // to their Machine (0 Account invocations.get) and non-interrupted fallback reuses the snapshot.
+                const callerSignal = args.signal ?? args.context.signal;
+                const routedController = new AbortController();
+                if (callerSignal?.aborted) routedController.abort(callerSignal.reason);
+                const onCallerAbort = () => routedController.abort(callerSignal?.reason);
+                callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+                const routedArgs: WorkflowActionExecuteArgs = {
+                    ...args,
+                    signal: routedController.signal,
+                    context: { ...args.context, signal: routedController.signal },
+                };
+                const runId = args.input.runId;
+                const rawGetPromise = runStorage.execute({ operation: 'get', runId }, { signal: routedController.signal });
+                prefetchedRunGets.set(routedController.signal, rawGetPromise);
+                try {
+                    let run: WorkflowRunSummaryV1 | undefined;
+                    try {
+                        const stored = await rawGetPromise;
+                        const parsed = WorkflowRunSummaryV1Schema.safeParse(
+                            stored && typeof stored === 'object' && 'run' in stored ? stored.run : undefined,
+                        );
+                        if (!parsed.success || parsed.data.id !== runId) targetUnavailable();
+                        account.assertCurrent();
+                        run = parsed.data;
+                    } catch (error) {
+                        account.assertCurrent();
+                        if (routedController.signal.aborted
+                            || (error instanceof AutomationApiError && (error.status === 401 || error.status === 403))) {
+                            throw error;
+                        }
+                        prefetchedRunGets.delete(routedController.signal);
+                    }
+                    const target = args.context.externalActionTarget;
+                    let relaySucceeded = false;
+                    if (run?.state === 'interrupted'
+                        && (!target || (target.kind === 'machine' && target.machineId === run.machineId))) {
+                        try {
+                            const observed = await executeRelay({
+                                ...args,
+                                context: {
+                                    ...args.context,
+                                    externalActionTarget: { kind: 'machine', machineId: run.machineId },
+                                },
+                            });
+                            if (!ActionExecuteFailureSchema.safeParse(observed).success) {
+                                result = observed;
+                                relaySucceeded = true;
+                            }
+                        } catch (error) {
+                            account.assertCurrent();
+                            if (callerSignal?.aborted) throw error;
+                        }
+                    }
+                    if (!relaySucceeded) {
+                        result = await executeAccount(routedArgs);
+                    }
+                } finally {
+                    prefetchedRunGets.delete(routedController.signal);
+                    callerSignal?.removeEventListener('abort', onCallerAbort);
+                }
             } else {
                 result = await (accountOperation
                     ? executeAccount(args) : executeRelay(relayArgs));
-            }
-            if (ordinaryAccountCredential && !restrictedResource && !directMachineInvocationGet && args.actionId === 'workflow.run.invocations.get') {
-                const opened = WorkflowInvocationGetResultV1Schema.safeParse(result);
-                const retry = opened.success ? opened.data.invocation.recoveryAvailability?.retry : undefined;
-                if (opened.success && retry && !(retry.kind === 'unavailable' && retry.reason === 'run_not_interrupted')) {
-                    const run = await readRunSummary(args.input.runId, args.signal ?? args.context.signal).catch(error => {
-                        account.assertCurrent();
-                        if ((args.signal ?? args.context.signal)?.aborted
-                            || (error instanceof AutomationApiError && (error.status === 401 || error.status === 403))) throw error;
-                        // This supplemental read supplies native observation placement only.
-                        // Keep the opened Account history when that optional read is unavailable.
-                        return undefined;
-                    });
-                    const target = args.context.externalActionTarget;
-                    if (run?.state === 'interrupted'
-                        && (!target || (target.kind === 'machine' && target.machineId === run.machineId))) {
-                        // The Machine's existing Run owner observes exact native input/conversation
-                        // facts. Its transport reads the exact captured-Home Machine and authorizes
-                        // access; a cold or stale presentation inventory cannot decide availability.
-                        // A native refusal keeps the already-authorized Account history readable.
-                        try {
-                            const observed = await executeRelay({ ...args, context: { ...args.context,
-                                externalActionTarget: { kind: 'machine', machineId: run.machineId } } });
-                            if (!ActionExecuteFailureSchema.safeParse(observed).success) result = observed;
-                        } catch (error) {
-                            account.assertCurrent();
-                            if ((args.signal ?? args.context.signal)?.aborted) throw error;
-                        }
-                    }
-                }
             }
         } catch (error) {
             try { account.assertCurrent(); } catch { return unavailable; }
