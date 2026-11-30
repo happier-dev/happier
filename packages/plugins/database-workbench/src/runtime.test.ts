@@ -1,3 +1,4 @@
+import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -49,8 +50,8 @@ const runId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
 describe('semantic database Action runtime', () => {
     it('settles finding delivery within the Action lifetime and preserves stats when delivery fails', async () => {
         const native = await createNativeFindingFixture();
-        const entered = Promise.withResolvers<void>();
-        const catalog = Promise.withResolvers<never>();
+        const entered = createDeferred<void>();
+        const catalog = createDeferred<never>();
         const invocation = new AbortController();
         const warnings: unknown[] = [];
         const unavailable = async (): Promise<never> => { throw new Error('Unexpected Action service operation'); };

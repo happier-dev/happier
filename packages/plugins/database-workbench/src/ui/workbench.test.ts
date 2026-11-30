@@ -28,12 +28,20 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
     // Genuine Action transport boundary: deterministic driver answers, real cache/draft logic underneath.
     const client: WorkbenchClient = {
         targets: async () => { throw new Error('Selected targets must not rediscover'); },
-        operation: async input => {
+        operation: async (input): Promise<DatabaseOperationResultV1> => {
             calls.push(input.operation);
-            const incomplete = (operation: 'schemas.list' | 'relations.list') => ({ complete: false as const, reason: 'page' as const,
-                continuation: { kind: 'catalog' as const, operation, target: descriptor.target, after: 'later' } });
-            if (input.operation === 'schemas.list') return { ok: true, operation: input.operation, schemas: [{ name: 'public' }], completeness: incomplete(input.operation) };
-            if (input.operation === 'relations.list') return { ok: true, operation: input.operation, relations: [{ relation, kind: 'table' }], completeness: incomplete(input.operation) };
+            if (input.operation === 'schemas.list') return {
+                ok: true, operation: input.operation, schemas: [{ name: 'public' }],
+                completeness: { complete: false, reason: 'page', continuation: {
+                    kind: 'catalog', operation: input.operation, target: input.target, after: 'public',
+                } },
+            };
+            if (input.operation === 'relations.list') return {
+                ok: true, operation: input.operation, relations: [{ relation, kind: 'table' }],
+                completeness: { complete: false, reason: 'page', continuation: {
+                    kind: 'catalog', operation: input.operation, target: input.target, schema: input.schema, after: relation,
+                } },
+            };
             if (input.operation === 'relation.structure') {
                 markFirstStructureStarted();
                 await firstStructureReply;

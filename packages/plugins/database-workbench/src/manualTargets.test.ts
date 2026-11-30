@@ -1,3 +1,4 @@
+import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -117,8 +118,8 @@ describe('manual target associations in the persistent daemon KV boundary', () =
 
     it('lists a Project across worktrees without acquiring secrets or disclosing another scope', async () => {
         const state = await fixture(2);
-        const entered = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
         let startedReads = 0;
         const owner = createManualDatabaseTargets({ identity: identity('owner'), storage: {
             ...state.storage,

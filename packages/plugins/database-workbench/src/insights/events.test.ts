@@ -1,3 +1,4 @@
+import { createDeferred } from '../../../../../apps/cli/src/testkit/async/deferred.js';
 import { describe, expect, it } from 'vitest';
 import { PluginEventAutomationDeclarationV1Schema, readAutomationEventSubjectKindsV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
@@ -62,7 +63,7 @@ describe('native completed observation admission', () => {
 
     it.each([false, true])('admits a completed native stats read through AE (held demand: %s) without database content', async held => {
         const admissions: unknown[] = [];
-        const bothAdmitted = Promise.withResolvers<void>();
+        const bothAdmitted = createDeferred<void>();
         const managedTarget = { kind: 'managed_deployment', environment: { serverId: 'server', environmentId: 'environment',
             projectSourceId: 'source' }, targetLinkId: 'link', contribution: { pluginId: 'happier.deployment.neon', contributionId: 'database' },
             platformProjectId: 'provider-project', branchId: 'provider-branch', database: 'private_database_name' } as const;

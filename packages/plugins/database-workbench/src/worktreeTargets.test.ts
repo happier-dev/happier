@@ -1,3 +1,4 @@
+import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred.js';
 import { expect, it } from 'vitest';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -47,7 +48,7 @@ it('starts the dotenv scan while the launched service projection is pending and 
         executionPlacement: { mode: 'spawn', machineId: workspace.machineId }, assignedPorts: {},
         readEnvironment: () => launchedRead,
     });
-    const pendingProjection = Promise.withResolvers<typeof projection>();
+    const pendingProjection = createDeferred<typeof projection>();
     launchedRead = pendingProjection.promise;
     let dotenvScans = 0;
     const pending = targets.list({ input: { scope }, identity, storage: emptyStorage, requester: 'person',
@@ -84,8 +85,8 @@ it('discovers the selected launched service from prepared originals, isolates cu
         if (!observer) throw new Error('Missing database discovery contribution');
         const original = 'postgresql://app:private-selected@localhost:5432/selected';
         const unrelatedVariables = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`APP_SETTING_${i}`, `value-${i}`]));
-        const projectionStarted = Promise.withResolvers<void>();
-        const releaseProjection = Promise.withResolvers<void>();
+        const projectionStarted = createDeferred<void>();
+        const releaseProjection = createDeferred<void>();
         let holdProjection = false;
         const launch = {
             workspace: { id: 'selected', serverId: 'home', machineId: 'machine', rootPath: '/selected', projectKey: 'project' },

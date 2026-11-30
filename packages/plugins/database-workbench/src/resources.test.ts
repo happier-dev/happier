@@ -1,3 +1,4 @@
+import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -28,7 +29,7 @@ describe('database connection Resource', () => {
             source: { kind: 'env_file', path: '.env', variable: 'DATABASE_URL' },
         };
         const admitted: DatabaseDescriptorV1 = { ...descriptor, target: worktree, engine: 'postgresql' };
-        const finishOpening = Promise.withResolvers<void>();
+        const finishOpening = createDeferred<void>();
         const runtime = createDatabaseConnectionResourceRuntime({ async resolve() {
             await finishOpening.promise;
             return { descriptor: admitted, connection: { execute: unavailable, async close() {} } };
