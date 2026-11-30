@@ -12659,7 +12659,7 @@ const enTools = {
     error: 'Error',
     completed: 'Tool completed successfully',
     noOutput: 'No output was produced',
-    outputExpired: ({ days }) => `Output expired after ${days} ${days === 1 ? "day" : "days"}`,
+    outputExpired: ({ days }: { days: number }) => `Output expired after ${days} ${days === 1 ? "day" : "days"}`,
     running: 'Tool is running...',
     debug: 'Debug',
     show: 'Show',
@@ -25927,7 +25927,7 @@ type DeepTranslationShape<T> = T extends (...args: infer Args) => infer Return
     // these leaves as plain strings, so treat `() => string` and `string` as interchangeable.
     Args extends []
     ? string | (() => string)
-    : (...args: Args) => Return
+    : (...args: Args) => Return extends string ? string : Return
   : T extends string
     ? string
     : T extends readonly (infer U)[]
@@ -26583,5 +26583,5 @@ type EnglishNamespaces32 = TranslationOverlay<
 export type TranslationsEn = EnglishNamespaces32 & Readonly<{ botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }>;
 
 // Shape contract for all locales: enforce identical key structure without requiring English literal
-// string values. Functions are preserved so parameter lists remain typechecked.
+// string values. Keep function parameters and widen string results for localization.
 export type TranslationStructure = DeepTranslationShape<TranslationsEn>;

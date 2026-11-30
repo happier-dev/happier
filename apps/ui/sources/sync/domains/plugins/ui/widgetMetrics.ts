@@ -1,6 +1,5 @@
 import type {
     CapacityBarProps, HappierSeries, HappierSeriesPoint, IntervalTimelineInterval, MetricProps, RankedRowsProps,
-    TickRibbonTick,
 } from '@happier-dev/plugin-ui/components';
 import { evaluateInputPredicate, readInputPath } from '@happier-dev/protocol/inputs';
 import { PluginWidgetMetricUnitV1Schema } from '@happier-dev/protocol/widgets';
@@ -135,9 +134,8 @@ function projectBody(
             return steps.length === 0 ? null : { template: binding.template, steps };
         }
         case 'status': {
-            const atKey: keyof TickRibbonTick = 'at';
             const history = rows(Array.isArray(data) ? data : readInputPath(data, 'ticks')).flatMap((entry) => {
-                const t = epoch(readInputPath(entry, atKey));
+                const t = epoch(readInputPath(entry, 'at'));
                 return t === null ? [] : [{ t, state: saidState(readInputPath(entry, 'state'), ['ok', 'failed', 'running', 'none'], 'none') }];
             });
             const status = saidState(readInputPath(data, 'state'), ['ok', 'running', 'waiting', 'failed', 'unknown'], 'unknown');

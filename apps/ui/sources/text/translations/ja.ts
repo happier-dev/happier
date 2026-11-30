@@ -1089,6 +1089,7 @@ const jaAcpCatalogSettingsExtension = {
     acpCatalogDeleteBackendTitle: 'ACP バックエンドを削除しますか？',
     acpCatalogDeleteBackendConfirm: ({ name }: { name: string }) => `「${name}」を削除しますか？`,
     acpCatalogValidationFailed: 'ACP カタログ設定が無効です。',
+    acpCatalogUnavailable: 'Happier が最新のエージェントカタログを読み込めませんでした。もう一度お試しください。',
 } as const;
 
 
@@ -8450,6 +8451,8 @@ localTailscale: {
     startNewSessionInFolder: "このフォルダで新しいセッション",
     failedToStart:
       "セッションを開始できませんでした。もう一度試すか、選択したマシンとセッション設定を確認してください。",
+    guestReconnectedBeforeSessionConfirmed:
+      "Happier がセッションの作成を確認する前に、コンピューターが再接続しました。もう一度セッションの開始をお試しください。",
     checkoutUnavailableBody: "選択したチェックアウトはこのマシンでは利用できません。利用可能なチェックアウトまたはフォルダーを選んで、セッションを開始し直してください。",
     requesterCredentialsUnavailableBody: "セッションの認証情報を利用できません。このHomeに再接続して、セッションを開始し直してください。下書きは保持されています。",
     actionMethodUnavailable: "新しいセッションを作成するには、対象のマシンで Happier を更新してください。",
@@ -9408,6 +9411,8 @@ localTailscale: {
       loadSessionFalse:
         "エージェントはセッションの読み込みをサポートしていません。",
     },
+    machineDeleted: "マシンが削除されました",
+    machineDeletedBody: "マシンが削除されたため、このセッションは停止しました。",
     accessWithdrawn: "アクセスが取り消されました",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `${machine} へのアクセスが取り消されました。`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `${machine} へのアクセスが取り消されたため、このセッションは停止しました。`,
@@ -13851,6 +13856,13 @@ settingsSession: {
 	        leadingMarkTitle: "先頭マーク",
 	        densityMenuTitle: '行数',
 	        rowContextTitle: "実行場所を表示",
+	        detailCurrentWork: '現在の作業',
+	        detailProgress: '進捗',
+	        detailProject: 'プロジェクト',
+	        detailMachine: 'マシン',
+	        detailBranch: 'ブランチ',
+	        detailPullRequest: 'プルリクエスト',
+	        detailChanges: '変更',
 	        rowContextSubtitle: "グループと異なる場合にプロジェクト、マシン、ブランチ",
 	        identityDisplayAutoTitle: "自動",
 	        identityDisplayProjectTitle: "プロジェクト",
@@ -17178,7 +17190,7 @@ settingsSession: {
     pluginAttributionExternalSender: '外部の送信者',
     pluginAttributionExternalBot: '外部のボット',
     forgeEvidence: {
-        kind: { pullRequest: 'PR の更新', hostedCi: 'CI の実行', releaseNotes: 'リリースノート', alert: 'セキュリティアラート', localTerminal: 'ローカル実行', entry: 'リンクされた項目' },
+        kind: { pullRequest: 'PR の更新', hostedCi: 'CI の実行', releaseNotes: 'リリースノート', alert: 'セキュリティアラート', localTerminal: 'ローカル実行', entry: 'リンクされた項目', databaseFinding: 'データベースの検出結果' },
         author: { person: '誰か', bot: 'ボット', process: '自動化', unknown: '不明な送信者' },
         showEvidence: '詳細を表示',
         hideEvidence: '詳細を隠す',
@@ -19583,6 +19595,16 @@ settingsSession: {
         selectionCount: ({ count }: { count: number }) => `${count} 件選択中`,
         serviceRestartAccepted: ({ service }: { service: string }) => `${service} の再起動をリクエストしました。`,
         serviceRestartObserved: ({ service }: { service: string }) => `${service} が再起動しました。`,
+        pushDelivery: {
+            title: '配信',
+            saved: 'トリガーを保存しました',
+            webhook: 'このトリガーは GitHub から直接 push を受け取ります。',
+            managedOnSave: '保存すると、選択した GitHub アカウントでこのリポジトリの Webhook をリクエストします。この Home には公開 HTTPS アドレスが必要です。',
+            polling: 'push が GitHub Events に表示されるまで、30 秒から 6 時間かかることがあります。Happier は次回の定期チェックでフィードを確認します。',
+            pending: '検証済みの最初の配信を待っています。その間、トリガーは GitHub Events の確認を続けます。',
+            reconnect: 'トリガーは GitHub Events を使っています。このリポジトリの Webhook を管理できる権限で、選択した GitHub アカウントを再接続してください。',
+            unconfirmed: 'トリガーは GitHub Events を使っています。Happier が Webhook を確認できませんでした。保存し直して再試行してください。',
+        },
         title: "デプロイ",
         creationDefaults: '新しいデプロイの既定値',
         pushSetupDescription: '監視するリポジトリを選びます。そこへの push やマージのたびに、この環境がデプロイされます。',
@@ -20353,6 +20375,7 @@ settingsSession: {
         stateSucceeded: "デプロイ済み",
         stateFailed: "失敗",
         stateCancelled: "キャンセル済み",
+        stateSkipped: "スキップ",
         rollback: "ロールバック",
         rollbackTo: ({ version }: { version: string }) => `${version} にロールバック`,
         chooseRecovery: '復旧方法を選択',
@@ -20370,6 +20393,9 @@ settingsSession: {
         headlineRolledBack: ({ sha }: { sha: string }) => `${sha} にロールバックしました`,
         headlineWaiting: ({ sha }: { sha: string }) => `${sha} は承認待ちです`,
         headlineQueued: ({ sha }: { sha: string }) => `${sha} は待機中です`,
+        headlineSkipped: ({ sha }: { sha: string }) => sha
+            ? `より新しい push に置き換えられたため、${sha} をスキップしました。`
+            : "より新しい push に置き換えられたため、スキップしました。",
         headlineCancelled: ({ sha }: { sha: string }) => `${sha} のデプロイをキャンセルしました`,
         headlineUnknown: ({ sha }: { sha: string }) => `${sha} を確認できませんでした`,
         waitingBody: "誰かが受信トレイで承認するまで何も実行されません。",
@@ -20449,6 +20475,10 @@ settingsSession: {
         partialProgressBody: "完了した手順は保持されています。対応が必要な手順を続けてください。",
         openEnvironment: "環境を開く",
         createFailedTitle: "この環境を保存できませんでした",
+        createOutcomeUnknownTitle: "環境が作成されたか確認できませんでした",
+        createResultUnknownTitle: "環境は保存されましたが、最終結果を確認できませんでした。",
+        createOutcomeUnknownBody: "環境を作成し直す前に、「サービス」で環境とデプロイの状況を確認してください。",
+        createOutcomeCheck: "サービスを確認",
         createDenied: "このプロジェクトに環境を追加する権限がありません。",
         whereTitle: "実行場所",
         whereDescription: "あなたが管理するコンピューターで動きます",

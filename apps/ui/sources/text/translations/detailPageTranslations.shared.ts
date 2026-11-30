@@ -8,6 +8,7 @@ export type DetailPageTranslations = Readonly<{
         homeUnavailableTitle: string;
         contextTitle: string;
         contextDescription: string;
+        contextDescriptionNoSession: string;
         sessionOnHome: (params: Readonly<{ home: string }>) => string;
         sessionElsewhere: string;
         requesterYou: string;
