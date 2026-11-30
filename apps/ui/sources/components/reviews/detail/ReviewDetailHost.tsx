@@ -589,6 +589,30 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return { ok: false as const, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
   }, [setReviewers]);
 
+  const awaitingDecision = React.useMemo(
+    () => findings.rows.some(row => row.decision === 'undecided' && !row.fixed),
+    [findings.rows],
+  );
+  const requesterByline = formatReviewRequesterByline(requester, names, scope?.accountId);
+  const meta = React.useMemo(() => {
+    if (!record) return [];
+    return [
+      // What it read: a branch Review by its refs ("04996b5 vs main", U8 R5 L1), others by their subject word.
+      ...(review ? [{ key: 'subject', ...reviewSubjectFact(review.subjectKind, record.rounds.at(-1)?.comparisonCapture?.input.source) }] : []),
+      ...(record.rounds.length > 0 ? [{ key: 'round', text: t('reviewWalkthrough.detail.round', { round: lastOrdinal }) }] : []),
+      ...(record.rounds[0] ? [{ key: 'started', text: t('reviewWalkthrough.detail.startedAt', {
+        time: formatShortRelativeTime(record.rounds[0].startedAt) }) }] : []),
+      ...(requesterByline === null ? [] : [{ key: 'requester', text: requesterByline }]),
+      // Who it reaches, once it reaches anyone (the Artifact audience owner's words); a private Review says nothing.
+      ...(audience?.shared ? [{ key: 'audience', icon: 'users' as const, text: audience.team
+        ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.team }) : t('artifacts.browser.facts.shared') }] : []),
+    ];
+  }, [audience?.shared, audience?.team, lastOrdinal, record, requesterByline, review]);
+  const glance = React.useMemo(
+    () => (record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: human?.roundOrdinal === round?.ordinal ? human?.needsYou : undefined }) : null),
+    [fixedCount, human?.needsYou, human?.roundOrdinal, record, review, round],
+  );
+
   if (!record) {
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
     // route's "Artifacts" (G3b); the page header takes over once the record opens.
@@ -607,10 +631,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const implementAction = canEdit && findings.implement.count > 0 ? {
     title: t('runPage.review.implementFixes', { count: findings.implement.count }), testID: 'review-detail:implement-primary',
     disabled: findings.implement.destinationDisabled, loading: findings.implement.busy, onPress: implementFindings } : null;
-  const awaitingDecision = React.useMemo(
-    () => findings.rows.some(row => row.decision === 'undecided' && !row.fixed),
-    [findings.rows],
-  );
   const newRoundAction = newRound.available ? { title: t('reviewWalkthrough.detail.newRound'), onPress: newRound.open } : null;
   // Which primary follows from the findings, so while they load there is none: never New round first and then a swap,
   // and no grey placeholder held for one either (U8 R5 B6). The Runs tab doesn't read findings; it decides from what it has.
@@ -687,22 +707,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </View>
     );
   }
-  const requesterByline = formatReviewRequesterByline(requester, names, scope?.accountId);
-  const meta = React.useMemo(() => [
-    // What it read: a branch Review by its refs ("04996b5 vs main", U8 R5 L1), others by their subject word.
-    ...(review ? [{ key: 'subject', ...reviewSubjectFact(review.subjectKind, record.rounds.at(-1)?.comparisonCapture?.input.source) }] : []),
-    ...(record.rounds.length > 0 ? [{ key: 'round', text: t('reviewWalkthrough.detail.round', { round: lastOrdinal }) }] : []),
-    ...(record.rounds[0] ? [{ key: 'started', text: t('reviewWalkthrough.detail.startedAt', {
-      time: formatShortRelativeTime(record.rounds[0].startedAt) }) }] : []),
-    ...(requesterByline === null ? [] : [{ key: 'requester', text: requesterByline }]),
-    // Who it reaches, once it reaches anyone (the Artifact audience owner's words); a private Review says nothing.
-    ...(audience?.shared ? [{ key: 'audience', icon: 'users' as const, text: audience.team
-      ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.team }) : t('artifacts.browser.facts.shared') }] : []),
-  ], [audience?.shared, audience?.team, lastOrdinal, record.rounds, requesterByline, review]);
-  const glance = React.useMemo(
-    () => projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: human?.roundOrdinal === round?.ordinal ? human?.needsYou : undefined }),
-    [fixedCount, human?.needsYou, human?.roundOrdinal, review, round],
-  );
   // Select mode's one bottom bar (lab `detail-bulk`): the decision verbs for the selected findings, pinned over the
   // page's bottom; applying the decided fixes stays the header's primary, and the rare actions wait under "…".
   const bulkBar = canEdit ? <ReviewFindingBulkBar store={selectionStore} pending={comments.pending}
@@ -760,7 +764,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(humanActions.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}</>}
       menu={headerMenu}
       detailPending={personPending}
-      glance={glance}
+      glance={glance!}
       quality={roundQuality.quality}
       qualityUnavailableReason={roundQuality.unavailableReason}
       qualityReviewers={qualityReviewers}
