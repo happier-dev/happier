@@ -626,7 +626,8 @@ describe('Database Insights surfaces', () => {
       await settle();
       // The table's one-line row carries the statement and the hold; a row named only "Idle in a transaction" hides both.
       const names = (await page.queryAllByRole('button')).map(target => target.name ?? '');
-      expect(names.some(name => name.startsWith('Idle in a transaction, ') && name.includes('Blocking 1 other'))).toBe(true);
+      // Who it holds up leads the line, so a truncated row still says so before its statement.
+      expect(names.some(name => name.startsWith('Idle in a transaction, Blocking 1 other · UPDATE invoices'))).toBe(true);
       expect(names).toEqual(expect.arrayContaining([
         expect.stringMatching(/^Waiting, .*UPDATE invoices SET paid_at/),
       ]));

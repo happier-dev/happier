@@ -292,7 +292,8 @@ export function ActivityView(props: Readonly<{
     && descriptor.capabilities.some(capability => capability.operation === 'activity.cancel' && capability.available);
   const rowActions = React.useCallback(({ session }: SessionView): CollectionRowActions => {
     if (session.state !== 'active' || !session.queryStartedAt) return {};
-    return { accessory: <CancelActivity key={session.queryStartedAt}
+    // On a narrow row the operation moves below the statement instead of squeezing it.
+    return { accessoryWraps: true, accessory: <CancelActivity key={session.queryStartedAt}
       target={descriptor.target} activityKey={session.key} queryStartedAt={session.queryStartedAt} /> };
   }, [descriptor.target]);
   const { activity } = props;
@@ -345,12 +346,11 @@ export function ActivityView(props: Readonly<{
         ),
       },
     ];
-    // What the session runs, then who it holds up: the list row's second line, and the rest of the table row's
+    // Who the session holds up, then what it runs: the list row's second line, and the rest of the table row's
     // title line, where a table draws no second line (a blocker never reads as a bare "Idle in a transaction").
+    // The hold leads so a truncated statement never hides it.
     const line = (view: SessionView): string | null =>
       [
-        (view.session.shape === undefined ? undefined : displayDatabaseStatementShape(view.session.shape))
-          ?? view.session.omittedTextReason ?? null,
         view.blocking === 1
           ? translate('plugins.database.activity.blockingOne', 'Blocking 1 other')
           : view.blocking > 1
@@ -360,6 +360,8 @@ export function ActivityView(props: Readonly<{
                 { n: String(view.blocking) },
               )
             : null,
+        (view.session.shape === undefined ? undefined : displayDatabaseStatementShape(view.session.shape))
+          ?? view.session.omittedTextReason ?? null,
       ]
         .filter(Boolean)
         .join(' · ') || null;
