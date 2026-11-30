@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
     AutomationRunCauseSchema,
     MACHINE_PLAIN_DATA_KEY_MARKER,
+    deriveAutomationManualOccurrenceKeyV1,
     deriveAutomationOccurrenceKeyV1,
     encodePlainMachineStoredContent,
     serializeAutomationStoredWorkflowDefinitionRecipeV2,
@@ -18,6 +19,8 @@ import {
     admitWorkflowRunLifecycleAutomationRunsTx,
     catchUpAutomationRunLifecycleSourcesForRestoredMachineTx,
 } from './automationRunLifecycleAdmission';
+import { admitAutomationRunsTx } from './automationRunAdmissionService';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 type ObservedCall = Readonly<{ model?: string; action: string; args?: unknown }>;
 
@@ -588,5 +591,180 @@ describe('Wave 4B server SQL batching contracts (SQLite real DB)', () => {
             c => c.model === 'AutomationTrigger' && (c.action === 'updateMany' || c.action === 'updateManyAndReturn'),
         );
         expect(triggerWrites.length).toBeLessThanOrEqual(2);
+    });
+
+    it('batches superseded queued scoped runs without O(N) per-row rereads, event creates, or session invalidations', async () => {
+        const account = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: 'plain' },
+        });
+        const machine = await db.machine.create({
+            data: { id: randomUUID(), accountId: account.id, metadata: '{}' },
+        });
+        const session = await db.session.create({
+            data: {
+                accountId: account.id,
+                tag: randomUUID(),
+                metadata: '{}',
+                encryptionMode: 'plain',
+                currentStorageState: 'hosted',
+            },
+        });
+        const recipe = serializePlainRecipe();
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: 'Scoped run supersede batching',
+                enabled: true,
+                scopeSessionId: session.id,
+                templateCiphertext: recipe,
+                templateVersion: 1,
+            },
+        });
+        await db.automationAssignment.create({
+            data: { automationId: automation.id, machineId: machine.id, enabled: true },
+        });
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        await db.automationTrigger.create({
+            data: {
+                id: triggerId,
+                automationId: automation.id,
+                kind: 'sessionLifecycle',
+                enabled: true,
+                sourceSessionId: session.id,
+                sessionLifecycleEventsJson: JSON.stringify(['parentTurnCompleted']),
+                sessionLifecyclePolicyKind: 'everyMatch',
+            },
+        });
+
+        const baseNow = new Date('2026-11-30T08:20:00.000Z');
+        const N = 5;
+        const seededRunIds: string[] = [];
+        for (let i = 0; i < N; i += 1) {
+            const at = new Date(baseNow.getTime() + i * 1000);
+            const seededId = randomUUID();
+            const seeded = await db.automationRun.create({
+                data: {
+                    id: seededId,
+                    accountId: account.id,
+                    automationId: automation.id,
+                    originKind: 'automation',
+                    state: 'queued',
+                    scheduledAt: at,
+                    dueAt: at,
+                    workflowCustodyState: i % 2 === 0 ? 'pending' : null,
+                    workflowAcceptedSnapshotEnvelope: i % 2 === 0 ? '{}' : null,
+                    ...(i === 0
+                        ? {
+                            ...encodeAutomationRunCause({
+                                kind: 'conversation',
+                                triggerId,
+                                occurrenceKey: deriveAutomationManualOccurrenceKeyV1({
+                                    automationId: automation.id,
+                                    idempotencyKey: `conv-occ-${i}-${randomUUID()}`,
+                                }),
+                                occurredAt: at.getTime(),
+                            }),
+                            replyContextEnvelope: '{"t":"plain","v":{}}',
+                            replyHandoffActionPluginId: 'com.acme.plugin',
+                            replyHandoffActionLocalId: 'reply',
+                            replyHandoffTargetMachineId: machine.id,
+                            replyHandoffTargetMachineInstallationId: 'inst-1',
+                            replyHandoffTargetMaterializationId: 'mat-1',
+                            replyHandoffId: `reply-${seededId}`,
+                            replyHandoffState: 'awaitingResult',
+                            triggerEvidenceEnvelope: '{"t":"plain","v":{"text":"hi"}}',
+                        }
+                        : encodeAutomationRunCause({
+                            kind: 'trigger',
+                            triggerId,
+                            triggerKind: 'sessionLifecycle',
+                            triggerRevision: 0,
+                            occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                                triggerId,
+                                evidence: {
+                                    v: 1,
+                                    kind: 'sessionLifecycle',
+                                    event: 'parentTurnCompleted',
+                                    sourceSessionId: session.id,
+                                    sourceTurnId: `turn-seed-${i}`,
+                                    occurredAt: at.getTime(),
+                                },
+                            }),
+                            occurredAt: at.getTime(),
+                            evidence: {
+                                event: 'parentTurnCompleted',
+                                sourceSessionId: session.id,
+                                sourceTurnId: `turn-seed-${i}`,
+                                policy: { kind: 'everyMatch' },
+                            },
+                        })),
+                },
+            });
+            seededRunIds.push(seeded.id);
+        }
+
+        const admitAt = new Date(baseNow.getTime() + 60_000);
+        const newOccurrenceKey = deriveAutomationOccurrenceKeyV1({
+            triggerId,
+            evidence: {
+                v: 1,
+                kind: 'sessionLifecycle',
+                event: 'parentTurnCompleted',
+                sourceSessionId: session.id,
+                sourceTurnId: 'turn-99',
+                occurredAt: admitAt.getTime(),
+            },
+        });
+        const obs = await recordCalls(() =>
+            inTx(tx => admitAutomationRunsTx({
+                tx,
+                accountId: account.id,
+                recipeFeaturePolicy: { workflowsEnabled: true },
+                admissions: [{
+                    automationId: automation.id,
+                    now: admitAt,
+                    cause: {
+                        kind: 'trigger',
+                        triggerId,
+                        triggerKind: 'sessionLifecycle',
+                        triggerRevision: 0,
+                        occurrenceKey: newOccurrenceKey,
+                        occurredAt: admitAt.getTime(),
+                        evidence: { event: 'parentTurnCompleted', sourceSessionId: session.id, sourceTurnId: 'turn-99', policy: { kind: 'everyMatch' } },
+                    },
+                }],
+            })),
+        );
+
+        expect(obs.result).toHaveLength(1);
+        expect(obs.result[0]?.kind).toBe('admitted');
+
+        const supersededRows = await db.automationRun.findMany({
+            where: { id: { in: seededRunIds } },
+            orderBy: { scheduledAt: 'asc' },
+            select: { id: true, state: true, errorCode: true, workflowCustodyState: true, replyHandoffState: true },
+        });
+        expect(supersededRows).toHaveLength(N);
+        for (let i = 0; i < N; i += 1) {
+            const row = supersededRows.find(item => item.id === seededRunIds[i]!)!;
+            expect(row.state).toBe('skipped');
+            expect(row.errorCode).toBe('superseded_by_newer_occurrence');
+            expect(row.workflowCustodyState).toBe(i % 2 === 0 ? 'settled' : null);
+            expect(row.replyHandoffState).toBe(i === 0 ? 'blocked' : 'none');
+        }
+        const skippedEvents = await db.automationRunEvent.findMany({
+            where: { runId: { in: seededRunIds }, type: 'run_skipped' },
+        });
+        expect(skippedEvents).toHaveLength(N);
+
+        // Must NOT perform O(N) per-row findFirst/update/event.create or duplicate session projection invalidations.
+        const runFindFirsts = obs.calls.filter(c => c.model === 'AutomationRun' && c.action === 'findFirst');
+        const runSingleUpdates = obs.calls.filter(c => c.model === 'AutomationRun' && c.action === 'update');
+        const eventWrites = obs.calls.filter(c => c.model === 'AutomationRunEvent' && (c.action === 'create' || c.action === 'createMany'));
+        const sessionReads = obs.calls.filter(c => c.model === 'Session' && c.action === 'findUnique');
+        expect(runFindFirsts).toHaveLength(0);
+        expect(runSingleUpdates).toHaveLength(0);
+        expect(eventWrites.length).toBeLessThanOrEqual(2);
+        expect(sessionReads.length).toBeLessThanOrEqual(1);
     });
 });

@@ -1,5 +1,3 @@
-import { automationConsentReferenceSelect, readAutomationDefinitionConsentFor } from './automationActionTriggerConfiguration';
-import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { summarizeWorkflowTriggerRowsV1, type WorkflowTriggerSummaryV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { resolveWorkflowRunAdmissionRecipientAccountIdsInTx, resolveWorkflowRunVisibilityScopesInTx } from '@/app/workflows/workflowRunAccess';
@@ -13,9 +11,14 @@ import { loadAutomationSessionLifecycleStatusProjections } from './automationSes
 import type { AutomationListItem } from './automationTypes';
 import { readArtifactCandidateAccess, resolveArtifactAccessBatchInTx, resolveArtifactAudienceInTx,
     type ArtifactHeaderForCaller } from '@/app/artifacts/artifactAccessService';
+import { artifactAccessFactsSelect, artifactGrantFacts } from '@/app/artifacts/artifactGrantStorageAdapter';
+import { withArtifactSourceReadersInTx } from '@/app/artifacts/artifactSourceReaders';
+import { resolveResourceGrantAccessFromFacts } from '@/app/teams/resourceGrantAccess';
+import { automationConsentReferenceSelect, readAutomationDefinitionConsentFor } from './automationActionTriggerConfiguration';
 import { automationActionIndexSelect, canProjectSharedAutomationTriggerSummary, readAutomationActionWorkflowRevisionsInTx, projectAutomationActionIndexRows,
     type AutomationActionIndexDefinition } from './automationActionIndex';
 import { emitAutomationUpsert } from './automationChangePublisher';
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import type { ActionAutomationIndexSelectionV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -38,18 +41,47 @@ export async function readWorkflowSummaryArtifactAccessInTx(tx: Tx, input: Reado
 
 export const workflowSummaryArtifactCandidateKinds = [...getArtifactTeamResourceStoredKindsV1().workflows, ...ArtifactCoarseKindV1Schema.options];
 
-/** Push indexed Artifact access into unbounded shared-trigger discovery. */
-async function readWorkflowSummaryArtifactCandidatesInTx(tx: Tx, accountId: string): Promise<string[]> {
-    const { owned, received } = readArtifactCandidateAccess(accountId);
-    const rows = await tx.artifact.findMany({ where: {
-        ...artifactVisibleWhere,
-        AND: [
-            { OR: [...(owned ? [owned] : []), ...received] },
-            // Retained Workflows may precede the persisted kind hint.
-            { OR: [{ kind: null }, { kind: { in: workflowSummaryArtifactCandidateKinds } }] },
-        ],
-    }, select: { id: true } });
-    return rows.map(row => row.id);
+/** Resolve Artifact access and bodyVersion in one Artifact pass so Action index never queries Artifacts twice. */
+async function readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    artifactIds?: readonly string[];
+    discoverCandidates?: boolean;
+}>): Promise<Readonly<{
+    accessById: ReadonlyMap<string, WorkflowSummaryArtifactAccess>;
+    revisions: ReadonlyMap<string, number>;
+}>> {
+    const accessById = new Map<string, WorkflowSummaryArtifactAccess>();
+    const revisions = new Map<string, number>();
+    const rows = [];
+    if (input.discoverCandidates) {
+        const { owned, received } = readArtifactCandidateAccess(input.accountId);
+        rows.push(...await tx.artifact.findMany({
+            where: {
+                ...artifactVisibleWhere,
+                AND: [
+                    { OR: [...(owned ? [owned] : []), ...received] },
+                    // Retained Workflows may precede the persisted kind hint.
+                    { OR: [{ kind: null }, { kind: { in: workflowSummaryArtifactCandidateKinds } }] },
+                ],
+            },
+            select: { ...artifactAccessFactsSelect(input.accountId), bodyVersion: true },
+        }));
+    } else {
+        for (const ids of portableQueryChunks({ values: [...new Set(input.artifactIds ?? [])], bindingsPerValue: 1, fixedBindings: 3 })) {
+            rows.push(...await tx.artifact.findMany({
+                where: { id: { in: [...ids] }, ...artifactVisibleWhere },
+                select: { ...artifactAccessFactsSelect(input.accountId), bodyVersion: true },
+            }));
+        }
+    }
+    if (rows.length === 0) return { accessById, revisions };
+    for (const row of await withArtifactSourceReadersInTx(tx, rows, input.accountId)) {
+        const decision = resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), input.accountId);
+        if (!decision) continue;
+        accessById.set(row.id, { ownerAccountId: row.accountId, access: decision.level });
+        revisions.set(row.id, row.bodyVersion);
+    }
+    return { accessById, revisions };
 }
 
 /** Candidate-scoped Artifact admission includes direct-person grants without a Team selection. */
@@ -59,7 +91,8 @@ export async function readVisibleWorkflowSummaryIdsInTx(tx: Tx, input: Readonly<
     return new Set((await readWorkflowSummaryArtifactAccessInTx(tx, input)).keys());
 }
 
-function readSelectedTeam(row: Readonly<{ templateCiphertext: string; account: { encryptionMode: unknown } }>): string | null {
+function readSelectedTeam(row: Pick<SharedWorkflowSummaryDefinition, 'templateCiphertext' | 'account' | 'consentFor'>): string | null {
+    if (row.consentFor) return null;
     const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(row.templateCiphertext);
     if (parsed.kind !== 'available') return null;
     const recipe = parsed.recipe;
@@ -75,6 +108,7 @@ function readSelectedTeam(row: Readonly<{ templateCiphertext: string; account: {
 type SharedWorkflowSummaryDefinition = Readonly<{
     accountId: string; workflowDefinitionId: string | null; scopeSessionId: string | null;
     templateCiphertext: string; account: { encryptionMode: unknown };
+    consentFor: ReturnType<typeof readAutomationDefinitionConsentFor>;
 }>;
 
 /** Team schedule invalidation is narrower than the Artifact Action-index publication audience. */
@@ -92,9 +126,12 @@ export async function markSharedWorkflowTriggerSummaryChangedInTx(tx: Tx, automa
     const row = await tx.automation.findUnique({ where: { id: automationId }, select: {
         accountId: true, workflowDefinitionId: true, scopeSessionId: true, templateCiphertext: true,
         account: { select: { encryptionMode: true } },
+        triggers: { select: automationConsentReferenceSelect },
     } });
     if (!row || row.workflowDefinitionId === null) return;
-    const recipients = await readSharedWorkflowTriggerSummaryRecipientsInTx(tx, row);
+    const recipients = await readSharedWorkflowTriggerSummaryRecipientsInTx(tx, {
+        ...row, consentFor: readAutomationDefinitionConsentFor(row.triggers),
+    });
     await markAccountsChanged(tx, { accountIds: recipients.filter(id => id !== row.accountId),
         kind: 'artifact', entityId: row.workflowDefinitionId });
 }
@@ -123,11 +160,15 @@ export async function readSharedWorkflowTriggerSummaries(input: Readonly<{
         if (visibleIds.length === 0) return [];
         const candidates = await tx.automation.findMany({ where: { accountId: { not: input.accountId }, deletedAt: null,
             scopeSessionId: null, workflowDefinitionId: { in: visibleIds } },
-            select: { ...automationDefinitionListItemSelect, templateCiphertext: true, account: { select: { encryptionMode: true, ...ACCOUNT_DISPLAY_PROFILE_SELECT } } } });
+            select: { ...automationDefinitionListItemSelect, templateCiphertext: true,
+                account: { select: { encryptionMode: true, ...ACCOUNT_DISPLAY_PROFILE_SELECT } },
+                triggers: { ...automationDefinitionListItemSelect.triggers,
+                    where: { OR: [{ deletedAt: null }, { consentForAutomationId: { not: null } }] } },
+            } });
         // Match the canonical definition readers: stored trigger rows use the
         // current Automation domain, while Prisma retains legacy enum members.
         return candidates.flatMap(row => {
-            const visibleTeamId = readSelectedTeam(row);
+            const visibleTeamId = readSelectedTeam({ ...row, consentFor: readAutomationDefinitionConsentFor(row.triggers) });
             const visibleToTeam = visibleTeamId !== null && row.workflowDefinitionId !== null
                 && teamsBySource.get(row.workflowDefinitionId)?.includes(visibleTeamId) === true;
             const triggers = row.triggers.filter(trigger => trigger.deletedAt === null
@@ -160,7 +201,10 @@ export async function readAutomationActionIndex(input: Readonly<{
                 subjectKey: { not: null }, subjectKind: { not: 'plugin' } } },
         } satisfies Prisma.AutomationWhereInput;
         // Exact change recovery is already rooted in addressed definitions or Artifacts.
-        // A seed has no such roots, so discover the caller's Workflow candidates first.
+        // A seed has no such roots, so discover the caller's Workflow candidates once with access + revisions.
+        const discovered = selectedScopes
+            ? null
+            : await readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx, { accountId: input.accountId, discoverCandidates: true });
         const scopes: Prisma.AutomationWhereInput[] = selectedScopes
             ? portableQueryChunks({ values: selectedScopes, bindingsPerValue: 1, fixedBindings: 12 }).map(scope => {
                 const ids = scope.flatMap(item => 'id' in item ? [item.id] : []);
@@ -170,26 +214,36 @@ export async function readAutomationActionIndex(input: Readonly<{
                     ...(workflows.length ? [{ workflowDefinitionId: { in: workflows } }] : []),
                 ] }] };
             })
-            : [own, ...portableQueryChunks({ values: await readWorkflowSummaryArtifactCandidatesInTx(tx, input.accountId),
-                bindingsPerValue: 1, fixedBindings: 12 }).map(ids => ({ ...shared, workflowDefinitionId: { in: [...ids] } }))];
-        const candidateIds = new Set<string>();
+            : (() => {
+                const sharedChunks = portableQueryChunks({ values: [...discovered!.accessById.keys()], bindingsPerValue: 1, fixedBindings: 14 })
+                    .map(ids => ({ ...shared, workflowDefinitionId: { in: [...ids] } }));
+                return sharedChunks.length === 0
+                    ? [own]
+                    : [{ OR: [own, sharedChunks[0]!] }, ...sharedChunks.slice(1)];
+            })();
+        const candidateMeta = new Map<string, Readonly<{ accountId: string; workflowDefinitionId: string | null }>>();
         for (const scope of scopes) {
             const candidateWhere = { kind: 'action', enabled: true, deletedAt: null,
                 automation: { is: { enabled: true, deletedAt: null, ...scope } } } satisfies Prisma.AutomationTriggerWhereInput;
             const rows = await tx.automationTrigger.findMany({ where: candidateWhere,
-                select: { automationId: true }, distinct: ['automationId'] });
-            for (const row of rows) candidateIds.add(row.automationId);
+                select: { automationId: true, automation: { select: { accountId: true, workflowDefinitionId: true } } },
+                distinct: ['automationId'] });
+            for (const row of rows) candidateMeta.set(row.automationId, row.automation);
         }
-        const candidates: AutomationActionIndexDefinition[] = [];
-        for (const ids of portableQueryChunks({ values: [...candidateIds], bindingsPerValue: 1, fixedBindings: 3 })) {
-            candidates.push(...await tx.automation.findMany({ where: { id: { in: [...ids] } }, select: automationActionIndexSelect }));
+        const sharedIds = [...new Set([...candidateMeta.values()].flatMap(meta => meta.accountId !== input.accountId
+            && meta.workflowDefinitionId !== null ? [meta.workflowDefinitionId] : []))];
+        const artifactAccess = discovered ?? (sharedIds.length === 0
+            ? { accessById: new Map<string, WorkflowSummaryArtifactAccess>(), revisions: new Map<string, number>() }
+            : await readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx, { accountId: input.accountId, artifactIds: sharedIds }));
+        // Admit before loading full Automation definitions so unauthorized shared rows are never opened.
+        const admittedIds = [...candidateMeta.entries()].flatMap(([automationId, meta]) =>
+            meta.accountId === input.accountId || (meta.workflowDefinitionId !== null && artifactAccess.accessById.has(meta.workflowDefinitionId))
+                ? [automationId] : []);
+        const admitted: AutomationActionIndexDefinition[] = [];
+        for (const ids of portableQueryChunks({ values: admittedIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            admitted.push(...await tx.automation.findMany({ where: { id: { in: [...ids] } }, select: automationActionIndexSelect }));
         }
-        const sharedIds = [...new Set(candidates.flatMap(row => row.accountId !== input.accountId
-            && row.workflowDefinitionId !== null ? [row.workflowDefinitionId] : []))];
-        const visible = await readVisibleWorkflowSummaryIdsInTx(tx, { accountId: input.accountId, workflowDefinitionIds: sharedIds });
-        const admitted = candidates.filter(row => row.accountId === input.accountId
-            || (row.workflowDefinitionId !== null && visible.has(row.workflowDefinitionId)));
-        const revisions = await readAutomationActionWorkflowRevisionsInTx(tx, admitted);
+        const revisions = await readAutomationActionWorkflowRevisionsInTx(tx, admitted, artifactAccess.revisions);
         return { v: 1 as const, rows: admitted.flatMap(row => projectAutomationActionIndexRows(row, revisions,
             row.accountId !== input.accountId)) };
     });

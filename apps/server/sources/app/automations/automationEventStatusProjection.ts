@@ -183,11 +183,26 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         }];
     });
 
-    const [sourceStatusRows, durablePushEndpoints] = await Promise.all([
-        Promise.all(automationPortableQueryChunks({
+    const insideTx = params.tx !== undefined;
+    const collectBatches = async <TItem, TResult>(
+        chunks: readonly (readonly TItem[])[],
+        readChunk: (chunk: readonly TItem[]) => Promise<readonly TResult[]>,
+    ): Promise<TResult[]> => {
+        if (chunks.length === 0) return [];
+        if (insideTx) {
+            const out: TResult[] = [];
+            for (const chunk of chunks) out.push(...await readChunk(chunk));
+            return out;
+        }
+        return (await Promise.all(chunks.map(readChunk))).flat();
+    };
+
+    const readSourceStatusRows = () => collectBatches(
+        automationPortableQueryChunks({
             values: eventEntries.map(({ trigger }) => trigger.id),
             bindingsPerValue: 1,
-        }).map((chunk) => reader.automationEventSourceStatus.findMany({
+        }),
+        (chunk) => reader.automationEventSourceStatus.findMany({
             where: { triggerId: { in: [...chunk] } },
             select: {
                 triggerId: true,
@@ -209,13 +224,17 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
                 skippedCount: true,
                 revision: true,
             },
-        }))).then((chunks) => chunks.flat()),
-        durablePushEntries.length === 0
-            ? Promise.resolve([])
-            : Promise.all(automationPortableQueryChunks({
+        }),
+    );
+
+    const readDurablePushEndpoints = () => durablePushEntries.length === 0
+        ? Promise.resolve([])
+        : collectBatches(
+            automationPortableQueryChunks({
                 values: durablePushEntries,
                 bindingsPerValue: 4,
-            }).map((chunk) => reader.pluginWebhookEndpoint.findMany({
+            }),
+            (chunk) => reader.pluginWebhookEndpoint.findMany({
                 where: {
                     OR: chunk.map(({ automation, eventPluginId, webhookEndpointId }) => ({
                         id: webhookEndpointId,
@@ -232,8 +251,21 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
                     targetMachineInstallationId: true,
                     targetMaterializationId: true,
                 },
-            }))).then((chunks) => chunks.flat()),
-    ]);
+            }),
+        );
+
+    let prefetchedSourceStatusRows: Awaited<ReturnType<typeof readSourceStatusRows>> | undefined;
+    let durablePushEndpoints: Awaited<ReturnType<typeof readDurablePushEndpoints>> = [];
+    if (insideTx) {
+        // Interactive Prisma transactions must execute queries sequentially.
+        prefetchedSourceStatusRows = await readSourceStatusRows();
+        durablePushEndpoints = await readDurablePushEndpoints();
+    } else if (durablePushEntries.length > 0) {
+        [prefetchedSourceStatusRows, durablePushEndpoints] = await Promise.all([
+            readSourceStatusRows(),
+            readDurablePushEndpoints(),
+        ]);
+    }
 
     const endpointById = new Map(durablePushEndpoints.map((endpoint) => [endpoint.id, endpoint]));
     const catalogLookups = new Map<string, Omit<CatalogStatusLookup, "triggerId">>();
@@ -293,14 +325,70 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         registerCatalogLookup(durablePush);
     }
 
-    const payloadSchemas = params.includePayloadSchemas ? await loadAutomationEventPayloadSchemas(eventEntries.flatMap(({ automation, trigger }) => {
-        const reporter = currentReporterByTriggerId.get(trigger.id);
-        if (!reporter || trigger.eventPluginId === null || trigger.eventLocalId === null || trigger.sourceContractVersion === null) return [];
-        return [{ triggerId: trigger.id, accountId: automation.accountId, pluginId: trigger.eventPluginId,
-            eventLocalId: trigger.eventLocalId, sourceContractVersion: trigger.sourceContractVersion,
-            machineId: reporter.reporterMachineId, machineInstallationId: reporter.reporterMachineInstallationId,
-            materializationId: reporter.reporterMaterializationId }];
-    })) : null;
+    const readPayloadSchemas = () => params.includePayloadSchemas
+        ? loadAutomationEventPayloadSchemas(eventEntries.flatMap(({ automation, trigger }) => {
+            const reporter = currentReporterByTriggerId.get(trigger.id);
+            if (!reporter || trigger.eventPluginId === null || trigger.eventLocalId === null || trigger.sourceContractVersion === null) return [];
+            return [{ triggerId: trigger.id, accountId: automation.accountId, pluginId: trigger.eventPluginId,
+                eventLocalId: trigger.eventLocalId, sourceContractVersion: trigger.sourceContractVersion,
+                machineId: reporter.reporterMachineId, machineInstallationId: reporter.reporterMachineInstallationId,
+                materializationId: reporter.reporterMaterializationId }];
+        }))
+        : Promise.resolve(null);
+
+    const readCatalogRows = () => catalogLookups.size === 0
+        ? Promise.resolve([])
+        : collectBatches(
+            automationPortableQueryChunks({
+                values: [...catalogLookups.values()],
+                bindingsPerValue: 6,
+            }),
+            (chunk) => reader.automationEventSourceCatalogStatus.findMany({
+                where: {
+                    OR: chunk.map((lookup) => ({
+                        accountId: lookup.accountId,
+                        eventPluginId: lookup.eventPluginId,
+                        reporterMachineId: lookup.reporterMachineId,
+                        reporterMachineInstallationId: lookup.reporterMachineInstallationId,
+                        reporterMaterializationId: lookup.reporterMaterializationId,
+                        scopeKey: lookup.scopeKey,
+                    })),
+                },
+                select: {
+                    accountId: true,
+                    eventPluginId: true,
+                    reporterMachineId: true,
+                    reporterMachineInstallationId: true,
+                    reporterMaterializationId: true,
+                    scopeKey: true,
+                    observedRevision: true,
+                    adoptedRevision: true,
+                    state: true,
+                    scanStartedAt: true,
+                    nextRetryAt: true,
+                },
+            }),
+        );
+
+    let sourceStatusRows: Awaited<ReturnType<typeof readSourceStatusRows>>;
+    let payloadSchemas: ReadonlyMap<string, PluginJsonSchemaV2> | null = null;
+    let catalogRows: Awaited<ReturnType<typeof readCatalogRows>>;
+    if (insideTx) {
+        sourceStatusRows = prefetchedSourceStatusRows ?? await readSourceStatusRows();
+        catalogRows = await readCatalogRows();
+    } else if (prefetchedSourceStatusRows === undefined) {
+        [sourceStatusRows, payloadSchemas, catalogRows] = await Promise.all([
+            readSourceStatusRows(),
+            readPayloadSchemas(),
+            readCatalogRows(),
+        ]);
+    } else {
+        sourceStatusRows = prefetchedSourceStatusRows;
+        [payloadSchemas, catalogRows] = await Promise.all([
+            readPayloadSchemas(),
+            readCatalogRows(),
+        ]);
+    }
 
     // The retained summary row keeps whichever reporter wrote it last. The
     // status writer only accepts the Automation's current watcher or current
@@ -330,37 +418,6 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
             reporterSourceCustody: row.reporterSourceCustody,
         }));
     }
-
-    const catalogRows = catalogLookups.size === 0
-        ? []
-        : (await Promise.all(automationPortableQueryChunks({
-            values: [...catalogLookups.values()],
-            bindingsPerValue: 6,
-        }).map((chunk) => reader.automationEventSourceCatalogStatus.findMany({
-            where: {
-                OR: chunk.map((lookup) => ({
-                    accountId: lookup.accountId,
-                    eventPluginId: lookup.eventPluginId,
-                    reporterMachineId: lookup.reporterMachineId,
-                    reporterMachineInstallationId: lookup.reporterMachineInstallationId,
-                    reporterMaterializationId: lookup.reporterMaterializationId,
-                    scopeKey: lookup.scopeKey,
-                })),
-            },
-            select: {
-                accountId: true,
-                eventPluginId: true,
-                reporterMachineId: true,
-                reporterMachineInstallationId: true,
-                reporterMaterializationId: true,
-                scopeKey: true,
-                observedRevision: true,
-                adoptedRevision: true,
-                state: true,
-                scanStartedAt: true,
-                nextRetryAt: true,
-            },
-        })))).flat();
     const catalogStatusByLookupKey = new Map<string, AutomationEventSourceCatalogStatus>();
     for (const row of catalogRows) {
         catalogStatusByLookupKey.set(catalogStatusLookupKey({

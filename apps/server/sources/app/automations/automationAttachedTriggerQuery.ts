@@ -9,6 +9,7 @@ import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/wo
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { inTx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import type { Prisma } from '@prisma/client';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
 import { resourceGrantAccessSqlPredicate } from '@/app/teams/resourceGrantAccess';
@@ -63,28 +64,30 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 orderBy: { id: 'asc' as const },
                 take: AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS,
             } as const;
-            // Keep Account matching separate to preserve the indexed subject branches,
-            // running sequentially inside the interactive Prisma transaction.
-            const subjectsPage = await tx.automationTrigger.findMany({
-                where: { ...common, OR: [...subjects].map(([subjectKey, subject]) => ({ subjectKind: subject.kind, subjectKey })),
-                    automation: { deletedAt: null } },
-                ...selection,
-            });
-            const accountPage = 'subject' in params && params.subject.kind === 'session'
-                ? await tx.automationTrigger.findMany({
-                    where: { ...common, kind: 'sessionLifecycle', subjectKind: null, subjectKey: null,
+            // Combine subject, Account session-lifecycle, and lifetime branches into one ordered OR query inside the tx.
+            const branches: Prisma.AutomationTriggerWhereInput[] = [
+                ...[...subjects].map(([subjectKey, subject]) => ({ subjectKind: subject.kind, subjectKey })),
+                ...('subject' in params && params.subject.kind === 'session'
+                    ? [{
+                        kind: 'sessionLifecycle' as const,
+                        subjectKind: null,
+                        subjectKey: null,
                         definitionEnvelope: { not: null },
-                        automation: { accountId: params.accountId, scopeSessionId: null, deletedAt: null } },
-                    ...selection,
-                }) : [];
-            // A trigger without a source subject (such as a schedule) attaches to its own Session lifetime.
-            const lifetimePage = lifetimeSessionId === null ? [] : await tx.automationTrigger.findMany({
-                where: { ...common, subjectKind: null, subjectKey: null,
-                    automation: { accountId: params.accountId, scopeSessionId: lifetimeSessionId, deletedAt: null } },
+                        automation: { accountId: params.accountId, scopeSessionId: null, deletedAt: null },
+                    }]
+                    : []),
+                ...(lifetimeSessionId === null
+                    ? []
+                    : [{
+                        subjectKind: null,
+                        subjectKey: null,
+                        automation: { accountId: params.accountId, scopeSessionId: lifetimeSessionId, deletedAt: null },
+                    }]),
+            ];
+            return tx.automationTrigger.findMany({
+                where: { ...common, automation: { deletedAt: null }, OR: branches },
                 ...selection,
             });
-            return [...subjectsPage, ...accountPage, ...lifetimePage].sort((left, right) => left.id.localeCompare(right.id))
-                .slice(0, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS);
         };
         const readCandidates = async (cursor: string | null): Promise<Awaited<ReturnType<typeof readSubjectCandidates>>> => {
             if (!('actionId' in params)) return readSubjectCandidates(cursor);

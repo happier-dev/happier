@@ -36,7 +36,7 @@ import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/
 import { automationPullRequestWatchDeadlineId, isPullRequestWatchDeadlineId } from "./automationPullRequestWatch";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { matchesScopedAutomationConversationTriggerTx } from "./automationConversationTargetVerificationService";
-import { applyAutomationRunTerminalEffectsTx } from "./automationRunSucceeded";
+import { applyAutomationRunTerminalEffectsTx, supersedeQueuedAutomationRunsTx } from "./automationRunSucceeded";
 import {
     decodeAutomationRunCause,
     encodeAutomationRunCause,
@@ -532,19 +532,14 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     // including while the Session is busy. Other scoped triggers keep their existing
     // latest-pending policy. The scoped correspondence was admitted above;
     // encrypted event bodies are never inspected to choose this policy.
+    let invalidatedReviewSessionIds: ReadonlySet<string> = new Set();
     if (!botPaused && automation.scopeSessionId !== null && triggerId && !preservesDistinctScopedOccurrences(request, cause)) {
-        const pending = await params.tx.automationRun.findMany({
-            where: { accountId: params.accountId, triggerId, state: "queued" }, select: { id: true, workflowCustodyState: true },
+        invalidatedReviewSessionIds = await supersedeQueuedAutomationRunsTx({
+            tx: params.tx,
+            accountId: params.accountId,
+            triggerId,
+            now: request.now,
         });
-        for (const previous of pending) {
-            await params.tx.automationRun.update({ where: { id: previous.id }, data: {
-                state: "skipped", errorCode: "superseded_by_newer_occurrence", finishedAt: request.now,
-                workflowCustodyState: previous.workflowCustodyState !== null ? "settled" : null,
-                revision: { increment: 1 },
-            } });
-            await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
-                runId: previous.id, previousState: "queued", state: "skipped", now: request.now });
-        }
     }
     const dueAt = cause.kind === "trigger" && cause.triggerKind === "schedule"
         ? new Date(cause.evidence.scheduledFor)
@@ -628,7 +623,10 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         if (!projected) throw new Error("Attached Automation workflow Run has invalid origin correspondence");
         run = projected;
     }
-    await invalidateSessionReviewProjectionForRunInTx(params.tx, run);
+    const newReviewSessionId = getSessionReviewProjectionIdForRun(run);
+    if (newReviewSessionId === null || !invalidatedReviewSessionIds.has(newReviewSessionId)) {
+        await invalidateSessionReviewProjectionForRunInTx(params.tx, run);
+    }
     const cursor = await markAutomationRunSummaryChangedTx(params.tx, {
         accountId: params.accountId,
         automationId: request.automationId,

@@ -74,6 +74,10 @@ vi.mock('./automationSessionLifecycleStatusProjection', () => ({
     },
 }));
 
+vi.mock('@/app/serverIdentity/serverIdentity', () => ({
+    readCurrentServerIdentityId: async () => 'home',
+}));
+
 vi.mock('@/app/workflows/workflowRunService', () => ({
     appendBoundedPage: ({ emptyPage }: { emptyPage: (cursor?: string | null) => unknown }) => emptyPage(null),
     summarizeWorkflowRuns: async () => ({ triggerSummaries: [], remainingTriggerIds: [] }),
@@ -99,5 +103,19 @@ describe('automationAttachedTriggerQuery perf contracts (W2-15)', () => {
         for (const call of txState.triggerFindManyCalls) {
             expect((call.where as { id?: { gt?: string } })?.id?.gt).toBe('t-1');
         }
+    });
+
+    it('merges session subject, sessionLifecycle account, and lifetime triggers into 1 sequential AutomationTrigger query', async () => {
+        txState.activeQueries = 0;
+        txState.maxConcurrentQueries = 0;
+        txState.triggerFindManyCalls = [];
+
+        await listAutomationAttachedTriggers({
+            accountId: 'acc-1',
+            subject: { kind: 'session', serverId: 'home', sessionId: 's-1' },
+        });
+
+        expect(txState.maxConcurrentQueries).toBe(1);
+        expect(txState.triggerFindManyCalls).toHaveLength(1);
     });
 });

@@ -19,7 +19,9 @@ import { inTx } from '@/storage/inTx';
 import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { createAutomation, markAutomationChangedTx } from './automationCrudService';
+import { readAutomationActionIndex } from './automationSharedWorkflowSummaries';
 import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { encodeAutomationRunCause } from './automationRunCauseCodec';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
@@ -333,5 +335,87 @@ describe('Team workflow schedule summaries', () => {
             await db.artifactGrant.delete({ where: { principalKind: 'team', artifactId_teamId: { artifactId: artifact.id, teamId: team.id } } });
             expect((await query(viewer.id)).json().sharedWorkflowSummaries ?? []).toEqual([]);
         } finally { await app.close(); }
+    });
+
+    it('reads Action index seed and selected scopes with coalesced trigger/Artifact queries and zero unauthorized Automation rows', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const subject = { kind: 'machine' as const, serverId: await getOrCreateServerIdentityId(), machineId: randomUUID() };
+        const visibleWorkflowId = randomUUID();
+        const deniedWorkflowId = randomUUID();
+        for (const [id, bodyVersion] of [[visibleWorkflowId, 9], [deniedWorkflowId, 4]] as const) {
+            await db.artifact.create({ data: { id, accountId: owner.id, bodyVersion,
+                header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' }), 'base64'),
+                body: Buffer.from(encodePlainArtifactStoredContent({}), 'base64'),
+                dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+        }
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: visibleWorkflowId,
+            accountId: viewer.id, accessLevel: 'view', createdByAccountId: owner.id } });
+
+        const actionDefinition = (automationId: string, id: string, reachesOthers: boolean) => {
+            const definition = AutomationActionTriggerSchema.parse({ kind: 'action', phase: 'after',
+                actionIds: ['session.archive'], ...(reachesOthers ? { subject } : {}) });
+            const { actionIds, ...structural } = projectAutomationActionTriggerStructuralV1(definition);
+            return { ...structural, reachesOthers, id,
+                actionId: actionIds.length === 1 ? actionIds[0]! : null,
+                actionIdsJson: JSON.stringify(actionIds),
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, automationId, triggerId: AutomationTriggerIdSchema.parse(id), triggerRevision: 0, triggerKind: 'action' },
+                    definition })) };
+        };
+
+        const sharedId = randomUUID();
+        const sharedTriggerId = randomUUID();
+        await db.automation.create({ data: { id: sharedId, accountId: owner.id, workflowDefinitionId: visibleWorkflowId,
+            name: 'shared-private-name', templateCiphertext: 'opaque', templateVersion: 1,
+            triggers: { create: actionDefinition(sharedId, sharedTriggerId, true) } } });
+        const deniedId = randomUUID();
+        await db.automation.create({ data: { id: deniedId, accountId: owner.id, workflowDefinitionId: deniedWorkflowId,
+            name: 'denied-private-name', templateCiphertext: 'opaque', templateVersion: 1,
+            triggers: { create: actionDefinition(deniedId, randomUUID(), true) } } });
+        const ownId = randomUUID();
+        const ownTriggerId = randomUUID();
+        await db.automation.create({ data: { id: ownId, accountId: viewer.id,
+            name: 'own-action', templateCiphertext: 'opaque', templateVersion: 3,
+            triggers: { create: actionDefinition(ownId, ownTriggerId, false) } } });
+        const consentId = randomUUID();
+        const consentTriggerId = randomUUID();
+        await db.automation.create({ data: { id: consentId, accountId: viewer.id, workflowDefinitionId: visibleWorkflowId,
+            name: 'consent-action', templateCiphertext: 'opaque', templateVersion: 1,
+            triggers: { create: { id: consentTriggerId, kind: 'action',
+                consentForAutomationId: sharedId, consentForTriggerId: sharedTriggerId, consentedWorkflowRevision: 9 } } } });
+
+        const observeIndex = async (selection?: Parameters<typeof readAutomationActionIndex>[0]['selection']) => {
+            const calls: Array<{ model?: string; action: string }> = [];
+            const selectedWorkflows = new Set<string>();
+            const stop = observeSqliteRequests({
+                after: (req, res) => {
+                    calls.push({ model: req.model, action: req.action });
+                    if (req.model === 'Automation' && req.action === 'findMany' && Array.isArray(res)) {
+                        for (const row of res as Array<{ workflowDefinitionId?: string | null }>) {
+                            if (typeof row?.workflowDefinitionId === 'string') selectedWorkflows.add(row.workflowDefinitionId);
+                        }
+                    }
+                },
+            });
+            try {
+                const index = await readAutomationActionIndex({ accountId: viewer.id, ...(selection ? { selection } : {}) });
+                return { index, calls, selectedWorkflows };
+            } finally {
+                stop();
+            }
+        };
+
+        const seed = await observeIndex();
+        expect(seed.index.rows.map(row => row.automationId).sort()).toEqual([consentId, ownId, sharedId].sort());
+        expect(seed.index.rows.find(row => row.automationId === sharedId)?.workflowRevision).toBe(9);
+        expect(seed.calls.filter(c => c.model === 'AutomationTrigger' && c.action === 'findMany')).toHaveLength(1);
+        expect(seed.calls.filter(c => c.model === 'Artifact' && c.action === 'findMany')).toHaveLength(1);
+        expect(seed.selectedWorkflows).toEqual(new Set([visibleWorkflowId]));
+
+        const selected = await observeIndex({ automationIds: [ownId], workflowDefinitionIds: [visibleWorkflowId, deniedWorkflowId] });
+        expect(selected.index.rows.map(row => row.automationId).sort()).toEqual([consentId, ownId, sharedId].sort());
+        expect(selected.calls.filter(c => c.model === 'Artifact' && c.action === 'findMany').length).toBeLessThanOrEqual(1);
+        expect(selected.selectedWorkflows).toEqual(new Set([visibleWorkflowId]));
     });
 });

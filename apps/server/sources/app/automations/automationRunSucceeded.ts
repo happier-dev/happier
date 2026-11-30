@@ -8,11 +8,12 @@ import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
 import { automationRunItemSelect } from "./automationPersistenceSelect";
 import { decodeAutomationRunCause, projectAutomationOriginRun } from "./automationRunCauseCodec";
 import { advanceAutomationScheduleCursorAfterTerminalRunTx } from "./automationRunQueueService";
-import { invalidateSessionReviewProjectionForRunInTx } from "./sessionReviewProjectionInvalidation";
+import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from "./sessionReviewProjectionInvalidation";
 import type { AutomationRunItem } from "./automationTypes";
 import type { Prisma } from '@prisma/client';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectAutomationRunState } from './automationTypes';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 type AutomationTerminalState = "succeeded" | "failed" | "cancelled" | "outcome_uncertain" | "skipped";
 
@@ -174,4 +175,132 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         });
     });
     return run as AutomationRunItem;
+}
+
+/**
+ * Supersedes every queued Run on a scoped latest-pending trigger in batches so
+ * admission never performs O(N) per-row rereads, updates, or Session queries inside FOR UPDATE.
+ */
+export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
+    tx: Tx;
+    accountId: string;
+    triggerId: string;
+    now: Date;
+}>): Promise<ReadonlySet<string>> {
+    const pendingRows = await params.tx.automationRun.findMany({
+        where: { accountId: params.accountId, triggerId: params.triggerId, state: "queued" },
+        select: automationRunItemSelect,
+    });
+    if (pendingRows.length === 0) return new Set();
+
+    const runs = pendingRows.map((row) => {
+        const run = projectAutomationOriginRun(row);
+        if (!run) throw new Error("Stored Automation Run has invalid origin correspondence");
+        return run;
+    });
+
+    const partitions = new Map<string, {
+        ids: string[];
+        settleCustody: boolean;
+        blockReplyHandoff: boolean;
+    }>();
+    const needsReplyBlockedByRunId = new Set<string>();
+    for (const run of runs) {
+        const settleCustody = run.workflowCustodyState !== null;
+        const blockReplyHandoff = decodeAutomationRunCause(run).kind === "conversation"
+            && run.replyHandoffState === "awaitingResult";
+        if (blockReplyHandoff) needsReplyBlockedByRunId.add(run.id);
+        const key = `${settleCustody ? "1" : "0"}:${blockReplyHandoff ? "1" : "0"}`;
+        let bucket = partitions.get(key);
+        if (!bucket) {
+            bucket = { ids: [], settleCustody, blockReplyHandoff };
+            partitions.set(key, bucket);
+        }
+        bucket.ids.push(run.id);
+    }
+
+    for (const bucket of partitions.values()) {
+        for (const ids of portableQueryChunks({ values: bucket.ids, bindingsPerValue: 1, fixedBindings: 10 })) {
+            await params.tx.automationRun.updateMany({
+                where: { id: { in: [...ids] }, accountId: params.accountId, state: "queued" },
+                data: {
+                    state: "skipped",
+                    errorCode: "superseded_by_newer_occurrence",
+                    finishedAt: params.now,
+                    workflowCustodyState: bucket.settleCustody ? "settled" : null,
+                    revision: { increment: 1 },
+                    updatedAt: params.now,
+                    ...(bucket.blockReplyHandoff
+                        ? { replyHandoffState: "blocked", replyHandoffDueAt: null }
+                        : {}),
+                },
+            });
+        }
+    }
+
+    for (const chunk of portableQueryChunks({ values: runs, bindingsPerValue: 3 })) {
+        await params.tx.automationRunEvent.createMany({
+            data: chunk.map((run) => ({
+                runId: run.id,
+                ts: params.now,
+                type: AUTOMATION_TERMINAL_EVENT_BY_STATE.skipped,
+            })),
+        });
+    }
+
+    const seenScheduleCursors = new Set<string>();
+    const seenReviewSessionIds = new Set<string>();
+    for (const run of runs) {
+        const settledRun: AutomationRunItem = {
+            ...run,
+            state: "skipped",
+            errorCode: "superseded_by_newer_occurrence",
+            finishedAt: params.now,
+            workflowCustodyState: run.workflowCustodyState !== null ? "settled" : null,
+            revision: run.revision + 1,
+            updatedAt: params.now,
+            ...(needsReplyBlockedByRunId.has(run.id)
+                ? { replyHandoffState: "blocked" as const, replyHandoffDueAt: null }
+                : {}),
+        };
+        if (
+            settledRun.causeTriggerKind === "schedule"
+            && settledRun.causeTriggerRevision !== null
+            && settledRun.causeScheduledFor !== null
+        ) {
+            const scheduleKey = `${settledRun.triggerId}:${settledRun.causeTriggerRevision}:${settledRun.causeScheduledFor.getTime()}`;
+            if (!seenScheduleCursors.has(scheduleKey)) {
+                seenScheduleCursors.add(scheduleKey);
+                await advanceAutomationScheduleCursorAfterTerminalRunTx({
+                    tx: params.tx,
+                    run: settledRun,
+                    now: params.now,
+                });
+            }
+        }
+        const reviewSessionId = getSessionReviewProjectionIdForRun(settledRun);
+        if (reviewSessionId !== null && !seenReviewSessionIds.has(reviewSessionId)) {
+            seenReviewSessionIds.add(reviewSessionId);
+            await invalidateSessionReviewProjectionForRunInTx(params.tx, settledRun);
+        }
+        if (settledRun.workflowAcceptedSnapshotEnvelope === null) {
+            await markAccountChanged(params.tx, {
+                accountId: params.accountId, kind: "account", entityId: `workflow-run:${settledRun.id}`,
+            });
+        }
+        const cursor = await markAutomationRunSummaryChangedTx(params.tx, {
+            accountId: params.accountId,
+            automationId: settledRun.automationId,
+            runId: settledRun.id,
+        });
+        afterTx(params.tx, () => {
+            emitAutomationRunTransition({
+                accountId: params.accountId,
+                run: settledRun,
+                previousState: "queued",
+                cursor: cursor.resolveCursor(),
+            });
+        });
+    }
+    return seenReviewSessionIds;
 }

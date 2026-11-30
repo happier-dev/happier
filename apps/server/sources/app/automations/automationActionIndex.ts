@@ -43,11 +43,17 @@ export function canProjectSharedAutomationTriggerSummary(
 }
 
 /** Step revisions come from W's body owner, independently of trigger-set edits. */
-export async function readAutomationActionWorkflowRevisionsInTx(tx: Tx,
-    rows: readonly AutomationActionIndexDefinition[]): Promise<ReadonlyMap<string, number>> {
-    const workflowIds = [...new Set(rows.flatMap(row => row.workflowDefinitionId && row.triggers.some(trigger => trigger.kind === 'action')
+export async function readAutomationActionWorkflowRevisionsInTx(
+    tx: Tx,
+    rows: readonly AutomationActionIndexDefinition[],
+    knownRevisions?: ReadonlyMap<string, number>,
+): Promise<ReadonlyMap<string, number>> {
+    const revisions = new Map<string, number>(knownRevisions);
+    const workflowIds = [...new Set(rows.flatMap(row => row.workflowDefinitionId
+        && !revisions.has(row.workflowDefinitionId)
+        && row.triggers.some(trigger => trigger.kind === 'action'
+            && (trigger.consentForAutomationId === null || trigger.consentForTriggerId === null || trigger.consentedWorkflowRevision === null))
         ? [row.workflowDefinitionId] : []))];
-    const revisions = new Map<string, number>();
     for (const ids of portableQueryChunks({ values: workflowIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         const artifacts = await tx.artifact.findMany({ where: { id: { in: [...ids] }, deletedAt: null },
             select: { id: true, bodyVersion: true } });

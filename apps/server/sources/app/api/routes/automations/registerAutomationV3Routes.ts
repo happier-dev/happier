@@ -241,13 +241,19 @@ export function registerAutomationV3Routes(
             if (page.legacySessionLifecycleSelections !== undefined) return page;
             if (page.attached !== undefined) return page;
             const rows = page.automations;
-            const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, accountCurrentness] = await Promise.all([
+            const includeSharedWorkflowSummaries = !('details' in query)
+                && !query.cursor
+                && (query.workflowDefinitionIds !== undefined || query.workflowDefinitionId !== undefined);
+            const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, accountCurrentness, sharedWorkflowSummaries] = await Promise.all([
                 loadAutomationEventStatusProjections({ automations: rows, ...('details' in query ? { includePayloadSchemas: true as const } : {}) }),
                 loadAutomationSessionLifecycleStatusProjections({ automations: rows }),
                 loadAutomationLastRunAtProjections(accountId, rows.map(row => row.id)),
                 'details' in query ? loadAutomationScheduleOccurrences(accountId, rows.map(row => row.id)) : undefined,
                 'details' in query ? loadAutomationScheduleHolds(accountId, rows) : undefined,
                 getCurrentAutomationAccountCurrentness(accountId),
+                includeSharedWorkflowSummaries
+                    ? readSharedWorkflowTriggerSummaries({ accountId, workflowDefinitionIds: query.workflowDefinitionIds ?? [query.workflowDefinitionId!] })
+                    : undefined,
             ]);
             if (!accountCurrentness) return sendStoredContentFailure(reply);
             if ('details' in query) {
@@ -259,9 +265,7 @@ export function registerAutomationV3Routes(
                 };
             }
             return {
-                ...(!query.cursor && (query.workflowDefinitionIds !== undefined || query.workflowDefinitionId !== undefined)
-                    ? { sharedWorkflowSummaries: await readSharedWorkflowTriggerSummaries({ accountId,
-                        workflowDefinitionIds: query.workflowDefinitionIds ?? [query.workflowDefinitionId!] }) } : {}),
+                ...(sharedWorkflowSummaries !== undefined ? { sharedWorkflowSummaries } : {}),
                 automations: rows.map((row) => toAutomationDefinitionListItemApiDto(
                     row,
                     lastRunAt.get(row.id) ?? null,
