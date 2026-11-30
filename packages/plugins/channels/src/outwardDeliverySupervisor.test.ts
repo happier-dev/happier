@@ -6102,4 +6102,75 @@ describe('Channels outward-delivery supervisor', () => {
     expect(stateQuery.mock.calls.filter(([q]) => q?.index === 'by-ingress-due')).toHaveLength(0);
     expect(deliveriesQuery.mock.calls.filter(([q]) => q?.index === 'by-retry-due')).toHaveLength(0);
   });
+
+  it('reads each distinct connection once per deliverProjection batch across multiple projected items and re-reads fresh on the next cycle', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedDiscussionProjectionState(state);
+    const root = discussionMessage('inbound-1', 1, 'External input', {
+      localId: `channels:9:binding-1:${'a'.repeat(43)}`,
+    });
+    const firstBatchMessages = [
+      discussionMessage('batch-reply-1', 2, 'Reply 1', { replyTo: root.id }),
+      discussionMessage('batch-reply-2', 3, 'Reply 2', { replyTo: root.id }),
+      discussionMessage('batch-reply-3', 4, 'Reply 3', { replyTo: root.id }),
+    ];
+    const secondBatchMessages = [
+      discussionMessage('batch-reply-4', 5, 'Reply 4', { replyTo: root.id }),
+    ];
+    let inDeliveryBatch = false;
+    let connectionGetsInDeliveryBatch = 0;
+    const originalGet = state.get.bind(state);
+    vi.spyOn(state, 'get').mockImplementation(async (id, options) => {
+      if (inDeliveryBatch && id === 'connection-1') {
+        connectionGetsInDeliveryBatch += 1;
+      }
+      return originalGet(id, options);
+    });
+    const execute = vi.fn(async (action: string, input: { afterSeq?: number; messageId?: string }) => {
+      if (action !== 'discussion.read') throw new Error(`Unexpected Action ${action}`);
+      if (input.messageId === root.id) {
+        return { v: 1, serverId: 'srv_account_one', discussionId: 'discussion-1',
+          messages: [root], messageSeq: 5, incomplete: false, hasMoreOlder: false };
+      }
+      inDeliveryBatch = true;
+      const batch = (input.afterSeq ?? 0) < 4 ? firstBatchMessages : secondBatchMessages;
+      return { v: 1, serverId: 'srv_account_one', discussionId: 'discussion-1',
+        messages: batch, messageSeq: batch === firstBatchMessages ? 4 : 5, incomplete: false, hasMoreOlder: false };
+    });
+    const deliver = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['reply'] },
+      executionOrigin: providerTransportOrigin,
+    }));
+    const context = backgroundContext({
+      state,
+      deliveries,
+      execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+    });
+
+    await runConversationOutwardDeliveryCycle({
+      context,
+      bindingIds: ['binding-1'],
+      runDeleteFinalization: false,
+      runDeliveryScan: false,
+      now: () => 100,
+    });
+    expect(deliver).toHaveBeenCalledTimes(3);
+    // 1 batch-scoped deliverProjection connection read (down from 3) + 3 inner checkCurrentness reads = 4 (down from 6).
+    expect(connectionGetsInDeliveryBatch).toBe(4);
+
+    // Next cycle must read the connection row fresh (strictly scoped per deliverProjection batch, no TTL cache).
+    inDeliveryBatch = false;
+    connectionGetsInDeliveryBatch = 0;
+    await runConversationOutwardDeliveryCycle({
+      context,
+      bindingIds: ['binding-1'],
+      runDeleteFinalization: false,
+      runDeliveryScan: false,
+      now: () => 200,
+    });
+    expect(deliver).toHaveBeenCalledTimes(4);
+    expect(connectionGetsInDeliveryBatch).toBe(2);
+  });
 });

@@ -90,7 +90,7 @@ import {
 import { useWorkflowDetachedRunSupport } from '../run/useWorkflowDetachedRunSupport';
 import { resolveContextualWorkflowProjectTarget, resolveWorkflowProjectTargetOnMachine } from './resolveContextualWorkflowTarget';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
-import { enrollWorkflowNativeTrigger } from '../triggers/prepareWorkflowNativeTrigger';
+import { enrollWorkflowNativeTriggers } from '../triggers/prepareWorkflowNativeTrigger';
 import { readWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { deriveWorkflowPlanRunId, readWorkflowPlanResult, startWorkflowPlanReview } from '@/sync/domains/workflows/workflowPlanReview';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
@@ -1279,13 +1279,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                             machineId, machines, recentMachinePaths: recentMachinePaths ?? [],
                         }));
                     if (runsOn === null) return { status: 'refused', reason: 'workflow_trigger_setup_required' };
-                    for (const row of observationRows) {
-                        const configured = await enrollWorkflowNativeTrigger(next, row, runsOn.machineId, lifetime, signal, caller);
-                        if (!isCurrent() || draftRevision !== history.getRevision()) return { status: 'refused', reason: 'draft_retired' };
-                        if (signal?.aborted) return { status: 'refused', reason: 'cancelled' };
-                        if (!configured) return { status: 'refused', reason: 'workflow_trigger_setup_required' };
-                        next = configured;
-                    }
+                    const configured = await enrollWorkflowNativeTriggers(next, observationRows, runsOn.machineId, lifetime, signal, caller);
+                    if (!isCurrent() || draftRevision !== history.getRevision()) return { status: 'refused', reason: 'draft_retired' };
+                    if (signal?.aborted) return { status: 'refused', reason: 'cancelled' };
+                    if (!configured) return { status: 'refused', reason: 'workflow_trigger_setup_required' };
+                    next = configured;
                     if (triggers.set === null && project === null) {
                         next = editWorkflowTriggerDraft(next, { kind: 'setContext', context: { ...next.context, project: runsOn } });
                     }

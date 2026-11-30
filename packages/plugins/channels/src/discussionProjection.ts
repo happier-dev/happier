@@ -80,16 +80,48 @@ export async function projectConversationDiscussionPage(input: Readonly<{
     const page = await read({ afterSeq: lastScannedSeq });
     if (page.incomplete) throw new PluginError({ code: 'discussion_content_unavailable', message: 'Discussion content is unavailable.', retryable: false });
     const messages = new Map(page.messages.map(message => [message.id, message]));
-    const getMessage = async (messageId: string): Promise<DiscussionMessage> => {
+    const messageReads = new Map<string, Promise<DiscussionMessage>>();
+    const getMessage = (messageId: string): Promise<DiscussionMessage> => {
       const present = messages.get(messageId);
-      if (present !== undefined) return present;
-      const exact = await read({ messageId });
-      const message = exact.messages.find(message => message.id === messageId);
-      if (exact.incomplete || message === undefined || message.content === null) throw new PluginError({
-        code: 'discussion_content_unavailable', message: 'Discussion reply ancestry is unavailable.', retryable: false,
+      if (present !== undefined) return Promise.resolve(present);
+      const pending = messageReads.get(messageId);
+      if (pending !== undefined) return pending;
+      const load = (async () => {
+        const exact = await read({ messageId });
+        const message = exact.messages.find(message => message.id === messageId);
+        if (exact.incomplete || message === undefined || message.content === null) throw new PluginError({
+          code: 'discussion_content_unavailable', message: 'Discussion reply ancestry is unavailable.', retryable: false,
+        });
+        messages.set(messageId, message);
+        return message;
+      })();
+      messageReads.set(messageId, load);
+      return load;
+    };
+    const replyContextByLocalId = new Map<string, Promise<ConversationDeliveryReplyContextV1>>();
+    const readInputReplyContext = (localId: string | null): Promise<ConversationDeliveryReplyContextV1> => {
+      if (localId === null) {
+        return readConversationDiscussionInputReplyContext({
+          stateCollection: input.stateCollection,
+          bindingId: binding.bindingId,
+          connectionId: binding.connectionId,
+          discussionId: binding.target.discussionId,
+          localId,
+          signal: input.signal,
+        });
+      }
+      const pending = replyContextByLocalId.get(localId);
+      if (pending !== undefined) return pending;
+      const load = readConversationDiscussionInputReplyContext({
+        stateCollection: input.stateCollection,
+        bindingId: binding.bindingId,
+        connectionId: binding.connectionId,
+        discussionId: binding.target.discussionId,
+        localId,
+        signal: input.signal,
       });
-      messages.set(messageId, message);
-      return message;
+      replyContextByLocalId.set(localId, load);
+      return load;
     };
     const readReplyContext = async (message: DiscussionMessage): Promise<ConversationDeliveryReplyContextV1 | undefined> => {
       const origin = message.replyTarget?.kind === 'message'
@@ -97,20 +129,23 @@ export async function projectConversationDiscussionPage(input: Readonly<{
       if (origin !== undefined) {
         const ancestor = origin.message;
         return origin.bindingId === binding.bindingId
-          ? await readConversationDiscussionInputReplyContext({ stateCollection: input.stateCollection,
-            bindingId: binding.bindingId, connectionId: binding.connectionId, discussionId: binding.target.discussionId,
-            localId: ancestor.content !== null && 'externalSource' in ancestor.content
-              ? ancestor.content.externalSource?.inputLocalId ?? ancestor.localId : ancestor.localId,
-            signal: input.signal })
+          ? await readInputReplyContext(ancestor.content !== null && 'externalSource' in ancestor.content
+            ? ancestor.content.externalSource?.inputLocalId ?? ancestor.localId : ancestor.localId)
           : undefined;
       }
       return undefined;
     };
+    const settledReplyContexts = await Promise.allSettled(page.messages.map(message =>
+      message.content !== null && readConversationDiscussionInputBindingId(message.localId) === undefined
+        ? readReplyContext(message)
+        : Promise.resolve(undefined)));
     let scannedThrough = lastScannedSeq;
     let deliveredItemCount = 0;
-    for (const message of page.messages) {
-      const replyContext = message.content !== null && readConversationDiscussionInputBindingId(message.localId) === undefined
-        ? await readReplyContext(message) : undefined;
+    for (let index = 0; index < page.messages.length; index++) {
+      const message = page.messages[index]!;
+      const settledReplyContext = settledReplyContexts[index]!;
+      if (settledReplyContext.status === 'rejected') throw settledReplyContext.reason;
+      const replyContext = settledReplyContext.value;
       if (message.content !== null && replyContext !== undefined) {
         const content = readDiscussionMessagePartsV1(message.content).filter(part => part.t === 'text').map(part => part.text).join('');
         if (content.length > 0) {

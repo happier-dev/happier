@@ -104,6 +104,10 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { createRoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
+import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 
 function targetUnavailable(): never {
     throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
@@ -156,6 +160,33 @@ export function createUiTriggerSessionResolver(account: LazyActionAccountContext
 type WorkflowStartConfirmation = Readonly<{ reviewDigest?: string }>;
 
 /** Compose Account content owners and the existing exact-Machine effect relay. */
+export async function readUiWorkflowRoleSelection(
+    account: LazyActionAccountContext,
+    roleId: string,
+    signal?: AbortSignal,
+    readRoleSources = createRoleSourceReaderV1({
+        accountId: account.accountId,
+        artifactStore: account.workflowArtifacts,
+        readRawAccountSettings: account.readRawSettings,
+        readPluginRoles: roleSignal => readUiPluginRoleSources(account, roleSignal),
+    }),
+) {
+    const [roleSourceInventory, projection] = await Promise.all([
+        readRoleSources(signal, { roleIds: [roleId] }),
+        readPromptLibraryCatalogProjectionInContext(account, signal),
+    ]);
+    account.assertCurrent();
+    const overrides = readPromptLibraryCatalogRecordV1({
+        catalog: projection.catalog,
+        key: 'role-overrides',
+        rawSettings: projection.rawSettings,
+    });
+    if (overrides.status !== 'ready' || overrides.record.key !== 'role-overrides') {
+        throw Object.assign(new Error('account_role_overrides_unavailable'), { code: 'account_role_overrides_unavailable' });
+    }
+    return { roleSourceInventory, settingsOverrides: overrides.record.value.overrides };
+}
+
 export type UiWorkflowAction = WorkflowActionExecute
     & ((args: WorkflowActionExecuteArgs, confirmation: WorkflowStartConfirmation) => ReturnType<WorkflowActionExecute>)
     & Readonly<{

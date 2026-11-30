@@ -5,6 +5,7 @@ import { WorkflowDefinitionV1Schema, type WorkflowActionFieldBindingV1, type Wor
 import { WorkflowDraftEditInputV1Schema, WorkflowMountedDraftV1Schema, type WorkflowDraftMutationResultV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { applyWorkflowDefinitionEditsV1, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { bindPullRequestReviewSourceEventV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -25,7 +26,7 @@ import { parseMountedWorkflowDraftMutation, saveMountedWorkflowDraft, saveWorkfl
 import { useWorkflowTriggerEditing, type WorkflowTriggerEditing } from '../triggers/useWorkflowTriggerEditing';
 import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, projectWorkflowTriggerEvents, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
 import { createWorkflowTriggerIncompleteSeed, EMPTY_WORKFLOW_TRIGGER_INCOMPLETE, projectWorkflowDraftIncompleteTriggers } from '../triggers/workflowTriggerStarts';
-import { enrollWorkflowNativeTrigger } from '../triggers/prepareWorkflowNativeTrigger';
+import { enrollWorkflowNativeTriggers } from '../triggers/prepareWorkflowNativeTrigger';
 import { formatTriggerSetSentence, type TriggerSummaryContext, type TriggerSummarySource } from '../triggers/formatTriggerSummary';
 import { prepareWorkflowSentenceEditorEntry, type WorkflowSentenceEditorIntent } from './workflowSentenceAuthoring';
 
@@ -177,18 +178,16 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                     setFailed(t('automations.form.trigger.sourceUnavailable'));
                     return { status: 'refused', reason: 'workflow_trigger_setup_required' };
                 }
-                for (const row of incomplete.pending) {
-                    const configured = await enrollWorkflowNativeTrigger(preparedDraft, row, runsOn.machineId, lifetime, operation?.signal, caller);
-                    if (!isCurrent() || draftRevision !== history.getRevision() || incompleteRef.current !== incomplete) {
-                        return { status: 'refused', reason: 'draft_retired' };
-                    }
-                    if (operation?.signal?.aborted) return { status: 'refused', reason: 'cancelled' };
-                    if (configured === null) {
-                        setFailed(t('automations.form.trigger.sourceUnavailable'));
-                        return { status: 'refused', reason: 'workflow_trigger_setup_required' };
-                    }
-                    preparedDraft = configured;
+                const configured = await enrollWorkflowNativeTriggers(preparedDraft, incomplete.pending, runsOn.machineId, lifetime, operation?.signal, caller);
+                if (!isCurrent() || draftRevision !== history.getRevision() || incompleteRef.current !== incomplete) {
+                    return { status: 'refused', reason: 'draft_retired' };
                 }
+                if (operation?.signal?.aborted) return { status: 'refused', reason: 'cancelled' };
+                if (configured === null) {
+                    setFailed(t('automations.form.trigger.sourceUnavailable'));
+                    return { status: 'refused', reason: 'workflow_trigger_setup_required' };
+                }
+                preparedDraft = configured;
                 triggers.setDraft(preparedDraft);
                 triggers.updateIncomplete(() => EMPTY_WORKFLOW_TRIGGER_INCOMPLETE);
                 events = projectWorkflowTriggerEvents(triggers.set, preparedDraft);
@@ -320,8 +319,15 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                     return { status: 'refused', reason: error instanceof WorkflowTriggerSnapshotRestoreError
                         ? error.code : 'invalid_trigger_snapshot', draftRevision: revision };
                 }
+                let nextDraft = result.draft;
+                if (parsed.data.settings?.triggers !== undefined) {
+                    const previousTriggers = new Map(before.triggers.rows.map(row => [row.identity.clientId, row.trigger]));
+                    const selectedEvent = nextTriggers.rows.find(row => row.trigger?.kind === 'pluginEvent'
+                        && !pluginJsonValuesEqual(row.trigger, previousTriggers.get(row.identity.clientId)));
+                    if (selectedEvent?.trigger?.kind === 'pluginEvent') nextDraft = bindPullRequestReviewSourceEventV1(nextDraft, selectedEvent.trigger.eventRef);
+                }
                 const after: SentenceSnapshot = { ...before, ...parsed.data.settings, triggers: nextTriggers,
-                    draft: edited ? result.draft : nameForTriggers(result.draft, nextTriggers), nameEdited: edited };
+                    draft: edited ? nextDraft : nameForTriggers(nextDraft, nextTriggers), nameEdited: edited };
                 if (!history.record(before, after, t('workflows.editor.history.agent'))) return { status: 'unchanged', draftRevision: revision };
                 applySnapshot(after);
                 return { status: 'applied', draftRevision: history.getRevision(), changedBlockIds: [...result.changedBlockIds] };

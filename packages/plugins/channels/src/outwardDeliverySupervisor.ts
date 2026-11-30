@@ -773,19 +773,31 @@ export async function runConversationOutwardDeliveryCycle(
       const connectionId = admitted?.connectionId ?? (bindingRow === undefined ? undefined : bindingConnectionIdFromRow(bindingRow.value, bindingId));
       if (bindingRow === undefined || connectionId === undefined
         || (admitted === undefined && !await isConversationConnectionPlacedForInvocation(context, connectionId))) return;
+      const batchConnectionsById = new Map<string, Readonly<{
+        placed: boolean;
+        row: Awaited<ReturnType<typeof stateCollection.get>>;
+      }>>();
       const deliverProjection = async (projection: Pick<Parameters<typeof deliverConversationSessionProjectionOutwardDelivery>[0],
         'binding' | 'frontierRowRevision' | 'source' | 'content' | 'replyContext'>): Promise<ConversationOutwardDeliveryResult> => {
         // A content read can outlive placement changes. Both projection kinds
         // enter the same custody claim after this natural-boundary check, and
         // pass the just-read connection row so route currentness does not
-        // re-read it a millisecond later.
-        const freshConnectionRow = await stateCollection.get(projection.binding.connectionId, { signal: context.signal });
-        if (!await isConversationConnectionPlacedForInvocation(context, projection.binding.connectionId, freshConnectionRow)) {
+        // re-read it a millisecond later. Within a single page delivery batch,
+        // each distinct connection is read once.
+        let batchConnection = batchConnectionsById.get(projection.binding.connectionId);
+        if (batchConnection === undefined) {
+          const freshConnectionRow = await stateCollection.get(projection.binding.connectionId, { signal: context.signal });
+          const placed = freshConnectionRow !== null
+            && await isConversationConnectionPlacedForInvocation(context, projection.binding.connectionId, freshConnectionRow);
+          batchConnection = { placed, row: freshConnectionRow };
+          batchConnectionsById.set(projection.binding.connectionId, batchConnection);
+        }
+        if (!batchConnection.placed) {
           return { kind: 'notAttempted', reason: 'connectionUnavailable' };
         }
         const result = await deliverConversationSessionProjectionOutwardDelivery({ stateCollection,
           targetedContributions: context.services.targetedContributions, actions: context.services.actions,
-          store: deliveryStore, ...projection, admittedConnectionRow: freshConnectionRow as never,
+          store: deliveryStore, ...projection, admittedConnectionRow: batchConnection.row as never,
           attemptId: createAttemptId(), now, signal: context.signal });
         const retryable = noteDeliveryResult(result);
         observedDeliveryOutcome = logOutwardDeliverySupervisorDeliveryOutcome(context,

@@ -4025,16 +4025,20 @@ export async function refreshSessionPullRequestBindingsForInvocation(input: Read
   const changesById = new Map(changes.map(change => [change.binding.id, change]));
   const next = current.map(entry => changesById.get(entry.binding.id) ?? entry);
   const before = new Map(resolveSessionPullRequestLinksV1(current.map(entry => entry.binding), input.provider).map(row => [row.sessionId, row.pullRequestLinks]));
-  for (const { sessionId, pullRequestLinks } of resolveSessionPullRequestLinksV1(next.map(entry => entry.binding), input.provider)) {
-    const terminal = (link: typeof pullRequestLinks[number]) => link.state === 'merged' || link.state === 'closed';
-    // Standing belongs to a Session. Closing one PR must never hide its other open/unknown PRs.
-    if (!pullRequestLinks.every(terminal) || before.get(sessionId)?.every(terminal)) continue;
-    for (const [id, value] of [
-      ['session.read_state.set', { sessionId, state: 'read' }],
-      ['session.attention.set', { sessionId, standing: false }],
-    ] as const) {
-      const result = await context.services.actions.execute(id, value, { signal: context.signal });
-      if (isPluginActionApprovalRequestCreated(result)) throw pluginError('channels_pr_settlement_not_applied', 'PR settlement requires an Account Action decision.', true);
+  const settledSessionIds = resolveSessionPullRequestLinksV1(next.map(entry => entry.binding), input.provider)
+    .filter(({ sessionId, pullRequestLinks }) => {
+      const terminal = (link: typeof pullRequestLinks[number]) => link.state === 'merged' || link.state === 'closed';
+      // Standing belongs to a Session. Closing one PR must never hide its other open/unknown PRs.
+      return pullRequestLinks.every(terminal) && !before.get(sessionId)?.every(terminal);
+    })
+    .map(({ sessionId }) => sessionId);
+  if (settledSessionIds.length > 0) {
+    const settlementResults = await Promise.all(settledSessionIds.flatMap(sessionId => [
+      context.services.actions.execute('session.read_state.set', { sessionId, state: 'read' }, { signal: context.signal }),
+      context.services.actions.execute('session.attention.set', { sessionId, standing: false }, { signal: context.signal }),
+    ]));
+    if (settlementResults.some(isPluginActionApprovalRequestCreated)) {
+      throw pluginError('channels_pr_settlement_not_applied', 'PR settlement requires an Account Action decision.', true);
     }
   }
   let connectionRow = input.connectionRow;
@@ -4062,17 +4066,19 @@ export async function refreshSessionPullRequestBindingsForInvocation(input: Read
         && change.current.binding.endpoint.pullRequestState?.state === 'merged')) continue;
     archiveCandidates.set(change.sessionId, change.binding.id);
   }
-  for (const [sessionId, bindingId] of archiveCandidates) {
-    try {
-      await archiveSessionPullRequestWatchAfterMerge({ sessionId, bindingId, provider: input.provider }, context);
-    } catch (error) {
-      // This optional one-shot consequence cannot retry an uncertain archive
-      // or suppress the provider's terminal status/checkpoint. Explicit Archive
-      // remains available through the existing Session lifecycle owner.
-      context.services.logger.warn('[Channels] optional PR merge archive could not complete', {
-        sessionId, ...(isPluginError(error) ? { code: error.code } : {}),
-      });
-    }
+  if (archiveCandidates.size > 0) {
+    await Promise.all([...archiveCandidates].map(async ([sessionId, bindingId]) => {
+      try {
+        await archiveSessionPullRequestWatchAfterMerge({ sessionId, bindingId, provider: input.provider }, context);
+      } catch (error) {
+        // This optional one-shot consequence cannot retry an uncertain archive
+        // or suppress the provider's terminal status/checkpoint. Explicit Archive
+        // remains available through the existing Session lifecycle owner.
+        context.services.logger.warn('[Channels] optional PR merge archive could not complete', {
+          sessionId, ...(isPluginError(error) ? { code: error.code } : {}),
+        });
+      }
+    }));
   }
   return { connectionRow, bindingRows: input.bindingRows.map(row => refreshedBindings.get(row.rowId) ?? row) };
 }

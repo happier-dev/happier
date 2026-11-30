@@ -104,6 +104,29 @@ async function prepareWorkflowNativeTrigger(
     return { trigger: { ...setup.trigger, subject }, payloadSchema: eligible.event.payloadSchema };
 }
 
+/** Enrollment completes each pending draft row concurrently while preserving draft order. */
+export async function enrollWorkflowNativeTriggers(
+    draft: WorkflowTriggerDraft,
+    rows: readonly WorkflowTriggerIncomplete['pending'][number][],
+    runsOnMachineId: string,
+    lifetime: ServerAccountScopeLifetime,
+    signal?: AbortSignal,
+    caller?: WorkflowActionCallerContext,
+): Promise<WorkflowTriggerDraft | null> {
+    const configured = await Promise.all(
+        rows.map(row => prepareWorkflowNativeTrigger(row, runsOnMachineId, lifetime, signal, caller)),
+    );
+    let next = draft;
+    for (let index = 0; index < rows.length; index++) {
+        const result = configured[index];
+        if (result === null) return null;
+        const row = rows[index]!;
+        next = editWorkflowTriggerDraft(next, { kind: 'add', clientId: row.clientId,
+            trigger: { ...result.trigger, enabled: row.enabled ?? true }, payloadSchema: result.payloadSchema });
+    }
+    return next;
+}
+
 /** Enrollment completes the existing draft row, including its identity and enabled choice. */
 export async function enrollWorkflowNativeTrigger(
     draft: WorkflowTriggerDraft,
@@ -113,7 +136,5 @@ export async function enrollWorkflowNativeTrigger(
     signal?: AbortSignal,
     caller?: WorkflowActionCallerContext,
 ): Promise<WorkflowTriggerDraft | null> {
-    const configured = await prepareWorkflowNativeTrigger(row, runsOnMachineId, lifetime, signal, caller);
-    return configured === null ? null : editWorkflowTriggerDraft(draft, { kind: 'add', clientId: row.clientId,
-        trigger: { ...configured.trigger, enabled: row.enabled ?? true }, payloadSchema: configured.payloadSchema });
+    return enrollWorkflowNativeTriggers(draft, [row], runsOnMachineId, lifetime, signal, caller);
 }

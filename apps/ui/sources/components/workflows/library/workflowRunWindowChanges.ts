@@ -59,15 +59,24 @@ export async function refreshWorkflowRunWindowChanges(
         // their own Run selection through the base filter above.
         ...(sources?.map(sourceArtifactId => ({ sourceArtifactId })) ?? []),
     ];
-    for (const selection of selections) {
+    const selectionResults = await Promise.all(selections.map(async (selection) => {
+        const pages: Awaited<ReturnType<typeof listWorkflowRuns>>[] = [];
         let cursor: string | undefined;
         do {
             const page = await listWorkflowRuns({ filter: { ...filter, ...selection }, cursor,
                 // Keep the window's admitted projection: membership is attention-only,
                 // not a generic lean read for an already-materialized summary.
                 projection, signal, accountLifetime: lifetime });
-            if (!lifetime.isCurrent() || signal.aborted) return 'current';
+            if (!lifetime.isCurrent() || signal.aborted) return null;
             assertWorkflowRunWindowScope(windowId, page.runs);
+            pages.push(page);
+            cursor = page.nextCursor;
+        } while (cursor);
+        return pages;
+    }));
+    if (!lifetime.isCurrent() || signal.aborted || selectionResults.some(pages => pages === null)) return 'current';
+    for (const pages of selectionResults) {
+        for (const page of pages!) {
             const rows = page.runs.map(run => workflowRunRowFromSummary(run, page.metadataByRunId[run.id] ?? null,
                 page.supportsAnotherRoundByRunId?.[run.id], page.callerAccessByRunId?.[run.id]));
             if (!change.summaryCurrent && projection === undefined) getStorage().getState().upsertWorkflowRuns(rows, lifetime.scope);
@@ -77,8 +86,7 @@ export async function refreshWorkflowRunWindowChanges(
                     fetched.set(row.id, row);
                 }
             }
-            cursor = page.nextCursor;
-        } while (cursor);
+        }
     }
     if (previousIds.size === currentIds.size && [...previousIds].every(id => currentIds.has(id))) return 'unchanged';
     // A known Run entering or leaving the loaded span is a row-level change: restate the window's
