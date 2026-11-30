@@ -129,6 +129,7 @@ In development builds, when Antigravity launches subagents of its own, each laun
 shows as a subagent card in the transcript and the subagent's tool calls appear inside
 that card instead of interrupting the main reply. Permission requests from a subagent's
 tool calls still reach you, and stay open after the main reply ends while the subagent waits.
+When the main agent replies again as each subagent finishes, each reply appears as its own message.
 Antigravity stops waiting on an unanswered subagent request after about a minute and fails
 that tool call; Happier then removes the request. Antigravity streams only a subagent's tool calls, not its
 messages. Happier matches a subagent to its launch through the role Antigravity records
