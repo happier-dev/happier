@@ -16,7 +16,6 @@ import {
     encodeLine,
     workerProtocolError,
     type DaemonDatabaseWorkerResultLimits,
-    type WireDatabaseValue,
     type WorkerRequest,
     type WorkerResponse,
     type WorkerResult,
@@ -39,18 +38,9 @@ type WorkerSession = {
     closing: boolean;
 };
 
-type WorkerRequestWithoutId =
-    | Readonly<{ kind: 'open'; filePath: string }>
-    | Readonly<{ kind: 'exec'; sql: string }>
-    | Readonly<{ kind: 'get'; sql: string; values: readonly WireDatabaseValue[] }>
-    | Readonly<{
-        kind: 'all';
-        sql: string;
-        values: readonly WireDatabaseValue[];
-        resultLimits: DaemonDatabaseWorkerResultLimits;
-    }>
-    | Readonly<{ kind: 'run'; sql: string; values: readonly WireDatabaseValue[] }>
-    | Readonly<{ kind: 'close' }>;
+type WorkerRequestWithoutId = {
+    [Kind in WorkerRequest['kind']]: Omit<Extract<WorkerRequest, { kind: Kind }>, 'id'>;
+}[WorkerRequest['kind']];
 
 export type DaemonDatabaseWorkerRequestOptions = Readonly<{
     signal?: AbortSignal;
@@ -67,6 +57,7 @@ export type DaemonDatabaseWorkerLease = Readonly<{
     sessionId: number;
     exec(sql: string, options?: DaemonDatabaseWorkerRequestOptions): Promise<void>;
     get(sql: string, values?: readonly DaemonDatabaseValue[], options?: DaemonDatabaseWorkerRequestOptions): Promise<unknown>;
+    readPageAccounting(options?: DaemonDatabaseWorkerRequestOptions): Promise<unknown>;
     all(
         sql: string,
         values: readonly DaemonDatabaseValue[],
@@ -348,6 +339,11 @@ export function createDaemonDatabaseWorkerClient(
                     sql,
                     values: values.map(encodeDatabaseValue),
                 }, options);
+                if (result.kind !== 'row') throw workerProtocolError();
+                return result.row === null ? undefined : decodeDatabaseRow(result.row);
+            },
+            readPageAccounting: async (options) => {
+                const result = await request(session, { kind: 'readPageAccounting' }, options);
                 if (result.kind !== 'row') throw workerProtocolError();
                 return result.row === null ? undefined : decodeDatabaseRow(result.row);
             },

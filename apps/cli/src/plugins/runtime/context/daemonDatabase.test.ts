@@ -658,9 +658,11 @@ describe('plugin daemon database owner', () => {
             // Warm worker stays alive across back-to-back queries within the idle TTL.
             expect(observedWorkers.live.size).toBe(1);
 
+            const repliesBeforeRead = observedWorkerResponses.length;
             await expect(database.query('SELECT value FROM entries')).resolves.toEqual([
                 { value: 'retained' },
             ]);
+            expect(observedWorkerResponses.length - repliesBeforeRead).toBe(4);
             expect(observedWorkers.started - preparedStarts).toBe(1);
             expect(observedWorkers.live.size).toBe(1);
 

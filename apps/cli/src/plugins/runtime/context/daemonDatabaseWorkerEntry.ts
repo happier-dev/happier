@@ -63,6 +63,7 @@ function parseRequest(value: unknown): DaemonDatabaseWorkerRequest | null {
             return typeof value.sql === 'string' && Array.isArray(value.values) && isResultLimits(value.resultLimits)
                 ? value as unknown as DaemonDatabaseWorkerRequest
                 : null;
+        case 'readPageAccounting':
         case 'close':
             return value as unknown as DaemonDatabaseWorkerRequest;
         default:
@@ -132,6 +133,18 @@ export async function runDaemonDatabaseWorkerChild(): Promise<void> {
                         ok: true,
                         result: { kind: 'row', row: row == null ? null : encodeDaemonDatabaseWorkerRow(row) },
                     });
+                    return;
+                }
+                case 'readPageAccounting': {
+                    if (!database) throw new Error('daemon_database_worker_not_open');
+                    // Direct pragmas keep quota accounting independent of plugin-owned schema names.
+                    const pageSize = database.prepare('PRAGMA page_size').get();
+                    const pageCount = database.prepare('PRAGMA page_count').get();
+                    const row = {
+                        ...(pageSize == null ? {} : encodeDaemonDatabaseWorkerRow(pageSize)),
+                        ...(pageCount == null ? {} : encodeDaemonDatabaseWorkerRow(pageCount)),
+                    };
+                    write({ id: request.id, ok: true, result: { kind: 'row', row } });
                     return;
                 }
                 case 'all': {

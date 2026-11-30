@@ -20,6 +20,7 @@ export type WorkerRequest =
     | Readonly<{ id: string; kind: 'open'; filePath: string }>
     | Readonly<{ id: string; kind: 'exec'; sql: string }>
     | Readonly<{ id: string; kind: 'get'; sql: string; values: readonly WireDatabaseValue[] }>
+    | Readonly<{ id: string; kind: 'readPageAccounting' }>
     | Readonly<{
         id: string;
         kind: 'all';

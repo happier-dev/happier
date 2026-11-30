@@ -677,14 +677,11 @@ function normalizeExecutionResult(
     });
 }
 
-async function readPragmaNumber(
-    worker: DaemonDatabaseWorkerLease,
-    sql: string,
+function readPragmaNumber(
+    raw: unknown,
     field: string,
     allowZero = false,
-    options?: DaemonDatabaseWorkerRequestOptions,
-): Promise<number> {
-    const raw = await worker.get(sql, [], options);
+): number {
     if (!raw || typeof raw !== 'object') {
         fail('daemon_database_host_policy_invalid', `SQLite did not return ${field}`);
     }
@@ -700,8 +697,9 @@ async function assertDatabaseQuota(
     limits: PluginDaemonDatabaseLimits,
     options?: DaemonDatabaseWorkerRequestOptions,
 ): Promise<number> {
-    const pageSize = await readPragmaNumber(worker, 'PRAGMA page_size', 'page_size', false, options);
-    const pageCount = await readPragmaNumber(worker, 'PRAGMA page_count', 'page_count', true, options);
+    const accounting = await worker.readPageAccounting(options);
+    const pageSize = readPragmaNumber(accounting, 'page_size');
+    const pageCount = readPragmaNumber(accounting, 'page_count', true);
     const pageBytes = pageSize * pageCount;
     if (pageBytes > limits.maximumDatabaseBytes) {
         fail('daemon_database_quota_exceeded', 'SQLite database exceeds the daemon database byte budget');
@@ -742,7 +740,7 @@ async function configureHostDatabase(
     options?: DaemonDatabaseWorkerRequestOptions,
 ): Promise<void> {
     if (entry.configuredWorkerSessionId === worker.sessionId) return;
-    const pageSize = await readPragmaNumber(worker, 'PRAGMA page_size', 'page_size', false, options);
+    const pageSize = readPragmaNumber(await worker.get('PRAGMA page_size', [], options), 'page_size');
     const maximumPages = Math.floor(limits.maximumDatabaseBytes / pageSize);
     if (maximumPages < 1) {
         fail('daemon_database_quota_exceeded', 'No SQLite page growth is available within the daemon database byte budget');
