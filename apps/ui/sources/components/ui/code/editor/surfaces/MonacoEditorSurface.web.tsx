@@ -1,3 +1,4 @@
+import { DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS } from '../codeEditorTypes';
 import React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -310,7 +311,7 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
     const textSurfaceRef = React.useRef<React.ElementRef<typeof View> | null>(null);
     const editorRef = React.useRef<any>(null);
     const modelRef = React.useRef<any>(null);
-    const changeDebounceMsRef = React.useRef<number>(typeof props.changeDebounceMs === 'number' ? props.changeDebounceMs : 250);
+    const changeDebounceMsRef = React.useRef<number>(typeof props.changeDebounceMs === 'number' ? props.changeDebounceMs : DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS);
     const onChangeRef = React.useRef(props.onChange);
     const ignoreChangeRef = React.useRef(false);
     const latestValueRef = React.useRef(props.value);
@@ -501,7 +502,7 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
     }, [applyFind]);
 
     React.useEffect(() => {
-        changeDebounceMsRef.current = typeof props.changeDebounceMs === 'number' ? props.changeDebounceMs : 250;
+        changeDebounceMsRef.current = typeof props.changeDebounceMs === 'number' ? props.changeDebounceMs : DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS;
     }, [props.changeDebounceMs]);
 
     React.useEffect(() => {

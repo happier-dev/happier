@@ -29,6 +29,7 @@ export type SqliteDatabaseSync = Readonly<{
     /** Optional prefixed SQLite parameter names by one-based bind index. With
      * this map, callers pass all values in ordinary SQLite bind index order. */
     prepare: (sql: string, options?: Readonly<{ namedParameters?: ReadonlyMap<number, string> }>) => SqliteStatementSync;
+    registerTextFunction: (name: string, transform: (value: string) => string) => void;
     close: () => void;
 }>;
 
@@ -57,9 +58,13 @@ export function openSqliteDatabaseSync(
         : {};
     const native = new (ctor as new (path: string, options?: typeof nativeOptions) => {
         exec: (sql: string) => void; close: () => void; prepare: (sql: string) => NativeStatement;
+        function: (name: string, options: { deterministic: boolean }, transform: (value: unknown) => string | null) => void;
     })(filePath, nativeOptions);
     return {
         exec: sql => native.exec(sql), close: () => native.close(),
+        registerTextFunction(name, transform) {
+            native.function(name, { deterministic: true }, value => typeof value === 'string' ? transform(value) : null);
+        },
         prepare(sql, options) {
             const statement = native.prepare(sql);
             const nodeNamedParameters = isBunRuntime ? undefined : options?.namedParameters;

@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { DatabaseTargetsListInputV1 } from '@happier-dev/plugin-sdk/database';
 import { usePluginHostReadiness, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import type { DatabaseTargets, WorkbenchStatus } from './models.js';
 import type { WorkbenchResource } from './resource.js';
 
 export function useResource<T>(resource: WorkbenchResource<T>, canDemand = true, readmissionRevision = 0) {
-    const snapshot = useSyncExternalStore(resource.subscribe, resource.get, resource.get);
+    const subscribe = useCallback((listener: () => void) =>
+        canDemand ? resource.subscribe(listener) : () => {}, [canDemand, resource]);
+    const snapshot = useSyncExternalStore(subscribe, resource.get, resource.get);
     useEffect(() => {
         if (!canDemand) return;
         if (readmissionRevision > 0 && resource.get().status === 'failed') resource.invalidate();

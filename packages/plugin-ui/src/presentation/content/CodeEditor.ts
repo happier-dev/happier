@@ -19,6 +19,8 @@ export type CodeEditorFindHandle = Readonly<{
     isInputFocused: () => boolean;
 }>;
 
+export const DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS = 250;
+
 export const CODE_EDITOR_LANGUAGE_COMMANDS = ['suggest', 'acceptCompletion', 'signatureHelp', 'format', 'formatSelection', 'organizeImports', 'expandSelection', 'shrinkSelection', 'peekReferences'] as const;
 export type CodeEditorLanguageCommand = typeof CODE_EDITOR_LANGUAGE_COMMANDS[number];
 export type CodeEditorCommand = 'indent' | 'outdent' | 'undo' | 'redo' | 'moveLeft' | 'moveRight' | 'nextChange' | 'prevChange' | 'find' | CodeEditorLanguageCommand

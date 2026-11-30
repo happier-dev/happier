@@ -627,6 +627,61 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('aborts superseded Find a table requests before demanding the next term', async () => {
+    const base = daemonAnswers([descriptor]);
+    const live = new Set<string>();
+    const seen: string[] = [];
+    let peak = 0;
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const executeAction: PluginUiTestkitHostHandlers['executeAction'] = async request => {
+      const input = request.input as { search?: string } | undefined;
+      if (request.action !== databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1) || !input?.search) return base(request);
+      const search = input.search;
+      seen.push(search);
+      live.add(search);
+      peak = Math.max(peak, live.size);
+      const abort = () => { live.delete(search); };
+      request.signal.addEventListener('abort', abort, { once: true });
+      try {
+        await waiting;
+        request.signal.throwIfAborted();
+        return { ok: true, operation: 'relations.list', relations: [{ relation: { schema: 'public', name: search }, kind: 'table' }],
+          completeness: { complete: true } };
+      } finally {
+        live.delete(search);
+        request.signal.removeEventListener('abort', abort);
+      }
+    };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'rail-search-retire', mountNonce: 'rail-search-retire' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: 'database-session-rail' }, container: 'rightSidebarTab' },
+        target: { kind: 'session', sessionId: 'rail-search-retire' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'invoices' });
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="Find a table"]')!;
+      const typed = [];
+      for (const term of ['i', 'in', 'inv']) {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, term);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        typed.push(term);
+        await vi.waitFor(() => expect(seen).toEqual(typed));
+      }
+      expect([...live]).toEqual(['inv']);
+      expect(peak).toBe(1);
+      await act(async () => release());
+      expect(await fixture.getByText('inv')).toBeTruthy();
+    } finally { release(); await fixture.dispose(); }
+  });
+
   it('says when no table matches the search', async () => {
     const base = daemonAnswers([descriptor]);
     const executeAction = async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
@@ -656,16 +711,25 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it.each(['cold', 'warm'])('reads just the selected relation for a %s header', async (cache) => {
+  it.each(['cold', 'warm', 'mysql-warm', 'mysql-locked'])('reads just the selected relation for a %s header', async (cache) => {
+    const mysql = cache.startsWith('mysql');
+    const selected: DatabaseDescriptorV1 = mysql ? { ...descriptor, engine: 'mysql' } : descriptor;
     const targetKey = databaseTargetKey(descriptor);
-    const executeAction = daemonAnswers([descriptor]);
+    const base = daemonAnswers([selected]);
+    const executeAction = vi.fn((request: PluginUiTestkitExecuteActionInput) => {
+      const input = request.input as { exactName?: string } | undefined;
+      if (!mysql || request.action !== databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)
+          || (input?.exactName && cache === 'mysql-warm')) return base(request);
+      return Promise.resolve(projectNativeJsonValueForTransport({ ok: true, operation: 'relations.list',
+        relations: [{ relation: invoices, kind: 'table' }], completeness: { complete: true } }));
+    });
     function MountedHeader(context: RenderContext) {
-      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+      const instance = useWorkbenchMount(context, { scope, descriptor: selected }, {
         targetKey, relation: invoices, mode: 'structure', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
       }, { pageLocation: false });
       const [show, setShow] = useState(cache === 'cold');
       useEffect(() => {
-        if (instance && cache === 'warm') void instance.schemaRelations(targetKey, invoices.schema).demand().then(() => setShow(true));
+        if (instance && cache !== 'cold') void instance.schemaRelations(targetKey, invoices.schema).demand().then(() => setShow(true));
       }, [instance]);
       return instance && show && <WorkbenchProvider instance={instance}><RelationHeader targetKey={targetKey} /></WorkbenchProvider>;
     }
@@ -678,10 +742,12 @@ describe('Database workbench surfaces', () => {
     try {
       await settle(20);
       expect(await fixture.getByText('invoices')).toBeTruthy();
+      expect(await fixture.getByText(cache === 'mysql-locked' ? 'Estimates unavailable' : '~48,210 rows')).toBeTruthy();
       const reads = executeAction.mock.calls.filter(([request]) => request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1));
-      expect(reads.map(([request]) => request.input)).toEqual([expect.objectContaining({
-        schema: 'public', ...(cache === 'cold' ? { exactName: 'invoices', page: { rows: 1 } } : { page: { rows: 50 } }),
-      })]);
+      expect(reads.map(([request]) => request.input)).toEqual([
+        ...(cache === 'cold' ? [] : [expect.objectContaining({ schema: 'public', page: { rows: 50 } })]),
+        ...(cache === 'warm' ? [] : [expect.objectContaining({ schema: 'public', exactName: 'invoices', page: { rows: 1 } })]),
+      ]);
     } finally { await fixture.dispose(); }
   });
 
@@ -2157,13 +2223,22 @@ describe('Database workbench surfaces', () => {
     let consoleContext: RenderContext | undefined;
     const daemon = daemonAnswers([descriptor]);
     const renderResult = vi.fn();
-    const deviceState = vi.fn<NonNullable<PluginUiTestkitHostHandlers['deviceState']>>(request => ({
-      status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console') ? { sql, history: [] } : null,
-    }));
+    let saved: JsonValue = { sql, history: [] };
+    let retired = false;
+    const deviceState = vi.fn<NonNullable<PluginUiTestkitHostHandlers['deviceState']>>(request => {
+      if (!request.key?.includes('database-console')) return { status: 'ready', value: null };
+      if (retired) throw new Error('Device storage retired');
+      if (request.operation === 'read') return { status: 'ready', value: saved };
+      if (request.operation === 'write') saved = request.value;
+      return { status: 'ready', value: null };
+    });
     function MountedConsole(context: RenderContext) {
       consoleContext = context;
       const targetKey = databaseTargetKey(descriptor);
-      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+      // Hide this mount before retiring its device-state capability.
+      const closing = context.surface.reducedMotion === true;
+      useEffect(() => { retired = closing; }, [closing]);
+      const instance = useWorkbenchMount(context, closing ? null : { scope, descriptor }, {
         targetKey, mode: 'console', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
       }, { pageLocation: false });
       useMountedWorkbenchAddress(context, instance, targetKey);
@@ -2181,12 +2256,14 @@ describe('Database workbench surfaces', () => {
         </HappierUiEnvironmentProvider>
       </WorkbenchProvider>;
     }
+    const surface = createSurfaceContextFixture({ mountId, mount: { kind: 'destination', destination: {
+      pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'console-run', mountNonce: 'console-run' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: defineUiSurface(MountedConsole),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
-      surfaceContext: createSurfaceContextFixture({ mountId, mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      surfaceContext: surface,
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: sharedScope }),
       handlers: {
         ...connectionResourceHandlers(), executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1)
@@ -2296,6 +2373,14 @@ describe('Database workbench surfaces', () => {
       await settle();
       expect(await fixture.queryByText('Connection reset during COMMIT')).toBeTruthy();
       expect(await fixture.queryByText('Nothing was changed.')).toBeFalsy();
+
+      const lastEdit = 'SELECT 42 AS last_edit';
+      await editDraft(lastEdit);
+      await fixture.updateSurface({ ...surface, reducedMotion: true });
+      expect(saved).toMatchObject({ sql: lastEdit });
+      retired = false;
+      await fixture.updateSurface({ ...surface, reducedMotion: false });
+      await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe(lastEdit));
     } finally { await fixture.dispose(); await registration.dispose(); }
   });
   it('replaces the dotenv row in mounted Dev servers when the worktree bindings change', async () => {

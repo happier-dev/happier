@@ -1,7 +1,7 @@
 import { act, createRef, forwardRef, useImperativeHandle } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { CodeEditor } from './CodeEditor.js';
-import type { CodeEditorHandle } from '../presentation/content/CodeEditor.js';
+import { DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS, type CodeEditorHandle } from '../presentation/content/CodeEditor.js';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../presentationHost/context.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 
@@ -45,4 +45,35 @@ describe('portable CodeEditor selection', () => {
         } finally { screen.unmount(); }
         expect(listeners.size).toBe(0);
     });
+});
+
+it('commits hosted edits once at idle and flushes the last edit on detach', async () => {
+    vi.useFakeTimers();
+    let enter = (_value: string) => {};
+    let draft = '';
+    const saved: string[] = [];
+    const host = { renderCodeEditor: ({ onChange, changeDebounceMs }) => {
+        enter = value => {
+            if (changeDebounceMs === 0) onChange(value);
+            else setTimeout(() => onChange(value), changeDebounceMs ?? DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS);
+        };
+        return <></>;
+    }, renderMarkdown: () => null, renderCodeBlock: () => null, renderIcon: () => null,
+    renderPopover: () => null } satisfies PluginUiPresentationHost;
+    const screen = mountThroughReactNativeWeb(<PluginUiPresentationHostProviderInternal host={host}>
+        <CodeEditor value="" resetKey="sql" language="sql" onChange={value => { draft = value; }}
+            onCommit={() => { saved.push(draft); }} />
+    </PluginUiPresentationHostProviderInternal>);
+    try {
+        enter('SELECT');
+        enter('SELECT 1');
+        expect(saved).toEqual([]);
+        await vi.advanceTimersByTimeAsync(DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS);
+        expect(saved).toEqual(['SELECT 1']);
+        enter('SELECT 2');
+    } finally {
+        screen.unmount();
+        vi.useRealTimers();
+    }
+    expect(saved).toEqual(['SELECT 1', 'SELECT 2']);
 });

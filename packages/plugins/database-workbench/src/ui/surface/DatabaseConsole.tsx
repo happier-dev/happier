@@ -316,6 +316,7 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
         <Stack grow>
           <CodeEditor
             {...sql.editorProps}
+            onCommit={sql.flushDraft}
             ref={setEditor}
             presentation="framed"
             showLineNumbers

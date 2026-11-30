@@ -17,6 +17,7 @@ import type {
     DatabaseStatementV1,
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
+import type { SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { admitSqliteWorkbenchStatement, scanSqliteStatements, sqliteStatementBindings } from './statement.js';
 import { quoteSqliteIdentifier } from './identifiers.js';
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
@@ -344,6 +345,11 @@ function readCell(query: SqliteQuery, input: DatabaseCellReadInputV1): DatabaseO
 }
 
 /** Pure dialect semantics; the transport owns the containing atomic transaction. */
+/** Match catalog names with the same Unicode casing used for the search term. */
+export function registerSqliteCatalogueFunctions(database: Pick<SqliteDatabaseSync, 'registerTextFunction'>) {
+    database.registerTextFunction('happier_catalog_lower', name => name.toLowerCase());
+}
+
 export function executeSqliteOperation(input: DatabaseOperationInputV1, query: SqliteQuery, options: SqliteExecutionOptions = {}): DatabaseOperationResultV1 {
     switch (input.operation) {
         case 'describe': return unavailable('Target descriptions belong to the selected-target resolver');
@@ -356,9 +362,9 @@ export function executeSqliteOperation(input: DatabaseOperationInputV1, query: S
             const { schema = null, search = null, exactName = null, page } = input;
             const native = catalog(query, `SELECT name,type,schema FROM pragma_table_list(?)
                 WHERE name NOT GLOB 'sqlite_*' AND (? IS NULL OR schema=?)
-                AND (? IS NULL OR instr(lower(name),lower(?))>0) AND (? IS NULL OR name=?)
+                AND (? IS NULL OR instr(happier_catalog_lower(name),?)>0) AND (? IS NULL OR name=?)
                 AND (? IS NULL OR (schema,name)>(?,?)) ORDER BY schema,name LIMIT ?`,
-                [exactName, schema, schema, search, search, exactName, exactName, page.after?.schema ?? null,
+                [exactName, schema, schema, search, search?.toLowerCase() ?? null, exactName, exactName, page.after?.schema ?? null,
                     page.after?.schema ?? null, page.after?.name ?? null, page.rows + 1]);
             const relations = native.slice(0, page.rows).map(row => ({
                 relation: { schema: text(row, 2), name: text(row, 0) }, kind: row[1] === 'view' ? 'view' as const : 'table' as const,

@@ -121,7 +121,7 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
         }
     });
 
-    it('lists a cold rail while a rename holds exclusive metadata locks', async () => {
+    it('lists a cold rail and reports missing estimates only for the locked selection', async () => {
         await connection.query('CREATE TABLE aaa_rail (id INT PRIMARY KEY)');
         await connection.query('CREATE TABLE zzz_rail (id INT PRIMARY KEY)');
         const holder = await openDatabase();
@@ -137,11 +137,14 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
             // Test-only guard lets the original query settle and exposes its attempted table open.
             await rail.query('SET SESSION information_schema_stats_expiry=0, lock_wait_timeout=1');
             let queries = 0;
-            const result = await executeMysqlOperation({ operation: 'relations.list', target, schema: database, page: { rows: 100 } }, async statement => {
+            const list = (exactName?: string) => executeMysqlOperation({ operation: 'relations.list', target, schema: database,
+                ...(exactName === undefined ? {} : { exactName }), page: { rows: exactName === undefined ? 100 : 1 },
+            }, async statement => {
                 queries++;
                 const [rows, fields] = await rail.execute(statement.text, statement.values);
                 return mysqlNativeResult(rows, fields);
             });
+            const result = await list();
             const [warnings] = await rail.query<RowDataPacket[]>('SHOW WARNINGS');
             expect(warnings).toEqual([]);
             expect(queries).toBe(1);
@@ -152,6 +155,13 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
             if (result.ok && result.operation === 'relations.list') {
                 expect(result.relations.find(row => row.relation.name === 'aaa_rail')?.size).toBeUndefined();
             }
+            expect(await list('items')).toMatchObject({ ok: true, relations: [
+                { relation: { schema: database, name: 'items' }, estimatedRows: '1', size: { bytes: expect.stringMatching(/^[1-9]\d*$/) } },
+            ] });
+            const locked = await list('aaa_rail');
+            expect(locked).toEqual({ ok: true, operation: 'relations.list', relations: [
+                { relation: { schema: database, name: 'aaa_rail' }, kind: 'table' },
+            ], completeness: { complete: true } });
         } finally {
             await holder.end();
             await pending;

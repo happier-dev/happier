@@ -8,7 +8,7 @@ import type {
     DatabaseOperationInputV1,
     DatabaseOperationResultV1,
 } from '@happier-dev/plugin-sdk/database';
-import { executeSqliteOperation, normalizeSqliteStatement, SqliteOperationError, type SqliteExecutionOptions, type SqliteNativeValue, type SqliteQuery } from '@happier-dev/databases/sqlite';
+import { executeSqliteOperation, normalizeSqliteStatement, registerSqliteCatalogueFunctions, SqliteOperationError, type SqliteExecutionOptions, type SqliteNativeValue, type SqliteQuery } from '@happier-dev/databases/sqlite';
 import { DatabaseStatementError } from '@happier-dev/databases';
 import { fitDatabaseOperationResult } from '@happier-dev/databases';
 
@@ -99,6 +99,7 @@ function openNativeSqliteConnection(filePath: string, options: { readOnly: boole
     let setup: { database: string; dbstat: boolean };
     try {
         db.exec('PRAGMA foreign_keys=ON');
+        registerSqliteCatalogueFunctions(db);
         const facts = db.prepare("SELECT file,EXISTS(SELECT 1 FROM pragma_module_list WHERE name='dbstat') FROM pragma_database_list WHERE name='main'").values()[0];
         const filename = facts?.[0];
         if (typeof filename !== 'string' || !filename) throw new Error('SQLite did not report the selected database filename');

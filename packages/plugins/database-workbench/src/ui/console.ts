@@ -32,10 +32,6 @@ export type WorkbenchConsoleHost = Readonly<{
     statementRanges: WorkbenchOptions['statementRanges'];
     client: Pick<WorkbenchClient, 'presentDeviceStorageError' | 'readDemandSubscriptionId'>;
 }>;
-// The fallback editor reports every edit. Persist after a pause, with the
-// same 250 ms idle cadence as the hosted code editor.
-const DRAFT_IDLE_MS = 250;
-
 export function createConsole(instance: WorkbenchConsoleHost, targetKey: string) {
     const text = instance.consoleState(targetKey);
     const selection = createKeyedState<ConsoleSelection>(() => ({ start: 0, end: 0 }));
@@ -43,10 +39,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
     const parameterInputs = createKeyedState<readonly (readonly ConsoleParameterInput[])[]>(() => []);
     let cancellation = new AbortController();
     let closed = false;
-    let draftTimer: ReturnType<typeof setTimeout> | undefined;
     function flushDraft() {
-        clearTimeout(draftTimer);
-        draftTimer = undefined;
         return text.flushDraft().catch(instance.client.presentDeviceStorageError);
     }
     function binding(explainMode?: 'plan' | 'analyze'): WorkbenchControlBinding {
@@ -61,6 +54,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                 const statements = selectConsoleStatements(sql, selection.get('selection'), explainMode ? 'read' : mode,
                     instance.statementRanges(sql, engine));
                 if (!statements.length) return null;
+                void flushDraft();
                 const inputsByStatement = parameterInputs.get('parameters');
                 const values = statements.map(({ sql: statement }, index) => {
                     const inputs = inputsByStatement[index];
@@ -134,10 +128,9 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
         text, selection, execution, parameterInputs,
         setText: (sql: string) => text.edit(sql).catch(instance.client.presentDeviceStorageError),
         setEditorText(sql: string) {
-            if (closed || !text.stageDraft(sql)) return;
-            clearTimeout(draftTimer);
-            draftTimer = setTimeout(() => { void flushDraft(); }, DRAFT_IDLE_MS);
+            if (!closed) text.stageDraft(sql);
         },
+        flushDraft,
         setSelection: (value: ConsoleSelection) => { const held = selection.get('selection'); if (held.start !== value.start || held.end !== value.end) selection.set('selection', value); },
         setMode: (mode: ConsoleExecution['mode']) => { const held = execution.get('run'); if (held.mode !== mode) execution.set('run', { ...held, mode }); },
         setParameters: (value: readonly (readonly DatabaseValueV1[])[]) => { parameterInputs.set('parameters', value.map(inputs => inputs.map(parameterInput))); },

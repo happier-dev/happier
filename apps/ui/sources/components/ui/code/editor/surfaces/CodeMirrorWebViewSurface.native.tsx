@@ -1,3 +1,4 @@
+import { DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS } from '../codeEditorTypes';
 import React from 'react';
 import { PixelRatio, View } from 'react-native';
 import { WebView } from 'react-native-webview';
@@ -152,7 +153,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     const wrapLines = props.wrapLines ?? true;
     const showLineNumbers = props.showLineNumbers ?? true;
     const readOnly = props.readOnly ?? false;
-    const changeDebounceMs = typeof props.changeDebounceMs === 'number' ? props.changeDebounceMs : 250;
+    const changeDebounceMs = typeof props.changeDebounceMs === 'number' ? props.changeDebounceMs : DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS;
     const maxChunkBytes = typeof props.bridgeMaxChunkBytes === 'number' ? props.bridgeMaxChunkBytes : 64_000;
 
     latestLanguageRef.current = props.language;

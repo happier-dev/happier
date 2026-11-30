@@ -92,9 +92,9 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     }
     type RelationFilters = Pick<DatabaseRelationsListInputV1, 'schema' | 'search' | 'exactName'>;
     type RelationCursor = DatabaseRelationsListInputV1['page']['after'];
-    async function readRelationCatalogue(targetKey: string, filters: RelationFilters, rows: number, after?: RelationCursor) {
+    async function readRelationCatalogue(targetKey: string, filters: RelationFilters, rows: number, after?: RelationCursor, signal = reads.signal) {
         const result = success(await client.operation({ ...filters, operation: 'relations.list', target: target(targetKey).target,
-            page: { rows, ...(after ? { after } : {}) } }, reads.signal), 'relations.list');
+            page: { rows, ...(after ? { after } : {}) } }, signal), 'relations.list');
         return { relations: result.relations.map(item => ({ schema: item.relation.schema, name: item.relation.name,
             kind: item.kind === 'materialized_view' ? 'matview' as const : item.kind, approxRows: item.estimatedRows ?? null,
             ...(item.size ? { size: item.size } : {}) })), completeness: result.completeness };
@@ -247,7 +247,8 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         },
         searchRelations(targetKey: string, search: string, after?: RelationCursor) {
             // The mounted search owns this page. Typing does not retain every query in the Workbench's resource map.
-            return createResource(() => readRelationCatalogue(targetKey, { search }, options.cataloguePageRows, after));
+            return createResource(signal => readRelationCatalogue(targetKey, { search }, options.cataloguePageRows, after,
+                AbortSignal.any([reads.signal, signal])));
         },
         relationSummary(targetKey: string, relation: DatabaseRelationV1) {
             return resource(key(['relationSummary', targetKey, relation]), async () =>

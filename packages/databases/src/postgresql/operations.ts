@@ -454,7 +454,7 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
                     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                     WHERE c.relkind IN ('r','p','v','m')
                     AND CASE WHEN $1::text IS NULL THEN ${visibleSchema('n.nspname')} ELSE n.nspname=$1 END
-                    AND ($2::text IS NULL OR strpos(lower(c.relname),lower($2))>0)
+                    AND ($2::text IS NULL OR strpos(lower(c.relname COLLATE "default"),lower($2))>0)
                     AND ($3::text IS NULL OR c.relname=$3)
                     AND ($4::text IS NULL OR (n.nspname,c.relname)>($4,$5::text))
                     ORDER BY n.nspname,c.relname LIMIT $6

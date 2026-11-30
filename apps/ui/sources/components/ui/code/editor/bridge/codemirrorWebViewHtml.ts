@@ -703,9 +703,9 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
                 if (changeTimer) clearTimeout(changeTimer);
                 const history = update.transactions.some(transaction => transaction.isUserEvent('undo')) ? 'undo'
                   : update.transactions.some(transaction => transaction.isUserEvent('redo')) ? 'redo' : null;
-                if (history) {
+                if (history || CHANGE_DEBOUNCE_MS === 0) {
                   changeTimer = null;
-                  sendEnvelope({ v: 1, type: 'docChanged', payload: { doc: serializeDoc(update.state.doc), history } });
+                  sendEnvelope({ v: 1, type: 'docChanged', payload: { doc: serializeDoc(update.state.doc), ...(history ? { history } : {}) } });
                   return;
                 }
                 changeTimer = setTimeout(() => {

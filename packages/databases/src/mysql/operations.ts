@@ -20,7 +20,7 @@ import { admitMysqlWorkbenchStatement } from './statement.js';
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { databaseRowsBindingV1 } from '../rows.js';
 import { compileMysqlActivityStatsV1 } from './activity.js';
-import { compileMysqlStatsV1, mysqlStatsVisibilityRestricted } from './stats.js';
+import { compileMysqlStatsV1, decodeMysqlTableEstimates, mysqlSelectedTableEstimateHint, mysqlStatsVisibilityRestricted, mysqlTableEstimateColumns } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsSqlPlanV1 } from '../stats.js';
 
 export interface MysqlNativeField { name: string; columnType: number; characterSet: number }
@@ -370,13 +370,17 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
                 conditions.push('(CAST(TABLE_SCHEMA AS BINARY),CAST(TABLE_NAME AS BINARY))>(CAST(? AS BINARY),CAST(? AS BINARY))');
                 values.push(input.page.after.schema, input.page.after.name);
             }
-            // Dynamic INFORMATION_SCHEMA statistics can open each relation on a
-            // cache miss and wait behind DDL. This catalogue read needs names only.
-            const native = await query({ text: `SELECT TABLE_NAME,TABLE_TYPE,TABLE_SCHEMA FROM information_schema.TABLES
+            // Bulk pages need only identities. A qualified detail read can
+            // acquire a lock on its one table when estimates aren't cached.
+            const estimates = input.schema !== undefined && input.exactName !== undefined;
+            const native = await query({ text: `SELECT ${estimates ? mysqlSelectedTableEstimateHint : ''}
+                TABLE_NAME,TABLE_TYPE,TABLE_SCHEMA${estimates ? `,${mysqlTableEstimateColumns}` : ''} FROM information_schema.TABLES t
                 WHERE ${conditions.join(' AND ')} ORDER BY CAST(TABLE_SCHEMA AS BINARY),CAST(TABLE_NAME AS BINARY) LIMIT ?`,
                 values: [...values, input.page.rows + 1] });
-            const relations = native.rows.slice(0, input.page.rows).map(row => ({
+            const statistics = estimates ? statsNativeRowsV1(native.fields, native.rows) : [];
+            const relations = native.rows.slice(0, input.page.rows).map((row, index) => ({
                 relation: { schema: scalar(row, 2), name: scalar(row, 0) }, kind: row[1] === 'VIEW' ? 'view' as const : 'table' as const,
+                ...(statistics[index] ? decodeMysqlTableEstimates(statistics[index]) : {}),
             }));
             return { ok: true, operation: input.operation, relations, completeness: native.rows.length > relations.length
                 ? { complete: false, reason: 'page', continuation: relationCatalogueContinuation(input, relations.at(-1)!.relation) }

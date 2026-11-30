@@ -18,7 +18,7 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
     const name = `happier-native-mysql-${randomUUID()}`;
     await run('docker', ['run', '--detach', '--rm', '--name', name, '--network', 'none',
         '--env', 'MYSQL_ALLOW_EMPTY_PASSWORD=yes', '--env', 'MYSQL_DATABASE=native_fixture', image!]);
-    const sql = (statement: string) => run('docker', ['exec', name, 'mysql', '--protocol=TCP', '--host=127.0.0.1', '--user=root', '--batch', '--skip-column-names', '-e', statement]);
+    const sql = (statement: string) => run('docker', ['exec', name, 'mysql', '--protocol=TCP', '--host=127.0.0.1', '--user=root', '--default-character-set=utf8mb4', '--batch', '--skip-column-names', '-e', statement]);
     let opened = 0; let closed = 0;
     const openStream = async () => {
         const child = spawn('docker', ['exec', '-i', name, '/bin/bash', '-c', proxy], { stdio: ['pipe', 'pipe', 'ignore'] });
@@ -39,6 +39,13 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
         // cancellation, must consume the admitted container-local stream.
         const connection = await openMysqlConnection('mysql://happier_ro:native-fixture-password@unreachable.invalid/native_fixture', undefined, { openStream });
         try {
+            await sql('CREATE TABLE native_fixture.Équipe(id INT); CREATE TABLE native_fixture.equipe(id INT)');
+            expect(await connection.execute({ operation: 'relations.list', target, search: 'équipe', page: { rows: 10 } }))
+                .toMatchObject({ ok: true, relations: [{ relation: { schema: 'native_fixture', name: 'Équipe' } }] });
+            expect(await connection.execute({ operation: 'relations.list', target, schema: 'native_fixture', exactName: 'items', page: { rows: 1 } }))
+                .toMatchObject({ ok: true, relations: [{ relation: { schema: 'native_fixture', name: 'items' },
+                    estimatedRows: '1', size: { bytes: expect.stringMatching(/^[1-9][0-9]*$/u) } }] });
+
             expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
                 sql: "SELECT note AS duplicate, '' AS duplicate, CAST(9223372036854775807 AS SIGNED) AS exact FROM items WHERE id=?",
                 parameters: [{ type: 'integer', value: '1' }],

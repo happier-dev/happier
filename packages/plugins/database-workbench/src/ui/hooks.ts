@@ -103,6 +103,7 @@ export function useDatabaseRelationSearch(targetKey: string, search: string) {
     const identity = useMemo(() => ({ targetKey, search }), [targetKey, search]);
     const cursor = useCatalogueCursor<RelationCursor>(identity);
     const resource = useMemo(() => instance.searchRelations(targetKey, search, cursor.after), [instance, targetKey, search, cursor.after]);
+    useEffect(() => resource.cancel, [resource]);
     return useRelationCataloguePage(resource, cursor);
 }
 function useRelationCataloguePage(
@@ -125,8 +126,12 @@ export function useRelationSummary(targetKey: string, relation: DatabaseRelation
     const instance = useWorkbenchInstance();
     const held = instance.schemaRelations(targetKey, relation.schema).get().data?.relations
         .find(candidate => candidate.name === relation.name);
-    const exact = useResource(instance.relationSummary(targetKey, relation), held === undefined);
-    return exact.status === 'loading' ? held : exact.data;
+    // MySQL bulk pages carry identities. Only the selected read asks for estimates.
+    const mysql = instance.target(targetKey).engine === 'mysql';
+    const exact = useResource(instance.relationSummary(targetKey, relation), held === undefined || mysql);
+    const summary = exact.status === 'loading' ? held : exact.data;
+    return { summary, estimatesUnavailable: mysql && exact.status === 'ready'
+        && summary?.kind === 'table' && summary.approxRows === null && summary.size === undefined };
 }
 export function useRelationPage(location: WorkbenchLocation) {
     const instance = useWorkbenchInstance();
@@ -263,7 +268,7 @@ export function useDatabaseConsole(targetKey: string) {
     return useMemo(() => ({ text: text.sql, history: text.history, selection, parameterInputs, parameterSlots, ...execution,
         setText: controller.setText, setSelection: controller.setSelection, setMode: controller.setMode, setParameters: controller.setParameters, setParameterInputs: controller.setParameterInputs,
         run: controller.run, explain: controller.explain, cancel: controller.cancel,
-        editorProps }), [controller, text, selection, parameterInputs, parameterSlots, execution, editorProps]);
+        editorProps, flushDraft: controller.flushDraft }), [controller, text, selection, parameterInputs, parameterSlots, execution, editorProps]);
 }
 export function useWorkbenchCellState(rowKey: string, column: string) {
     const instance = useWorkbenchInstance();

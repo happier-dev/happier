@@ -35,7 +35,7 @@ export function RelationHeader(
   const location = useWorkbenchLocation();
   const relation = location.relation!;
   const previous = location.fkTrail.at(-1);
-  const summary = useRelationSummary(props.targetKey, relation);
+  const { summary, estimatesUnavailable } = useRelationSummary(props.targetKey, relation);
   const rows = formatCount(summary?.approxRows, { approximate: true, full: true });
   const size = bytesLabel(summary?.size?.bytes);
   // A view's structure is its query, so its second mode reads Definition (lab p7AddNow/viewDef).
@@ -96,6 +96,9 @@ export function RelationHeader(
               ]
             : []),
           ...(size ? [{ key: 'size', text: size }] : []),
+          ...(estimatesUnavailable
+            ? [{ key: 'estimates', text: translate('plugins.database.relation.estimatesUnavailable', 'Estimates unavailable') }]
+            : []),
         ]}
         {...(previous
           ? {

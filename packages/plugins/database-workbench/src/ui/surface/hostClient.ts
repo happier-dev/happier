@@ -233,7 +233,7 @@ export function createHostWorkbenchClient(
           ? error.message
           : 'Console history could not be saved on this device',
         { severity: 'error' },
-      );
+      ).catch(() => {});
     },
   };
 }

@@ -44,7 +44,7 @@ vi.mock('./codemirrorWebViewBundle.generated', () => ({ CODEMIRROR_WEBVIEW_BUNDL
 
 type Envelope = { v: number; type: string; payload: { doc?: string; requestId?: string; message?: string; status?: unknown } };
 
-function bootBridge(onMessage?: (raw: string) => void) {
+function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100) {
     const messages: Envelope[] = [];
     document.body.innerHTML = '<div id="root"></div>';
     vi.stubGlobal('__CM6__', { ...state, ...view, ...commands, ...language, ...autocomplete, ...search, createCodeMirrorDecorations, createCodeMirrorLanguageIntelligence, createCodeMirrorInlineSuggestions });
@@ -63,7 +63,7 @@ function bootBridge(onMessage?: (raw: string) => void) {
         },
         wrapLines: true,
         showLineNumbers: true,
-        changeDebounceMs: 100,
+        changeDebounceMs,
         maxChunkBytes: 64_000,
     });
     const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
@@ -112,6 +112,16 @@ describe('native CodeMirror WebView line endings', () => {
                 else Reflect.deleteProperty(Range.prototype, name);
             }
         };
+    });
+
+    it('publishes a zero-debounce edit before the WebView can be detached', () => {
+        const bridge = bootBridge(undefined, 0);
+        cleanup = bridge.cleanup;
+        bridge.send('init', { doc: 'seed', language: 'text' });
+        bridge.getView().dispatch({ changes: { from: 0, insert: 'edit' } });
+        expect(bridge.messages.filter(message => message.type === 'docChanged')).toEqual([
+            { v: 1, type: 'docChanged', payload: { doc: 'editseed' } },
+        ]);
     });
 
     it('publishes buffered typing before a public flush even when inline context already advanced the native mirror', async () => {

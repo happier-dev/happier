@@ -1,7 +1,27 @@
 import type { DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
 import { compileMysqlActivityStatsV1 } from './activity.js';
-import type { DatabaseStatsSqlPlanV1 } from '../stats.js';
+import type { DatabaseStatsNativeRowV1, DatabaseStatsSqlPlanV1 } from '../stats.js';
 import { statsSqlPlan, statsText, statsCounter, statsNumber, statsBoolean, statsOptional, statsShape, statsRelation, statsSize, statsJsonObject } from '../stats.js';
+// These INFORMATION_SCHEMA columns may acquire metadata locks on a cache miss.
+export const mysqlTableEstimateColumns = `CAST(t.TABLE_ROWS AS CHAR) AS estimated_rows,
+    CAST(t.DATA_LENGTH+t.INDEX_LENGTH AS CHAR) AS size_bytes,
+    CAST(t.DATA_LENGTH AS CHAR) AS table_bytes,CAST(t.INDEX_LENGTH AS CHAR) AS index_bytes`;
+
+// MySQL's minimum metadata-lock wait, scoped to the selected statement.
+export const mysqlSelectedTableEstimateHint = '/*+ SET_VAR(lock_wait_timeout=1) */';
+
+export function decodeMysqlTableEstimates(row: DatabaseStatsNativeRowV1) {
+    const estimatedRows = statsCounter(row, 'estimated_rows');
+    const bytes = statsCounter(row, 'size_bytes');
+    // MySQL 8.4 returns uint(-1) from read_stat_from_SE on a metadata-lock
+    // timeout. Subsequent stats for the same table then return zero.
+    if (bytes === '0' && (estimatedRows === '4294967295' || estimatedRows === undefined)) return {};
+    return {
+        ...statsOptional('estimatedRows', estimatedRows),
+        ...(bytes === undefined ? {} : { size: statsSize(row, 'table_bytes_estimate') }),
+    };
+}
+
 export function compileMysqlStatsV1(operation: DatabaseStatsReadV1): DatabaseStatsSqlPlanV1 {
     const parameters: (string | number)[] = [];
     const bind = (value: string | number) => { parameters.push(value); return '?'; };
@@ -42,17 +62,15 @@ export function compileMysqlStatsV1(operation: DatabaseStatsReadV1): DatabaseSta
     if(operation.group==='tables') {
         const predicate=relation('t.TABLE_SCHEMA','t.TABLE_NAME'); const pagination=page();
         return statsSqlPlan('mysql',operation,{sql:`SELECT CONCAT(t.TABLE_SCHEMA,':',t.TABLE_NAME) AS \`key\`,
-            t.TABLE_SCHEMA AS schema_name,t.TABLE_NAME AS relation_name,CAST(t.TABLE_ROWS AS CHAR) AS estimated_rows,
-            CAST(t.DATA_LENGTH+t.INDEX_LENGTH AS CHAR) AS size_bytes,CAST(t.DATA_LENGTH AS CHAR) AS table_bytes,CAST(t.INDEX_LENGTH AS CHAR) AS index_bytes,
+            t.TABLE_SCHEMA AS schema_name,t.TABLE_NAME AS relation_name,${mysqlTableEstimateColumns},
             CAST(io.COUNT_READ AS CHAR) AS rows_read,CAST(io.COUNT_INSERT AS CHAR) AS inserted,
             CAST(io.COUNT_UPDATE AS CHAR) AS updated,CAST(io.COUNT_DELETE AS CHAR) AS deleted
             FROM information_schema.tables t LEFT JOIN performance_schema.table_io_waits_summary_by_table io
             ON io.OBJECT_SCHEMA=t.TABLE_SCHEMA AND io.OBJECT_NAME=t.TABLE_NAME WHERE ${predicate}
             ORDER BY t.TABLE_SCHEMA,t.TABLE_NAME${pagination}`,parameters},rows=>rows.map(row=>({
-            relation:statsRelation(row),...statsOptional('estimatedRows',statsCounter(row,'estimated_rows')),
+            relation:statsRelation(row),...decodeMysqlTableEstimates(row),
             ...statsOptional('rowsRead',statsCounter(row,'rows_read')),...statsOptional('inserted',statsCounter(row,'inserted')),
             ...statsOptional('updated',statsCounter(row,'updated')),...statsOptional('deleted',statsCounter(row,'deleted')),
-            ...(statsCounter(row,'size_bytes') === undefined ? {} : { size:statsSize(row,'table_bytes_estimate') }),
         })),['reset_marker_unavailable']);
     }
     if(operation.group==='indexes') {

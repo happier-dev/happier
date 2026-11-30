@@ -32,6 +32,7 @@ it.skipIf(!image)('preserves private PostgreSQL read-role framing and native can
     try {
         await vi.waitFor(async () => { expect((await sql('SELECT 1')).stdout.trim()).toBe('1'); }, { timeout: 60_000 });
         await sql("CREATE ROLE happier_ro LOGIN PASSWORD 'native-fixture-password'; GRANT pg_read_all_data TO happier_ro; CREATE TABLE items(id bigint PRIMARY KEY,note text); INSERT INTO items VALUES(1,NULL)");
+        await sql('CREATE TABLE "Équipe"(id int); CREATE TABLE equipe(id int)');
         // The host owns guard policy. The driver must execute its supplied SQL
         // and settle a refused login before exposing any operation connection.
         await expect(openPostgresqlConnection('postgresql://postgres:native-admin@unreachable.invalid/native_fixture', undefined,
@@ -40,6 +41,8 @@ it.skipIf(!image)('preserves private PostgreSQL read-role framing and native can
         expect(closed).toBe(1);
         const writer = await openPostgresqlConnection('postgresql://postgres:native-admin@unreachable.invalid/native_fixture', undefined, { openStream });
         try {
+            expect(await writer.execute({ operation: 'relations.list', target, search: 'équipe', page: { rows: 10 } }))
+                .toMatchObject({ ok: true, relations: [{ relation: { schema: 'public', name: 'Équipe' } }] });
             const role = 'happier_ro_0123456789abcdef';
             expect(await writer.verifyReadRole()).toMatchObject({ ok: false, code: 'database_read_role_not_read_only' });
             const plan = await writer.prepareReadRole(role);
@@ -49,11 +52,11 @@ it.skipIf(!image)('preserves private PostgreSQL read-role framing and native can
             // Older PostgreSQL templates grant CREATE on public to every login.
             // The setup must refuse that privilege and roll back the role. Only
             // the fixture administrator can remove the inherited grant.
-            if ((await sql("SELECT has_schema_privilege('happier_ro', 'public', 'CREATE')")).stdout.trim() === 't') {
-                expect(await writer.setupReadRole(plan)).toMatchObject({ ok: false, code: 'database_read_role_not_read_only' });
-                expect((await sql(`SELECT count(*) FROM pg_roles WHERE rolname='${role}'`)).stdout.trim()).toBe('0');
-                await sql('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
-            }
+            await sql('GRANT CREATE ON SCHEMA public TO PUBLIC');
+            expect((await sql("SELECT has_schema_privilege('happier_ro', 'public', 'CREATE')")).stdout.trim()).toBe('t');
+            expect(await writer.setupReadRole(plan)).toMatchObject({ ok: false, code: 'database_read_role_not_read_only' });
+            expect((await sql(`SELECT count(*) FROM pg_roles WHERE rolname='${role}'`)).stdout.trim()).toBe('0');
+            await sql('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
             const created = await writer.setupReadRole(plan);
             expect(created.ok).toBe(true);
             if (created.ok) {
