@@ -1,5 +1,7 @@
 import { buildBackendTargetKey, type AcpCatalogSettingsV1, type BackendTargetRefV1 } from '@happier-dev/protocol';
 
+import { sortItemsByBackendTargetKeyOrder } from '@/sync/domains/sessionAuthoring/backendTargetOrdering';
+
 import { isAgentId } from '@/agents/catalog/catalog';
 import { getResolvedBackendCatalogEntries, resolveBuiltInAgentIdForBackendTarget, resolveBuiltInAgentTitle } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { buildAvailableReviewEngineOptions, type ExecutionRunsBackendSnapshotEntry } from '@/sync/domains/reviews/reviewEngineCatalog';
@@ -17,6 +19,7 @@ export function resolveExecutionRunLauncherBackendChoices(params: Readonly<{
     enabledAgentIds: readonly string[];
     executionRunsBackends: Readonly<Record<string, ExecutionRunsBackendSnapshotEntry>> | null | undefined;
     acpCatalogSettingsV1: AcpCatalogSettingsV1;
+    backendOrderTargetKeys?: readonly string[];
     intent: string;
 }>): readonly ExecutionRunLauncherBackendChoice[] {
     const catalogAgentIds = Array.from(
@@ -30,7 +33,7 @@ export function resolveExecutionRunLauncherBackendChoices(params: Readonly<{
     );
 
     if (params.intent === 'review') {
-        return buildAvailableReviewEngineOptions({
+        return sortItemsByBackendTargetKeyOrder(buildAvailableReviewEngineOptions({
             enabledAgentIds: [...params.enabledAgentIds],
             executionRunsBackends: params.executionRunsBackends,
             resolveAgentLabel: (id) => resolveBuiltInAgentTitle(id) ?? id,
@@ -43,12 +46,13 @@ export function resolveExecutionRunLauncherBackendChoices(params: Readonly<{
                 title: option.label || option.id,
                 disabled: option.disabled === true,
             };
-        });
+        }), params.backendOrderTargetKeys ?? [], (choice) => choice.targetKey);
     }
 
     return getResolvedBackendCatalogEntries({
         enabledAgentIds: catalogAgentIds,
         acpCatalogSettingsV1: params.acpCatalogSettingsV1,
+        backendOrderTargetKeys: params.backendOrderTargetKeys,
     }).map((entry) => {
         const builtInAgentId = resolveBuiltInAgentIdForBackendTarget(entry.target);
         return {

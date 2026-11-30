@@ -167,6 +167,7 @@ const SessionExecutionRunLauncherContent = React.memo((props: SessionExecutionRu
             executionRunsBackends,
             acpCatalogSettingsV1: (settings as any)?.acpCatalogSettingsV1 ?? { v: 2, backends: [] },
             intent,
+            backendOrderTargetKeys: settings.backendOrderTargetKeysV1,
         });
     }, [enabledAgentIds, executionRunsBackends, intent, settings]);
 

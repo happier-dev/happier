@@ -4,6 +4,7 @@ import type { AgentId } from '@/agents/catalog/catalog';
 import { getAgentCore, isAgentId } from '@/agents/catalog/catalog';
 import { normalizeAcpCatalogSettingsV1 } from '@/sync/domains/acpCatalog/normalizeAcpCatalogSettingsV1';
 import { t } from '@/text';
+import { sortItemsByBackendTargetKeyOrder } from '@/sync/domains/sessionAuthoring/backendTargetOrdering';
 
 export type ResolvedBackendCatalogEntry = Readonly<{
     target: BackendTargetRefV1;
@@ -20,6 +21,7 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
     enabledAgentIds: readonly AgentId[];
     acpCatalogSettingsV1: AcpCatalogSettingsV1;
     backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null;
+    backendOrderTargetKeys?: readonly string[];
     collapseConfiguredBackendProviderSentinels?: boolean;
 }>): ResolvedBackendCatalogEntry[] {
     const builtIns: ResolvedBackendCatalogEntry[] = params.enabledAgentIds
@@ -60,15 +62,13 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
         }];
     });
 
-    if (params.collapseConfiguredBackendProviderSentinels !== true || configuredBackends.length === 0) {
-        return [...builtIns, ...configuredBackends];
-    }
-
     const configuredProviderAgentIds = new Set(configuredBackends.map((entry) => entry.providerAgentId));
-    return [
-        ...builtIns.filter((entry) => !configuredProviderAgentIds.has(entry.providerAgentId)),
+    const entries = [
+        ...builtIns.filter((entry) => params.collapseConfiguredBackendProviderSentinels !== true
+            || !configuredProviderAgentIds.has(entry.providerAgentId)),
         ...configuredBackends,
     ];
+    return sortItemsByBackendTargetKeyOrder(entries, params.backendOrderTargetKeys ?? [], (entry) => entry.targetKey);
 }
 
 /**

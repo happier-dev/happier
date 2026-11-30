@@ -165,6 +165,7 @@ export function ProfilesList(props: ProfilesListProps) {
     const { theme, rt } = useUnistyles();
     const acpCatalogSettingsV1 = useSetting('acpCatalogSettingsV1');
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
+    const backendOrderTargetKeys = useSetting('backendOrderTargetKeysV1');
     const settingsProfileEnabledById = useSetting('profileEnabledById') as ProfileEnabledById | undefined;
     const profileEnabledById = props.profileEnabledById ?? settingsProfileEnabledById;
     const enabledAgentIds = React.useMemo(() => {
@@ -172,11 +173,12 @@ export function ProfilesList(props: ProfilesListProps) {
     }, [backendEnabledByTargetKey]);
     const resolvedBackendEntries = React.useMemo(() => {
         return getResolvedBackendCatalogEntries({
+            backendOrderTargetKeys,
             enabledAgentIds,
             acpCatalogSettingsV1,
             backendEnabledByTargetKey,
         });
-    }, [acpCatalogSettingsV1, backendEnabledByTargetKey, enabledAgentIds]);
+    }, [acpCatalogSettingsV1, backendEnabledByTargetKey, enabledAgentIds, backendOrderTargetKeys]);
     const strings = React.useMemo(() => getDefaultProfileListStrings(enabledAgentIds), [enabledAgentIds]);
     const {
         extraActions,

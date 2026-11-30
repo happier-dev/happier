@@ -136,9 +136,10 @@ export function ProfileEditForm({
         return getResolvedBackendCatalogEntries({
             enabledAgentIds,
             acpCatalogSettingsV1: settings.acpCatalogSettingsV1,
+            backendOrderTargetKeys: settings.backendOrderTargetKeysV1,
             backendEnabledByTargetKey,
         });
-    }, [backendEnabledByTargetKey, enabledAgentIds, settings.acpCatalogSettingsV1]);
+    }, [backendEnabledByTargetKey, enabledAgentIds, settings.acpCatalogSettingsV1, settings.backendOrderTargetKeysV1]);
     const cliDetection = useCLIDetection(resolvedMachineId, {
         includeLoginStatus: Boolean(resolvedMachineId),
         serverId: activeServerId,

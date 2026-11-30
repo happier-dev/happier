@@ -71,6 +71,7 @@ export function SubAgentGuidanceRuleEditorModal(props: Readonly<{
     const recentMachinePaths = useSetting('recentMachinePaths') as any[] | undefined;
     const acpCatalogSettingsV1 = useSetting('acpCatalogSettingsV1');
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
+    const backendOrderTargetKeys = useSetting('backendOrderTargetKeysV1');
     const preflightMachineId = React.useMemo(() => {
         return resolvePreferredMachineId({
             machines,
@@ -80,11 +81,12 @@ export function SubAgentGuidanceRuleEditorModal(props: Readonly<{
 
     const backendEntries = React.useMemo(() => {
         return getResolvedBackendCatalogEntries({
+            backendOrderTargetKeys,
             enabledAgentIds,
             acpCatalogSettingsV1: acpCatalogSettingsV1 as any,
             backendEnabledByTargetKey: backendEnabledByTargetKey as Record<string, boolean> | undefined,
         });
-    }, [acpCatalogSettingsV1, backendEnabledByTargetKey, enabledAgentIds]);
+    }, [acpCatalogSettingsV1, backendEnabledByTargetKey, enabledAgentIds, backendOrderTargetKeys]);
 
     const selectedBackendEntry = React.useMemo(() => {
         if (!backendTarget) return null;

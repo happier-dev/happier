@@ -2,6 +2,7 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 
 import { buildSessionAgentPickerOptions } from './buildSessionAgentPickerOptions';
 
@@ -33,6 +34,24 @@ function entry(
 const availablePresentation = { disabled: false, muted: false } as const;
 
 describe('buildSessionAgentPickerOptions', () => {
+    it('retains favorites and availability buckets over the account catalog order', () => {
+        const entries = getResolvedBackendCatalogEntries({
+            enabledAgentIds: ['claude', 'codex', 'gemini', 'kimi', 'kiro'],
+            acpCatalogSettingsV1: { v: 2, backends: [] },
+            backendOrderTargetKeys: ['agent:kimi', 'agent:kiro', 'agent:gemini', 'agent:codex', 'agent:claude'],
+        });
+        const options = buildSessionAgentPickerOptions({
+            entries,
+            favoriteBackendTargetKeys: ['agent:claude'],
+            resolvePresentation: (candidate) => candidate.providerAgentId === 'kimi'
+                ? { disabled: true, muted: true }
+                : candidate.providerAgentId === 'gemini' ? { disabled: false, muted: true } : availablePresentation,
+            resolveBehavior: () => ({}),
+        });
+        expect(options.map((option) => option.id)).toEqual(['agent:claude', 'agent:kiro', 'agent:codex', 'agent:gemini', 'agent:kimi']);
+        expect(entries.find((candidate) => candidate.targetKey === 'agent:codex')?.target).toEqual({ kind: 'builtInAgent', agentId: 'codex' });
+    });
+
     it('leads with favorites, then applicable rows, then blocked rows', () => {
         const options = buildSessionAgentPickerOptions({
             entries: [entry('claude'), entry('codex'), entry('gemini'), entry('kimi')],

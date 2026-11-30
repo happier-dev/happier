@@ -39,13 +39,15 @@ export function ProfileCompatibilityIcon({ profile, size = 32, style }: Props) {
     const enabledAgentIds = useEnabledAgentIds();
     const acpCatalogSettingsV1 = useSetting('acpCatalogSettingsV1');
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
+    const backendOrderTargetKeys = useSetting('backendOrderTargetKeysV1');
     const backendEntries = React.useMemo(() => {
         return getResolvedBackendCatalogEntries({
+            backendOrderTargetKeys,
             enabledAgentIds,
             acpCatalogSettingsV1: acpCatalogSettingsV1 as any,
             backendEnabledByTargetKey: backendEnabledByTargetKey as Record<string, boolean> | undefined,
         });
-    }, [acpCatalogSettingsV1, backendEnabledByTargetKey, enabledAgentIds]);
+    }, [acpCatalogSettingsV1, backendEnabledByTargetKey, enabledAgentIds, backendOrderTargetKeys]);
 
     const glyphs = React.useMemo(() => {
         const items: Array<{ key: string; glyph: string; factor: number }> = [];

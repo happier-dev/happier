@@ -6,7 +6,7 @@ import {
     resolveRowDragDisplacementPx,
     resolveRowOffsetPx,
     resolveRowsTotalHeightPx,
-} from './pendingMessagesDragReorderGeometry';
+} from '@/components/ui/reorderableList/reorderableListGeometry';
 
 /**
  * M1 (2026-08-10) — the pending queue's drag reorder after the layout removal.

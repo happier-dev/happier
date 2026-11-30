@@ -806,6 +806,20 @@ The external contract basis is the October 2026 read-only OAuth probe and
 The POST contract is source-backed; live redemption and server request-id
 idempotency guarantees remain unverified.
 
+## Backend ordering (development source)
+
+Settings → AI backends reorders built-in rows from their grip while row presses still open
+provider settings. Drops save stable target keys in the synced account setting
+`backendOrderTargetKeysV1`; disabled providers retain their positions. Configured ACP backends
+keep their separate settings section. Reordering built-ins preserves saved ACP and unlisted
+target keys.
+
+`getResolvedBackendCatalogEntries` owns catalog ordering for its consumers. Listed targets lead
+in saved order; unlisted targets retain catalog order afterward. Picker favorites and
+availability buckets still apply on top of that order, and target-based selection is unchanged.
+The shared `ReorderableList` also serves pending messages; native long-press, web pointer, keyboard
+arrows, and accessibility adjustments all commit through its existing reorder callback.
+
 ## Node-safe imports (tests)
 
 Some tests import the app agents catalog in a Node environment. Avoid importing native/icon modules from code that executes during those imports.

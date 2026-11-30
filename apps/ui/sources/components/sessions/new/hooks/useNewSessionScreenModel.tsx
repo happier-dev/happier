@@ -464,10 +464,11 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string; o
         return getResolvedBackendCatalogEntries({
             enabledAgentIds,
             acpCatalogSettingsV1: settings.acpCatalogSettingsV1,
+            backendOrderTargetKeys: settings.backendOrderTargetKeysV1,
             backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
             collapseConfiguredBackendProviderSentinels: true,
         });
-    }, [enabledAgentIds, settings.acpCatalogSettingsV1, settings.backendEnabledByTargetKey]);
+    }, [enabledAgentIds, settings.acpCatalogSettingsV1, settings.backendEnabledByTargetKey, settings.backendOrderTargetKeysV1]);
     const resolvedBackendEntriesSignature = React.useMemo(
         () => buildNewSessionPopoverSignature(resolvedBackendEntriesRaw.map((entry) => ({
             target: entry.target,

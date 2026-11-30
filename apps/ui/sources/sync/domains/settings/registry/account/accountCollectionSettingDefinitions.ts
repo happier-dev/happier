@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { FavoriteModelSelectionV1Schema } from '@/sync/domains/models/favoriteModelSelections';
 import { FavoriteBackendTargetKeysV1Schema } from '@/sync/domains/sessionAuthoring/favoriteBackendTargets';
+import { BackendOrderTargetKeysV1Schema } from '@/sync/domains/sessionAuthoring/backendTargetOrdering';
 
 function arrayCount(value: unknown): number {
     return Array.isArray(value) ? value.length : 0;
@@ -75,6 +76,20 @@ export const ACCOUNT_COLLECTION_SETTING_DEFINITIONS = defineSettingDefinitions({
         schema: FavoriteBackendTargetKeysV1Schema,
         default: [],
         description: 'User-defined favorite new-session engines for quick access in engine selection',
+        storageScope: 'account',
+        analytics: {
+            trackCurrentState: true,
+            trackChanges: true,
+            valueKind: 'count',
+            privacy: 'count_only',
+            identityScope: 'person',
+            serializeCurrent: arrayCount,
+        },
+    },
+    backendOrderTargetKeysV1: {
+        schema: BackendOrderTargetKeysV1Schema,
+        default: [],
+        description: 'User-defined backend target order for settings and backend catalogs',
         storageScope: 'account',
         analytics: {
             trackCurrentState: true,

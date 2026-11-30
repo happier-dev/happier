@@ -3860,8 +3860,9 @@ function SessionViewLoaded({
     const sessionAgentCatalogEntries = React.useMemo(() => getResolvedBackendCatalogEntries({
         enabledAgentIds,
         acpCatalogSettingsV1: settings.acpCatalogSettingsV1,
+        backendOrderTargetKeys: settings.backendOrderTargetKeysV1,
         backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
-    }), [enabledAgentIds, settings.acpCatalogSettingsV1, settings.backendEnabledByTargetKey]);
+    }), [enabledAgentIds, settings.acpCatalogSettingsV1, settings.backendEnabledByTargetKey, settings.backendOrderTargetKeysV1]);
     const sessionAgentCurrentTargetKey = React.useMemo(() => buildBackendTargetKey(
         sessionActionDefaultBackend?.backendTarget
         ?? { kind: 'builtInAgent', agentId: liveComposerState.agentId },

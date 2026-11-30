@@ -93,6 +93,7 @@ export const SubAgentSettingsView = React.memo(function SubAgentSettingsView() {
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
     const enabledAgentIds = useEnabledAgentIds();
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
+    const backendOrderTargetKeys = useSetting('backendOrderTargetKeysV1');
     const [enabled, setEnabled] = useSettingMutable('executionRunsGuidanceEnabled');
     const [notifyParentOnCompletion, setNotifyParentOnCompletion] = useSettingMutable('executionRunsNotifyParentOnCompletionDefault');
     const [maxCharsRaw, setMaxChars] = useSettingMutable('executionRunsGuidanceMaxChars');
@@ -106,11 +107,12 @@ export const SubAgentSettingsView = React.memo(function SubAgentSettingsView() {
     );
     const resolvedBackendEntries = React.useMemo(() => {
         return getResolvedBackendCatalogEntries({
+            backendOrderTargetKeys,
             enabledAgentIds,
             acpCatalogSettingsV1: acpCatalogSettingsV1 as any,
             backendEnabledByTargetKey: backendEnabledByTargetKey as Record<string, boolean> | undefined,
         });
-    }, [acpCatalogSettingsV1, backendEnabledByTargetKey, enabledAgentIds]);
+    }, [acpCatalogSettingsV1, backendEnabledByTargetKey, enabledAgentIds, backendOrderTargetKeys]);
     const providerSubagentSections = React.useMemo(() => listProviderSubagentSettingsSections(), []);
 
     const setEntriesNext = React.useCallback((next: readonly ExecutionRunsGuidanceEntry[]) => {

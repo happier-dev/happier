@@ -12,6 +12,18 @@ import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRun
 const CATALOG_SETTINGS = { v: 2 as const, backends: [] };
 
 describe('resolveExecutionRunLauncherBackendChoices', () => {
+    it.each(['run', 'review'])('honors backend target order for %s without changing availability', (intent) => {
+        const choices = resolveExecutionRunLauncherBackendChoices({
+            enabledAgentIds: ['claude', 'codex'],
+            executionRunsBackends: { claude: { available: true, intents: [intent] }, codex: { available: true, intents: [intent] } },
+            acpCatalogSettingsV1: CATALOG_SETTINGS,
+            backendOrderTargetKeys: ['agent:codex', 'agent:claude'],
+            intent,
+        });
+        expect(choices.slice(0, 2).map((choice) => choice.targetKey)).toEqual(['agent:codex', 'agent:claude']);
+        expect(choices.every((choice) => !choice.disabled)).toBe(true);
+    });
+
     it('titles built-in run backends with the localized catalog name rather than the raw agent id', () => {
         const choices = resolveExecutionRunLauncherBackendChoices({
             enabledAgentIds: ['claude', 'droid', 'fx', 'agy'],

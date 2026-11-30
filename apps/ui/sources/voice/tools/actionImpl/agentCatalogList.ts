@@ -62,6 +62,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
   return getResolvedBackendCatalogEntries({
     enabledAgentIds: enabledBuiltInAgentIds,
     acpCatalogSettingsV1,
+    backendOrderTargetKeys: state.settings?.backendOrderTargetKeysV1,
     backendEnabledByTargetKey: params.includeDisabled ? undefined : backendEnabledByTargetKey,
   })
     .map((entry) => {
