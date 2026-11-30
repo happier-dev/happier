@@ -153,10 +153,11 @@ describe('SCM diff-summary RPC admission', () => {
             }
         }));
     });
-    it.each(['unrelated-session-proof', 'shared-use', 'exact-session-proof', 'custodian', 'stale-custodian'] as const)(
+    it.each(['unrelated-session-proof', 'shared-use', 'shared-use-bootstrap', 'exact-session-proof', 'custodian', 'stale-custodian'] as const)(
         'enforces saved-result scope through the default receiving factory (%s)', async caller => {
+        const isSharedUse = caller === 'shared-use' || caller === 'shared-use-bootstrap';
         await withTempDir('scm-rpc-result-scope-', async home => runWithScmAccountScope(
-            caller === 'shared-use' ? 'shared-member' : 'owner', async () => {
+            isSharedUse ? 'shared-member' : 'owner', async () => {
             const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
             try {
                 env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'rpc-scope-home' });
@@ -165,23 +166,26 @@ describe('SCM diff-summary RPC admission', () => {
                   ...registration,
                   machineId: 'machine',
                 }), 'rpc-scope-home');
-                persistence.credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+                const ownerToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+                const sharedMemberToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'shared-member' })).toString('base64url')}.signature`;
+                persistence.credentials = { token: ownerToken, encryption: null };
                 const sessionId = 'c111111111111111111111111';
                 // Only HTTP and credential persistence are replaced. Session records use
                 // the real boundary fixture; registration, policy, deps and storage are real.
-                vi.spyOn(axios, 'get').mockImplementation(async url => {
+                vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
                     const path = new URL(String(url)).pathname;
+                    const auth = config?.headers?.Authorization;
                     if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
                         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
                     } };
-                    if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
+                    if (path === '/v1/account/profile') return { status: 200, data: { id: auth === `Bearer ${sharedMemberToken}` ? 'shared-member' : 'owner' } };
                     if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {
                         actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {
                             'scm.diffSummary.result.edit': ['ui'], 'scm.diffSummary.result.undo': ['ui'],
                             'scm.diffSummary.result.delete': ['ui'], 'scm.diffSummary.result.clear': ['ui'],
                         } },
                     } }, version: 1 } };
-                    if (path.endsWith(`/sessions/${sessionId}`) && caller === 'shared-use') return { status: 200, data: {
+                    if (path.endsWith(`/sessions/${sessionId}`) && auth === `Bearer ${sharedMemberToken}`) return { status: 200, data: {
                         session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', machineId: 'machine',
                             metadata: JSON.stringify({ path: home }), share: null }),
                     } };
@@ -208,15 +212,24 @@ describe('SCM diff-summary RPC admission', () => {
                 const ingress: RpcHandlerContext = { signal: new AbortController().signal,
                     ...(caller.endsWith('session-proof') ? { authorization: { kind: 'session.write',
                         sessionId: caller === 'exact-session-proof' ? sessionId : 'unrelated-session' } } : {
-                        machineAdmission: { actorAccountId: caller === 'shared-use' ? 'shared-member' : 'owner',
+                        machineAdmission: { actorAccountId: isSharedUse ? 'shared-member' : 'owner',
                             custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
-                            role: caller === 'shared-use' ? 'use' : 'manage', encryptionMode: 'plain' },
+                            role: isSharedUse ? 'use' : 'manage', encryptionMode: 'plain' },
                         verifyMachineAdmissionCurrent: async () => { verifications++; return caller !== 'stale-custodian'; },
+                        ...(caller === 'shared-use-bootstrap' ? {
+                            requesterSessionBootstrap: {
+                                credentials: { token: sharedMemberToken, encryption: null },
+                                allowNativeAccountCredentials: true,
+                                attribution: { serverId: 'rpc-scope-home', accountId: 'shared-member', machineId: 'machine', installationId: 'installation' },
+                                serverHttpBaseUrl: configuration.serverUrl,
+                                isCurrent: async () => true,
+                            } as NonNullable<RpcHandlerContext['requesterSessionBootstrap']>,
+                        } : {}),
                     }),
                 };
                 const invoke = (method: string, request: unknown) => handlers.get(method)!(request, ingress);
                 const custodian = caller === 'custodian';
-                const sessionAllowed = custodian || caller === 'exact-session-proof' || caller === 'shared-use';
+                const sessionAllowed = custodian || caller === 'exact-session-proof' || caller === 'shared-use-bootstrap';
                 const listed = await invoke('scm.diffSummary.result.list', {});
                 expect.soft(listed).toMatchObject({ success: true, count: custodian ? 2 : sessionAllowed ? 1 : 0 });
                 if (custodian) expect.soft(verifications).toBe(1); // Currentness is per Action, not per saved row.

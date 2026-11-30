@@ -28,6 +28,15 @@ import { createNativeRunHappierMcpBridge } from '@/agent/runtime/bridges/executi
 import { admitAgentNativeMcpPlacementForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { createGitWorkspace, createTestGitScmBackendRegistry, runGit } from '@/scm/rpc/__tests__/testRpcHarness';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 const socket = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socket.io }));
@@ -593,4 +602,284 @@ it('allows a guest-owned Workflow step to run review.prepare_round and review.se
     expect(observedArtifactAuthHeaders).toEqual([]);
     expect(get).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
+  }));
+
+it('prepares a pinned guest-Session comparison in a Use-only guest Workflow on a shared Machine without borrowing custodian credentials', () =>
+  withConfiguredDaemonTestHome({
+    prefix: 'guest-workflow-prepare-diff-',
+    machineId: 'machine',
+    env: { HAPPIER_ACTIVE_SERVER_ID: 'home', HAPPIER_SERVER_URL: 'https://home.example.test' },
+  }, async ({ homeDir }) => {
+    const issueToken = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const guestToken = issueToken('guest');
+    const custodianToken = issueToken('custodian');
+    const serverApiUrl = 'https://home.example.test';
+    const runId = '00000000-0000-4000-8000-00000000a681';
+    const reviewId = 'review-a68-guest-diff';
+    const guestSessionId = 'c333333333333333333333333';
+    const custodianSessionId = 'c444444444444444444444444';
+    const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+    let admissionCurrent = true;
+    const machineAdmission = {
+      actorAccountId: 'guest', custodianAccountId: 'custodian',
+      machineId: 'machine', installationId: 'installation',
+      role: 'use' as const, encryptionMode: 'plain' as const,
+    };
+
+    const workspace = createGitWorkspace();
+    onTestFinished(() => rm(workspace, { recursive: true, force: true }));
+    writeFileSync(join(workspace, 'age.js'), 'export const isAdult = age => age >= 18;\n');
+    runGit(workspace, ['add', 'age.js']);
+    runGit(workspace, ['commit', '-m', 'base']);
+    writeFileSync(join(workspace, 'age.js'), 'export const isAdult = age => age >= 21;\n');
+    runGit(workspace, ['add', 'age.js']);
+
+    // Capture the pinned workingTree/included comparison under guest Account scope + guest Session.
+    const captured = await runWithScmAccountScope('guest', () => captureScmComparison({
+      cwd: workspace,
+      sessionId: guestSessionId,
+      source: { kind: 'workingTree', area: 'included' },
+      registry: createTestGitScmBackendRegistry(),
+    }));
+    // Also capture a comparison under guest Account scope referencing custodian's Session to test cross-person refusal.
+    const foreignScoped = await runWithScmAccountScope('guest', () => captureScmComparison({
+      cwd: workspace,
+      sessionId: custodianSessionId,
+      source: { kind: 'workingTree', area: 'included' },
+      registry: createTestGitScmBackendRegistry(),
+    }));
+
+    const artifacts = new Map<string, {
+      id: string; ownerAccountId: string; access: 'owner'; encryptionMode: 'plain'; publicAudience: 'none';
+      header: string; headerVersion: number; body: string; bodyVersion: number;
+      dataEncryptionKey: string; seq: number; createdAt: number; updatedAt: number;
+    }>();
+    const observedSessionAuthHeaders: Array<{ sessionId: string; auth: string | undefined }> = [];
+    bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
+
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const urlStr = String(url);
+      const auth = config?.headers?.Authorization as string | undefined;
+      if (urlStr.endsWith('/v1/account/profile')) {
+        return { status: 200, data: { id: auth === `Bearer ${guestToken}` ? 'guest' : 'custodian' } };
+      }
+      if (urlStr.endsWith('/v1/account/encryption/currentness')) {
+        return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      }
+      if (urlStr.endsWith('/v1/account/encryption')) {
+        return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      }
+      if (urlStr.endsWith('/v2/account/settings')) {
+        return { status: 200, data: { content: { t: 'plain', v: AccountSettingsSchema.parse({}) }, version: 1 } };
+      }
+      // Enforce real Account isolation on Session reads:
+      // guestSessionId is ONLY readable with guestToken; custodianSessionId is ONLY readable with custodianToken.
+      const sessionMatch = /\/v2\/sessions\/([^/?]+)$/u.exec(urlStr);
+      if (sessionMatch) {
+        const sid = decodeURIComponent(sessionMatch[1]!);
+        observedSessionAuthHeaders.push({ sessionId: sid, auth });
+        if (sid === guestSessionId && auth === `Bearer ${guestToken}`) {
+          return { status: 200, data: { session: createSessionRecordFixture({ id: guestSessionId, encryptionMode: 'plain', machineId: 'machine', metadata: JSON.stringify({ path: workspace }), share: null }) } };
+        }
+        if (sid === custodianSessionId && auth === `Bearer ${custodianToken}`) {
+          return { status: 200, data: { session: createSessionRecordFixture({ id: custodianSessionId, encryptionMode: 'plain', machineId: 'machine', metadata: JSON.stringify({ path: workspace }), share: null }) } };
+        }
+        return { status: 404, data: { error: 'not_found' } };
+      }
+      const artifactMatch = /\/v1\/artifacts\/([^/?]+)$/u.exec(urlStr);
+      if (artifactMatch) {
+        if (auth !== `Bearer ${guestToken}`) return { status: 403, data: { error: 'forbidden' } };
+        const id = decodeURIComponent(artifactMatch[1]!);
+        const stored = artifacts.get(id);
+        return stored ? { status: 200, data: stored } : { status: 404, data: { error: 'not_found' } };
+      }
+      throw new Error(`Unexpected GET ${urlStr}`);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const urlStr = String(url);
+      const auth = config?.headers?.Authorization as string | undefined;
+      const record = body as Record<string, unknown>;
+      if (urlStr.endsWith('/v1/artifacts')) {
+        if (auth !== `Bearer ${guestToken}`) return { status: 403, data: { error: 'forbidden' } };
+        const id = String(record.id);
+        const stored = {
+          id, ownerAccountId: 'guest', access: 'owner' as const, encryptionMode: 'plain' as const, publicAudience: 'none' as const,
+          header: String(record.header), headerVersion: 1, body: String(record.body ?? ''), bodyVersion: 1,
+          dataEncryptionKey: String(record.dataEncryptionKey ?? ''), seq: 1, createdAt: 1, updatedAt: 1,
+        };
+        artifacts.set(id, stored);
+        return { status: 200, data: stored };
+      }
+      throw new Error(`Unexpected POST ${urlStr}`);
+    });
+
+    // Receiving daemon holds the CUSTODIAN's credentials (just like a shared Machine daemon).
+    const daemonCustodianExecutor = createCliActionExecutor({
+      token: custodianToken, credentials: { token: custodianToken, encryption: null },
+      sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: serverApiUrl,
+      pluginActionExecutionOwner: 'current_process',
+      actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+    });
+    const scmHandlers = new Map<string, RpcHandler>();
+    registerScmHandlers(
+      { registerHandler: (method, handler) => { scmHandlers.set(method, handler); } },
+      workspace,
+      { machineId: 'machine', accessPolicy: { kind: 'restrictedRoots', roots: [workspace] }, actionExecutor: daemonCustodianExecutor },
+    );
+
+    const guestCredentials = { token: guestToken, encryption: null };
+    const transport = createWorkflowRunMachineTransport({
+      runId, credentials: guestCredentials, requesterWorkAttributionV1: attribution,
+      machineAdmission,
+      isCurrent: async () => admissionCurrent,
+      boundary: { serverId: 'home', serverHttpBaseUrl: serverApiUrl, happyHomeDir: homeDir, getObservedServerIdentityId: () => 'srv_home' },
+      transport: {
+        machineId: 'machine',
+        invoke: async (method, request, options) => {
+          const handler = scmHandlers.get(method);
+          if (!handler) throw new Error(`Unexpected Machine RPC: ${method}`);
+          const ingress: RpcHandlerContext = {
+            signal: options?.signal ?? new AbortController().signal,
+            ...(options?.localActionContext ? { localActionContext: options.localActionContext } : {}),
+            ...(options?.rpcContext ?? {}),
+          };
+          return await handler(request, ingress);
+        },
+      },
+      runActionOperation: async operation => operation.execute(operation.context),
+    });
+    onTestFinished(() => transport.dispose());
+
+    const guestExecutor = createCliActionExecutor({
+      token: guestToken, credentials: guestCredentials,
+      sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: serverApiUrl,
+      pluginActionExecutionOwner: 'current_process',
+      machineActionDirectTargetTransport: transport.transport,
+      actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+    });
+
+    const seededServices = await guestExecutor.resolveReviewServices!({ surface: 'cli', authority: 'present_user' });
+    const { reviewRound } = await seededServices.records!.start({
+      reviewId, title: 'Guest pinned comparison review',
+      sourceKind: 'workflow', subjectKind: 'comparison',
+      comparisonId: captured.comparison.id,
+      sourceSessionId: guestSessionId,
+      reviewerIds: ['codex'],
+      startedAt: 1,
+    });
+
+    const savedSecretOperationContext = await transport.resolveSavedSecretOperationContext();
+    expect(savedSecretOperationContext).not.toBeNull();
+    const unavailable = async (): Promise<never> => { throw new Error('Unexpected Workflow materialization transport'); };
+    const resolveContext = createWorkflowActionContextResolver(
+      createCredentialedWorkflowMaterializationHostV1({
+        credentials: guestCredentials, accountId: 'guest', serverId: 'home', serverHttpBaseUrl: serverApiUrl,
+        savedSecretOperationContext: savedSecretOperationContext!,
+        callMachineAction: unavailable, readWorkflowDefinition: unavailable,
+      }),
+      attribution,
+      transport.resolveActionRequesterContext,
+    );
+    const guestWorkflowContext = await resolveContext({
+      runId,
+      originSessionId: guestSessionId,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
+      workspace: { machineId: 'machine', directory: workspace },
+      workDepth: 0,
+    });
+
+    // 1. Pinned guest-Session comparison MUST succeed using guest's own token (never custodian's).
+    observedSessionAuthHeaders.length = 0;
+    const prepared = await guestExecutor.execute('review.prepare_round', {
+      reviewRound,
+      reviewInput: {
+        sessionId: guestSessionId,
+        cwd: workspace,
+        comparisonId: captured.comparison.id,
+        source: { kind: 'workingTree', area: 'included' },
+        instructions: 'Review staged age.js.',
+        reviewers: [{ kind: 'engine', engineId: 'codex' }],
+      },
+      comparisonCapture: {
+        cwd: workspace,
+        source: { kind: 'workingTree', area: 'included' },
+        comparisonId: captured.comparison.id,
+        sessionId: guestSessionId,
+      },
+      previousRoundContext: null,
+    }, guestWorkflowContext);
+    expect(prepared, JSON.stringify(prepared)).toMatchObject({
+      ok: true,
+      result: {
+        reviewRound,
+        comparisonId: captured.comparison.id,
+        comparison: {
+          id: captured.comparison.id,
+          inventory: { files: [{ path: 'age.js' }] },
+        },
+      },
+    });
+    expect(observedSessionAuthHeaders).toEqual([{ sessionId: guestSessionId, auth: `Bearer ${guestToken}` }]);
+
+    // 2. Cross-person refusal: guest Workflow referencing custodian's Session MUST fail closed with DIFF_UNAVAILABLE (never borrow custodianToken).
+    observedSessionAuthHeaders.length = 0;
+    const guestWorkflowContextWithoutOrigin = await resolveContext({
+      runId,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
+      workspace: { machineId: 'machine', directory: workspace },
+      workDepth: 0,
+    });
+    const crossPerson = await guestExecutor.execute('review.prepare_round', {
+      reviewRound,
+      reviewInput: {
+        sessionId: custodianSessionId,
+        cwd: workspace,
+        comparisonId: foreignScoped.comparison.id,
+        source: { kind: 'workingTree', area: 'included' },
+        instructions: 'Review custodian session.',
+        reviewers: [{ kind: 'engine', engineId: 'codex' }],
+      },
+      comparisonCapture: {
+        cwd: workspace,
+        source: { kind: 'workingTree', area: 'included' },
+        comparisonId: foreignScoped.comparison.id,
+        sessionId: custodianSessionId,
+      },
+      previousRoundContext: null,
+    }, guestWorkflowContextWithoutOrigin);
+    expect(crossPerson, JSON.stringify(crossPerson)).toMatchObject({ ok: false, errorCode: 'DIFF_UNAVAILABLE' });
+    expect(observedSessionAuthHeaders).toEqual([{ sessionId: custodianSessionId, auth: `Bearer ${guestToken}` }]);
+
+    // 3. Un-bootstrapped Use-only guest RPC MUST fail closed without ever sending custodianToken to Home.
+    observedSessionAuthHeaders.length = 0;
+    const unbootstrapped = await scmHandlers.get('scm.diffSummary.capture')!({
+      cwd: workspace,
+      source: { kind: 'workingTree', area: 'included' },
+      comparisonId: foreignScoped.comparison.id,
+      sessionId: custodianSessionId,
+      projection: { kind: 'index' },
+    }, {
+      signal: new AbortController().signal,
+      machineAdmission,
+      verifyMachineAdmissionCurrent: async () => true,
+    });
+    expect(unbootstrapped, JSON.stringify(unbootstrapped)).toMatchObject({ success: false, errorCode: 'DIFF_UNAVAILABLE' });
+    expect(observedSessionAuthHeaders).toEqual([]);
+
+    // 4. Revoked Machine admission MUST fail closed.
+    admissionCurrent = false;
+    observedSessionAuthHeaders.length = 0;
+    const revoked = await scmHandlers.get('scm.diffSummary.capture')!({
+      cwd: workspace,
+      source: { kind: 'workingTree', area: 'included' },
+      comparisonId: captured.comparison.id,
+      sessionId: guestSessionId,
+      projection: { kind: 'index' },
+    }, {
+      signal: new AbortController().signal,
+      machineAdmission,
+      verifyMachineAdmissionCurrent: async () => false,
+    });
+    expect(revoked, JSON.stringify(revoked)).toMatchObject({ success: false, errorCode: 'DIFF_UNAVAILABLE' });
+    expect(observedSessionAuthHeaders).toEqual([]);
   }));

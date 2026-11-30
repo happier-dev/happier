@@ -175,6 +175,36 @@ export function createSessionBoundScmAction(
       // Standalone evidence needs an admitted Machine requester.
       if (!sessionId) return false;
       const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
+      if (requesterBootstrap) {
+        const [{ isAdmittedRequesterSessionBootstrapCurrent }, { isServerProfileHomeIdentity }] = await Promise.all([
+          import("@/daemon/sessionEncryption/requesterSessionCredentials"),
+          import("@/server/serverProfiles"),
+        ]);
+        if (requesterBootstrap.attribution.accountId !== requesterAccountId
+          || !await isServerProfileHomeIdentity(params.serverId ?? configuration.activeServerId, requesterBootstrap.attribution.serverId)
+          || !await isAdmittedRequesterSessionBootstrapCurrent({
+            requesterSessionBootstrap: requesterBootstrap,
+            ...(admission ? { machineAdmission: admission } : {}),
+            ...(context.signal ? { signal: context.signal } : {}),
+          })
+          || (admission && machineContext.verifyMachineAdmissionCurrent
+            && !await machineContext.verifyMachineAdmissionCurrent().catch(() => false))) {
+          return false;
+        }
+        const snapshot = await fetchSessionById({
+          reason: 'session-action',
+          token: requesterBootstrap.credentials.token,
+          serverUrl: requesterBootstrap.serverHttpBaseUrl,
+          sessionId,
+          ...(context.signal ? { signal: context.signal } : {}),
+        }).catch(() => null);
+        return snapshot?.id === sessionId;
+      }
+      if (admission && admission.actorAccountId !== admission.custodianAccountId && !signedAuthorization) {
+        // Another Account on a shared Machine without its own admitted requester
+        // credentials must never borrow this daemon's custodian token.
+        return false;
+      }
       const snapshot = await fetchSessionById({ reason: 'session-action', token: params.token, sessionId,
         ...(params.serverHttpBaseUrl ? { serverUrl: params.serverHttpBaseUrl } : {}),
         resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request),
@@ -191,8 +221,9 @@ export function createSessionBoundScmAction(
     // These operations consume protected saved evidence/revisions, not a live
     // backend. Keep their existing local Home/Session access and currentness owner.
     const retainedReviewAction = isRetainedScmReviewAction(actionId, inputRecord);
-    const machineContext = context as typeof context & Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'>;
+    const machineContext = context as typeof context & Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'requesterSessionBootstrap'>;
     const admission = machineContext.machineAdmission;
+    const requesterBootstrap = machineContext.requesterSessionBootstrap;
     // Capture the current transport authority once per Action, not once per saved body.
     const signedAuthorization = context.externalActionExecutionAuthorization;
     const signedRequester = signedAuthorization?.requesterHttpProjection;
