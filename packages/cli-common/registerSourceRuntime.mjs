@@ -1,7 +1,114 @@
 import * as nodeModule from 'node:module';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as workers from 'node:worker_threads';
+
+async function registerTsxWorkerTransforms(overrides) {
+  // Repository source runtimes select synchronous Node hooks. Keep the
+  // existing registration path on Node versions without those hooks.
+  if (!nodeModule.registerHooks || !workers.postMessageToThread) return;
+  const tsxEntry = import.meta.resolve('tsx/esm/api');
+  const tsxRequire = nodeModule.createRequire(tsxEntry);
+  const esbuildPath = tsxRequire.resolve('esbuild');
+  const service = `happier.source-runtime.transform:${esbuildPath}`;
+  if (workers.isMainThread) {
+    if (workers.getEnvironmentData(service)) return;
+    workers.setEnvironmentData(service, true);
+    process.on('workerMessage', (message) => {
+      if (message?.service !== service || !(message.port instanceof workers.MessagePort)) return;
+      const port = message.port;
+      port.on('message', async ({ source, options, reply, completion }) => {
+        try {
+          const result = await tsxRequire(esbuildPath).transform(source, options);
+          reply.postMessage({ result });
+        } catch (error) {
+          reply.postMessage({ error, errors: error?.errors, warnings: error?.warnings });
+        } finally {
+          if (completion) {
+            Atomics.store(completion, 0, 1);
+            Atomics.notify(completion, 0);
+          }
+          reply.close();
+        }
+      });
+      port.postMessage('ready');
+      port.unref();
+    });
+    return;
+  }
+
+  if (!workers.getEnvironmentData(service)) {
+    // A Worker can explicitly preload this loader under a non-Happier parent.
+    // esbuild's one-shot synchronous path waits for its subprocess itself.
+    overrides.set('ESBUILD_WORKER_THREADS', '0');
+    return;
+  }
+
+  const transformKey = Symbol.for(service);
+  if (globalThis[transformKey]) return;
+  const { port1: port, port2: owner } = new workers.MessageChannel();
+  try {
+    const ready = once(port, 'message');
+    await workers.postMessageToThread(0, { service, port: owner }, [owner]);
+    await ready;
+  } finally {
+    port.unref();
+  }
+  function unwrapTransform({ result, error, errors, warnings }) {
+    if (error) throw Object.assign(error, { errors, warnings });
+    return result;
+  }
+  globalThis[transformKey] = {
+    version: tsxRequire(esbuildPath).version,
+    transformSync(source, options) {
+      const { port1: result, port2: reply } = new workers.MessageChannel();
+      try {
+        const completion = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+        port.postMessage({ source, options, reply, completion }, [reply]);
+        // The source runtime starts and joins application Workers asynchronously,
+        // so its main thread can serve this synchronous loader hook.
+        Atomics.wait(completion, 0, 0);
+        return unwrapTransform(workers.receiveMessageOnPort(result).message);
+      } finally {
+        result.close();
+      }
+    },
+    async transform(source, options) {
+      const { port1: result, port2: reply } = new workers.MessageChannel();
+      try {
+        const response = once(result, 'message');
+        port.postMessage({ source, options, reply }, [reply]);
+        return unwrapTransform((await response)[0]);
+      } finally {
+        result.close();
+      }
+    },
+  };
+
+  // Redirect only tsx's transform calls. Its native helper would otherwise
+  // belong to this Worker and outlive its event loop when the Worker closes.
+  const tsxDist = new URL('../../', tsxEntry).href;
+  const shim = new URL('./tsx-esbuild-proxy.cjs', import.meta.url).href;
+  nodeModule.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'esbuild' && context.parentURL?.startsWith(tsxDist)) {
+        return { url: shim, format: 'commonjs', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url !== shim) return nextLoad(url, context);
+      return { format: 'commonjs', shortCircuit: true, source: `
+const transforms = globalThis[Symbol.for(${JSON.stringify(service)})];
+exports.version = transforms.version;
+exports.transform = transforms.transform;
+exports.transformSync = transforms.transformSync;
+` };
+    },
+  });
+}
 
 const repoDir = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
 // Install the existing tooling pin before any workspace graph or TypeScript
@@ -58,6 +165,7 @@ if (scopedCacheRoot) {
   // Reuse disk transforms without retaining completed payloads in the host.
   overrides.set('HAPPIER_TSX_FILE_CACHE_RELEASE_TRANSFORMS', '1');
 }
+await registerTsxWorkerTransforms(overrides);
 const inheritedEnvironment = new Map();
 try {
   for (const [key, value] of overrides) {

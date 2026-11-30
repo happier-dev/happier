@@ -15,6 +15,70 @@ import { CLI_RUNTIME_SIDECAR_ENTRIES } from '../cliRuntimeSidecars.mjs';
 import { initialize, resolve as resolveSourceImport } from '../sourceRuntimeEntries.mjs';
 
 describe('CLI source entry ownership', () => {
+  it.skipIf(process.platform !== 'linux')('reaps source transform helpers after Workers close', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'happier-source-worker-reaping-'));
+    const esmWorker = join(fixture, 'worker.mts');
+    const cjsWorker = join(fixture, 'worker.cts');
+    const parent = join(fixture, 'parent.mjs');
+    try {
+      await writeFile(esmWorker, `
+import { parentPort, workerData } from 'node:worker_threads';
+enum FixtureValue { Ready = 42 }
+parentPort!.postMessage(FixtureValue.Ready);
+if (workerData.hold) parentPort!.on('message', () => {});
+`);
+      await writeFile(cjsWorker, `
+const { parentPort, workerData } = require('node:worker_threads');
+enum FixtureValue { Ready = 42 }
+parentPort.postMessage(FixtureValue.Ready);
+if (workerData.hold) parentPort.on('message', () => {});
+`);
+      await writeFile(parent, String.raw`
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readdir, readFile } from 'node:fs/promises';
+import { Worker } from 'node:worker_threads';
+
+const preload = process.argv[2];
+const execArgv = preload ? ['--import', preload] : process.execArgv;
+for (let i = 0; i < 6; i += 1) {
+  const extension = i % 2 === 0 ? 'mts' : 'cts';
+  const hold = i % 3 === 1;
+  const worker = new Worker(new URL('./worker.' + extension, import.meta.url), { execArgv, workerData: { hold } });
+  const exit = once(worker, 'exit');
+  assert.deepEqual(await once(worker, 'message'), [42]);
+  if (hold) await worker.terminate();
+  assert.deepEqual(await exit, [hold ? 1 : 0]);
+}
+const zombies = new Set();
+for (const tid of await readdir('/proc/self/task')) {
+  try {
+    const children = await readFile('/proc/self/task/' + tid + '/children', 'utf8');
+    for (const pid of children.trim().split(/\s+/u).filter(Boolean)) {
+      try {
+        const stat = await readFile('/proc/' + pid + '/stat', 'utf8');
+        if (/^\d+ \(esbuild\) Z /u.test(stat)) zombies.add(pid);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+assert.equal(zombies.size, 0, 'defunct esbuild children after six source Worker closes');
+`);
+      const preload = fileURLToPath(new URL('../registerSourceRuntime.mjs', import.meta.url));
+      const env = { ...process.env, HAPPIER_STACK_TOOLING_PACKAGES: 'live' };
+      delete env.NODE_OPTIONS;
+      for (const args of [['--import', preload, parent], [parent, preload]]) {
+        await promisify(execFile)(process.execPath, args, { env, timeout: 25_000 });
+      }
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('builds sidecars from read-only source without changing source permissions', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'happier-sidecars-readonly-'));
     const source = join(fixture, 'apps/cli/scripts');
