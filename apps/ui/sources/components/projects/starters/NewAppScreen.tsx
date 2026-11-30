@@ -63,18 +63,14 @@ import { useOpenProject } from '../useOpenProject';
 import { projectCheckoutParentPath } from '../activation/projectOpenChoices';
 import type { ProjectSourceRepositorySelectorV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { StoreItemMark } from '@/components/store/catalog/StoreItemMark';
-import { openStoreAppChooseModal } from '@/components/store/StoreAppChooseModal';
 import type { DeploymentNewDefinitionKind } from '@/components/projects/deployments/deploymentNavigation';
 import type { DeploymentDraftFrame } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
 import { NewAppCodeSources } from './NewAppCodeSources';
-import { NewAppDeploySteps, NewAppDeploySummary, type NewAppDeploySource } from './NewAppDeploySteps';
-import { NewAppAutoStep } from './auto/NewAppAutoStep';
-import { NewAppAutoAdjust } from './auto/NewAppAutoAdjust';
+import type { NewAppDeploySource } from './NewAppDeploySteps';
 import type { TransientQuestionAnswerState } from '@/components/appShell/plugins/TransientQuestionForm';
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
 import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { applyDeploySuggestion, openStarterBuildSession } from './applyDeploySuggestion';
-import { NewAppMakingSteps } from './NewAppMakingSteps';
 import { keepNewAppFactsTogether } from './keepNewAppFactsTogether';
 import type { NewAppSuggestionContext } from './newAppPresentation';
 import { useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
@@ -87,6 +83,11 @@ import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilt
 import type { MachineCreationContinuationDraft } from '@/components/machines/add/MachineCreationContinuation';
 
 const NewAppMachineSetup = React.lazy(() => import('./NewAppMachineSetup').then(module => ({ default: module.NewAppMachineSetup })));
+const NewAppDeploySteps = React.lazy(() => import('./NewAppDeploySteps').then(module => ({ default: module.NewAppDeploySteps })));
+const NewAppDeploySummary = React.lazy(() => import('./NewAppDeploySteps').then(module => ({ default: module.NewAppDeploySummary })));
+const NewAppAutoStep = React.lazy(() => import('./auto/NewAppAutoStep').then(module => ({ default: module.NewAppAutoStep })));
+const NewAppAutoAdjust = React.lazy(() => import('./auto/NewAppAutoAdjust').then(module => ({ default: module.NewAppAutoAdjust })));
+const NewAppMakingSteps = React.lazy(() => import('./NewAppMakingSteps').then(module => ({ default: module.NewAppMakingSteps })));
 
 /** A starter's own steps; the other ways continue through `deploy`: the Environment draft's Where → Configure → Review. */
 type Step = 'start' | 'describe' | 'create' | 'deploy' | 'auto';
@@ -402,7 +403,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     startDeploy({ kind: 'catalogApp', app: { sourceId: item.sourceId, itemId: item.itemId } });
   };
   // Every app, in the Store's own Add dialog in choose mode: the chosen app returns here selected (owner 11-28).
-  const browseCatalog = () => {
+  const browseCatalog = async () => {
+    const { openStoreAppChooseModal } = await import('@/components/store/StoreAppChooseModal');
     openStoreAppChooseModal({
       machine: props.machine ?? null,
       onChoose: (item) => {
@@ -939,18 +941,20 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     body = (
       <View testID="newApp.deploy">
         {header(title, repositoryProject ? `${description} ${repositoryProject}` : description)}
-        <NewAppDeploySummary phone={phone} frame={deployFrame} onChangeSource={leaveDeploy}
-          source={deploySource.kind === 'definition'
-            ? { title: t(deploySource.definitionKind === 'image' ? 'newApp.deploy.builtImageSource'
-              : deploySource.definitionKind === 'folder' ? 'newApp.deploy.builtFolderSource' : 'newApp.deploy.builtComposeSource'), note: null }
-            // The catalog tile's name stands while its listing is read (or failed to read), never a bare ellipsis.
-            : { title: named ?? deployCatalogItem?.title ?? pastedRepository?.selector.repository.nameWithOwner ?? '…',
-              note: deployFrame?.source?.note ?? (deployCatalogItem ? t('newApp.deploy.catalogSourceNote') : null),
-              ...(deploySource.kind === 'repository' ? { kind: 'repository' as const } : {}),
-              ...(deployCatalogItem ? { mark: <StoreItemMark facts={{ kind: deployCatalogItem.kind, title: deployCatalogItem.title,
-                brand: deployCatalogItem.brandMark }} size={ICON_SIZE.md} /> } : {}) }} />
-        <NewAppDeploySteps serverId={scope.serverId} source={deploySource} machineId={props.machine?.machineId ?? null}
-          projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} onLeave={stepAside} />
+        <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
+          <NewAppDeploySummary phone={phone} frame={deployFrame} onChangeSource={leaveDeploy}
+            source={deploySource.kind === 'definition'
+              ? { title: t(deploySource.definitionKind === 'image' ? 'newApp.deploy.builtImageSource'
+                : deploySource.definitionKind === 'folder' ? 'newApp.deploy.builtFolderSource' : 'newApp.deploy.builtComposeSource'), note: null }
+              // The catalog tile's name stands while its listing is read (or failed to read), never a bare ellipsis.
+              : { title: named ?? deployCatalogItem?.title ?? pastedRepository?.selector.repository.nameWithOwner ?? '…',
+                note: deployFrame?.source?.note ?? (deployCatalogItem ? t('newApp.deploy.catalogSourceNote') : null),
+                ...(deploySource.kind === 'repository' ? { kind: 'repository' as const } : {}),
+                ...(deployCatalogItem ? { mark: <StoreItemMark facts={{ kind: deployCatalogItem.kind, title: deployCatalogItem.title,
+                  brand: deployCatalogItem.brandMark }} size={ICON_SIZE.md} /> } : {}) }} />
+          <NewAppDeploySteps serverId={scope.serverId} source={deploySource} machineId={props.machine?.machineId ?? null}
+            projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} onLeave={stepAside} />
+        </React.Suspense>
       </View>
     );
   } else if (step === 'auto') {
@@ -959,10 +963,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     body = adjustingNow && auto.chosen && chosenCard ? (
       <>
         {header(t('newApp.auto.adjustTitle'), t('newApp.auto.adjustDescription'))}
-        <NewAppAutoAdjust chosen={auto.chosen} title={chosenCard.title}
-          source={auto.view.kind === 'recommendations' ? auto.view.source : null}
-          note={adjustNote} onNoteChange={setAdjustNote} adjust={auto.adjustChosen}
-          onEditDescription={auto.backToDescription} phone={phone} />
+        <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
+          <NewAppAutoAdjust chosen={auto.chosen} title={chosenCard.title}
+            source={auto.view.kind === 'recommendations' ? auto.view.source : null}
+            note={adjustNote} onNoteChange={setAdjustNote} adjust={auto.adjustChosen}
+            onEditDescription={auto.backToDescription} phone={phone} />
+        </React.Suspense>
       </>
     ) : (
       <>
@@ -970,18 +976,20 @@ export const NewAppScreen = React.memo(function NewAppScreen(
           ? header(t('newApp.auto.recommendationsTitle'), t('newApp.auto.recommendationsDescription', {
               count: auto.view.kind === 'recommendations' ? auto.view.cards.length : 0 }))
           : header(t('newApp.auto.title'), t(auto.view.kind === 'questions' ? 'newApp.auto.questionsDescription' : 'newApp.auto.description'))}
-        <NewAppAutoStep
-          view={auto.view}
-          description={auto.description}
-          onDescriptionChange={auto.setDescription}
-          chosenCardId={auto.chosenCardId}
-          onChooseCard={auto.chooseCard}
-          onEditDescription={auto.backToDescription}
-          onTryAgain={auto.suggest}
-          onChooseStarter={back}
-          onQuestionState={setQuestionAnswers}
-          phone={phone}
-        />
+        <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
+          <NewAppAutoStep
+            view={auto.view}
+            description={auto.description}
+            onDescriptionChange={auto.setDescription}
+            chosenCardId={auto.chosenCardId}
+            onChooseCard={auto.chooseCard}
+            onEditDescription={auto.backToDescription}
+            onTryAgain={auto.suggest}
+            onChooseStarter={back}
+            onQuestionState={setQuestionAnswers}
+            phone={phone}
+          />
+        </React.Suspense>
       </>
     );
   } else if (step === 'describe') {
@@ -1145,7 +1153,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             }
           />
         ) : (
-          <NewAppMakingSteps opening={madeAndOpening} codeLivesOn={owner.kind === 'ready' ? codeLivesOnLine : null} />
+          <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
+            <NewAppMakingSteps opening={madeAndOpening} codeLivesOn={owner.kind === 'ready' ? codeLivesOnLine : null} />
+          </React.Suspense>
         )}
       </>
     );

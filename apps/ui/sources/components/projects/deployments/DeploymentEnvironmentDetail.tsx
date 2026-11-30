@@ -27,7 +27,6 @@ import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { DeploymentTelemetryPanel } from './DeploymentTelemetryPanel';
 import { DeploymentEnvironmentPluginPages } from './DeploymentEnvironmentPluginPages';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
@@ -38,7 +37,6 @@ import {
   type PageHeaderMetaFact,
 } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
-import { showDeploymentReinstallSheet } from './DeploymentReinstallSheet';
 import { DeploymentEnvironmentMark } from './rows/DeploymentEnvironmentRow';
 import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -70,9 +68,8 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { readDeploymentNativeServiceRoster } from './databasePresentation';
-import { DeploymentSecretRequests } from './DeploymentSecretRequests';
 import { DeploymentSecretBindingsNotice } from './DeploymentSecretBindingsNotice';
-import { showDeploymentCiTokenSheet, type DeploymentCiInput } from './DeploymentCiToken';
+import type { DeploymentCiInput } from './DeploymentCiToken';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { Text } from '@/components/ui/text/Text';
@@ -125,15 +122,13 @@ import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol
 import { createDeploymentActions } from './deploymentActions';
 import { prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import { DeploymentEnvironmentAgentActions } from './DeploymentEnvironmentAgentActions';
-import { DeploymentEnvironmentSettingsPanel, type DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettingsPanel';
-import { showDeploymentFleetSheet } from './DeploymentFleetSheet';
+import type { DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettingsPanel';
 import { StoredDefinitionOverview, useStoredDefinitionDocument } from './StoredDefinitionEditor';
 import { DeploymentVersionComparison } from './DeploymentVersionComparison';
-import { DeploymentDomainsPanel, type DeploymentDomainEditing } from './DeploymentDomainsPanel';
+import type { DeploymentDomainEditing } from './DeploymentDomainsPanel';
 import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { privateServiceExportReachLabel } from './DeploymentPrivateServiceExports';
 import { projectDeploymentConnections, type DeploymentConnection } from './deploymentConnections';
-import { DeploymentPermissionsPanel } from './DeploymentPermissionsPanel';
 import { DeploymentServingReceipt, type DeploymentCardRun } from './DeploymentServingReceipt';
 import { DeploymentRailpackFields, readDeploymentRailpackDraft, readDeploymentRailpackRecovery, useOpenDeploymentRailpackSetup } from './DeploymentRailpackFields';
 import type { DeploymentRailpackOverridesV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -142,21 +137,17 @@ import { DeploymentActivityTimeline } from './DeploymentActivityTimeline';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { DeploymentTabState } from './DeploymentTabState';
-import { DeploymentVariablesPanel } from './DeploymentVariablesPanel';
+import type { DeploymentVariablesPanel as DeploymentVariablesPanelType } from './DeploymentVariablesPanel';
 import { DeploymentDataCard } from './DeploymentDataCard';
-import { showDeploymentAddSheet, showDeploymentTemplateUpdateSheet,
-  showDeploymentAppSourcesSheet, showManagedDataSheet } from './DeploymentDatabasePage';
 import { deploymentDatabaseMoveReview } from './DeploymentDatabaseMoveSheet';
 import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
 import { useRegistryAppUpdate } from '@/registries/useRegistryUpdateCheck';
-import { showDeploymentDispositionSheet } from './DeploymentDispositionSheet';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
-import { showDeploymentLinkMachineSheet } from './DeploymentLinkMachineSheet';
 import { showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets, type DeploymentPlatformLinkActions } from './DeploymentPlatformTargetSheet';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import type { PlatformInspectOutcome } from './platformTargetLink';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
-import { showDeploymentRestoreSheet, type DeploymentRestoreChoice, type DeploymentRestoreSheetInput } from './DeploymentRestoreSheet';
+import type { DeploymentRestoreChoice, DeploymentRestoreSheetInput } from './DeploymentRestoreSheet';
 import { deploymentDataTargetOperands, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
 import { deploymentBackupCaptureChoices, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
@@ -170,7 +161,6 @@ import {
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { showDeploymentPromotionSheet } from './DeploymentPromotionSheet';
 
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useDeploymentActorPresentations } from './useDeploymentActorPresentations';
@@ -192,11 +182,9 @@ import { MachineServiceStateWord, machineServiceColumnFields, machineServiceStat
 import { machineServiceIcon, machineServiceStateLabel } from '@/components/machines/services/machineServicesPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { showServiceCommandSheet } from '@/components/machines/services/command/ServiceCommandSheet';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 import { DeploymentAdminLogin } from './DeploymentAdminLogin';
 import type { EnvironmentCompanionId } from '@/components/appShell/rightSidebar/detailNavigationItems';
-import { EnvironmentLogsCompanion } from './EnvironmentLogsCompanion';
 import { DeploymentReceiptLogBand } from './DeploymentStepLogs';
 import type { DeploymentReadLogs } from './useDeploymentStepLog';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -209,6 +197,14 @@ import { DomainStateLine } from './DeploymentDomainRow';
 import { readPlatformResourceName } from './platformTargetLink';
 import { usePinnedEnvironmentIds } from '@/sync/domains/workspaces/projectAccountRows';
 import { pinProjectService } from '@/sync/ops/actions/projectWorkspaceActions';
+
+const DeploymentSecretRequests = React.lazy(() => import('./DeploymentSecretRequests').then(module => ({ default: module.DeploymentSecretRequests })));
+const DeploymentVariablesPanel = React.lazy(() => import('./DeploymentVariablesPanel').then(module => ({ default: module.DeploymentVariablesPanel })));
+const DeploymentDomainsPanel = React.lazy(() => import('./DeploymentDomainsPanel').then(module => ({ default: module.DeploymentDomainsPanel })));
+const DeploymentTelemetryPanel = React.lazy(() => import('./DeploymentTelemetryPanel').then(module => ({ default: module.DeploymentTelemetryPanel })));
+const DeploymentPermissionsPanel = React.lazy(() => import('./DeploymentPermissionsPanel').then(module => ({ default: module.DeploymentPermissionsPanel })));
+const DeploymentEnvironmentSettingsPanel = React.lazy(() => import('./DeploymentEnvironmentSettingsPanel').then(module => ({ default: module.DeploymentEnvironmentSettingsPanel })));
+const EnvironmentLogsCompanion = React.lazy(() => import('./EnvironmentLogsCompanion').then(module => ({ default: module.EnvironmentLogsCompanion })));
 
 type EnvironmentTab = DeploymentEnvironmentTabV1;
 const noEnvironmentName = () => null;
@@ -251,7 +247,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       /** Names a sibling Environment a variable reference points at, from the page's Environment list. */
       environmentTitle?: (environmentId: string) => string | null;
       /** This Project's Environments by id and name (the page's held list): where a variable reference may point. */
-      referenceEnvironments?: React.ComponentProps<typeof DeploymentVariablesPanel>['referenceEnvironments'];
+      referenceEnvironments?: React.ComponentProps<typeof DeploymentVariablesPanelType>['referenceEnvironments'];
       /** The captured Home/Account the Variables draft writes under; absent while it is not current. */
       lifetime?: ServerAccountScopeLifetime | null;
       workspaceRef?: WorkspaceRefV1 | null;
@@ -757,70 +753,73 @@ export const DeploymentEnvironmentDetail = React.memo(
       // The removal owner decides which choices exist and where the review starts (created: Delete; linked: Unlink).
       const removal = selectDeploymentTargetRemovalChoicesV1(dispositionLink?.source,
         platforms.state.status === 'ready' ? platforms.state.targets : [], dispositionRow?.content?.providerResourceOrigin);
-      showDeploymentDispositionSheet({
-        subject: targetLinkId ? { kind: 'target', targetLinkId } : { kind: 'environment' },
-        initialChoice,
-        // Stop and remove tears down first; then the target is unlinked or the Environment deleted. Named with its Project
-        // ("Delete Team Wiki Production"), so two Productions read apart (R21-D7).
-        name: deploymentEnvironmentSubject(props.project?.name, detail.content.name) ?? detail.content.name,
-        machine: machines.length > 0 ? machines.map(machineName).join(', ') : null,
-        provider,
-        running,
-        services: services.map((service) => service.name),
-        // An Environment never deployed left nothing on a Machine to detach (R14-D9); a linked target and a provider
-        // resource (which exists whether or not anything deployed) keep their choice.
-        hasRetainedAssociations: targetLinkId ? subject !== null : links.length > 0 && (provider !== null || !neverDeployed),
-        neverDeployed: !targetLinkId && provider === null && neverDeployed,
-        canRemove: removal.choices.includes('delete'),
-        ...(dispositionPlatformRef && provider ? { providerResource: {
-          name: readPlatformResourceName(dispositionRow?.content, provider) ?? detail.content.name,
-          consequence: dispositionPlatform?.teardownConsequence ?? null, defaultChoice: removal.defaultChoice } } : {}),
-        ...(dispositionLink?.source.kind === 'host'
-          ? { reviewVolumes: async (signal: AbortSignal) => {
-              if (neverDeployed) return [];
-              const result = await props.disposition!.teardown({ environmentId: detail.environment.id,
-                ...(targetLinkId ? { targetLinkId } : {}), reason: 'manual', mode: 'preview' }, { signal });
-              if (!result.ok) throw new HappyError(result.error, true, { code: result.error,
-                details: 'details' in result ? result.details : result,
-                ...('failureCause' in result ? { failureCause: result.failureCause } : {}) });
-              if (!('kind' in result) || result.kind !== 'preview') throw new HappyError('invalid_action_output', false,
-                { code: 'invalid_action_output' });
-              return result.volumes;
-            } } : {}),
-        ...(!targetLinkId || running ? { domains: { controller: props.controller, environmentId: detail.environment.id } } : {}),
-        // This review is the person's confirmation of the exact Actions, so the front door does not ask again.
-        // Deployment history requires teardown; Home admits removal of a resource-free configured record.
-        // Provider deletion is one teardown the provider carries out; deleting only the target keeps the Environment.
-        run: (choice, volumes) => choice === 'remove' && dispositionPlatformRef
-          ? disposition.stopAndRemove(targetLinkId, undefined, undefined,
-            { providerRemoval: 'delete', ...(targetLinkId ? { removeEnvironment: false } : {}) })
-          : choice === 'remove' && (running || (!neverDeployed && !targetLinkId && detail.environment.runtimeTargetLinkId != null))
-          ? disposition.stopAndRemove(targetLinkId, undefined, volumes)
-          : targetLinkId
-            ? disposition.unlink(targetLinkId, choice === 'detach' ? { kind: 'detachKeepRunning' } : { kind: 'afterTeardown' },
-              { confirmed: true })
-            : disposition.deleteEnvironment(choice === 'detach'
-              ? { kind: 'detachKeepRunning' }
-              : { kind: 'afterTeardown', deploymentIds: settledTeardowns },
-            { confirmed: true }),
-        recovery: { controller: props.controller, environmentId: props.environmentId,
-          cancel: props.cancel ?? null, review, onOpenReceipt: props.onOpenReceipt,
-          onHistory: () => onNavigate({ tab: 'history', section: null }) },
-        onApproval: review.request,
-        onDone: (outcome) => {
-          if (outcome.kind !== 'deleted') return;
-          if (outcome.nativeCleanupWarnings?.length) {
-            Modal.alert(t('projects.deployments.receipt.cleanupWarningTitle'),
-              t('projects.deployments.receipt.cleanupWarningBody', {
-                machines: [...new Set(outcome.nativeCleanupWarnings.map(warning => machineName(warning.machineId)))].join(', '),
-              }));
-          }
-          onDeleted?.();
-        },
+      return import('./DeploymentDispositionSheet').then(({ showDeploymentDispositionSheet }) => {
+        showDeploymentDispositionSheet({
+          subject: targetLinkId ? { kind: 'target', targetLinkId } : { kind: 'environment' },
+          initialChoice,
+          // Stop and remove tears down first; then the target is unlinked or the Environment deleted. Named with its Project
+          // ("Delete Team Wiki Production"), so two Productions read apart (R21-D7).
+          name: deploymentEnvironmentSubject(props.project?.name, detail.content.name) ?? detail.content.name,
+          machine: machines.length > 0 ? machines.map(machineName).join(', ') : null,
+          provider,
+          running,
+          services: services.map((service) => service.name),
+          // An Environment never deployed left nothing on a Machine to detach (R14-D9); a linked target and a provider
+          // resource (which exists whether or not anything deployed) keep their choice.
+          hasRetainedAssociations: targetLinkId ? subject !== null : links.length > 0 && (provider !== null || !neverDeployed),
+          neverDeployed: !targetLinkId && provider === null && neverDeployed,
+          canRemove: removal.choices.includes('delete'),
+          ...(dispositionPlatformRef && provider ? { providerResource: {
+            name: readPlatformResourceName(dispositionRow?.content, provider) ?? detail.content.name,
+            consequence: dispositionPlatform?.teardownConsequence ?? null, defaultChoice: removal.defaultChoice } } : {}),
+          ...(dispositionLink?.source.kind === 'host'
+            ? { reviewVolumes: async (signal: AbortSignal) => {
+                if (neverDeployed) return [];
+                const result = await props.disposition!.teardown({ environmentId: detail.environment.id,
+                  ...(targetLinkId ? { targetLinkId } : {}), reason: 'manual', mode: 'preview' }, { signal });
+                if (!result.ok) throw new HappyError(result.error, true, { code: result.error,
+                  details: 'details' in result ? result.details : result,
+                  ...('failureCause' in result ? { failureCause: result.failureCause } : {}) });
+                if (!('kind' in result) || result.kind !== 'preview') throw new HappyError('invalid_action_output', false,
+                  { code: 'invalid_action_output' });
+                return result.volumes;
+              } } : {}),
+          ...(!targetLinkId || running ? { domains: { controller: props.controller, environmentId: detail.environment.id } } : {}),
+          // This review is the person's confirmation of the exact Actions, so the front door does not ask again.
+          // Deployment history requires teardown; Home admits removal of a resource-free configured record.
+          // Provider deletion is one teardown the provider carries out; deleting only the target keeps the Environment.
+          run: (choice, volumes) => choice === 'remove' && dispositionPlatformRef
+            ? disposition.stopAndRemove(targetLinkId, undefined, undefined,
+              { providerRemoval: 'delete', ...(targetLinkId ? { removeEnvironment: false } : {}) })
+            : choice === 'remove' && (running || (!neverDeployed && !targetLinkId && detail.environment.runtimeTargetLinkId != null))
+            ? disposition.stopAndRemove(targetLinkId, undefined, volumes)
+            : targetLinkId
+              ? disposition.unlink(targetLinkId, choice === 'detach' ? { kind: 'detachKeepRunning' } : { kind: 'afterTeardown' },
+                { confirmed: true })
+              : disposition.deleteEnvironment(choice === 'detach'
+                ? { kind: 'detachKeepRunning' }
+                : { kind: 'afterTeardown', deploymentIds: settledTeardowns },
+              { confirmed: true }),
+          recovery: { controller: props.controller, environmentId: props.environmentId,
+            cancel: props.cancel ?? null, review, onOpenReceipt: props.onOpenReceipt,
+            onHistory: () => onNavigate({ tab: 'history', section: null }) },
+          onApproval: review.request,
+          onDone: (outcome) => {
+            if (outcome.kind !== 'deleted') return;
+            if (outcome.nativeCleanupWarnings?.length) {
+              Modal.alert(t('projects.deployments.receipt.cleanupWarningTitle'),
+                t('projects.deployments.receipt.cleanupWarningBody', {
+                  machines: [...new Set(outcome.nativeCleanupWarnings.map(warning => machineName(warning.machineId)))].join(', '),
+                }));
+            }
+            onDeleted?.();
+          },
+        });
       });
     };
     // Link a machine (lab `servers/add`): the sheet is where the link is made, wherever the person asks for it.
-    const openLink = disposition.canLink ? () => {
+    const openLink = disposition.canLink ? async () => {
+      const { showDeploymentLinkMachineSheet } = await import('./DeploymentLinkMachineSheet');
       showDeploymentLinkMachineSheet({
         name: detail.content.name,
         serverId: props.serverId,
@@ -891,7 +890,10 @@ export const DeploymentEnvironmentDetail = React.memo(
     const fleetLink = runtime?.targetKind === 'ownServer' && runtime.source.kind === 'host'
       ? { ...runtime, source: runtime.source } : null;
     const openFleet = lifetime && detail.environment.capabilities.manageTargets && fleetLink
-      ? () => showDeploymentFleetSheet({ detail, runtimeLink: fleetLink, receipt: servingReceipt, lifetime }) : null;
+      ? async () => {
+        const { showDeploymentFleetSheet } = await import('./DeploymentFleetSheet');
+        showDeploymentFleetSheet({ detail, runtimeLink: fleetLink, receipt: servingReceipt, lifetime });
+      } : null;
 
     const retainedBackup = backupSummary.result.value && servingReceipt
       ? retainedBackupFromSummary(backupSummary.result.value, servingVersion) : null;
@@ -909,18 +911,22 @@ export const DeploymentEnvironmentDetail = React.memo(
       ? { scope: lifetime.scope, operands: { ...restoreTarget, deploymentId: activeId }, destinations: uploadDestinations } : undefined;
 
     // P10: the Add sheet opens over the Environment, in place; it never leaves for Store. Settings › Backups reuses it.
-    const openAddDatabase = lifetime ? () => {
+    const openAddDatabase = lifetime ? async () => {
+      const { showDeploymentAddSheet } = await import('./DeploymentDatabasePage');
       showDeploymentAddSheet({ detail, lifetime, review: props.review, machineName, catalogFilters: DEPLOYMENT_DATABASE_CATALOG_FILTER,
         onNavigate: (destination) => openTab(destination.tab),
         ...(props.onOpenRecoveryDestination ? { onOpenRecovery: props.onOpenRecoveryDestination } : {}) });
     } : null;
     const templateRef = detail.content.template?.templateRef;
     const openTemplateUpdate = lifetime && templateRef && detail.environment.capabilities.manage
-      && detail.environment.capabilities.manageBindings ? () => showDeploymentTemplateUpdateSheet({
-        detail, lifetime, review: props.review, machineName, catalogFilters: {}, template: templateRef,
-        onNavigate: destination => openTab(destination.tab),
-        ...(props.onOpenRecoveryDestination ? { onOpenRecovery: props.onOpenRecoveryDestination } : {}),
-      }) : null;
+      && detail.environment.capabilities.manageBindings ? async () => {
+        const { showDeploymentTemplateUpdateSheet } = await import('./DeploymentDatabasePage');
+        showDeploymentTemplateUpdateSheet({
+          detail, lifetime, review: props.review, machineName, catalogFilters: {}, template: templateRef,
+          onNavigate: destination => openTab(destination.tab),
+          ...(props.onOpenRecoveryDestination ? { onOpenRecovery: props.onOpenRecoveryDestination } : {}),
+        });
+      } : null;
     // The repository's own backups lead the sheet, newest first, as the Database page lists them (R15-D3: a backup
     // made a minute earlier was missing and only an upload was offered).
     const backupConfigRevision = detail.content.backup && 'configRevision' in detail.content.backup
@@ -933,7 +939,8 @@ export const DeploymentEnvironmentDetail = React.memo(
         retainedChoice: retainedBackup && restoreOperands ? { snapshotId: retainedBackup.restoreBackupId,
           takenAtMs: retainedBackup.takenAtMs, kind: 'beforeMigration', restore: { backup: retainedBackup, operands: restoreOperands } } : null,
       }) : null;
-    const openRestore = restoreAction && (retainedBackup && restoreOperands || uploadTarget || loadRestoreChoices) ? () => {
+    const openRestore = restoreAction && (retainedBackup && restoreOperands || uploadTarget || loadRestoreChoices) ? async () => {
+      const { showDeploymentRestoreSheet } = await import('./DeploymentRestoreSheet');
       showDeploymentRestoreSheet({
         serverId: detail.environment.serverId,
         name: detail.content.name,
@@ -966,14 +973,17 @@ export const DeploymentEnvironmentDetail = React.memo(
         deleteTitle={disposition.canDelete ? t('projects.deployments.menuDelete', { name: detail.content.name }) : null}
         onDelete={() => openDisposition(null)}
         deployProduction={props.promote && detail.environment.protection === 'nonProduction' && activeReceipt
-          && promotionTarget ? () => showDeploymentPromotionSheet({
-            controller: props.controller, serverId: props.serverId, sourceEnvironmentId: detail.environment.id,
-            sourceDeploymentId: activeReceipt.deployment.id, target: promotionTarget,
-            production: { source: detail.environment, create: props.onCreateProduction },
-            name: detail.content.name, version: servingVersion ?? activeReceipt.deployment.id,
-            promote: props.promote!, review,
-            onOpenReceipt: (environmentId, deploymentId) => props.onOpenPromotionReceipt?.(environmentId, deploymentId),
-          }) : undefined}
+          && promotionTarget ? async () => {
+            const { showDeploymentPromotionSheet } = await import('./DeploymentPromotionSheet');
+            showDeploymentPromotionSheet({
+              controller: props.controller, serverId: props.serverId, sourceEnvironmentId: detail.environment.id,
+              sourceDeploymentId: activeReceipt.deployment.id, target: promotionTarget,
+              production: { source: detail.environment, create: props.onCreateProduction },
+              name: detail.content.name, version: servingVersion ?? activeReceipt.deployment.id,
+              promote: props.promote!, review,
+              onOpenReceipt: (environmentId, deploymentId) => props.onOpenPromotionReceipt?.(environmentId, deploymentId),
+            });
+          } : undefined}
         pin={{ pinned: pinned.includes(detail.environment.id), toggle: () => {
           void pinProjectService({ serverId: props.serverId, environmentId: detail.environment.id, pinned: !pinned.includes(detail.environment.id) });
         } }}
@@ -995,7 +1005,8 @@ export const DeploymentEnvironmentDetail = React.memo(
     const reinstallMachine = runtimeReinstall ? knownMachine(runtimeReinstall.machines[0]!.machineId) : null;
     // Reinstall on this Machine (the read's fact): relink and re-seal through the disposition owner, then the page's
     // own Deploy, so its progress and Receipt are the ordinary ones. Offered only when the read says it may run.
-    const openReinstall = runtimeReinstall?.available && disposition.canLink ? () => {
+    const openReinstall = runtimeReinstall?.available && disposition.canLink ? async () => {
+      const { showDeploymentReinstallSheet } = await import('./DeploymentReinstallSheet');
       showDeploymentReinstallSheet({
         name: detail.content.name,
         machine: reinstallMachine ?? t('projects.deployments.aMachine'),
@@ -1259,7 +1270,10 @@ export const DeploymentEnvironmentDetail = React.memo(
               {...(updateAvailable ? openTemplateUpdate ? { action: {
                 label: t('projects.deployments.overviewStatus.catalogUpdateReview'), onPress: openTemplateUpdate,
               } } : {} : templateRef ? { action: { label: t('capabilities.registries.select.manage'),
-                onPress: () => showDeploymentAppSourcesSheet(templateRef.sourceId) },
+                onPress: async () => {
+                  const { showDeploymentAppSourcesSheet } = await import('./DeploymentDatabasePage');
+                  showDeploymentAppSourcesSheet(templateRef.sourceId);
+                } },
                 secondaryAction: { label: t('common.retry'), onPress: () => { void catalogUpdate.refresh(); } } } : {})}
             />
           );
@@ -1348,7 +1362,10 @@ export const DeploymentEnvironmentDetail = React.memo(
                   })}
                   <Item testID="project-deployments.environment.databaseRecovery.managed"
                     title={t('projects.deployments.managedData.add')} subtitle={t('projects.deployments.managedData.addDescription')}
-                    onPress={() => showManagedDataSheet({ detail, lifetime, actions: previewActions, onApproval: review.request })} />
+                    onPress={async () => {
+                      const { showManagedDataSheet } = await import('./DeploymentDatabasePage');
+                      showManagedDataSheet({ detail, lifetime, actions: previewActions, onApproval: review.request });
+                    }} />
                 </ItemGroup>
               ) : null}
               {deploymentAttentionLeaves(attention, 'secretWithdrawn') ? (
@@ -1511,7 +1528,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 deployedServices={deployedServices} lifetime={props.lifetime} presented={props.demand.mounted && props.demand.visible && props.demand.focused}
                 onOpen={props.onOpenDatabase}
                 onBackups={() => openTab('settings', 'backups')}
-                onAdd={() => { openAddDatabase?.(); }} />
+                onAdd={() => openAddDatabase?.()} />
               {props.lifetime && pluginTarget && environment.snapshot.status !== 'unavailable'
                 && props.demand.mounted && props.demand.visible && props.demand.focused ? (
                 <DeploymentEnvironmentPluginPages lifetime={props.lifetime} target={pluginTarget} targetPluginIdsKey={targetPluginIdsKey} />
@@ -1622,7 +1639,10 @@ export const DeploymentEnvironmentDetail = React.memo(
                     showChevron={false} accessoryLayout="adaptive"
                     rightElement={<RoundButton size="small" display="secondary" testID="project-deployments.environment.ci"
                       title={t('projects.deployments.overviewStatus.manage')}
-                      onPress={() => showDeploymentCiTokenSheet(ciInput)} />} />
+                      onPress={async () => {
+                        const { showDeploymentCiTokenSheet } = await import('./DeploymentCiToken');
+                        showDeploymentCiTokenSheet(ciInput);
+                      }} />} />
                 </ItemGroup>
               ) : null}
               </>}
@@ -1641,7 +1661,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               onOpen={openReceipt}
             />
           ) : tab === 'variables' ? (
-            <>
+            <React.Suspense fallback={<PageLoadingRows />}>
             <DeploymentSecretRequests environmentId={props.environmentId} scope={props.lifetime?.scope ?? null}
               active={props.demand.mounted && props.demand.visible && props.demand.focused} />
             <DeploymentVariablesPanel
@@ -1670,8 +1690,9 @@ export const DeploymentEnvironmentDetail = React.memo(
               referenceEnvironments={props.referenceEnvironments}
               domainRead={{ controller: props.controller, demand: props.demand }}
             />
-            </>
+            </React.Suspense>
           ) : tab === 'domains' ? (
+            <React.Suspense fallback={<PageLoadingRows />}>
             <DeploymentDomainsPanel
               environment={detail.environment}
               builtInUrls={detail.builtInUrls ?? undefined}
@@ -1702,7 +1723,9 @@ export const DeploymentEnvironmentDetail = React.memo(
                 onChanged: () => { void environment.refresh(); },
               } : null}
             />
+            </React.Suspense>
           ) : tab === 'telemetry' ? (
+            <React.Suspense fallback={<PageLoadingRows />}>
             <DeploymentTelemetryPanel detail={detail} lifetime={props.lifetime ?? null}
               appAuthoredSampling={appAuthoredSampling}
               appCollectorServices={appCollectorServices}
@@ -1714,15 +1737,18 @@ export const DeploymentEnvironmentDetail = React.memo(
                   && member.telemetryMachineId === detail.environment.telemetryMachineId && Boolean(member.telemetryTokenHash))
                 : undefined}
               environmentName={detail.content.name} onApproval={review.request} onChanged={() => { void environment.refresh(); }} />
+            </React.Suspense>
           ) : tab === 'permissions' ? (
+            <React.Suspense fallback={<PageLoadingRows />}>
             <DeploymentPermissionsPanel
               detail={detail}
               lifetime={props.lifetime ?? null}
               machineName={machineName}
               editing={environmentEditing}
             />
+            </React.Suspense>
           ) : (
-            <>
+            <React.Suspense fallback={<PageLoadingRows />}>
             <DeploymentEnvironmentSettingsPanel
               detail={detail}
               previewAvailability={previewAvailability}
@@ -1753,26 +1779,30 @@ export const DeploymentEnvironmentDetail = React.memo(
                 door: 'rail', target: { machineId, serverId: props.serverId }, tab: { id: 'services' },
               }) as never)}
             />
-            </>
+            </React.Suspense>
           )}
         </ItemList>
-        <EnvironmentLogsCompanion
-          open={navigation.companion.activeId === 'logs'}
-          onClose={navigation.companion.close}
-          services={services}
-          service={logsService}
-          serverId={props.serverId}
-          environmentId={props.environmentId}
-          machineId={machineIds.length === 1 && runtime?.source.kind === 'host' ? machineIds[0]! : null}
-          machineName={machineLabel}
-          machineNames={machineNames}
-          controller={props.controller}
-          deploymentId={buildDeploymentId}
-          demand={props.demand}
-          readLogs={props.readLogs ?? null}
-          platformRuntime={platformRuntime}
-          platformLogFollow={platform?.logFollow}
-        />
+        {navigation.companion.activeId === 'logs' ? (
+          <React.Suspense fallback={null}>
+            <EnvironmentLogsCompanion
+              open
+              onClose={navigation.companion.close}
+              services={services}
+              service={logsService}
+              serverId={props.serverId}
+              environmentId={props.environmentId}
+              machineId={machineIds.length === 1 && runtime?.source.kind === 'host' ? machineIds[0]! : null}
+              machineName={machineLabel}
+              machineNames={machineNames}
+              controller={props.controller}
+              deploymentId={buildDeploymentId}
+              demand={props.demand}
+              readLogs={props.readLogs ?? null}
+              platformRuntime={platformRuntime}
+              platformLogFollow={platform?.logFollow}
+            />
+          </React.Suspense>
+        ) : null}
         {props.phone && deployButton ? (
           <KeyboardStickyFooter>
             <PagePinnedBar>{deployButton}</PagePinnedBar>
@@ -2832,10 +2862,13 @@ function EnvironmentServiceMenu(
   const generation = row?.generation ?? null;
   const pressRestart = props.onRestart;
   // The row's admitted exec capability decides, the same fact the Machine service page reads.
-  const runCommand = row?.capabilities.exec === true && generation && machineId ? () => showServiceCommandSheet({
-    serverId: props.serverId, machineId, machineName: props.machineName, serviceName: service.name, place: props.place,
-    target: { kind: 'current', serviceId: row.serviceId, expectedGeneration: generation },
-  }) : null;
+  const runCommand = row?.capabilities.exec === true && generation && machineId ? async () => {
+    const { showServiceCommandSheet } = await import('@/components/machines/services/command/ServiceCommandSheet');
+    showServiceCommandSheet({
+      serverId: props.serverId, machineId, machineName: props.machineName, serviceName: service.name, place: props.place,
+      target: { kind: 'current', serviceId: row.serviceId, expectedGeneration: generation },
+    });
+  } : null;
   const openOnMachine = props.openOnMachine;
   const openLogs = props.onOpenLogs ? () => props.onOpenLogs?.(service.name) : null;
   const items = React.useMemo((): readonly DropdownMenuItem[] => {

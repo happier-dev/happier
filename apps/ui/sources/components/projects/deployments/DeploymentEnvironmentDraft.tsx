@@ -176,6 +176,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       onSaved: (environmentId: string, next: Readonly<{ tab?: DeploymentEnvironmentTabV1; projectSourceId: string }>) => void;
       /** Whether this viewer can link a platform; without it the draft offers machines only. */
       platformAvailable?: boolean;
+      /** Optional pre-started platform target declarations shared by the caller (e.g. overlapped with catalog resolution). */
+      platforms?: ReturnType<typeof useDeploymentPlatformTargets>;
       onDiscard: () => void;
       /** The Machine the door already chose (Deploy an app here); the person's own choice still wins. */
       initialMachineId?: string | null;
@@ -227,7 +229,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [machineId, setMachineId] = React.useState<string | null>(props.initialMachineId ?? null);
     const router = useRouter();
     // Provider choices are prepared in the existing platform editor; Create links that exact result.
-    const platforms = useDeploymentPlatformTargets(props.platformAvailable === true ? props.lifetime : null);
+    const ownPlatforms = useDeploymentPlatformTargets(
+      props.platformAvailable === true && !props.platforms ? props.lifetime : null,
+    );
+    const platforms = props.platformAvailable === true && props.platforms ? props.platforms : ownPlatforms;
     const platformTargets = platforms.state.status === 'ready' ? platforms.state.targets : NO_PLATFORM_TARGETS;
     const [targetKey, setTargetKey] = React.useState<string>(props.initialTargetKey ?? OWN_SERVER_TARGET);
     const platformTarget = props.platformAvailable === true ? platformTargets.find((target) => target.key === targetKey) ?? null : null;

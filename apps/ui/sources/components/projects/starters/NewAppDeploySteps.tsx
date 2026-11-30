@@ -10,6 +10,7 @@ import {
   type DeploymentDraftFrame,
   type DeploymentDraftStepsHost,
 } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
+import { useDeploymentPlatformTargets } from '@/components/projects/deployments/DeploymentPlatformTargetSheet';
 import { useDeploymentProjectChoice } from '@/components/projects/deployments/DeploymentProjectChoice';
 import { createDeploymentActions } from '@/components/projects/deployments/deploymentActions';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -199,6 +200,8 @@ function DefinitionDeploy(
  */
 function CatalogAppDeploy(props: BoundProps & Readonly<{ app: Readonly<{ sourceId: string; itemId: string }>; targetId: string | null }>) {
   const read = useRegistryItem({ kind: 'app', sourceId: props.app.sourceId, itemId: props.app.itemId }, true, { scope: props.lifetime.scope });
+  // Platform target declarations need only the captured Account: start them in parallel with the catalog item read.
+  const platforms = useDeploymentPlatformTargets(props.lifetime);
   const router = useRouter();
   const item = read.item;
   if (!read.stale && item?.payload.kind === 'app' && item.payload.state === 'needs_review') {
@@ -232,12 +235,12 @@ function CatalogAppDeploy(props: BoundProps & Readonly<{ app: Readonly<{ sourceI
   }
   const template = readStoreAppTemplate(read.item);
   if (!template) return <SurfaceStateCard testID="newApp.deploy.catalogUnavailable" kind="unavailable" layout="inline" title={t('common.unavailable')} />;
-  return <CatalogAppDraft {...props} templateRef={template.templateRef} template={template.app} title={read.item.summary.title} />;
+  return <CatalogAppDraft {...props} platforms={platforms} templateRef={template.templateRef} template={template.app} title={read.item.summary.title} />;
 }
 
 type CatalogTemplate = NonNullable<ReturnType<typeof readStoreAppTemplate>>;
 
-function CatalogAppDraft(props: BoundProps & Readonly<{ templateRef: CatalogTemplate['templateRef'];
+function CatalogAppDraft(props: BoundProps & Readonly<{ platforms: ReturnType<typeof useDeploymentPlatformTargets>; templateRef: CatalogTemplate['templateRef'];
   title: string; template: CatalogTemplate['app']; targetId: string | null }>) {
   const { lifetime } = props;
   const projectChoice = useDeploymentProjectChoice({ lifetime, initiallyNew: true, initialNewProjectName: props.title,
@@ -247,7 +250,7 @@ function CatalogAppDraft(props: BoundProps & Readonly<{ templateRef: CatalogTemp
     [props.templateRef, props.title, props.template]);
   const { onSaved, onApprovalRequested } = useDeployExits(props);
   return <DeploymentEnvironmentDraft lifetime={lifetime} sourceId={null} projectChoice={projectChoice} catalogApp={catalogApp}
-    phone={props.phone} actions={actions} platformAvailable initialMachineId={props.machineId} initialTargetKey={props.targetId}
+    phone={props.phone} actions={actions} platformAvailable platforms={props.platforms} initialMachineId={props.machineId} initialTargetKey={props.targetId}
     steps={props.steps} onApprovalRequested={onApprovalRequested} onDiscard={props.onLeave}
     onSaved={onSaved} />;
 }

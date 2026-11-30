@@ -165,7 +165,9 @@ it('the Deploy route keeps its Machine through Your code and the catalog (lab dM
     await screen.pressByTestIdAsync('newApp.deploy.changeSource');
     // Browse all apps reads the catalog for the same Machine, in the Store's Add dialog (owner 11-28).
     const { Modal } = await import('@/modal');
+    vi.mocked(Modal.show).mockClear();
     await screen.pressByTestIdAsync('newApp.fromCatalog');
+    await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls.length).toBeGreaterThan(0));
     const chooser = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
     expect((chooser?.props as { params?: { machine?: unknown } } | undefined)?.params?.machine)
       .toEqual(expect.objectContaining({ machineId: 'second-machine' }));

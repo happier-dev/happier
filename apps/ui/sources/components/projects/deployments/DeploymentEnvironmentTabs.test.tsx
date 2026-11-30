@@ -1007,7 +1007,7 @@ describe('Environment → manager edits', () => {
       else {
         expect(await settle(id)).not.toBeNull();
         await screen.pressByTestIdAsync(id);
-        expect(screen.findByTestId('project-deployments.link')).not.toBeNull();
+        expect(await settle('project-deployments.link')).not.toBeNull();
       }
       expect(homes.requestsFor('/v1/actions/deployments.targets.link')).toHaveLength(0);
     } finally { await screen.unmount(); controller.retire(); account.dispose(); }
@@ -2576,7 +2576,9 @@ describe('Environment → Settings: checks, backups, previews', () => {
       await screen.pressByTestIdAsync('project-deployments.environment.data.add');
       // P10: Add opens its sheet over the Environment, in place; it never leaves for Store.
       expect(routerMock.spies.push).not.toHaveBeenCalled();
-      expect(vi.mocked(Modal.show).mock.calls.map(([config]) => config.chrome?.testID)).toEqual(['project-deployments.add.modal']);
+      await vi.waitFor(() =>
+        expect(vi.mocked(Modal.show).mock.calls.map(([config]) => config.chrome?.testID)).toEqual(['project-deployments.add.modal']),
+      );
       expect(screen.getTextContent()).toContain('Variables');
     } finally { await screen.unmount(); controller.retire(); account.dispose(); await homes.reset(); }
   });

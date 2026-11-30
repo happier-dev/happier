@@ -72,6 +72,7 @@ it('runs an app that already exists: Already built continues to Where it runs in
     await screen.pressByTestIdAsync('newApp.fromCatalog');
     expect(onClose).not.toHaveBeenCalled();
     expect(routerMock.spies.push).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls.length).toBeGreaterThan(0));
     const chooser = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
     expect(chooser?.chrome && 'testID' in chooser.chrome ? chooser.chrome.testID : null).toBe('newApp.chooseApp');
     // The chosen app comes back to step 1 selected, even though it is not among the first catalog apps.
