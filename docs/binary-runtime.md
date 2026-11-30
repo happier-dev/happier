@@ -733,6 +733,11 @@ input for an Agent-readable, daemon-writable installation. The existing service
 installer retains that install home through service replacement and Updates;
 it is an installation input rather than an Account preference.
 
+In 0.3 development, managed Workspace Sync workers validate the executing CLI
+against the prepared guest's install home. They reuse a verified Mutagen engine
+there when present and acquire a missing engine under the guest user's
+`~/.happier`, which also holds workspace sync state and retained Copy-once baselines.
+
 Personal Linux separate-user setup writes the tools-only location to the private
 `install-layout.json`. CLI configuration reads it at the next process startup
 into `HAPPIER_MANAGED_TOOLS_ROOT`; tools and installed plugin code consume that

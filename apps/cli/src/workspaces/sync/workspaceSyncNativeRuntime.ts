@@ -1,5 +1,7 @@
+import { join } from 'node:path';
+
 import {
-  assertMutagenEngineArtifactPayload, ensureInstalledFirstPartyComponent, MUTAGEN_ENGINE_VERSION,
+  assertMutagenEngineArtifactPayload, ensureInstalledFirstPartyComponent, FIRST_PARTY_INSTALL_HOME_ENV_KEY, MUTAGEN_ENGINE_VERSION,
   resolveInstalledFirstPartyComponentPaths, resolveMutagenEngineArtifactPaths, resolveMutagenEngineArtifactTarget,
   type MutagenEngineArtifactTarget,
 } from '@happier-dev/cli-common/firstPartyRuntime';
@@ -9,6 +11,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
  * artifact. A controller's executable path is never a guest executable path. */
 export async function resolveWorkspaceSyncNativeRuntime(input: Readonly<{
   releaseChannel: PublicReleaseRingId;
+  managedGuestHome?: string;
   resolveInstalled?: (input: Readonly<{ componentId: 'mutagen-engine'; channel: PublicReleaseRingId }>) => Readonly<{ currentPath: string; resolvedCurrentPath: string | null }>;
   ensureInstalled?: typeof ensureInstalledFirstPartyComponent;
   resolvePaths?: (payloadRoot: string, targetTriple: MutagenEngineArtifactTarget) => Readonly<{ managerPath: string; agentPath: string }>;
@@ -25,8 +28,16 @@ export async function resolveWorkspaceSyncNativeRuntime(input: Readonly<{
     installed = (input.resolveInstalled ?? resolveInstalledFirstPartyComponentPaths)({ componentId: 'mutagen-engine', channel: input.releaseChannel });
     manifest = await validatePayload(installed.resolvedCurrentPath ?? installed.currentPath);
   } catch {
+    // A prepared guest can read verified engines from the CLI installation.
+    // Acquiring a missing engine takes a mutation lock and writes the payload,
+    // so use the same guest-owned home as the workspace worker's state.
+    const processEnv = input.managedGuestHome === undefined ? undefined : {
+      ...process.env,
+      [FIRST_PARTY_INSTALL_HOME_ENV_KEY]: undefined,
+      HAPPIER_HOME_DIR: join(input.managedGuestHome, '.happier'),
+    };
     installed = await (input.ensureInstalled ?? ensureInstalledFirstPartyComponent)({ componentId: 'mutagen-engine',
-      channel: input.releaseChannel, versionId: MUTAGEN_ENGINE_VERSION, validatePayload });
+      channel: input.releaseChannel, versionId: MUTAGEN_ENGINE_VERSION, validatePayload, processEnv });
     manifest = await validatePayload(installed.resolvedCurrentPath ?? installed.currentPath);
   }
   const paths = (input.resolvePaths ?? resolveMutagenEngineArtifactPaths)(installed.resolvedCurrentPath ?? installed.currentPath, targetTriple);

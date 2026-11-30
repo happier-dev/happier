@@ -1,21 +1,27 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, it, onTestFinished } from 'vitest';
-import { FIRST_PARTY_INSTALL_HOME_ENV_KEY, resolveFirstPartyInstallLayout } from '@happier-dev/cli-common/firstPartyRuntime';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { ensureInstalledFirstPartyComponent, FIRST_PARTY_INSTALL_HOME_ENV_KEY, MUTAGEN_ENGINE_PROTOCOL_EPOCH,
+    MUTAGEN_ENGINE_VERSION, resolveFirstPartyInstallLayout, resolveMutagenEngineArtifactPaths,
+    resolveMutagenEngineArtifactTarget } from '@happier-dev/cli-common/firstPartyRuntime';
 import { resolveRemoteInstalledFirstPartyBinaryPath } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
+import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSyncNativeRuntime';
 import { buildManagedWorkspaceEffectArgv } from './workspaceEffectArgv';
 
 it.skipIf(process.platform === 'win32').each(['prepared', 'cold'] as const)(
-    'resolves bundled SCM custody for the Copy once worker on a %s guest', async placement => {
+    'resolves SCM custody and acquires a missing Copy once engine on a %s guest', async placement => {
         const scratch = await mkdtemp(join(tmpdir(), 'managed-workspace-effect-'));
-        onTestFinished(() => rm(scratch, { recursive: true, force: true }));
         const home = join(scratch, 'home', 'happier-bootstrap.guest');
         const installHome = placement === 'prepared' ? join(scratch, 'opt', 'happier') : join(home, '.happier');
+        onTestFinished(async () => {
+            if (placement === 'prepared') await chmod(installHome, 0o755);
+            await rm(scratch, { recursive: true, force: true });
+        });
         const channel = 'publicdev';
         const binaryPath = resolveRemoteInstalledFirstPartyBinaryPath({
             componentId: 'happier-cli', channel, remoteHomeDir: installHome,
@@ -28,6 +34,7 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold'] as const)(
         await symlink(versionRoot, layout.currentPath);
         // Observe the shell launch environment, then resolve real packaged custody.
         await writeFile(binaryPath, '#!/bin/sh\ntest "$1" = workspace-effect || exit 1\nenv\n', { mode: 0o755 });
+        if (placement === 'prepared') await chmod(installHome, 0o555);
         const [shell, ...args] = buildManagedWorkspaceEffectArgv({
             root: join(home, 'workspace parent'), binaryPath, createParent: true,
         });
@@ -44,5 +51,40 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold'] as const)(
             argv: [binaryPath, entry], processEnv,
         })).toMatchObject({ root: await realpath(versionRoot),
             packagedRuntime: { kind: 'cli_version_root', versionRootId: 'cut65' } });
-    },
+
+        // Substitute release payload bytes. The first-party installer still takes its
+        // real mutation lock, promotes the payload and resolves the installed paths.
+        const payloadRoot = join(scratch, 'engine-payload');
+        const payload = resolveMutagenEngineArtifactPaths(payloadRoot, resolveMutagenEngineArtifactTarget());
+        await mkdir(join(payloadRoot, 'bin'), { recursive: true });
+        await writeFile(payload.managerPath, 'manager', { mode: 0o755 });
+        await writeFile(payload.agentPath, 'agent', { mode: 0o755 });
+        const priorInstallHome = process.env[FIRST_PARTY_INSTALL_HOME_ENV_KEY];
+        const priorStateHome = process.env.HAPPIER_HOME_DIR;
+        vi.stubEnv(FIRST_PARTY_INSTALL_HOME_ENV_KEY, processEnv[FIRST_PARTY_INSTALL_HOME_ENV_KEY]);
+        vi.stubEnv('HAPPIER_HOME_DIR', join(home, '.happier'));
+        try {
+            const runtime = await resolveWorkspaceSyncNativeRuntime({
+                releaseChannel: channel,
+                managedGuestHome: home,
+                ensureInstalled: input => ensureInstalledFirstPartyComponent(input, {
+                    preparePayload: async ({ componentId, channel }) => ({
+                        componentId, channel, payloadRoot, versionId: MUTAGEN_ENGINE_VERSION, source: null, cleanup: async () => {},
+                    }),
+                }),
+                assertPayload: async ({ payloadRoot }) => {
+                    const paths = resolveMutagenEngineArtifactPaths(payloadRoot, resolveMutagenEngineArtifactTarget());
+                    expect(await readFile(paths.agentPath, 'utf8')).toBe('agent');
+                    return { engineVersion: MUTAGEN_ENGINE_VERSION, protocolEpoch: MUTAGEN_ENGINE_PROTOCOL_EPOCH };
+                },
+            });
+            const guestEngine = resolveFirstPartyInstallLayout({ componentId: 'mutagen-engine', channel,
+                processEnv: { HAPPIER_HOME_DIR: join(home, '.happier') } });
+            expect(await realpath(runtime.agentPath)).toBe(join(guestEngine.versionsDir, MUTAGEN_ENGINE_VERSION, 'bin', 'happier-mutagen-agent'));
+        } finally {
+            vi.stubEnv(FIRST_PARTY_INSTALL_HOME_ENV_KEY, priorInstallHome);
+            vi.stubEnv('HAPPIER_HOME_DIR', priorStateHome);
+        }
+    // RED must allow the real installer's 600 lock retries (capped at 250 ms).
+    }, 180_000,
 );

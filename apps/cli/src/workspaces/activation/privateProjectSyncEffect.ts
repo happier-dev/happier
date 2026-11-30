@@ -153,7 +153,9 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
   configuration: PrivateProjectSyncEffectConfiguration, network: PrivateProjectSyncNetwork,
   context: WorkspaceCheckoutEffectContext): Promise<PrivateProjectNativeSyncProcessPort> {
   const agentExecutablePath = 'executablePath' in configuration.agent ? configuration.agent.executablePath
-    : (await resolveWorkspaceSyncNativeRuntime(configuration.agent)).agentPath;
+    : (await resolveWorkspaceSyncNativeRuntime({ ...configuration.agent,
+      ...(configuration.localManagedTarget ? { managedGuestHome: effect.memberHome } : {}),
+    })).agentPath;
   const checkout = effect.checkout;
   const managedTarget = configuration.localManagedTarget && configuration.snapshot.workspaceRefs.find(ref => ref.id === checkout.workspaceRefId
     && isWorkspaceSyncLocalNamespace(ref, configuration.serverId, configuration.machineId, configuration.localManagedTarget));
