@@ -8,7 +8,7 @@ export const ReviewFindingSeveritySchema = lazyZodSchema(() => z.enum(severities
 export type ReviewFindingSeverity = z.infer<typeof ReviewFindingSeveritySchema>;
 export const ReviewFindingSeverityCountsProtocolSchema = lazyDefinition(() => {
   const count = defineProtocolNumber({ integer: true, minimum: 0 }).optional();
-  const shape = Object.fromEntries(severities.map(severity => [severity, count])) as Record<ReviewFindingSeverity, typeof count>;
+  const shape = { blocker: count, high: count, medium: count, low: count, nit: count } satisfies Record<ReviewFindingSeverity, typeof count>;
   return defineProtocolObject(shape, { policy: 'closed' });
 });
 export const ReviewFindingSeverityCountsSchema = asProtocolZod(ReviewFindingSeverityCountsProtocolSchema);

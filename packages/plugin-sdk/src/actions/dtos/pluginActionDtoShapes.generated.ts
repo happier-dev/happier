@@ -10928,12 +10928,6 @@ export type ActionDtoShape_37e339baf0db7cce = [
         navigationGeneration?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_37eabfbfbd85693e = [
-    {
-        total: number;
-        needsDecision: number;
-    }
-][0];
 export type ActionDtoShape_37f7f7555b4fbbd3 = [
     {
         kind: 'catalogApp';
@@ -15068,6 +15062,15 @@ export type ActionDtoShape_4f26e3441add6c04 = [
         kind: "volume";
         service: string;
         volume: string;
+    }
+][0];
+export type ActionDtoShape_4f324c55edf5b7df = [
+    {
+        blocker?: number;
+        high?: number;
+        medium?: number;
+        low?: number;
+        nit?: number;
     }
 ][0];
 export type ActionDtoShape_4f370c1bf556100c = [
@@ -27449,6 +27452,9 @@ export type ActionDtoShape_8fd841ac8dd15edd = [
         contentPolicy?: ActionDtoShape_4803f31b75ba5d6d;
     }
 ][0];
+export type ActionDtoShape_8fd843c0ccf329aa = [
+    undefined | ActionDtoShape_4f324c55edf5b7df
+][0];
 export type ActionDtoShape_8fd8854d5e70d51c = [
     undefined | ActionDtoShape_e0a3ad1be42bb2cc
 ][0];
@@ -31979,6 +31985,14 @@ export type ActionDtoShape_a97fe12de19847a5 = [
 ][0];
 export type ActionDtoShape_a98174637df3bdbe = [
     undefined | ActionDtoShape_b00802869916b4f8
+][0];
+export type ActionDtoShape_a99382ec81d21442 = [
+    {
+        total: number;
+        needsDecision: number;
+        findingsBySeverity?: ActionDtoShape_8fd843c0ccf329aa;
+        blockingCount?: number | undefined;
+    }
 ][0];
 export type ActionDtoShape_a996694cf5cc36ac = [
     {
