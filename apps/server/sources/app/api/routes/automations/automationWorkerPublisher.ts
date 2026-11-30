@@ -4,6 +4,7 @@ import {
     resolvePluginInstallationPublisherProofExpiresAt,
     verifyPluginInstallationPublisherHeader,
     type VerifiedPluginInstallationPublisher,
+    type VerifiedPluginInstallationPublisherMachine,
 } from "@/app/plugins/installations/publisherProof";
 import { db } from '@/storage/db';
 
@@ -28,12 +29,14 @@ export type ExactAutomationWorkerPublisher = Readonly<{
     machineInstallationId: string;
     requestNonce: string;
     proofExpiresAt: Date;
+    verifiedMachine?: VerifiedPluginInstallationPublisherMachine & Readonly<{ installationId: string }>;
 }>;
 
 async function resolveExactVerifiedPublisher(params: Readonly<{
     dependencies: AutomationWorkerPublisherDependencies;
     accountId: string | null;
     onResolvedMachineAccountId?: (accountId: string) => void;
+    captureVerifiedMachine?: boolean;
     request: Readonly<{
         method?: string;
         headers?: Record<string, string | string[] | undefined>;
@@ -43,10 +46,18 @@ async function resolveExactVerifiedPublisher(params: Readonly<{
     machineId: string;
 }>): Promise<ExactAutomationWorkerPublisher | null> {
     try {
+        let resolvedVerifiedMachine: VerifiedPluginInstallationPublisherMachine | undefined;
         const publisher = await params.dependencies.verifyPublisher({
             accountId: params.accountId,
             expectedMachineId: params.machineId,
             ...(params.onResolvedMachineAccountId ? { onResolvedMachineAccountId: params.onResolvedMachineAccountId } : {}),
+            ...(params.captureVerifiedMachine
+                ? {
+                    onResolvedVerifiedMachine: (machine) => {
+                        resolvedVerifiedMachine = machine;
+                    },
+                }
+                : {}),
             request: params.request,
             path: params.path,
             required: true,
@@ -72,6 +83,14 @@ async function resolveExactVerifiedPublisher(params: Readonly<{
             machineInstallationId: publisher.installationId,
             requestNonce,
             proofExpiresAt,
+            ...(resolvedVerifiedMachine
+                ? {
+                    verifiedMachine: {
+                        ...resolvedVerifiedMachine,
+                        installationId: publisher.installationId,
+                    },
+                }
+                : {}),
         };
     } catch (error) {
         if (error instanceof PluginInstallationPublisherProofError) {
@@ -88,6 +107,7 @@ async function resolveExactVerifiedPublisher(params: Readonly<{
 export async function resolveExactAutomationWorkerPublisher(params: Readonly<{
     dependencies: AutomationWorkerPublisherDependencies;
     accountId: string;
+    captureVerifiedMachine?: boolean;
     request: Readonly<{
         method?: string;
         headers?: Record<string, string | string[] | undefined>;

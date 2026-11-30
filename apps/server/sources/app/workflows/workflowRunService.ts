@@ -727,35 +727,20 @@ export async function admitWorkflowRun(params: AdmitWorkflowRunInput): Promise<{
     }
 }
 
-/** Adds the frozen Automation definition body to a parent created by canonical Automation admission. */
-export async function attachAutomationWorkflowBodyTx(tx: Tx, params: Readonly<{
-    accountId: string; runId: string; automationId: string; definitionEnvelope: string;
-    custodyState?: "pending" | "settled";
-}>): Promise<WorkflowRunSummaryV1> {
-    // Canonical Automation admission already acquired publication for the whole
-    // batch before inserting this Run. Retain its Account content fence here.
-    const mode = await loadAccountModeTx(tx, params.accountId);
-    const definitionOuter = validateAutomationStoredContentEnvelopeOuterForMode({ raw: params.definitionEnvelope, mode });
-    if (definitionOuter.kind !== "available") throw new WorkflowRunServiceError(definitionOuter.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
-    const changed = await tx.automationRun.updateMany({
-        where: {
-            id: params.runId,
-            accountId: params.accountId,
-            automationId: params.automationId,
-            originKind: "automation",
-            workflowCustodyState: null,
-            workflowAcceptedSnapshotEnvelope: null,
-            assignments: { some: {} },
-        },
-        data: {
-            executionInputEnvelope: params.definitionEnvelope,
-            workflowCustodyState: params.custodyState ?? "pending",
-        },
+/** Publishes the initial change cursor for a newly admitted Automation-origin Workflow Run. */
+export async function publishAdmittedAutomationWorkflowRunChangeTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    runId: string;
+    automationId: string;
+    sourceArtifactId: string | null;
+}>): Promise<void> {
+    const cursors = await publishWorkflowRunChangeTx(tx, [params.accountId], params.runId, {
+        summary: { sourceArtifactId: params.sourceArtifactId, automationId: params.automationId },
+        attentionChanged: true,
     });
-    if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-    const row = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
-    await markWorkflowRunChangedTx(tx, params.accountId, params.runId);
-    return await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId);
+    if (!cursors.some(cursor => cursor.accountId === params.accountId)) {
+        throw new Error("Workflow owner is missing from its publication audience");
+    }
 }
 
 /** Freezes resolved Automation inputs once, before any root or effect is admitted. */

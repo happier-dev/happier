@@ -320,23 +320,26 @@ describe('F14: automationWorker perf cost contracts', () => {
     }
   });
 
-  it('W3B-06: emits 0 account-settings bootstrap or workflow.trigger.list reads on non-backup automation socket events', async () => {
+  it('W3B-06/W5-BE-01: evaluates ordinary assignments once on discovery, skips unchanged refresh/settlement/push wakes, and only checks newly added or edited automations', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'w3b06-freshness-cost-'));
     let settingsGets = 0;
     let triggerListAutomationGets = 0;
+    let ordinaryAutomationGets = 0;
+    let secondAutomationGets = 0;
     let assignmentsReads = 0;
+    let currentAssignments = [{
+      machineId: 'machine-w3b06',
+      automationId: 'ordinary-workflow-auto',
+      nextClaimAt: null as number | null,
+      executionRecipeVersion: 2,
+    }];
 
     const server = createServer((req, res) => {
       res.setHeader('Content-Type', 'application/json');
       if (req.url?.startsWith('/v3/automations/worker/assignments')) {
         assignmentsReads += 1;
         res.end(JSON.stringify({
-          assignments: [{
-            machineId: 'machine-w3b06',
-            automationId: 'ordinary-workflow-auto',
-            nextClaimAt: null,
-            executionRecipeVersion: 2,
-          }],
+          assignments: currentAssignments,
           settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
         }));
         return;
@@ -365,8 +368,19 @@ describe('F14: automationWorker perf cost contracts', () => {
       }
       if (req.url?.startsWith('/v3/automations/ordinary-workflow-auto')) {
         triggerListAutomationGets += 1;
+        ordinaryAutomationGets += 1;
         res.end(JSON.stringify({
           id: 'ordinary-workflow-auto', name: 'Ordinary automation', description: null, enabled: true,
+          targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+          workflowDefinitionId: null, scopeSessionId: null, assignments: [], triggers: [], scheduleOccurrences: [],
+        }));
+        return;
+      }
+      if (req.url?.startsWith('/v3/automations/second-ordinary-auto')) {
+        triggerListAutomationGets += 1;
+        secondAutomationGets += 1;
+        res.end(JSON.stringify({
+          id: 'second-ordinary-auto', name: 'Second automation', description: null, enabled: true,
           targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
           workflowDefinitionId: null, scopeSessionId: null, assignments: [], triggers: [], scheduleOccurrences: [],
         }));
@@ -399,6 +413,8 @@ describe('F14: automationWorker perf cost contracts', () => {
 
       settingsGets = 0;
       triggerListAutomationGets = 0;
+      ordinaryAutomationGets = 0;
+      secondAutomationGets = 0;
 
       for (const state of ['queued', 'claimed', 'running', 'succeeded', 'failed'] as const) {
         worker.handleServerUpdate({
@@ -416,9 +432,39 @@ describe('F14: automationWorker perf cost contracts', () => {
         });
       }
 
+      // W5-BE-01: Repeated refreshAssignments & assignment-updated with unchanged ordinary assignment must emit 0 freshness calls
+      await worker.refreshAssignments();
+      worker.handleServerUpdate({
+        id: 'upd-assign-unchanged',
+        seq: 2,
+        createdAt: Date.now(),
+        body: {
+          t: 'automation-assignment-updated',
+          machineId: 'machine-w3b06',
+          automationId: 'ordinary-workflow-auto',
+          enabled: true,
+          updatedAt: Date.now(),
+        } as never,
+      });
+
       await pause(80);
       expect(settingsGets).toBe(0);
       expect(triggerListAutomationGets).toBe(0);
+      expect(ordinaryAutomationGets).toBe(0);
+
+      // Adding a second assignment checks ONLY the newly added automation, not the unchanged first one
+      currentAssignments = [
+        ...currentAssignments,
+        {
+          machineId: 'machine-w3b06',
+          automationId: 'second-ordinary-auto',
+          nextClaimAt: null,
+          executionRecipeVersion: 2,
+        },
+      ];
+      await worker.refreshAssignments();
+      await waitFor(() => secondAutomationGets === 1, 'newly assigned automation checked once');
+      expect(ordinaryAutomationGets).toBe(0);
     } finally {
       await worker.stop();
       server.closeAllConnections();

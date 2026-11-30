@@ -150,15 +150,13 @@ type ScopedConversationEvidenceV1 = AutomationConversationScopedTriggerEvidenceV
 
 async function scopedAdmissionRefusalTx(params: Readonly<{
     tx: Tx; accountId: string; automationId: string;
+    scopeSessionId: string | null;
     evidence: ScopedConversationEvidenceV1 | undefined;
     hasReplyHandoff: boolean;
     plainInput?: AutomationConversationAdmitInputV1;
 }>): Promise<AutomationConversationAdmitResultV1 | null> {
-    const automation = await params.tx.automation.findFirst({ where: { id: params.automationId,
-        accountId: params.accountId, deletedAt: null }, select: { scopeSessionId: true } });
-    if (!automation) return blocked('temporarilyUnavailable');
     const evidence = params.evidence;
-    if (!evidence) return automation.scopeSessionId === null ? null : refused('repositoryWriteAccessUnknown');
+    if (!evidence) return params.scopeSessionId === null ? null : refused('repositoryWriteAccessUnknown');
     const corresponding = params.plainInput === undefined
         ? isAutomationConversationScopedActorCorrespondenceV1(evidence)
         : isAutomationConversationAdmitScopedCorrespondenceV1(params.plainInput);
@@ -171,7 +169,7 @@ async function scopedAdmissionRefusalTx(params: Readonly<{
         if (actor.repositoryWriteAccess !== true) return refused('repositoryWriteAccessDenied');
     }
     return await matchesScopedAutomationConversationTriggerTx({ tx: params.tx, accountId: params.accountId,
-        automationId: params.automationId, scopeSessionId: automation.scopeSessionId, scopedTrigger: evidence })
+        automationId: params.automationId, scopeSessionId: params.scopeSessionId, scopedTrigger: evidence })
         ? null : refused('scopedTriggerIdentityMismatch');
 }
 
@@ -217,25 +215,27 @@ function buildConversationEvidence(params: Readonly<{
     });
 }
 
-function hasMatchingConversationEvidence(params: Readonly<{
+function classifyPlainConversationEvidence(params: Readonly<{
     row: ExistingConversationOccurrenceRow;
     occurrenceKey: string;
     evidence: AutomationConversationOccurrenceEvidenceV1;
-}>): boolean {
+}>): "match" | "mismatch" | "unavailable" {
     if (
         params.row.triggerId !== (params.evidence.hostEvidence?.triggerId ?? null)
         || params.row.causeKind !== "conversation"
         || params.row.causeOccurredAt?.getTime() !== params.evidence.occurredAt
         || params.row.occurrenceKey !== params.occurrenceKey
-        || params.row.occurrenceEvidenceEqualityTag !== null
         || params.row.causeSourceSelectorId !== null
         || params.row.triggerEvidenceEnvelope === null
-    ) return false;
+    ) return "mismatch";
 
-    return classifyPlainAutomationOccurrenceEvidence({
+    const disposition = classifyPlainAutomationOccurrenceEvidence({
         triggerEvidenceEnvelope: params.row.triggerEvidenceEnvelope,
         expectedEvidence: params.evidence,
-    }) === "match";
+    });
+    if (disposition === "unavailable") return "unavailable";
+    if (disposition !== "match" || params.row.occurrenceEvidenceEqualityTag !== null) return "mismatch";
+    return "match";
 }
 
 function hasNoReplyHandoff(row: ExistingConversationOccurrenceRow): boolean {
@@ -316,14 +316,14 @@ function resolveEncryptedReplyHandoffAdmissionPlan(
         : { actionRef: handoff.actionRef, replyContextEnvelope };
 }
 
-function hasMatchingFinalResultHandoff(params: Readonly<{
+function classifyPlainFinalResultHandoff(params: Readonly<{
     row: ExistingConversationOccurrenceRow;
     accountId: string;
     automationId: string;
     occurrenceKey: string;
     actionRef: FinalResultDeliveryV1["actionRef"];
     opaqueContext: FinalResultDeliveryV1["opaqueContext"];
-}>): boolean {
+}>): "match" | "mismatch" | "unavailable" {
     const target = AutomationReplyHandoffTargetV1Schema.safeParse({
         accountId: params.accountId,
         machineId: params.row.replyHandoffTargetMachineId,
@@ -347,31 +347,35 @@ function hasMatchingFinalResultHandoff(params: Readonly<{
             handoffId: params.row.replyHandoffId,
         })
         || params.row.replyContextEnvelope === null
-    ) return false;
+    ) return "mismatch";
 
     const opened = openAutomationConversationReplyContextStoredEnvelopeV1({
         mode: "plain",
         envelope: parseJson(params.row.replyContextEnvelope),
     });
-    return opened.kind === "available"
-        && opened.correspondence.automationId === params.automationId
+    if (opened.kind === "modeMismatch" || opened.kind === "materialUnavailable") return "unavailable";
+    if (opened.kind !== "available") return "mismatch";
+    return opened.correspondence.automationId === params.automationId
         && opened.correspondence.occurrenceKey === params.occurrenceKey
         && createCanonicalJsonSigningInput(opened.opaqueContext)
-            === createCanonicalJsonSigningInput(params.opaqueContext);
+            === createCanonicalJsonSigningInput(params.opaqueContext)
+        ? "match"
+        : "mismatch";
 }
 
-function existingOccurrenceMatchesAdmission(params: Readonly<{
+function classifyPlainOccurrenceAdmission(params: Readonly<{
     row: ExistingConversationOccurrenceRow;
     accountId: string;
     input: AutomationConversationAdmitInputV1;
     occurrenceKey: string;
     evidence: AutomationConversationOccurrenceEvidenceV1;
-}>): boolean {
-    if (!hasMatchingConversationEvidence(params)) return false;
+}>): "match" | "mismatch" | "unavailable" {
+    const evidenceDisposition = classifyPlainConversationEvidence(params);
+    if (evidenceDisposition !== "match") return evidenceDisposition;
     if (params.input.resultDelivery.kind === "none") {
-        return hasNoReplyHandoff(params.row);
+        return hasNoReplyHandoff(params.row) ? "match" : "mismatch";
     }
-    return hasMatchingFinalResultHandoff({
+    return classifyPlainFinalResultHandoff({
         row: params.row,
         accountId: params.accountId,
         automationId: params.input.automationId,
@@ -472,6 +476,8 @@ type ConversationRunAdmissionPlanV1 = Readonly<{
     occurrenceEvidenceEqualityTag: string | null;
     replyHandoff: ReplyHandoffAdmissionPlanV1 | null;
     scopedTrigger?: ScopedConversationEvidenceV1;
+    plainInput?: AutomationConversationAdmitInputV1;
+    reconcileExistingRow: (row: ExistingConversationOccurrenceRow) => "match" | "mismatch" | "unavailable";
 }>;
 
 async function createConversationRunTx(params: Readonly<{
@@ -487,13 +493,20 @@ async function createConversationRunTx(params: Readonly<{
             accountId: params.accountId,
             deletedAt: null,
         },
-        select: { targetType: true },
+        select: { targetType: true, scopeSessionId: true },
     });
     if (!automation) {
         return blocked("temporarilyUnavailable");
     }
-    const scopeRefusal = await scopedAdmissionRefusalTx({ tx, accountId: params.accountId, automationId: plan.automationId,
-        evidence: plan.scopedTrigger, hasReplyHandoff: plan.replyHandoff !== null });
+    const scopeRefusal = await scopedAdmissionRefusalTx({
+        tx,
+        accountId: params.accountId,
+        automationId: plan.automationId,
+        scopeSessionId: automation.scopeSessionId,
+        evidence: plan.scopedTrigger,
+        hasReplyHandoff: plan.replyHandoff !== null,
+        ...(plan.plainInput === undefined ? {} : { plainInput: plan.plainInput }),
+    });
     if (scopeRefusal) return scopeRefusal;
 
     const eligibility = classifyAutomationConversationTargetEligibilityV1({
@@ -502,11 +515,27 @@ async function createConversationRunTx(params: Readonly<{
     });
     if (eligibility !== "eligible") return blocked(eligibility);
 
+    if (plan.scopedTrigger !== undefined) {
+        // Scoped admissions serialize on trigger rows inside admitAutomationRunTx rather
+        // than relying on P2002 alone; check once under the publication lock.
+        const existing = await findConversationOccurrenceTx({
+            tx,
+            automationId: plan.automationId,
+            occurrenceKey: plan.occurrenceKey,
+        });
+        if (existing && existing.accountId === params.accountId) {
+            const disposition = plan.reconcileExistingRow(existing);
+            if (disposition === "match") return rejoined(existing);
+            return blocked(disposition === "mismatch" ? "occurrenceConflict" : "temporarilyUnavailable");
+        }
+    }
+
     const now = new Date();
     const result = await admitAutomationRunTx({
         tx,
         accountId: params.accountId,
         automationId: plan.automationId,
+        knownAbsentOccurrences: plan.scopedTrigger === undefined,
         now,
         cause: {
             kind: "conversation",
@@ -590,19 +619,8 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
             caller: params.caller,
         });
 
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [hostEvidence.automationId] });
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
-        // The sealed arm is only meaningful for an Account whose persisted mode
-        // is E2EE under the exact content key the host sealed with.
-        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
-            return blocked("temporarilyUnavailable");
-        }
         const replyHandoff = resolveEncryptedReplyHandoffAdmissionPlan(hostEvidence.replyHandoff);
         if (replyHandoff === "invalid") return blocked("temporarilyUnavailable");
-        const scopeRefusal = await scopedAdmissionRefusalTx({ tx, accountId: params.accountId, automationId: hostEvidence.automationId,
-            evidence: hostEvidence.scopedTrigger, hasReplyHandoff: replyHandoff !== null });
-        if (scopeRefusal) return scopeRefusal;
-
         const existing = await findConversationOccurrenceTx({
             tx,
             automationId: hostEvidence.automationId,
@@ -619,6 +637,14 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
                 disposition === "mismatch" ? "occurrenceConflict" : "temporarilyUnavailable",
             );
         }
+
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [hostEvidence.automationId] });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
+        // The sealed arm is only meaningful for an Account whose persisted mode
+        // is E2EE under the exact content key the host sealed with.
+        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
+            return blocked("temporarilyUnavailable");
+        }
         return await createConversationRunTx({
             tx,
             accountId: params.accountId,
@@ -634,6 +660,11 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
                 occurrenceEvidenceEqualityTag: hostEvidence.occurrenceEvidenceEqualityTag,
                 replyHandoff,
                 scopedTrigger: hostEvidence.scopedTrigger,
+                reconcileExistingRow: (row) => encryptedOccurrenceMatchesAdmission({
+                    row,
+                    accountId: params.accountId,
+                    hostEvidence,
+                }),
             },
         });
     }, { transactionClass: "automation-conversation-admit-encrypted" }));
@@ -672,19 +703,6 @@ export async function admitAutomationConversationV1(params: Readonly<{
             caller: params.caller,
         });
 
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [input.automationId] });
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
-        if (accountFence.status !== "ready") return blocked("temporarilyUnavailable");
-        // The plain Action transports plaintext sender/text/context. An
-        // encrypted Account must use the sealed host-evidence arm instead; the
-        // server never creates an alternate envelope for it.
-        if (accountFence.account.currentness.encryptionMode !== "plain") {
-            return blocked("temporarilyUnavailable");
-        }
-        const scopeRefusal = await scopedAdmissionRefusalTx({ tx, accountId: params.accountId, automationId: input.automationId,
-            evidence: input.hostEvidence, hasReplyHandoff: input.resultDelivery.kind !== 'none', plainInput: input });
-        if (scopeRefusal) return scopeRefusal;
-
         const evidence = buildConversationEvidence({
             input,
             caller: params.caller,
@@ -696,21 +714,32 @@ export async function admitAutomationConversationV1(params: Readonly<{
             replyHandoff: params.replyHandoff,
         });
         if (replyHandoff === "invalid") return blocked("temporarilyUnavailable");
+        const reconcileExistingRow = (row: ExistingConversationOccurrenceRow) => classifyPlainOccurrenceAdmission({
+            row,
+            accountId: params.accountId,
+            input,
+            occurrenceKey,
+            evidence,
+        });
         const existing = await findConversationOccurrenceTx({
             tx,
             automationId: input.automationId,
             occurrenceKey,
         });
         if (existing && existing.accountId === params.accountId) {
-            return existingOccurrenceMatchesAdmission({
-                row: existing,
-                accountId: params.accountId,
-                input,
-                occurrenceKey,
-                evidence,
-            })
-                ? rejoined(existing)
-                : blocked("occurrenceConflict");
+            const disposition = reconcileExistingRow(existing);
+            if (disposition === "match") return rejoined(existing);
+            return blocked(disposition === "mismatch" ? "occurrenceConflict" : "temporarilyUnavailable");
+        }
+
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [input.automationId] });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
+        if (accountFence.status !== "ready") return blocked("temporarilyUnavailable");
+        // The plain Action transports plaintext sender/text/context. An
+        // encrypted Account must use the sealed host-evidence arm instead; the
+        // server never creates an alternate envelope for it.
+        if (accountFence.account.currentness.encryptionMode !== "plain") {
+            return blocked("temporarilyUnavailable");
         }
 
         return await createConversationRunTx({
@@ -732,6 +761,8 @@ export async function admitAutomationConversationV1(params: Readonly<{
                 occurrenceEvidenceEqualityTag: null,
                 replyHandoff,
                 scopedTrigger: input.hostEvidence,
+                plainInput: input,
+                reconcileExistingRow,
             },
         });
     }, { transactionClass: "automation-conversation-admit" }));

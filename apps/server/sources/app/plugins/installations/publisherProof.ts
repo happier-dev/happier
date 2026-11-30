@@ -27,6 +27,12 @@ export type VerifiedPluginInstallationPublisher = Readonly<{
     requesterOperation?: Readonly<{ accountId: string; custodianAccountId: string; requestId: string }>;
 }>;
 
+export type VerifiedPluginInstallationPublisherMachine = Readonly<{
+    accountId: string;
+    kind: string;
+    encryptionMode: string | null;
+}>;
+
 /**
  * Authority established from the signed publisher header before a route
  * allocates or parses its body. The expected body hash stays coupled to that
@@ -106,6 +112,7 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
     accountId: string | null;
     expectedMachineId?: string;
     onResolvedMachineAccountId?: (accountId: string) => void;
+    onResolvedVerifiedMachine?: (machine: VerifiedPluginInstallationPublisherMachine) => void;
     request: Readonly<{
         method?: string;
         headers?: Record<string, string | string[] | undefined>;
@@ -137,7 +144,10 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             "Plugin installation publisher proof machine mismatch",
         );
     }
-    const resolveAccountId = params.accountId === null || params.onResolvedMachineAccountId !== undefined;
+    const resolveAccountId = params.accountId === null
+        || params.onResolvedMachineAccountId !== undefined
+        || params.onResolvedVerifiedMachine !== undefined;
+    const includeVerifiedMachine = params.onResolvedVerifiedMachine !== undefined;
     const machine = await db.machine.findFirst({
         where: params.accountId === null
             ? { id: proof.machineId }
@@ -147,6 +157,7 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             },
         select: {
             ...(resolveAccountId ? { accountId: true } : {}),
+            ...(includeVerifiedMachine ? { kind: true, account: { select: { encryptionMode: true } } } : {}),
             installationId: true,
             installationPublicKey: true,
             replacedByMachineId: true,
@@ -202,6 +213,18 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
     if (params.onResolvedMachineAccountId) {
         params.onResolvedMachineAccountId((machine as Readonly<{ accountId: string }>).accountId);
     }
+    if (params.onResolvedVerifiedMachine) {
+        const verifiedRow = machine as unknown as Readonly<{
+            accountId: string;
+            kind: string;
+            account?: Readonly<{ encryptionMode: string | null }> | null;
+        }>;
+        params.onResolvedVerifiedMachine({
+            accountId: verifiedRow.accountId,
+            kind: verifiedRow.kind,
+            encryptionMode: verifiedRow.account?.encryptionMode ?? null,
+        });
+    }
     return {
         publisher: {
             machineId: proof.machineId,
@@ -240,6 +263,7 @@ export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
     accountId: string | null;
     expectedMachineId?: string;
     onResolvedMachineAccountId?: (accountId: string) => void;
+    onResolvedVerifiedMachine?: (machine: VerifiedPluginInstallationPublisherMachine) => void;
     requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
     settlement?: PluginInstallationPublisherSettlementCaller;
     request: Readonly<{

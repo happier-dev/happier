@@ -238,6 +238,7 @@ export async function resolveCurrentAutomationEventContributionsTx(params: Reado
     version: string;
     machineId: string;
     machineInstallationId: string;
+    prefetchedIntents?: ReadonlyMap<string, DeclarationIntentIdentity | null>;
     definitions: readonly Readonly<{
         eventLocalId: string;
         sourceContractVersion: number;

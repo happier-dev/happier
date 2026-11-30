@@ -16,7 +16,7 @@ import { createMachineAdmissionPersistenceBoundary } from "@/app/api/testkit/mac
 const mockState = vi.hoisted(() => ({
     currentTx: null as unknown as Tx,
     afterTxCallbacks: [] as Array<() => void>,
-    attachAutomationWorkflowBodyTx: vi.fn(async () => {}),
+    publishAdmittedAutomationWorkflowRunChangeTx: vi.fn(async () => {}),
     publishManagedRunWakeInTx: vi.fn(async () => {}),
     publishWorkflowRunMachineWakeInTx: vi.fn(async () => {}),
     markAutomationRunSummaryChangedTx: vi.fn(async () => ({ resolveCursor: () => 1 })),
@@ -34,9 +34,13 @@ vi.mock("@/storage/db", () => ({
     },
 }));
 
-vi.mock("@/app/workflows/workflowRunService", () => ({
-    attachAutomationWorkflowBodyTx: mockState.attachAutomationWorkflowBodyTx,
-}));
+vi.mock("@/app/workflows/workflowRunService", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@/app/workflows/workflowRunService")>();
+    return {
+        WorkflowRunServiceError: actual.WorkflowRunServiceError,
+        publishAdmittedAutomationWorkflowRunChangeTx: mockState.publishAdmittedAutomationWorkflowRunChangeTx,
+    };
+});
 
 vi.mock("@/app/machines/managed/managedWake", () => ({
     publishManagedRunWakeInTx: mockState.publishManagedRunWakeInTx,
@@ -138,7 +142,7 @@ function makeInsertedRunRow(data: Record<string, unknown>, id = "run-admitted-1"
         occurrenceEvidenceEqualityTag: data.occurrenceEvidenceEqualityTag ?? null,
         triggerEvidenceEnvelope: data.triggerEvidenceEnvelope ?? null,
         executionInputEnvelope: data.executionInputEnvelope ?? null,
-        workflowCustodyState: null,
+        workflowCustodyState: data.workflowCustodyState ?? null,
         executionDispatchState: null,
         executionAttempt: 0,
         executionDispatchCommittedAt: null,
@@ -199,6 +203,10 @@ function makeInsertedRunRow(data: Record<string, unknown>, id = "run-admitted-1"
 describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mockState.acquireAccountEncryptionTransitionFenceInTx.mockResolvedValue({
+            status: "ready",
+            account: { currentness: { encryptionMode: "plain" }, version: 1, contentKeyFingerprint: null },
+        });
     });
 
     afterEach(() => {

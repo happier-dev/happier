@@ -228,6 +228,8 @@ export function startAutomationWorker(params: {
   let maxActiveRunsPerMachine = DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE;
   const freshnessHome = { serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
   const backupFreshnessAutomationIds = new Set<string>();
+  const knownFreshnessRecipeVersions = new Map<string, 2 | null | undefined>();
+  const dirtyFreshnessAutomationIds = new Set<string>();
   const publishBackupFreshness = (automationIds: readonly string[]) => {
     const signal = workerCancellation.signal;
     if (!automationIds.length || signal.aborted) return;
@@ -571,7 +573,27 @@ export function startAutomationWorker(params: {
             maxActiveRunsPerMachine = response.settings.maxActiveRunsPerMachine;
             wakeCapacityWaiters();
             assignments.replace(response.assignments);
-            publishBackupFreshness([...new Set(response.assignments.map(assignment => assignment.automationId))]);
+            const forceAllFreshness = wakeReason === 'work-catch-up' || wakeReason === 'resumed';
+            const nextKnownRecipeVersions = new Map<string, 2 | null | undefined>();
+            const freshnessAutomationIds: string[] = [];
+            for (const assignment of response.assignments) {
+              const isNewAssignment = !knownFreshnessRecipeVersions.has(assignment.automationId);
+              const previousRecipeVersion = knownFreshnessRecipeVersions.get(assignment.automationId);
+              const changed = forceAllFreshness
+                || isNewAssignment
+                || previousRecipeVersion !== assignment.executionRecipeVersion
+                || dirtyFreshnessAutomationIds.has(assignment.automationId);
+              if (changed && !nextKnownRecipeVersions.has(assignment.automationId)) {
+                freshnessAutomationIds.push(assignment.automationId);
+              }
+              dirtyFreshnessAutomationIds.delete(assignment.automationId);
+              nextKnownRecipeVersions.set(assignment.automationId, assignment.executionRecipeVersion);
+            }
+            knownFreshnessRecipeVersions.clear();
+            for (const [automationId, recipeVersion] of nextKnownRecipeVersions) {
+              knownFreshnessRecipeVersions.set(automationId, recipeVersion);
+            }
+            publishBackupFreshness(freshnessAutomationIds);
             directRunClaimDeadlines.clear();
             // Omission never installs a fallback poll for an older server.
             for (const deadline of response.directRunClaimDeadlines ?? []) {
@@ -805,6 +827,9 @@ export function startAutomationWorker(params: {
           // Direct/manual runs (automationId === null) do not belong to a scheduled automation assignment
           // and cannot change scheduled nextRunAt; skip the trailing assignments refresh for them.
           if (claimed.run.automationId !== null) {
+            if (backupFreshnessAutomationIds.has(claimed.run.automationId)) {
+              dirtyFreshnessAutomationIds.add(claimed.run.automationId);
+            }
             // Pull a fresh assignments snapshot so we have an updated nextRunAt after the run transitions/enqueue.
             await refreshAssignments('run-settled').catch((error) => {
               logAutomationWarn('Failed to refresh automation assignments after run', error, {
@@ -1003,8 +1028,13 @@ export function startAutomationWorker(params: {
       if (stopped) return;
       const body = update?.body;
       if (!body || typeof body !== 'object') return;
+      if (body.t === 'automation-upsert' && typeof body.automationId === 'string') {
+        dirtyFreshnessAutomationIds.add(body.automationId);
+      }
       if (body.t === 'automation-delete' && typeof body.automationId === 'string') {
         backupFreshnessAutomationIds.delete(body.automationId);
+        knownFreshnessRecipeVersions.delete(body.automationId);
+        dirtyFreshnessAutomationIds.delete(body.automationId);
       }
       if (body.t === 'automation-run-updated'
         && body.automationId !== null

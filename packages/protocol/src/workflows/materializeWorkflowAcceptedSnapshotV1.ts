@@ -3,6 +3,7 @@ import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../backends/ta
 import type { AgentStartAdmissionV1, AgentStartRefusalV1, AgentStartRequestV1, MaterializedWorkflowLeafV1, Unresolved } from '../account/settings/admitAgentStartV1.js';
 import { isAgentStartActionV1, projectActionWorkflowSelectionInputV1, projectAgentStartSelectionV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
 import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { ActionCaller } from '../actions/executor/types.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
@@ -564,11 +565,24 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     }
     return { ...await selected, ...(roleId === undefined ? {} : await readRoleSelection()), ...input.roleSelection };
   };
+  const resolveSessionTargetFn = input.effects.resolveSessionTarget;
+  const sessionTargetPromises = new Map<string, Promise<WorkflowResolvedSessionTargetV1 | null | undefined>>();
+  const resolveSessionTarget = resolveSessionTargetFn
+    ? async (value: JsonValue): Promise<WorkflowResolvedSessionTargetV1 | null> => {
+        const key = createCanonicalJsonSigningInput(value);
+        let pending = sessionTargetPromises.get(key);
+        if (!pending) {
+          pending = resolveSessionTargetFn(value);
+          sessionTargetPromises.set(key, pending);
+        }
+        return (await pending) ?? null;
+      }
+    : undefined;
   if (purpose === 'run') {
     try {
       input = { ...input, context: { ...input.context, inputs: await resolveWorkflowContextInputsV1({ definition: root,
         inputs: input.context.inputs, originSessionId: input.context.origin?.originSessionId,
-        resolveSessionTarget: input.effects.resolveSessionTarget }) } };
+        resolveSessionTarget }) } };
     } catch (error) {
       if (error instanceof WorkflowInputErrorV1) return invalidInput(undefined, error.issues);
       throw error;
@@ -644,7 +658,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               || field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'agentParticipant');
             Object.assign(inputs, await resolveWorkflowContextInputsV1({ definition: { inputs: contextFields },
               inputs: Object.fromEntries(contextFields.filter(field => Object.hasOwn(inputs, field.name)).map(field => [field.name, inputs[field.name]!])),
-              originSessionId: input.context.origin?.originSessionId, resolveSessionTarget: input.effects.resolveSessionTarget }));
+              originSessionId: input.context.origin?.originSessionId, resolveSessionTarget }));
           } catch (error) {
             if (error instanceof WorkflowInputErrorV1) return invalidInput(leaf.id, error.issues);
             throw error;
@@ -667,7 +681,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     if (purpose === 'run' && sourceKey !== '$root' && input.context.origin?.originSessionId
       && definition.inputs.some(field => field.defaultFrom === 'origin_session')) {
       const defaults = await resolveWorkflowContextInputsV1({ definition: { inputs: definition.inputs.filter(field => field.defaultFrom) }, inputs: {},
-        originSessionId: input.context.origin.originSessionId, resolveSessionTarget: input.effects.resolveSessionTarget });
+        originSessionId: input.context.origin.originSessionId, resolveSessionTarget });
       definition = { ...definition, inputs: definition.inputs.map(field => {
         if (!field.defaultFrom) return field;
         const { defaultFrom: _defaultFrom, ...declared } = field;
@@ -686,7 +700,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           // Session's context defaults and deferred values stay unresolved.
           if (purpose === 'definition' && (value === undefined || hasUnresolvedValue(value))) continue;
           if (value === undefined && !field.required) continue;
-          const target = value === undefined ? null : await input.effects.resolveSessionTarget?.(value);
+          const target = value === undefined ? null : await resolveSessionTarget?.(value);
           if (!target || !sameStrictJsonValue(target.address, value) || !target.machineId.trim()) {
             return invalidInput(leaves[0]?.id, workflowInputErrorV1(field.name, 'invalid_input').issues);
           }
@@ -758,7 +772,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                 // Existing Sessions retain their authenticated cwd; fresh models
                 // can instead be placed in the step's explicitly chosen workspace.
                 if (leaf.execution?.workspace && leaf.execution.workspace.kind !== 'inherit') return invalidInput(leaf.id);
-                const target = await input.effects.resolveSessionTarget?.(value.session);
+                const target = await resolveSessionTarget?.(value.session);
                 if (!target || !sameStrictJsonValue(target.address, value.session) || !target.machineId.trim()) return invalidInput(leaf.id);
                 if (accepted && (accepted.participant.kind !== 'session' || accepted.participant.machineId !== target.machineId)) return invalidInput(leaf.id);
                 if (input.effects.admitSessionAuthority && !await input.effects.admitSessionAuthority(target)) {
@@ -884,7 +898,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           const sessionTargets = boundSessions.targets;
           for (const inputs of frameInputs) {
             const value = inputs[conversation.name];
-            const target = value === undefined ? null : await input.effects.resolveSessionTarget?.(value);
+            const target = value === undefined ? null : await resolveSessionTarget?.(value);
             if (!target || !sameStrictJsonValue(target.address, value) || !target.machineId.trim()) throw workflowInputErrorV1(conversation.name, 'invalid_input');
             if (!sessionTargets.some(candidate => sameStrictJsonValue(candidate.address, target.address))) sessionTargets.push(structuredClone(target));
           }
@@ -1082,7 +1096,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             const addresses = readReviewSessionScopeAddressesV1(fields);
             if (!addresses) return invalidInput(leaf.id);
             for (const address of addresses) {
-              const target = await input.effects.resolveSessionTarget?.(address);
+              const target = await resolveSessionTarget?.(address);
               if (!target || !sameStrictJsonValue(target.address, address) || !target.machineId.trim()) return invalidInput(leaf.id);
               const previous = frozen?.sessionAuthorityBindings?.find(binding => binding.inputName === undefined);
               const admittedInput = authorityBindings.some(binding => binding.targets.some(accepted => sameStrictJsonValue(accepted, target)));

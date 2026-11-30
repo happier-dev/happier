@@ -1302,7 +1302,7 @@ describe('automationWorker', () => {
       const initialSnapshots = pastDeadline === 'none' ? 1 : 2;
       await vi.advanceTimersByTimeAsync(250);
       await waitForCondition(() => assignmentReadRecords().length >= initialSnapshots
-        && migrationBoundary.get.mock.calls.length >= retainedCount * initialSnapshots);
+        && migrationBoundary.get.mock.calls.length >= retainedCount);
       expect(mockPost).toHaveBeenCalledTimes(pastDeadline === 'none' ? 0 : 1);
       expect(assignmentReads()).toHaveLength(initialSnapshots);
       const readsBeforeIdle = mockGet.mock.calls.length;
@@ -1324,7 +1324,7 @@ describe('automationWorker', () => {
           enabled: true, updatedAt: Date.now() },
       } satisfies Update);
       await vi.advanceTimersByTimeAsync(250);
-      await waitForCondition(() => migrationBoundary.get.mock.calls.length >= retainedCount * initialSnapshots + rows.length);
+      await waitForCondition(() => migrationBoundary.get.mock.calls.length >= retainedCount + 1);
       expect(assignmentReads()).toHaveLength(assignmentsBeforePush + 1);
       expect(assignmentReadRecords()).toEqual([expect.objectContaining({ wakeReason: 'socket-assignment-updated' })]);
       expect(mockPost).not.toHaveBeenCalled();

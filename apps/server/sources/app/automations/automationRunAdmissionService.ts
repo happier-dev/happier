@@ -19,9 +19,11 @@ import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionFo
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { classifyMachinePresenceAtInstant } from "@/app/presence/machinePresenceAtInstant";
 import { resolveMachineAdmissionsInTx, type WorkflowMachineAdmission } from '@/app/machines/machineAccess';
+import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMachineRouting';
-import { attachAutomationWorkflowBodyTx } from "@/app/workflows/workflowRunService";
+import { publishAdmittedAutomationWorkflowRunChangeTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { validateAutomationStoredContentEnvelopeOuterForMode } from "./automationStoredContentRead";
 import {
     resolveAutomationRecipeFeaturePolicy,
     type AutomationRecipeFeaturePolicy,
@@ -550,6 +552,25 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         ? null
         : initialAutomationExecutionDispatchStateForRun(executionInputEnvelope);
     const workflowSource = parseWorkflowDefinitionRefV1(automation.workflowDefinitionId);
+    const workflowCustodyState = !botPaused && workflowDefinitionEnvelope !== null
+        ? (terminal ? "settled" : "pending")
+        : null;
+    if (workflowCustodyState !== null && workflowDefinitionEnvelope !== null) {
+        const fence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
+        if (fence.status !== "ready") {
+            throw new WorkflowRunServiceError("content_unavailable");
+        }
+        const definitionOuter = validateAutomationStoredContentEnvelopeOuterForMode({
+            raw: workflowDefinitionEnvelope,
+            mode: fence.account.currentness.encryptionMode,
+        });
+        if (definitionOuter.kind !== "available") {
+            throw new WorkflowRunServiceError(definitionOuter.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
+        }
+    }
+    const sourceArtifactId = workflowDefinitionEnvelope !== null && workflowSource?.kind === "artifact"
+        ? workflowSource.artifactId
+        : null;
     const inserted = await params.tx.automationRun.create({
         data: {
             ...(runId !== null ? { id: runId } : {}),
@@ -559,8 +580,9 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             accountId: params.accountId,
             ...(workflowDefinitionEnvelope !== null ? {
                 originKind: "automation",
-                sourceArtifactId: workflowSource?.kind === "artifact" ? workflowSource.artifactId : null,
+                sourceArtifactId,
             } : {}),
+            ...(workflowCustodyState !== null ? { workflowCustodyState } : {}),
             state: terminal?.state ?? "queued",
             ...(terminal ? { finishedAt: request.now, errorCode: terminal.errorCode } : {}),
             ...causeFields,
@@ -604,24 +626,15 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         } satisfies Prisma.AutomationRunUncheckedCreateInput,
         select: automationRunItemSelect,
     });
-    let run = projectAutomationOriginRun(inserted);
+    const run = projectAutomationOriginRun(inserted);
     if (!run) throw new Error("Admitted Automation Run has invalid origin correspondence");
-    if (!botPaused && workflowDefinitionEnvelope !== null) {
-        const custodyState = terminal ? "settled" : "pending";
-        await attachAutomationWorkflowBodyTx(params.tx, {
+    if (workflowCustodyState !== null) {
+        await publishAdmittedAutomationWorkflowRunChangeTx(params.tx, {
             accountId: params.accountId,
             runId: run.id,
             automationId: request.automationId,
-            definitionEnvelope: workflowDefinitionEnvelope,
-            custodyState,
+            sourceArtifactId,
         });
-        const projected = projectAutomationOriginRun({
-            ...inserted,
-            executionInputEnvelope: workflowDefinitionEnvelope,
-            workflowCustodyState: custodyState,
-        });
-        if (!projected) throw new Error("Attached Automation workflow Run has invalid origin correspondence");
-        run = projected;
     }
     const newReviewSessionId = getSessionReviewProjectionIdForRun(run);
     if (newReviewSessionId === null || !invalidatedReviewSessionIds.has(newReviewSessionId)) {
@@ -1032,12 +1045,14 @@ export async function admitAutomationRunTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
+    knownAbsentOccurrences?: boolean;
 }> & AutomationRunAdmissionRequest): Promise<AutomationRunAdmissionResult> {
     const [result] = await admitAutomationRunsTx({
         tx: params.tx,
         accountId: params.accountId,
         admissions: [params],
         ...(params.recipeFeaturePolicy ? { recipeFeaturePolicy: params.recipeFeaturePolicy } : {}),
+        ...(params.knownAbsentOccurrences !== undefined ? { knownAbsentOccurrences: params.knownAbsentOccurrences } : {}),
     });
     if (!result) throw new Error("Automation admission produced no result");
     return result;

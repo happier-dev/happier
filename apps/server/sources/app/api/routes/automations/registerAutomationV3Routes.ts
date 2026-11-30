@@ -854,8 +854,8 @@ export function registerAutomationV3Routes(
             machineId: body.machineId,
         };
         const publisher = await (body.scope === 'workflow'
-            ? resolveWorkflowAutomationWorkerPublisher({ ...publisherInput, purpose: 'claim' })
-            : resolveExactAutomationWorkerPublisher(publisherInput));
+            ? resolveWorkflowAutomationWorkerPublisher({ ...publisherInput, purpose: 'claim', captureVerifiedMachine: true })
+            : resolveExactAutomationWorkerPublisher({ ...publisherInput, captureVerifiedMachine: true }));
         if (!publisher || publisher.kind !== "publisherProof") {
             return reply.code(401).send(null);
         }
@@ -864,6 +864,7 @@ export function registerAutomationV3Routes(
             machineId: body.machineId,
             leaseDurationMs: body.leaseDurationMs ?? 30_000,
             ...(body.scope !== undefined ? { scope: body.scope } : {}),
+            ...(publisher.verifiedMachine ? { verifiedMachine: publisher.verifiedMachine } : {}),
             claimRequest: {
                 machineInstallationId: publisher.machineInstallationId,
                 nonce: publisher.requestNonce,

@@ -8,6 +8,7 @@ import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protoco
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import { listCurrentPluginWebhookEndpointTargetsTxV1 } from "@/app/plugins/webhooks/endpointStore";
 import { validateCurrentPluginWebhookInvocationReferenceTxV1 } from "@/app/plugins/webhooks/claimStore";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -330,6 +331,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
     return await inTx(async (tx) => {
         let callerVersion: string;
         let eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
+        let callerDeclarationIntent: DeclarationIntentIdentity | undefined;
         try {
             const current = await assertCurrentAutomationEventCallerMaterializationTx({
                 tx,
@@ -339,6 +341,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             });
             callerVersion = current.version;
             eventDeclarationRelease = current.eventDeclarationRelease;
+            callerDeclarationIntent = current.declarationIntent;
         } catch (error) {
             if (error instanceof AutomationEventCurrentnessError) fail(error.code);
             throw error;
@@ -498,6 +501,9 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             version: callerVersion,
             machineId: params.caller.machineId,
             machineInstallationId: params.caller.machineInstallationId,
+            ...(callerDeclarationIntent
+                ? { prefetchedIntents: new Map([[params.caller.pluginId, callerDeclarationIntent]]) }
+                : {}),
             definitions: pageRows.map((row) => {
                 if (row.eventLocalId === null || row.sourceContractVersion === null) {
                     fail("event_contribution_not_current");

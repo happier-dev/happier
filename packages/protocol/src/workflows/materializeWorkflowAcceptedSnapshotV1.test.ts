@@ -1276,4 +1276,45 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       context: { ...context, executionTarget: { kind: 'detached_run' } },
       effects: { resolveTargetAvailability: available, readLaunchProfile: async () => profile } })).toMatchObject({ ok: false, error: { code: 'target_unavailable', blockId: 'work' } });
   });
+
+  it('W5-BE-08: memoizes resolveSessionTarget per admission pass when the same Session address is bound across defaults, authority, and steps', async () => {
+    let resolveSessionTargetCalls = 0;
+    const authored = {
+      version: 1,
+      inputs: [
+        { name: 'targetSession', valueType: 'json', required: true, inputType: { hostType: 'session' } },
+      ],
+      defaults: { conversation: { kind: 'input', name: 'targetSession' } },
+      blocks: [
+        { kind: 'step', id: 'first', document: { text: 'First', references: [], attachments: [] } },
+        { kind: 'step', id: 'second', document: { text: 'Second', references: [], attachments: [] } },
+      ],
+    };
+    const result = await materialize({
+      definition: authored,
+      context: {
+        ...context,
+        inputs: { targetSession: originSessionTarget.address },
+        origin: { kind: 'direct', originSessionId: 'origin' },
+      },
+      effects: {
+        resolveTargetAvailability: available,
+        resolveSessionTarget: async (value) => {
+          resolveSessionTargetCalls += 1;
+          return resolveOriginSessionTarget(value);
+        },
+        admitSessionAuthority: admitOriginSessionAuthority,
+      },
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({
+      ok: true,
+      snapshot: {
+        materializedLeaves: [
+          { blockId: 'first', selection: { conversation: { kind: 'existing_session', sessionId: 'origin', machineId: 'machine' } } },
+          { blockId: 'second', selection: { conversation: { kind: 'existing_session', sessionId: 'origin', machineId: 'machine' } } },
+        ],
+      },
+    });
+    expect(resolveSessionTargetCalls).toBe(1);
+  });
 });

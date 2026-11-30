@@ -52,7 +52,7 @@ afterEach(() => {
     boundary.causeDecodeCount = 0;
 });
 
-it('R2-BE-5: parses executionInputEnvelope 1x, reads Machine 1x, builds V3 claim DTO 1x, and parallelizes trigger + checkpoint reads', async () => {
+it('W5-BE-03/R2-BE-5: parses executionInputEnvelope 1x, reads Machine 1x, runs eligibility CTE 1x, builds V3 claim DTO 1x, and parallelizes trigger + checkpoint reads', async () => {
     vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
     vi.stubEnv('HAPPY_DB_PROVIDER', 'postgres');
 
@@ -86,6 +86,7 @@ it('R2-BE-5: parses executionInputEnvelope 1x, reads Machine 1x, builds V3 claim
 
     const counts = {
         machineReads: 0,
+        eligibilityCteQueries: 0,
         triggerReads: 0,
         checkpointReads: 0,
         triggerAndCheckpointInParallel: false,
@@ -168,10 +169,22 @@ it('R2-BE-5: parses executionInputEnvelope 1x, reads Machine 1x, builds V3 claim
 
     boundary.tx = {
         $queryRaw: async (query: unknown) => {
-            if (Array.isArray(query) && query.join('?').trim() === 'SHOW statement_timeout') {
+            const sql = Array.isArray(query)
+                ? query.join('?')
+                : typeof query === 'object' && query !== null
+                    ? ('sql' in query
+                        ? String((query as { sql: unknown }).sql)
+                        : 'strings' in query && Array.isArray((query as { strings: unknown }).strings)
+                            ? (query as { strings: string[] }).strings.join('?')
+                            : '')
+                    : '';
+            if (sql.trim() === 'SHOW statement_timeout') {
                 return [{ statement_timeout: '0' }];
             }
-            const sql = typeof query === 'object' && query !== null && 'sql' in query ? String((query as { sql: unknown }).sql) : '';
+            if (sql.includes('claim_exclusions')) {
+                counts.eligibilityCteQueries += 1;
+                return [];
+            }
             if (sql.includes('UPDATE "Account"')) return [{ seq: 2, cursor: 2 }];
             return [];
         },
@@ -274,6 +287,7 @@ it('R2-BE-5: parses executionInputEnvelope 1x, reads Machine 1x, builds V3 claim
 
     expect(response.run?.id).toBe(runId);
     expect(counts.machineReads).toBe(1);
+    expect(counts.eligibilityCteQueries).toBe(1);
     expect(boundary.recipeParseCount).toBe(1);
     expect(counts.triggerReads).toBe(1);
     expect(counts.checkpointReads).toBe(1);

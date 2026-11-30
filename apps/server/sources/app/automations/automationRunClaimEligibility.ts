@@ -18,6 +18,20 @@ export function occupiesAutomationRuleSlot(state: string, custody: string | null
         || (state === pendingPauseState && custody === 'pending');
 }
 
+export function buildAutomationRuleOccupancyWhere(
+    accountId: string,
+    automationId: string,
+): Prisma.AutomationRunWhereInput {
+    return {
+        accountId,
+        automationId,
+        OR: [
+            { state: { in: [...machineClaimStates] } },
+            { state: pendingPauseState, workflowCustodyState: 'pending' },
+        ],
+    };
+}
+
 export function leasedAutomationRunClaimWhere(machineId: string): Prisma.AutomationRunWhereInput {
     return {
         assignments: runAssignmentClaimWhere(machineId),
@@ -62,8 +76,7 @@ export function automationRunClaimExclusionsCte(accountId: string, automationId?
         )`;
 }
 
-/** One candidate owner serves immediate claims and their future deadline projection. */
-export async function readAutomationRunClaimEligibilityWhereInTx(tx: Pick<Tx, '$queryRaw'>, params: Readonly<{
+export type AutomationRunClaimEligibilityParams = Readonly<{
     accountId: string;
     machineId: string;
     scope?: 'session_scoped' | 'workflow' | 'execution';
@@ -72,12 +85,18 @@ export async function readAutomationRunClaimEligibilityWhereInTx(tx: Pick<Tx, '$
     now?: Date;
     admittedMachineInstallationId?: string | null;
     allowUnboundMachineAssignment?: boolean;
-}>): Promise<Prisma.AutomationRunWhereInput | null> {
+}>;
+
+export function buildAutomationRunClaimEligibilityBaseWhere(
+    params: AutomationRunClaimEligibilityParams,
+    exclusions?: Readonly<{
+        activeTriggerIds?: readonly string[];
+        cappedRuleIds?: readonly string[];
+    }>,
+): Prisma.AutomationRunWhereInput | null {
     if (params.scope === 'workflow' && !params.recipeFeaturePolicy.workflowsEnabled) return null;
-    const exclusions = await tx.$queryRaw<ClaimExclusion[]>(prismaRuntime.sql`
-        WITH ${automationRunClaimExclusionsCte(params.accountId)} SELECT kind, id FROM claim_exclusions`);
-    const activeTriggerIds = exclusions.filter(row => row.kind === 'trigger').map(row => row.id);
-    const cappedRuleIds = exclusions.filter(row => row.kind === 'rule').map(row => row.id);
+    const activeTriggerIds = exclusions?.activeTriggerIds ?? [];
+    const cappedRuleIds = exclusions?.cappedRuleIds ?? [];
     return {
         accountId: params.accountId,
         ...(params.admittedMachineInstallationId !== undefined ? { assignments: { some: {
@@ -104,4 +123,17 @@ export async function readAutomationRunClaimEligibilityWhereInTx(tx: Pick<Tx, '$
                 ...(params.now ? { leaseExpiresAt: { lt: params.now } } : { leaseExpiresAt: { not: null } }) },
         ],
     };
+}
+
+/** One candidate owner serves immediate claims and their future deadline projection. */
+export async function readAutomationRunClaimEligibilityWhereInTx(
+    tx: Pick<Tx, '$queryRaw'>,
+    params: AutomationRunClaimEligibilityParams,
+): Promise<Prisma.AutomationRunWhereInput | null> {
+    if (params.scope === 'workflow' && !params.recipeFeaturePolicy.workflowsEnabled) return null;
+    const exclusions = await tx.$queryRaw<ClaimExclusion[]>(prismaRuntime.sql`
+        WITH ${automationRunClaimExclusionsCte(params.accountId)} SELECT kind, id FROM claim_exclusions`);
+    const activeTriggerIds = exclusions.filter(row => row.kind === 'trigger').map(row => row.id);
+    const cappedRuleIds = exclusions.filter(row => row.kind === 'rule').map(row => row.id);
+    return buildAutomationRunClaimEligibilityBaseWhere(params, { activeTriggerIds, cappedRuleIds });
 }

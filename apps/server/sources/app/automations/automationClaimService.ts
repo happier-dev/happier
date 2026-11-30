@@ -20,7 +20,12 @@ import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machin
 import { emitAutomationRunTransition, emitAutomationRunUpdatedToMachineOnly, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
 import { lockScopedAutomationTriggerInTx } from "./automationScopedTrigger";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
-import { leasedAutomationRunClaimWhere, readAutomationRunClaimEligibilityWhereInTx } from './automationRunClaimEligibility';
+import {
+    buildAutomationRuleOccupancyWhere,
+    buildAutomationRunClaimEligibilityBaseWhere,
+    leasedAutomationRunClaimWhere,
+    readAutomationRunClaimEligibilityWhereInTx,
+} from './automationRunClaimEligibility';
 import { expectedRunTriggerCauseWhere, tryClaimAutomationRunInTx } from './automationRunClaim';
 import {
     fetchAutomationAccountCurrentnessWitnessTx,
@@ -456,7 +461,7 @@ const automationClaimCandidateSelect = {
     executionAttempt: true,
     executionInputEnvelope: true,
     workflowCustodyState: true,
-    automation: { select: { scopeSessionId: true } },
+    automation: { select: { scopeSessionId: true, maxConcurrentRuns: true } },
     leaseExpiresAt: true,
     dueAt: true,
     assignments: { select: { machineId: true, admittedMachineInstallationId: true, admittedMachineRole: true } },
@@ -484,7 +489,9 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
 async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<{ idsOnly?: false }>): Promise<ClaimCandidateRow[]>;
 async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<{ idsOnly?: boolean }>): Promise<ClaimCandidateDiscoveryRow[] | ClaimCandidateRow[]> {
     if (params.runIds?.length === 0) return [];
-    const eligibility = await readAutomationRunClaimEligibilityWhereInTx(params.tx, params);
+    const eligibility = params.runIds !== undefined
+        ? buildAutomationRunClaimEligibilityBaseWhere(params)
+        : await readAutomationRunClaimEligibilityWhereInTx(params.tx, params);
     if (eligibility === null) return [];
     const where: Prisma.AutomationRunWhereInput = {
         ...eligibility,
@@ -860,6 +867,13 @@ export async function claimAutomationRun(params: {
 
     /** Exact signed HTTP claim identity; direct service callers may omit a receipt. */
     claimRequest?: AutomationClaimRequest;
+    /** Pre-verified Machine snapshot from publisher-proof admission to avoid a duplicate Machine read. */
+    verifiedMachine?: Readonly<{
+        accountId: string;
+        kind: string;
+        installationId: string;
+        encryptionMode: string | null;
+    }>;
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
     scope?: "session_scoped" | "workflow" | "execution";
 }): Promise<AutomationClaimResult> {
@@ -869,6 +883,25 @@ export async function claimAutomationRun(params: {
         let machineInstallationId: string | null = null;
         let machineEncryptionMode: EffectiveAccountEncryptionMode | null = null;
         const readCurrentMachineClaimTime = async () => {
+            const now = new Date();
+            if (params.verifiedMachine) {
+                if (
+                    params.verifiedMachine.kind !== persistentMachineWhere.kind
+                    || (!(params.scope === "workflow" && params.claimRequest) && params.verifiedMachine.accountId !== params.accountId)
+                ) {
+                    return null;
+                }
+                machineCustodianAccountId = params.verifiedMachine.accountId;
+                machineInstallationId = params.verifiedMachine.installationId;
+                const mode = resolveEffectiveAccountEncryptionModeFromAccountRow({
+                    encryptionMode: params.verifiedMachine.encryptionMode,
+                });
+                machineEncryptionMode = mode.status === "ready" ? mode.mode : null;
+                return !params.claimRequest || (
+                    params.verifiedMachine.installationId === params.claimRequest.machineInstallationId
+                    && params.claimRequest.expiresAt.getTime() > now.getTime()
+                ) ? now : null;
+            }
             const machine = await tx.machine.findFirst({
                 where: { ...(params.scope === 'workflow' && params.claimRequest ? {} : { accountId: params.accountId }), id: params.machineId, ...persistentMachineWhere,
                     revokedAt: null, replacedByMachineId: null },
@@ -879,7 +912,6 @@ export async function claimAutomationRun(params: {
             machineInstallationId = machine?.installationId ?? null;
             const mode = machine?.account && resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
             machineEncryptionMode = mode?.status === 'ready' ? mode.mode : null;
-            const now = new Date();
             return machine && (!params.claimRequest || (
                 machine.installationId === params.claimRequest.machineInstallationId
                 && params.claimRequest.expiresAt.getTime() > now.getTime()
@@ -975,6 +1007,7 @@ export async function claimAutomationRun(params: {
             runIds: candidateRunIds,
         });
 
+        const cappedRulesAtCapacity = new Map<string, boolean>();
         for (let candidate of candidates) {
             const candidateState = candidate.state;
             if (candidate.triggerId) {
@@ -986,6 +1019,22 @@ export async function claimAutomationRun(params: {
                     }, select: { id: true } });
                     if (active) continue;
                 }
+            }
+            if (
+                candidateState === "queued"
+                && candidate.automationId !== null
+                && typeof candidate.automation?.maxConcurrentRuns === "number"
+            ) {
+                const maxConcurrentRuns = candidate.automation.maxConcurrentRuns;
+                let atCapacity = cappedRulesAtCapacity.get(candidate.automationId);
+                if (atCapacity === undefined) {
+                    const activeCount = await tx.automationRun.count({
+                        where: buildAutomationRuleOccupancyWhere(params.accountId, candidate.automationId),
+                    });
+                    atCapacity = activeCount >= maxConcurrentRuns;
+                    cappedRulesAtCapacity.set(candidate.automationId, atCapacity);
+                }
+                if (atCapacity) continue;
             }
             if (!isClaimCandidateState(candidateState)) {
                 continue;
