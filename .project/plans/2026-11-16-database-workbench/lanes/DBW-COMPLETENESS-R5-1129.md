@@ -88,13 +88,13 @@ Audited all 336 rows against HEAD `042a5ec210e8`, the November 27–29 lane verd
 
 ## Release checks
 
-- **R036** Run shipped PostgreSQL, SQLite and MySQL driver compatibility on supported release platforms and actual managed tenant combinations.
-- **R079** Verify signed installed Desktop and physical iOS and Android rendering, keyboard and recovery.
-- **R187** Run the remaining real Cloudflare Pages/Wrangler, enrolled collector redeploy and selected Move/Off on a verified public HTTPS Domain.
-- **R209** Verify real hosted OTLP workloads, supported vendor tenant and region variants, and owned HTTPS/DNS.
-- **Q055** Run the release QA journey for R209 on real vendor and tenant/platform combinations.
-- **Q080** Run the release QA journey for R036 and R079 on shipped drivers, physical devices and signed installed Desktop.
-- **Q019** Run hosted Supabase Preview/Production branching and retry with a real authorized hosted project.
-- **R234** Run create, link, readback and lifecycle against real authorized vendor tracker tenancy.
+- **R036** Runnable and passed through the Workbench drivers. PostgreSQL 14/16/17/18 on nl1, MySQL 8.0/8.4 on nl3, and SQLite on nl1 and mac-host. MariaDB 11.8 returned the expected unsupported result. Managed tenant combinations need authorized tenants. Exact published binaries remain release validation.
+- **R079** Host smoke ran. mac-host booted iOS 26.4 via Argent and opened signed installed Desktop 0.2.12. mac-outer booted Android API 36 and Argent attached to the headless ARM64 API 34 emulator on mac-host. Current native Workbench rendering, keyboard and recovery can run with carrying QA builds and a QA Home. Physical-device and release signing/distribution steps remain release checks.
+- **R187** Runnable with an authorized Pages/Wrangler project, verified public HTTPS Domain and enrolled collector from O-DEPLOY or Providers ORCH. The Cloudflare QA token and Pages list returned HTTP 200. O-DEPLOY holds no matching fixture. Real route and DNS/TLS remain owed.
+- **R209** Runnable with an authorized instrumented workload, vendor tenant and region from Providers ORCH or the vendor owner, plus owned HTTPS/DNS from O-DEPLOY or the Domain owner. No matching fixture was identified. Release-owned vendor/platform combinations remain release QA.
+- **Q055** Shares the R209 hosted workload, tenant, region and owned HTTPS/DNS prerequisite. The exact vendor/platform combinations require their real infrastructure.
+- **Q080** Driver matrix and native host smoke ran. The joined Workbench journey can run with carrying mobile and installed Desktop builds plus the QA Home. Physical-device and release signing/distribution steps remain release QA.
+- **Q019** Runnable with an authorized Supabase project with Preview branching, from Providers ORCH or the project owner. The QA token returned HTTP 200 for project listing, with zero candidates matching the QA name filter. O-DEPLOY holds no shared branching fixture.
+- **R234** Runnable in an authorized issue-enabled `hapier-qa` repository with a scoped per-command `GH_TOKEN` from the org maintainer or Providers ORCH. Public discovery confirmed the org and two issue-enabled repos. No authorized DBW tracker or credential was identified.
 
 The joined E2EE ship gate remains open. Cut 62 Companion and Cut 61 visual acceptance had no terminal replay at the audit boundary. This digest used retained evidence and ran no product checks.
