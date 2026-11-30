@@ -187,6 +187,40 @@ import { dispatchEscapeToLayerStack, ESCAPE_LAYER_PRIORITIES, EscapeLayerProvide
 
 
 describe('MonacoEditorSurface (web)', () => {
+    it('commits once per controlled edit after Monaco takes over from the fallback', async () => {
+        setupMonacoGlobals();
+        let text = 'select 1';
+        let publishEdit: ((event: { changes: readonly unknown[] }) => void) | undefined;
+        createModelSpy.mockReturnValueOnce({ getValue: () => text, getLineCount: () => 1, dispose() {} });
+        createEditorSpy.mockReturnValueOnce({
+            ...createEditorSpy.getMockImplementation()!(),
+            onDidChangeModelContent(listener: typeof publishEdit) {
+                publishEdit = listener;
+                return { dispose() {} };
+            },
+        });
+        const commits = vi.fn();
+        const onReady = vi.fn();
+        function ControlledEditor() {
+            const [value, setValue] = React.useState(text);
+            return <React.Profiler id="Monaco" onRender={commits}>
+                <MonacoEditorSurface value={value} onChange={setValue} onReady={onReady}
+                    language="sql" resetKey="console" changeDebounceMs={0} />
+            </React.Profiler>;
+        }
+        await renderScreen(<ControlledEditor />);
+        expect(onReady).toHaveBeenCalled();
+        expect(publishEdit).toBeTypeOf('function');
+        commits.mockClear();
+        for (const digit of ['2', '3', '4']) {
+            await act(async () => {
+                text = 'select ' + digit;
+                publishEdit!({ changes: [] });
+            });
+        }
+        expect(commits).toHaveBeenCalledTimes(3);
+    });
+
     it.each(['pending', 'preview'] as const)('dismisses next-edit %s through the real Escape layer without taking IME or list Escape', async phase => {
         vi.useFakeTimers();
         setupMonacoGlobals();

@@ -509,13 +509,15 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
         onChangeRef.current = props.onChange;
     }, [props.onChange]);
 
-    React.useEffect(() => {
-        latestValueRef.current = props.value;
-        setFallbackValue(props.value);
-    }, [props.value]);
-
     const [readySurface, setReadySurface] = React.useState<Readonly<{ runtime: ReturnType<typeof createMonacoInlineSuggestions> | null }> | null>(null);
     const ready = readySurface?.runtime != null;
+    React.useEffect(() => {
+        latestValueRef.current = props.value;
+    }, [props.value]);
+    React.useEffect(() => {
+        // The mounted engine owns its document. Only the editable fallback needs a React value.
+        if (!ready) setFallbackValue(latestValueRef.current);
+    }, [props.value, ready]);
     useMonacoEscapeLayer({ editorRef, inline: readySurface?.runtime ?? null, nextEditRef: nextEditRuntimeRef, find });
     const language = resolveMonacoLanguageId(props.language);
     const wrapLines = props.wrapLines ?? true;
