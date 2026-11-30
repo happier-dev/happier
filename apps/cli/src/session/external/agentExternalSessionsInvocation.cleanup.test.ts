@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { logger } from '@/ui/logger';
 import { invokeBoundedExternalSessionsOperation } from './agentExternalSessionsInvocation';
 
 it.each([false, true])('awaits finite native lease retirement after the callback settles (failure: %s)', async fail => {
@@ -33,17 +34,31 @@ it.each([false, true])('awaits finite native lease retirement after the callback
     expect(events).toEqual(['native-settled', 'cleanup', 'retired']);
 });
 
-it('retires every retained finite lease when one retirement fails', async () => {
+it.each([false, true])('reports cleanup failure without replacing the operation outcome (operation rejects: %s)', async fail => {
     const retired: string[] = [];
-    const result = await invokeBoundedExternalSessionsOperation({
-        signal: new AbortController().signal, retirementSignal: new AbortController().signal,
-        isCurrent: () => true,
-        operation(_signal, _deadline, retainCleanup) {
-            retainCleanup({ async dispose() { retired.push('first'); } });
-            retainCleanup({ async dispose() { retired.push('second'); throw new Error('Native retirement failed'); } });
-            return 'history';
-        },
-    });
-    expect(retired).toEqual(['second', 'first']);
-    expect(result).toMatchObject({ status: 'rejected' });
+    const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    try {
+        const result = await invokeBoundedExternalSessionsOperation({
+            signal: new AbortController().signal, retirementSignal: new AbortController().signal,
+            isCurrent: () => true,
+            operation(_signal, _deadline, retainCleanup) {
+                retainCleanup({ async dispose() { retired.push('first'); } });
+                retainCleanup({ async dispose() { retired.push('second'); throw new Error('Private native cleanup detail'); } });
+                retainCleanup({ dispose() { retired.push('third'); throw new Error('Private synchronous cleanup detail'); } });
+                if (fail) throw new RangeError('Native read failed');
+                return 'history';
+            },
+        });
+        expect(retired).toEqual(['third', 'second', 'first']);
+        expect(result).toEqual(fail
+            ? { status: 'rejected', reason: 'operation_range_error' }
+            : { status: 'fulfilled', value: 'history' });
+        expect(log.mock.calls).toEqual([[
+            expect.stringContaining('cleanup'),
+            { failedCount: 2 },
+        ]]);
+        expect(JSON.stringify(log.mock.calls)).not.toContain('Private');
+    } finally {
+        log.mockRestore();
+    }
 });

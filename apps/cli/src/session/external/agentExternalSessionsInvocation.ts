@@ -1086,9 +1086,9 @@ export async function invokeBoundedExternalSessionsOperation<T>(params: Readonly
             } finally {
                 // The leaf's process custody settles before its material lease.
                 // Cancellation may already have returned through the race below.
-                const retired = await Promise.allSettled(cleanups.reverse().map(cleanup => cleanup.dispose()));
-                const failure = retired.find(result => result.status === 'rejected');
-                if (failure?.status === 'rejected') throw failure.reason;
+                const retired = await Promise.allSettled(cleanups.reverse().map(async cleanup => await cleanup.dispose()));
+                const failedCount = retired.filter(result => result.status === 'rejected').length;
+                if (failedCount > 0) logger.warnLocalFile('[ExternalSessions] operation cleanup failed', { failedCount });
             }
         })
         .then(
