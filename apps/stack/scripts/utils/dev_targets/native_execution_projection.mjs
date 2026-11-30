@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -207,34 +207,112 @@ export async function writeNativeExecutionProjection({ configPath, outputPath, r
   await rename(temporary, outputPath);
 }
 
+export async function prepareCommandProtocolExports({
+  repository, executorRepository = fileURLToPath(new URL('../../../../../', import.meta.url)),
+  argv = [], env = process.env, signal,
+}) {
+  repository = resolve(repository);
+  executorRepository = resolve(executorRepository);
+  const packageRoot = join(repository, 'packages/protocol');
+  const generator = join(packageRoot, 'scripts/generate-exports.mjs');
+  if (!existsSync(generator)) return;
+  const prepare = async () => {
+    // Export formats belong to the target checkout, including historical worktrees.
+    signal?.throwIfAborted();
+    const { prepareProtocolExports } = await import(pathToFileURL(generator).href);
+    const { resolveWorkspaceBundlePublicationMode } = await import('../../../../../scripts/workspaces/workspaceBundlePublication.mjs');
+    await prepareProtocolExports({ packageRoot, env, signal, publicationMode: resolveWorkspaceBundlePublicationMode({ argv, env }) });
+    signal?.throwIfAborted();
+  };
+  if (repository === executorRepository || !existsSync(join(repository, 'package.json'))) return await prepare();
+
+  const { inspectBorrowedNodeModulesLink, inspectDependencyRefresh, withDependencyConsumption,
+    withDependencyRefreshLock, assertDependenciesReady } = await import('../proc/dependency_refresh.mjs');
+  if (isYarnWorkspace(JSON.parse(await readFile(join(repository, 'package.json'), 'utf8')))) {
+    await assertDependenciesReady({ installDir: repository, env, signal });
+    return await prepare();
+  }
+  const readEnv = { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
+  const unavailable = reason => Object.assign(
+    new Error(`HAPPIER_PROTOCOL_GENERATOR_TOOLS_UNAVAILABLE at ${repository}: ${reason}. Prepare the matching dependencies through the worker install owner.`),
+    { code: 'HAPPIER_PROTOCOL_GENERATOR_TOOLS_UNAVAILABLE' },
+  );
+  const inspect = async (installDir, inspectEnv = readEnv) => {
+    try {
+      return await inspectDependencyRefresh({ installDir, env: inspectEnv });
+    } catch (error) {
+      if (error.code === 'HAPPIER_DEPENDENCIES_BORROWED') throw unavailable(error.message);
+      throw error;
+    }
+  };
+  // Wait out any temporary tool mount before deciding whether this checkout
+  // owns an installation, has a persistent lender, or needs a finite loan.
+  const current = await withDependencyConsumption({
+    installDir: repository, env: readEnv, signal, stableCheckout: true,
+  }, async () => {
+    const borrowed = await inspectBorrowedNodeModulesLink(repository);
+    if (borrowed) return { lender: dirname(borrowed) };
+    if ((await inspect(repository)).required) return {};
+    await prepare();
+    return { prepared: true };
+  });
+  if (current.prepared) return;
+  const lender = current.lender ?? executorRepository;
+  const targetEnv = current.lender ? { ...readEnv, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: lender } : readEnv;
+  return await withDependencyConsumption({ installDir: lender, env: readEnv, signal, stableCheckout: true }, async () => {
+    const installed = await inspect(lender);
+    if (installed.required) throw unavailable(`no current dependency publication at ${lender}`);
+    const assertCompatible = async () => {
+      const target = await inspect(repository, targetEnv);
+      if (installed.installedIdentity !== target.installIdentity) {
+        throw unavailable(`installed dependencies at ${lender} differ from the sibling's dependency inputs`);
+      }
+    };
+    if (current.lender) {
+      await assertCompatible();
+      return await prepare();
+    }
+
+    const { mountInstalledNodeModules } = await import('../../../../../scripts/workspaces/buildInputConvergence.mjs');
+    await withDependencyRefreshLock({
+      installDir: repository, env: readEnv, signal, waitForTemporaryView: true,
+    }, async () => {
+      if (!(await inspect(repository)).required) return await prepare();
+      await assertCompatible();
+      const mounts = ['', 'packages/protocol'].map(dir => ({
+        sourceModules: join(lender, dir, 'node_modules'),
+        targetModules: join(repository, dir, 'node_modules'),
+      }));
+      const mounted = [];
+      try {
+        for (const mount of mounts) {
+          signal?.throwIfAborted();
+          const existing = await lstat(mount.targetModules).catch(error => {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+          });
+          if (existing) throw unavailable(`existing modules at ${mount.targetModules} have no matching publication`);
+          await mkdir(mount.targetModules);
+          mounted.push(mount.targetModules);
+          await mountInstalledNodeModules({ ...mount, excludedNames: ['@happier-dev', '.cache'] });
+        }
+        await prepare();
+      } finally {
+        for (const modules of mounted.toReversed()) await rm(modules, { recursive: true, force: true });
+      }
+    });
+  });
+}
+
 async function main() {
   if (process.argv[2] === '--prepare-protocol-exports') {
-    const packageRoot = join(resolve(process.argv[3]), 'packages/protocol');
-    const generator = join(packageRoot, 'scripts/generate-exports.mjs');
-    if (existsSync(generator)) {
-      // Publication runs before sync and imports the target's installed tools.
-      // Fresh siblings need the same installed-tree owner as local validation;
-      // the worker bootstrap cannot prepare this controller-side import.
-      const repository = resolve(process.argv[3]);
-      const executorRepository = fileURLToPath(new URL('../../../../../', import.meta.url));
-      if (repository !== resolve(executorRepository) && existsSync(join(repository, 'package.json'))) {
-        // A borrowed tree belongs to its lender and is consumed as installed;
-        // the worker replica still installs its own tree from this lockfile.
-        const { inspectBorrowedNodeModulesLink } = await import('../proc/dependency_refresh.mjs');
-        const lender = await inspectBorrowedNodeModulesLink(repository);
-        if (lender) {
-          process.stderr.write(`[dev-targets] ${repository} borrows node_modules from ${lender}; Protocol export publication uses those tools as installed\n`);
-        } else {
-          const { bootstrapRemoteDependencies } = await import('./remote_dependency_bootstrap.mjs');
-          await bootstrapRemoteDependencies({ repoDir: repository, toolsOnly: true });
-        }
-      }
-      // Export formats belong to the target checkout, including historical worktrees.
-      const { prepareProtocolExports } = await import(pathToFileURL(generator).href);
-      const { resolveWorkspaceBundlePublicationMode } = await import('../../../../../scripts/workspaces/workspaceBundlePublication.mjs');
-      await prepareProtocolExports({ packageRoot, publicationMode: resolveWorkspaceBundlePublicationMode({
-        argv: process.argv.slice(4), env: process.env,
-      }) });
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, cancel);
+    try {
+      await prepareCommandProtocolExports({ repository: process.argv[3], argv: process.argv.slice(4), signal: stop.signal });
+    } finally {
+      for (const signal of ['SIGINT', 'SIGTERM']) process.removeListener(signal, cancel);
     }
     return;
   }

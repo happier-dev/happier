@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
+import { inspectDependencyRefresh, publishDependencyRefreshMarker, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
 
 const entry = fileURLToPath(new URL('./native_execution_projection.mjs', import.meta.url));
 
@@ -22,7 +24,7 @@ for (const mode of ['live', 'artifact']) {
     await writeFile(join(packageRoot, 'export-aliases.json'), '{}');
     await writeFile(join(packageRoot, 'scripts/generate-exports.mjs'), `
       import { writeFile } from 'node:fs/promises';
-      import { delimiter, join } from 'node:path';
+      import { delimiter, dirname, join } from 'node:path';
       export async function prepareProtocolExports({ packageRoot, publicationMode }) {
         await writeFile(join(packageRoot, 'target-generator.json'), JSON.stringify({ packageRoot, publicationMode }));
       }
@@ -52,7 +54,7 @@ test('protocol preparation leaves a checkout without a generator unchanged', asy
 
 // Only the external installer is replaced: dependency admission, readiness,
 // publication and the target generator all run through their real owners.
-test('cold sibling prepares generator dependencies and warm publication reuses them', {
+test('cold sibling refuses before allocating a controller install when compatible tools are unavailable', {
   skip: process.platform === 'win32' ? 'POSIX installer executable fixture' : false,
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-protocol-cold-'));
@@ -68,10 +70,13 @@ test('cold sibling prepares generator dependencies and warm publication reuses t
   await mkdir(join(protocol, 'scripts'), { recursive: true });
   await writeFile(join(protocol, 'package.json'), '{"name":"@happier-dev/protocol","type":"module"}');
   await writeFile(join(protocol, 'scripts/generate-exports.mjs'), `
-    import { writeFile } from 'node:fs/promises';
+    import { once } from 'node:events';
+    import { stat, writeFile } from 'node:fs/promises';
     import { ready } from 'generator-tool';
-    export async function prepareProtocolExports({ packageRoot }) {
-      await writeFile(packageRoot + '/prepared', String(ready));
+    export async function prepareProtocolExports({ packageRoot, signal }) {
+      const { ino } = await stat(new URL('../../node_modules/generator-tool/index.js', 'file://' + packageRoot + '/'));
+      await writeFile(packageRoot + '/prepared', JSON.stringify({ ready, ino }));
+      if (signal) await once(signal, 'abort');
     }
   `);
   const bin = join(root, 'bin');
@@ -92,11 +97,64 @@ test('cold sibling prepares generator dependencies and warm publication reuses t
       CI: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_STACK_SKIP_REFRESH_DEPS: '',
       HAPPIER_STACK_DISABLE_REFRESH_DEPS: '', npm_execpath: '', npm_lifecycle_event: '' },
   });
-  for (const state of ['cold', 'warm']) {
-    const result = prepare();
-    assert.equal(result.status, 0, state + ': ' + result.stderr);
-    assert.equal(await readFile(join(protocol, 'prepared'), 'utf8'), 'true');
+  const result = prepare();
+  assert.notEqual(result.status, 0, 'the cold sibling installed a new controller dependency tree');
+  assert.match(result.stderr, /HAPPIER_PROTOCOL_GENERATOR_TOOLS_UNAVAILABLE/u);
+  assert.match(result.stderr, /worker/u);
+  await assert.rejects(access(join(root, 'node_modules')), { code: 'ENOENT' });
+
+  const lender = await mkdtemp(join(tmpdir(), 'hstack-protocol-lender-'));
+  t.after(() => rm(lender, { recursive: true, force: true }));
+  await cp(root, lender, { recursive: true });
+  const tool = join(lender, 'node_modules/generator-tool');
+  await mkdir(tool, { recursive: true });
+  await writeFile(join(tool, 'package.json'), JSON.stringify({ type: 'module', exports: './index.js' }));
+  await writeFile(join(tool, 'index.js'), 'export const ready = true;');
+  await mkdir(join(lender, 'node_modules/@tools/probe'), { recursive: true });
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: lender });
+  await publishDependencyRefreshMarker({ installDir: lender, identity: installIdentity });
+  const options = { repository: root, executorRepository: lender };
+  await prepareCommandProtocolExports(options);
+  assert.deepEqual(JSON.parse(await readFile(join(protocol, 'prepared'), 'utf8')), {
+    ready: true, ino: (await stat(join(tool, 'index.js'))).ino,
+  });
+  await assert.rejects(access(join(root, 'node_modules')), { code: 'ENOENT' });
+  await assert.rejects(access(join(protocol, 'node_modules')), { code: 'ENOENT' });
+
+  await rm(join(protocol, 'prepared'));
+  const cancellation = new AbortController();
+  const preparation = assert.rejects(
+    prepareCommandProtocolExports({ ...options, signal: cancellation.signal }), { name: 'AbortError' },
+  );
+  try {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const prepared = await access(join(protocol, 'prepared')).then(() => true, () => false);
+      if (prepared) break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await access(join(protocol, 'prepared'));
+    assert.equal((await stat(join(root, 'node_modules/generator-tool/index.js'))).ino,
+      (await stat(join(tool, 'index.js'))).ino);
+    const successor = prepareCommandProtocolExports(options).then(
+      () => ({ completed: true }), error => ({ error }),
+    );
+    cancellation.abort();
+    await preparation;
+    assert.deepEqual(await successor, { completed: true });
+  } finally {
+    cancellation.abort();
+    await preparation;
   }
+  await assert.rejects(access(join(root, 'node_modules')), { code: 'ENOENT' });
+  await assert.rejects(access(join(protocol, 'node_modules')), { code: 'ENOENT' });
+  assert.match(await readFile(join(tool, 'index.js'), 'utf8'), /ready/u);
+
+  await writeFile(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9\nsettings: { excludeLinksFromLockfile: true }\n');
+  await assert.rejects(prepareCommandProtocolExports(options), {
+    code: 'HAPPIER_PROTOCOL_GENERATOR_TOOLS_UNAVAILABLE',
+    message: /differ from the sibling's dependency inputs/u,
+  });
+  await assert.rejects(access(join(root, 'node_modules')), { code: 'ENOENT' });
 });
 
 // A private sibling worktree borrows its owner's node_modules. Publication
@@ -132,6 +190,12 @@ test('borrowed sibling publishes exports with its lender tools without installin
   await mkdir(bin);
   await writeFile(join(bin, 'pnpm'), '#!/bin/sh\nexit 9\n'); // The borrowed tree is never installed into.
   await chmod(join(bin, 'pnpm'), 0o755);
+  for (const name of ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'packages/protocol/package.json']) {
+    await mkdir(join(lender, name, '..'), { recursive: true });
+    await writeFile(join(lender, name), await readFile(join(root, name)));
+  }
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: lender });
+  await publishDependencyRefreshMarker({ installDir: lender, identity: installIdentity });
   const result = spawnSync(process.execPath, [entry, '--prepare-protocol-exports', root], {
     encoding: 'utf8', env: { ...process.env, PATH: bin + delimiter + process.env.PATH,
       CI: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_STACK_SKIP_REFRESH_DEPS: '',
@@ -139,5 +203,142 @@ test('borrowed sibling publishes exports with its lender tools without installin
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(await readFile(join(protocol, 'prepared'), 'utf8'), 'lender');
-  assert.match(result.stderr, /borrows node_modules/);
+});
+
+test('finite worker validation keeps private links and caches and recovers interrupted views', {
+  skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+}, async t => {
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'hstack-finite-reader-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const lender = join(root, 'worker');
+  const packet = join(root, 'packet');
+  const commandTemp = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(commandTemp, { recursive: true, force: true }));
+  const packageDir = 'packages/example';
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp };
+  for (const repo of [lender, packet]) {
+    await mkdir(join(repo, packageDir), { recursive: true });
+    await writeFile(join(repo, 'package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+    await writeFile(join(repo, 'pnpm-lock.yaml'), '# same worker installation\n');
+    await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    await writeFile(join(repo, packageDir, 'package.json'), JSON.stringify({ name: '@happier-dev/example' }));
+    await writeFile(join(repo, packageDir, 'owner'), repo);
+  }
+  const lenderTool = join(lender, 'node_modules', '@tools', 'configured', 'index.cjs');
+  await mkdir(dirname(lenderTool), { recursive: true });
+  await writeFile(lenderTool, 'module.exports = 42;');
+  const selected = await inspectDependencyRefresh({ installDir: lender, env });
+  await publishDependencyRefreshMarker({ installDir: lender, identity: selected.installIdentity });
+
+  const packetModules = join(packet, 'node_modules');
+  const packageModules = join(packet, packageDir, 'node_modules');
+  const verifyBorrow = async ({ borrowed, env: packetEnv }) => {
+    assert.equal(borrowed, true);
+    assert.equal(packetEnv.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR, lender);
+    assert.equal((await stat(join(packetModules, '@tools/configured/index.cjs'))).ino, (await stat(lenderTool)).ino);
+    assert.equal(await readFile(join(packetModules, '@happier-dev/example/owner'), 'utf8'), packet);
+    await mkdir(join(packageModules, '.cache'));
+    assert.deepEqual(await readdir(join(packet, packageDir)).then(names => names.sort()), ['node_modules', 'owner', 'package.json']);
+  };
+  const checkRetired = async () => {
+    await assert.rejects(stat(packetModules), { code: 'ENOENT' });
+    await assert.rejects(stat(packageModules), { code: 'ENOENT' });
+    assert.equal(await readFile(lenderTool, 'utf8'), 'module.exports = 42;');
+  };
+  const call = (run, signal) => withRemoteValidationDependencies({
+    repoDir: packet, workerRepoDir: lender, env, signal, log: () => {},
+  }, run);
+  await call(verifyBorrow);
+  await checkRetired();
+
+  const ready = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const first = call(async options => {
+    await verifyBorrow(options);
+    ready.resolve();
+    await release.promise;
+  });
+  await ready.promise;
+  let secondStarted = false;
+  const second = call(async options => {
+    secondStarted = true;
+    if (options.borrowed) await verifyBorrow(options);
+    return options.borrowed;
+  });
+  // A second request must queue behind custody and cannot dispatch a
+  // bootstrap through the first request's mounted tools.
+  await new Promise(resolve => setTimeout(resolve, 25));
+  const ranConcurrently = secondStarted;
+  release.resolve();
+  const [, borrowedAgain] = await Promise.all([first, second]);
+  assert.equal(borrowedAgain, true);
+  assert.equal(ranConcurrently, false);
+  await checkRetired();
+
+  const controller = new AbortController();
+  const failure = new Error('cancelled by existing run owner');
+  await assert.rejects(call(async options => {
+    await verifyBorrow(options);
+    controller.abort(failure);
+    controller.signal.throwIfAborted();
+  }, controller.signal), error => error === failure);
+  await checkRetired();
+
+  const lenderCache = join(lender, 'node_modules', '.vite');
+  await mkdir(lenderCache);
+  await writeFile(join(lenderCache, 'before'), 'worker cache bytes');
+  const snapshot = async directory => Object.fromEntries(await Promise.all((await readdir(directory, { recursive: true, withFileTypes: true }))
+    .map(async entry => {
+      const path = join(entry.parentPath, entry.name);
+      const content = entry.isFile() ? await readFile(path, 'base64') : entry.isSymbolicLink() ? await readlink(path) : null;
+      return [path.slice(directory.length), content];
+    })));
+  await writeFile(join(packet, 'reader.test.mjs'), "import { test, expect } from 'vitest'; test('reader', () => expect(42).toBe(42));");
+  const vitest = fileURLToPath(new URL('../../../../../node_modules/vitest/vitest.mjs', import.meta.url));
+  await symlink(dirname(vitest), join(lender, 'node_modules', 'vitest'), 'dir');
+  const before = await snapshot(lender);
+  await call(async ({ borrowed, env }) => {
+    assert.equal(borrowed, true);
+    const result = spawnSync(process.execPath, [vitest, 'run', 'reader.test.mjs', '--maxWorkers=1'], {
+      cwd: packet, env, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const writes = await snapshot(join(packetModules, '.vite'));
+    assert.ok(Object.keys(writes).some(path => path.endsWith('/results.json')));
+  });
+  assert.deepEqual(await snapshot(lender), before, 'real Vitest must leave the lender byte-unchanged');
+  await checkRetired();
+
+  await writeFile(join(packet, 'pnpm-lock.yaml'), '# different dependencies\n');
+  await call(async ({ borrowed }) => {
+    assert.equal(borrowed, false);
+    await checkRetired();
+  });
+  await writeFile(join(packet, 'pnpm-lock.yaml'), '# same worker installation\n');
+
+  const interruptedTemp = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(interruptedTemp, { recursive: true, force: true }));
+  const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { withRemoteValidationDependencies } from ${JSON.stringify(new URL('./remote_validation_dependency_view.mjs', import.meta.url).href)};
+    const [repoDir, workerRepoDir] = process.argv.slice(1);
+    await withRemoteValidationDependencies({ repoDir, workerRepoDir }, ({ borrowed }) => {
+      if (!borrowed) process.exit(3);
+      process.kill(process.pid, 'SIGKILL');
+    });
+  `, packet, lender], { env: { ...env, TMPDIR: interruptedTemp, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: interruptedTemp }, encoding: 'utf8' });
+  assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr || interrupted.stdout);
+  assert.ok((await stat(packetModules)).isDirectory());
+  const refreshed = await withDependencyRefresh({
+    installDir: packet, env: { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '0' },
+  }, async () => {
+    await checkRetired();
+    await mkdir(packetModules);
+    await writeFile(join(packetModules, 'private-install'), 'fresh ordinary preparation');
+  });
+  assert.equal(refreshed.refreshed, true);
+  assert.equal(await readFile(join(packetModules, 'private-install'), 'utf8'), 'fresh ordinary preparation');
+  assert.deepEqual(await snapshot(lender), before);
+  await assert.rejects(stat(interruptedTemp), { code: 'ENOENT' });
 });

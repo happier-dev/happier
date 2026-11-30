@@ -508,7 +508,7 @@ if [ -n "$command_temp_parent" ]; then
   # /var/tmp/hstack-XXXXXX is 22 bytes, independent of the target name.
   command_temp=$(mktemp -d "$command_temp_parent/hstack-XXXXXX") || exit 1
   command_temp_token=$(heavyweight_process_token "$$")
-  export TMPDIR="$command_temp"
+  export TMPDIR="$command_temp" HAPPIER_REMOTE_EXEC_COMMAND_TEMP="$command_temp"
 fi
 # The dispatcher has already projected the worker's login PATH. Select Node
 # from that same environment before handing off to the non-login payload.

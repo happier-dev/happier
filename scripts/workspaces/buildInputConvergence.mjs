@@ -219,9 +219,9 @@ export async function mountInstalledNodeModules({ sourceModules, targetModules, 
  * Reuse installed tools, resolving captured first-party packages inside the
  * capture and tooling-only workspaces through their existing source owners.
  * Publishers must never write through a link into live node_modules.
- * @param {{ sourceDir: string, captureDir: string, workspaceDirs: string[], capturedFiles?: string[], capturedOnly?: boolean }} input
+ * @param {{ sourceDir: string, captureDir: string, workspaceDirs: string[], capturedFiles?: string[], capturedOnly?: boolean, modulesViewDir?: string }} input
  */
-export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, capturedFiles = [], capturedOnly = false }) {
+export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, capturedFiles = [], capturedOnly = false, modulesViewDir = captureDir }) {
   const workspaces = new Map();
   for (const dir of workspaceDirs) {
     const capturedDir = join(captureDir, dir);
@@ -254,9 +254,9 @@ export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir
   const installedRoot = generation ? join(resolveDependencyGenerationContainer(sourceDir), generation) : sourceDir;
   for (const dir of ['', ...workspaceDirs]) {
     const sourceModules = join(installedRoot, dir, 'node_modules');
-    const modules = join(captureDir, dir, 'node_modules');
-    // Exact-tree checks may write compiler caches that must stay with the capture.
-    const excludedNames = capturedOnly ? ['@happier-dev', '.cache'] : ['@happier-dev'];
+    const modules = join(modulesViewDir, dir, 'node_modules');
+    // Compiler and runner caches are writes owned by the capture.
+    const excludedNames = capturedOnly ? ['@happier-dev', '.cache', '.vite', '.vite-temp'] : ['@happier-dev'];
     await mountInstalledNodeModules({ sourceModules, targetModules: modules, excludedNames });
     await mkdir(join(modules, '@happier-dev'), { recursive: true });
     const installedWorkspaces = capturedOnly ? [] : await readdir(join(sourceModules, '@happier-dev')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });

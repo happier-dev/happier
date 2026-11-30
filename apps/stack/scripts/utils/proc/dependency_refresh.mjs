@@ -17,6 +17,7 @@ import { redactFailureDiagnostic } from './proc.mjs';
 import { inspectUiPostinstallOutputs } from './ui_postinstall.mjs';
 import { inspectPatchHashDrift, relockPatchHashes, validateRegisteredPatches } from './patch_hash_relock.mjs';
 import { createWorkspaceBuildWaitNotifier } from './workspaceBuildWaitNotifier.mjs';
+import { reapHistoricalTempRoots } from '../dev_targets/historical_temp_roots.mjs';
 import { admitDependencyReaders, closeDependencyReaderAdmission, DEPENDENCY_LOCK_STALE_AFTER_MS, dependencyWriterEnv, hasDependencyReadLock, inheritedDependencyWriter, waitForDependencyReaders, withDependencyReadLock } from './dependency_consumption.mjs';
 import { assertDependencyGenerationInstalled, createDependencyGeneration, flipDependencyGeneration, newDependencyGenerationName, resolveDependencyGenerationContainer, isDependencyGenerationManaged, moveInPlaceInstallationIntoGeneration, pruneDependencyGenerations, readCurrentDependencyGeneration, readRegisteredDependencyProcesses, retainDependencyGeneration, retargetGenerationWorkspaceLinks } from './dependency_generations.mjs';
 
@@ -80,10 +81,12 @@ export function resolveLockedInstallEnv(env = process.env, { lockPath, owner } =
 /** Managed dependency writers admit ordinary readers while staging and
  * waiting for finite checkout builds. The first mutation mark closes admission
  * immediately before changing installed paths (`markDependencyMutation`). */
-export async function withDependencyRefreshLock({ installDir, env = process.env, signal, wait = true, isRequired, admitReaders: admitRequested = false }, action) {
+export async function withDependencyRefreshLock({ installDir, env = process.env, signal, wait = true, isRequired, admitReaders: admitRequested = false, waitForTemporaryView = false }, action) {
   signal?.throwIfAborted();
   const admitReaders = admitRequested || isDependencyGenerationManaged(installDir);
-  await assertDependencyTreeWritable(installDir);
+  // A temporary capture owns the same gate until its borrowed mounts are
+  // gone. Its successor must check writability inside that gate.
+  if (!waitForTemporaryView) await assertDependencyTreeWritable(installDir, { allowTemporaryView: true });
   const lockPath = resolveDependencyRefreshLockPath(installDir, env);
   const inherited = dependencyWriters.getStore();
   const owner = inherited?.get(lockPath);
@@ -106,6 +109,7 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
   let required = true;
   let judgedThisTurn = false;
   const shouldAcquire = isRequired && (async () => {
+    if (await readTemporaryDependencyViewOwner(join(installDir, 'node_modules'))) return true;
     const publication = await readJsonIfExists(`${lockPath}.generation`);
     const completed = publication?.completedGeneration ?? null;
     // The existing publisher wakes all waiters. Reinspect canonical freshness
@@ -118,6 +122,8 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
     return required;
   });
   return await withJsonOwnerFileLock(async context => {
+    const recoveredView = await retireInterruptedDependencyView(installDir);
+    if (waitForTemporaryView || recoveredView) await assertDependencyTreeWritable(installDir);
     // A need judged while queueing can disappear without a publication (the
     // previous holder's work, or an input edit reverted meanwhile). Judge it
     // once more at this writer's turn, before draining every consumer for
@@ -233,6 +239,11 @@ export async function waitForDependencyRefreshWriter({ installDir, env = process
   if (dependencyWriters.getStore()?.get(lockPath)?.active) return false;
   if (inheritedDependencyWriter(lockPath, env)) return false;
   if (hasDependencyReadLock(lockPath, env)) return false;
+  // A temporary replica view is disposable, but only a writer turn may
+  // settle it. This keeps every readiness and preparation caller on one path.
+  if (await readTemporaryDependencyViewOwner(join(installDir, 'node_modules'))) {
+    await withDependencyRefreshLock({ installDir, env, signal }, async () => {});
+  }
   // A gate may only be draining existing consumers. Readiness observes
   // installed-byte mutation, as decided by the publication owner, not a
   // request for future mutation custody.
@@ -334,9 +345,56 @@ function dependenciesBorrowed(installDir, linkTarget) {
     { code: 'HAPPIER_DEPENDENCIES_BORROWED', installDir, linkTarget });
 }
 
-async function assertDependencyTreeWritable(installDir) {
+export function isRoutedCommandScratch(path) {
+  return process.platform === 'linux' && typeof path === 'string' && dirname(path) === '/var/tmp'
+    && /^hstack-[a-zA-Z0-9]{6}$/.test(basename(path));
+}
+
+export function temporaryDependencyViewMarker(modules) {
+  return join(modules, '.happier-validation-dependency-view');
+}
+
+async function readTemporaryDependencyViewOwner(modules) {
+  if (process.platform !== 'linux') return null;
+  try {
+    const info = await lstat(modules);
+    if (!info.isDirectory() || info.uid !== process.getuid()) return null;
+    const owner = await readlink(temporaryDependencyViewMarker(modules));
+    return isRoutedCommandScratch(owner) ? owner : null;
+  } catch (error) {
+    if (['ENOENT', 'EINVAL', 'ENOTDIR'].includes(error.code)) return null;
+    throw error;
+  }
+}
+
+/** The caller owns replica mutation custody. Command scratch owns the
+ * running process lifetime, including descendants of a killed borrower. */
+async function retireInterruptedDependencyView(installDir) {
+  const rootModules = join(installDir, 'node_modules');
+  const owner = await readTemporaryDependencyViewOwner(rootModules);
+  if (!owner) return false;
+  reapHistoricalTempRoots(dirname(owner), '/proc', { candidateNames: [basename(owner)], minimumAgeMs: null });
+  if (await pathExists(owner)) {
+    throw Object.assign(new Error(`Borrowed dependency view still has command custody at ${owner}`), {
+      code: 'HAPPIER_DEPENDENCY_VIEW_BUSY',
+    });
+  }
+  const manifests = await collectWorkspacePackageJsonPaths(installDir);
+  const modules = [...manifests.map(path => join(dirname(path), 'node_modules')), rootModules];
+  // The root marker is the recovery entry point. Remove it after the scopes.
+  for (const path of new Set(modules)) {
+    if (await readTemporaryDependencyViewOwner(path) !== owner) continue;
+    await rm(path, { recursive: true, force: true });
+    console.error(`[dev-targets] retired an interrupted dependency view at ${path}`);
+  }
+  return true;
+}
+
+async function assertDependencyTreeWritable(installDir, { allowTemporaryView = false } = {}) {
   const target = await inspectBorrowedNodeModulesLink(installDir);
-  if (target !== null) throw dependenciesBorrowed(installDir, target);
+  if (target !== null && !(allowTemporaryView && await readTemporaryDependencyViewOwner(join(installDir, 'node_modules')))) {
+    throw dependenciesBorrowed(installDir, target);
+  }
 }
 
 function dependencyInputIdentityPath({ installDir, componentDir, inputPath }) {
