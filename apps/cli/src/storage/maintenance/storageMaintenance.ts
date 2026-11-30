@@ -21,7 +21,6 @@ export type StorageMaintenanceDeps = Readonly<{
   logs: Readonly<{ run(days: number | null, nowMs: number, input?: Readonly<{ beforeEffect?: () => Promise<void> }>): Promise<LogRetentionPassResult> }>;
   recordings: Pick<BrowserRecordingDaemonService, 'nextExpiryAtMs' | 'cleanupExpiredRecordings' | 'subscribeStorageChanges' | 'listStorageRecordings'>;
   runScheduledScan(): Promise<void>;
-  runAgentSessionCleanup?(policy: MachineStoragePolicyV1['agentSessionCleanup'], beforeEffect: () => Promise<void>): Promise<number>;
   activityLog: Pick<ActivityLog, 'append'>;
   actorAccountId: string;
   onError(error: unknown): void;
@@ -53,7 +52,6 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
   let inPass = false;
   let scheduleKey: string | undefined;
   let nextScanAt: number | null = null;
-  let startupCleanupPending = true;
 
   function clearTimer() { if (timer !== undefined) clearTimeout(timer); timer = undefined; }
   function arm(dueAt: number | null) {
@@ -85,18 +83,15 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     // Retention, Trash emptying, log pruning and scheduled scans act on the
     // user's policy only. Unknown policy is not a default; subscribePolicy wakes us.
     if (!policy) { clearTimer(); return; }
-    const runStartupCleanup = startupCleanupPending;
-    startupCleanupPending = false;
     const at = now();
     const key = JSON.stringify([policy.wholeDiskEnabled, policy.scheduledScan]);
     if (key !== scheduleKey) { scheduleKey = key; nextScanAt = scheduledAt(policy, at); }
     const counts = { logs: 0, recordings: 0, trashEntries: 0 };
-    let agentSessions = 0;
     let freedBytes = 0;
     async function recordHousekeeping() {
-      if (counts.logs || counts.recordings || counts.trashEntries || agentSessions) {
+      if (counts.logs || counts.recordings || counts.trashEntries) {
         await deps.activityLog.append({ v: 1, id: randomUUID(), at, kind: 'housekeeping', rule: 'housekeeping',
-          subject: { kind: 'housekeeping', ...counts, ...(agentSessions ? { agentSessions } : {}) },
+          subject: { kind: 'housekeeping', ...counts },
           freedBytes, outcome: 'done', attribution: { kind: 'unknown' } });
       }
     }
@@ -122,7 +117,7 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
         for (const outcome of result.outcomes) if (outcome.status === 'failed') deps.onError(Object.assign(new Error('Trash maintenance failed'), { outcome }));
       }
       entries = await store.list();
-    } catch (error) { deps.onError(error); }
+    } catch { deps.onError(new Error('Trash maintenance failed')); }
     if (!running) { await recordHousekeeping(); return; }
     try {
       const result = await deps.logs.run(policy.logRetentionDays, at, { beforeEffect });
@@ -145,11 +140,6 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
       if (result.failedRecordingIds.length) deps.onError(Object.assign(new Error('Recording expiry failed'), { recordingIds: result.failedRecordingIds }));
     } catch (error) { deps.onError(error); }
     if (!running) { await recordHousekeeping(); return; }
-    if (runStartupCleanup && deps.runAgentSessionCleanup && Object.keys(policy.agentSessionCleanup ?? {}).length) {
-      try { agentSessions = await deps.runAgentSessionCleanup(policy.agentSessionCleanup, beforeEffect); }
-      catch { deps.onError(new Error('Agent session cleanup failed')); }
-    }
-    if (!running) { await recordHousekeeping(); return; }
     let receiptFailure: Readonly<{ error: unknown }> | undefined;
     try { await recordHousekeeping(); } catch (error) { receiptFailure = { error }; }
     if (nextScanAt !== null && nextScanAt <= now() && await deps.isIdle() && running && deps.isOnPower()) {
@@ -161,7 +151,7 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     }
     // A concurrent committed Trash mutation may have happened during log/recording
     // awaits; this final read consumes it without reacting to our own notifications.
-    if (store) { try { entries = await store.list(); } catch (error) { deps.onError(error); } }
+    if (store) { try { entries = await store.list(); } catch { deps.onError(new Error('Trash listing failed')); } }
     const candidates = [nextLogAt, deps.recordings.nextExpiryAtMs(), ...entries.map(entry => entry.emptiesAt),
       nextScanAt !== null && nextScanAt > now() ? nextScanAt : null].filter((due): due is number => due !== null && due > now());
     // Failed/blocked due work waits for a canonical change edge, not a retry interval or a zero-delay loop.

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, rmdir } from 'node:fs/promises';
+import { lstat, rmdir } from 'node:fs/promises';
 import { z } from 'zod/mini';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -15,15 +15,13 @@ import { StorageCategoryAdapterError, type StorageCategoryAdapter, type StorageC
 
 const CATEGORY = 'agentSessions';
 const PRIMARY_PAYLOAD_LEAF = 'primary';
-const irreversible = { code: 'not_rebuildable' } as const;
-const caution: StorageCategoryVerdict = { verdict: 'caution', reason: irreversible, loses: [irreversible], collectable: true };
 const pathMemberSchema = z.strictObject({ path: z.string().check(z.minLength(1)), identity: z.strictObject({
     dev: z.string(), ino: z.string(), kind: z.enum(['file', 'directory']),
 }) });
 const ownerDataSchema = createStoredReadSchema(z.strictObject({ members: z.array(pathMemberSchema).check(z.minLength(1)) }));
 
 export function agentSessionStorageRef(primaryPath: string): StorageItemRefV1 {
-    const { itemId, path } = item(CATEGORY, primaryPath, caution);
+    const { itemId, path } = item(CATEGORY, primaryPath, held('facts_unavailable'));
     return { itemId, path };
 }
 
@@ -35,10 +33,9 @@ function sessionVerdict(row: AgentSessionInventoryItem, paths: readonly string[]
     if (context.sessions.some(session => session.running && session.agentId
         && areSameAgentRoutingIdentity(session.agentId, row.agentId) && session.nativeSessionId === row.remoteSessionId)
         || paths.some(path => context.inUse.paths.some(live => context.pathComparator.contains(path, live) || context.pathComparator.contains(live, path)))) return held('in_use');
-    if (!context.inUse.reliable || row.annotation === 'unknown') return held('facts_unavailable');
-    const reason = row.keptAtMs !== null ? { code: 'always_kept' as const }
-        : row.annotation === 'linked_without_transcript' ? { code: 'not_rebuildable' as const, detail: { cause: 'linked_without_transcript' } } : null;
-    return reason ? { verdict: 'keep', reason, loses: [reason], collectable: true } : caution;
+    // Standalone agents can reuse or open a log without daemon custody. A
+    // quiet transcript cannot prove that the native owner has released it.
+    return held('facts_unavailable');
 }
 
 async function inspect(path: string) {
@@ -89,53 +86,65 @@ function adapter(data: JsonValue): StorageCategoryAdapter {
     if (!parsed.success) throw new StorageCategoryAdapterError('owner_data_invalid');
     const [primary, ...associated] = parsed.data.members;
     if (!primary || primary.identity.kind !== 'file') throw new StorageCategoryAdapterError('owner_data_invalid');
-    if (!associated.length) return createStorageFilesystemAdapter({
+    const payloadMember = (payloadPath: string, index: number) => associated.length
+        ? storagePathJoin(payloadPath, index === associated.length ? PRIMARY_PAYLOAD_LEAF : String(index))
+        : payloadPath;
+    const refuseRetirement = async () => {
+        throw Object.assign(new Error('Agent session cleanup is unavailable'), { code: 'local_history_cleanup_safety_unavailable' });
+    };
+    const filesystem = createStorageFilesystemAdapter({
         sourcePath: primary.path, allowedRoot: storagePathDirname(primary.path), ownerData: parsed.data,
     });
-    const retiredPath = (payloadPath: string, index: number) => storagePathJoin(payloadPath, index < 0 ? PRIMARY_PAYLOAD_LEAF : String(index));
-    return {
-        ownerData: parsed.data, restorable: true, payloadIdentityLeaf: PRIMARY_PAYLOAD_LEAF,
-        async retire({ payloadPath, beforeEffect }) {
-            await beforeEffect?.();
-            if (!await exists(payloadPath)) await mkdir(payloadPath, { mode: 0o700 });
-            // The original primary inode is the existing Trash transaction's
-            // recovery witness. While it is still at source no sidecar has moved.
-            await resumeRename(primary.path, retiredPath(payloadPath, -1), primary.identity);
-            for (const [index, member] of associated.entries()) {
-                await resumeRename(member.path, retiredPath(payloadPath, index), member.identity);
+    const recovery: Pick<StorageCategoryAdapter, 'retire' | 'rollbackPrepared'> = {
+        retire: refuseRetirement,
+        async rollbackPrepared({ payloadPath, beforeEffect, assertRestorePath }) {
+            // Recover only members already inside our Trash. Anything still in
+            // the native store may be in use or may have changed since the crash.
+            for (const [index, member] of [...associated, primary].entries()) {
+                const retired = payloadMember(payloadPath, index);
+                if (!await exists(retired)) continue;
+                await assertRestorePath(member.path);
+                await beforeEffect();
+                await renameStoragePathNoReplace(retired, member.path, undefined, member.identity);
             }
         },
+    };
+    if (!associated.length) return {
+        ...filesystem, ...recovery,
+        async discard(input) {
+            if (!input.payloadPath) return refuseRetirement();
+            await filesystem.discard(input);
+        },
+    };
+    return {
+        ...recovery, ownerData: parsed.data, restorable: true, payloadIdentityLeaf: PRIMARY_PAYLOAD_LEAF,
         async reinstate({ payloadPath, restorePath, beforeEffect, assertRestorePath }) {
             if (!storagePathsEqual(primary.path, restorePath)) throw new StorageCategoryAdapterError('restore_path_unsupported');
             await beforeEffect?.();
             if (!await exists(payloadPath)) return;
             for (const [index, member] of associated.entries()) {
                 await assertRestorePath?.(member.path);
-                await resumeRename(retiredPath(payloadPath, index), member.path, member.identity);
+                await resumeRename(payloadMember(payloadPath, index), member.path, member.identity);
             }
-            await resumeRename(retiredPath(payloadPath, -1), primary.path, primary.identity);
+            await resumeRename(payloadMember(payloadPath, associated.length), primary.path, primary.identity);
             await rmdir(payloadPath);
         },
         async discard({ payloadPath, beforeEffect }) {
-            if (payloadPath) {
-                if (!await exists(payloadPath)) return;
-                await removeStoragePath(payloadPath, { allowedRoot: storagePathDirname(payloadPath), expectedIdentity: await readStoragePathIdentity(payloadPath), beforeEffect });
-                return;
-            }
-            await beforeEffect?.();
-            for (const member of [...associated, primary]) {
-                await removeStoragePath(member.path, { allowedRoot: storagePathDirname(member.path), expectedIdentity: member.identity });
-            }
+            if (!payloadPath) return refuseRetirement();
+            if (!await exists(payloadPath)) return;
+            await removeStoragePath(payloadPath, { allowedRoot: storagePathDirname(payloadPath), expectedIdentity: await readStoragePathIdentity(payloadPath), beforeEffect });
         },
     };
 }
 
 function withInventoryInvalidation(owner: StorageCategoryAdapter, invalidate?: () => void): StorageCategoryAdapter {
     if (!invalidate) return owner;
+    const rollback = owner.rollbackPrepared;
     return { ...owner,
-        async retire(input) { await owner.retire(input); invalidate(); },
+        ...(rollback && {
+            async rollbackPrepared(input) { await rollback(input); invalidate(); },
+        }),
         async reinstate(input) { await owner.reinstate(input); invalidate(); },
-        async discard(input) { await owner.discard(input); if (!input.payloadPath) invalidate(); },
     };
 }
 
@@ -145,9 +154,9 @@ export const agentSessions: StorageCategoryDefinition = {
     async items(context) {
         const scope = context.discoveryPaths ?? context.requestedPaths;
         if (!scope?.length) return [];
-        const roots = context.findAgentSessions ? scope : context.agentSessionRoots ?? await context.deps.agentSessions?.roots() ?? [];
+        const roots = context.agentSessionRoots ?? await context.deps.agentSessions?.roots() ?? [];
         if (!scope.some(path => roots.some(root => storagePathContains(path, root) || storagePathContains(root, path)))) return [];
-        const find = context.findAgentSessions ?? context.deps.agentSessions?.find;
+        const find = context.deps.agentSessions?.find;
         const rows = await find?.(scope) ?? [];
         return (await Promise.all(rows.map(row => projectAgentSessionCategoryItem(row, context)))).filter(item => item !== null);
     },

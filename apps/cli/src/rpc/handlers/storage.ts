@@ -337,7 +337,12 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         return history;
     }
     registerOperation(LOCAL_HISTORY_ACTION.status, LocalHistoryStatusInputV1Schema,
-        async (service, request, { signal }) => (await requireLocalHistory(service)).status(request, signal), true);
+        async (service, request, { signal }) => {
+            if (request.retentionPreview) {
+                throw new RpcError('Agent retention changes are unavailable', 'local_history_retention_safety_unavailable');
+            }
+            return (await requireLocalHistory(service)).status(request, signal);
+        }, true);
     registerOperation(LOCAL_HISTORY_ACTION.due, LocalHistoryDueListInputV1Schema,
         async (service, request, { actor, signal }) =>
             projectLocalHistoryRows(await (await requireLocalHistory(service)).due(request, signal), actor), true);
@@ -345,15 +350,25 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         async (service, request, { actor, signal }) =>
             projectLocalHistoryRows(await (await requireLocalHistory(service)).list(request, signal), actor), true);
     registerOperation(LOCAL_HISTORY_ACTION.preview, LocalHistoryCleanupPreviewInputV1Schema,
-        (service, request, operation) => service.previewAgentSessionCleanup(request.agentId, request.olderThanDays, operation), true);
+        async () => { throw new RpcError('Agent session cleanup is unavailable', 'local_history_cleanup_safety_unavailable'); }, true);
     registerOperation(LOCAL_HISTORY_ACTION.setCleanup, LocalHistoryCleanupSetInputV1Schema,
-        (service, request, operation) => service.setAgentSessionCleanup(request, operation), true, true);
+        async (_service, request) => {
+            if (request.expectedCurrentDays === undefined) {
+                throw new RpcError('Review the current cleanup period first', 'local_history_cleanup_review_required');
+            }
+            throw new RpcError('Agent session cleanup is unavailable', 'local_history_cleanup_safety_unavailable');
+        }, true, true);
     registerOperation(LOCAL_HISTORY_ACTION.keep, LocalHistoryItemsInputV1Schema,
         async (service, request, { signal }) => (await requireLocalHistory(service)).keep(request, signal), true, true);
     registerOperation(LOCAL_HISTORY_ACTION.letGo, LocalHistoryItemsInputV1Schema,
         async (service, request, { signal }) => (await requireLocalHistory(service)).letGo(request, signal), true, true);
     registerOperation(LOCAL_HISTORY_ACTION.setRetention, LocalHistoryRetentionSetInputV1Schema,
-        async (service, request, { signal }) => (await requireLocalHistory(service)).writeRetention(request, signal), true, true);
+        async (_service, request) => {
+            if (request.expectedCurrentDays === undefined) {
+                throw new RpcError('Review the current retention period first', 'local_history_retention_review_required');
+            }
+            throw new RpcError('Agent retention changes are unavailable', 'local_history_retention_safety_unavailable');
+        }, true, true);
 
     registerOperation(RPC_METHODS.DAEMON_STORAGE_PILE_GET, MachineStoragePileGetInputV1Schema,
         (service, _request, operation) => service.pileGet(operation));

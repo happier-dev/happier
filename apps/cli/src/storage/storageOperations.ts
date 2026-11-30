@@ -10,7 +10,6 @@ import {
     type DiskNodeV1, type StorageItemRefV1, type PileReviewV1, type TrashEntryV1, type StorageReadIssueV1,
     type PileApplyResultV1,
 } from '@happier-dev/protocol/storage/storageV1';
-import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
 import { createStoragePathComparator, storagePathsEqual as canonicalAbsolutePathsEqual, storagePathContains,
     physicalStoragePathWithoutFollowingLeaf as physicalPathWithoutFollowingLeaf, createStoragePathIndex } from './storagePath';
 import type { StorageOperationActor, StorageServiceDeps } from './storageService';
@@ -27,7 +26,7 @@ import { readStoragePathIdentity } from './trash/removeStoragePath';
 import { classifyPath, classifyPaths, type StoragePathClassification, type StorageProtectionFacts } from './protection/protectedPaths';
 import { createStorageSuggestions, recognizeStorageCandidate, storageCandidateRepositoryFacts } from './suggestions/recognizers';
 import { readRepositoryIgnoredPaths } from '@/scm/readRepositoryIgnoredPaths';
-import type { AgentSessionLookup, SizedStorageCategoryItem, StorageCategoryVerdict, StorageCleanupItem, StoragePathUse } from './categories/types';
+import type { SizedStorageCategoryItem, StorageCategoryVerdict, StorageCleanupItem, StoragePathUse } from './categories/types';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import type { AgentSessionInventoryItem } from './agentSessions/inventory';
@@ -107,7 +106,7 @@ export function createStorageOperations(input: Readonly<{
         if (item && !permitted(item, actor)) throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
     }
     async function protectionSnapshot(paths: readonly string[] = [], current?: readonly StorageCategoryItem[], inUse?: StoragePathUse,
-        pagePaths?: readonly string[], findAgentSessions?: AgentSessionLookup) {
+        pagePaths?: readonly string[]) {
         policy();
         const unavailableUse: StoragePathUse = { reliable: false, paths: [] };
         const [projects, use, environment] = await Promise.all([
@@ -118,7 +117,7 @@ export function createStorageOperations(input: Readonly<{
         // Catalog verdicts and path protection describe the same observation,
         // including Review's freshly discovered and indexed SCM roots.
         const discovered = await timeWebLatencyPhase('storage.protection.catalog', () => pagePaths
-            ? catalog.discoverPage(pagePaths, use, findAgentSessions) : catalog.discover(paths, current, use, findAgentSessions));
+            ? catalog.discoverPage(pagePaths, use) : catalog.discover(paths, current, use));
         const trashRoots = trash ? (await timeWebLatencyPhase('storage.protection.trash', async () => (await trash!).roots())).map(root => root.path) : [];
         const facts: StorageProtectionFacts = { ...environment, homeDir: deps.homeDir ?? homedir(),
             dataHomes: [deps.catalog.happyHomeDir, deps.catalog.activeServerDir],
@@ -225,8 +224,7 @@ export function createStorageOperations(input: Readonly<{
             ...(worktree && worktree.verdict !== 'safe' ? { verdict: worktree.verdict, reason: worktree.reason, loses: worktree.loses } : {}) };
         return { item: { ...item, ownVerdict: item, ...foldStorageDescendantVerdicts(item, children) }, retirementChildren: children };
     }
-    async function reviewDeps(actor: StorageOperationActor, readSnapshot?: Awaited<ReturnType<typeof protectionSnapshot>>,
-        findAgentSessions?: AgentSessionLookup): Promise<PileReviewDeps> {
+    async function reviewDeps(actor: StorageOperationActor, readSnapshot?: Awaited<ReturnType<typeof protectionSnapshot>>): Promise<PileReviewDeps> {
         const store = await getTrash();
         let needsInventory = true;
         return { resolve: ref => resolveRef(ref, actor, readSnapshot), measure: request => measureNativeDisk(request, { signal: lifecycle.signal }),
@@ -236,7 +234,7 @@ export function createStorageOperations(input: Readonly<{
                 // Apply acquires one initial inventory. Later checks still inspect
                 // this target and its descendants afresh, not unrelated categories.
                 const snapshot = readSnapshot ?? await protectionSnapshot([ref.path], undefined, undefined,
-                    needsInventory ? undefined : [ref.path], findAgentSessions);
+                    needsInventory ? undefined : [ref.path]);
                 needsInventory = false;
                 await assertActor(actor);
                 return { resolve: (ref: PileItemRefV1) => resolveRef(ref, actor, snapshot),
@@ -367,36 +365,6 @@ export function createStorageOperations(input: Readonly<{
             }
         };
     }
-    async function reviewAgentSessionCleanup(periods: Readonly<Record<string, { olderThanDays: number }>>, actor: StorageOperationActor) {
-        await assertActor(actor);
-        if (actor.sessionIds !== undefined) throw Object.assign(new Error('Machine Manage is required'), { code: 'unauthorized' });
-        policy();
-        const now = deps.nowMs?.() ?? Date.now();
-        const cutoffs = new Map(Object.entries(periods).map(([agentId, period]) =>
-            [normalizeBundledAgentRoutingId(agentId), now - period.olderThanDays * 86_400_000]));
-        const scope = await deps.catalog.agentSessions?.readCleanupCandidates([...cutoffs.keys()], cutoffs);
-        const rows = scope?.items ?? [];
-        const annotationsIncomplete = rows.some(row => row.annotation === 'unknown');
-        if (!scope || annotationsIncomplete) return { items: [], bytes: 0, annotationsIncomplete };
-        const isDue = (row: AgentSessionInventoryItem) => {
-            const cutoff = cutoffs.get(normalizeBundledAgentRoutingId(row.agentId));
-            return cutoff !== undefined && row.updatedAtMs <= cutoff && row.keptAtMs === null
-                && row.annotation === 'clear' && row.linkedSessionId === null;
-        };
-        const refs = rows.flatMap(row => row.paths?.[0] && isDue(row) ? [agentSessionStorageRef(row.paths[0])] : []);
-        if (!refs.length) return { items: [], bytes: 0, annotationsIncomplete };
-        const find: AgentSessionLookup = async paths => (await scope.find(paths)).filter(isDue);
-        const review = await operations.itemsCheck(refs, { actor }, find);
-        const eligible = review.items.filter(item => item.verdict === 'caution');
-        return { items: eligible.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })),
-            bytes: eligible.reduce((total, item) => total + item.size.allocatedBytes, 0), annotationsIncomplete, find };
-    }
-
-    async function applyAgentSessionCleanup(periods: Readonly<Record<string, { olderThanDays: number }>>, actor: StorageOperationActor): Promise<PileApplyResultV1> {
-        const { items, find } = await reviewAgentSessionCleanup(periods, actor);
-        return operations.trashMove({ machineId: deps.machineId!, items }, { actor }, find);
-    }
-
     const operations = {
         /** Only the returned index page is projected; the scan never acquires per-file TS identities. */
         async projectDiskNodes(nodes: readonly DiskNodeV1[]): Promise<DiskNodeV1[]> {
@@ -477,14 +445,6 @@ export function createStorageOperations(input: Readonly<{
                 return { item: publicStorageItem({ ...item, ...verdict, size }), ref: { itemId: item.itemId, path: item.path } };
             }));
         },
-        async previewAgentSessionCleanup(agentId: string, olderThanDays: number, { actor }: ActorOptions) {
-            const { items, bytes, annotationsIncomplete } = await reviewAgentSessionCleanup({ [agentId]: { olderThanDays } }, actor);
-            return { count: items.length, bytes, ...(annotationsIncomplete ? { annotationsIncomplete } : {}) };
-        },
-        applyAgentSessionCleanup(agentId: string, olderThanDays: number, { actor }: ActorOptions): Promise<PileApplyResultV1> {
-            return applyAgentSessionCleanup({ [agentId]: { olderThanDays } }, actor);
-        },
-        maintenanceAgentSessionCleanup: applyAgentSessionCleanup,
         async pileGet({ actor }: ActorOptions) { policy(); await assertActor(actor); return pileResult(actor); },
         async pileSet(request: MachineStoragePileSetInputV1, { actor }: ActorOptions) {
             policy();
@@ -508,11 +468,11 @@ export function createStorageOperations(input: Readonly<{
                 });
             await assertActor(actor); return pileResult(actor, snapshot);
         },
-        async itemsCheck(refs: readonly StorageItemRefV1[], { actor }: ActorOptions, findAgentSessions?: AgentSessionLookup) {
+        async itemsCheck(refs: readonly StorageItemRefV1[], { actor }: ActorOptions) {
             policy();
             await assertActor(actor);
-            const snapshot = refs.length ? await protectionSnapshot(actor.sessionIds === undefined ? refs.map(ref => ref.path) : [],
-                undefined, undefined, undefined, findAgentSessions) : undefined;
+            const snapshot = refs.length
+                ? await protectionSnapshot(actor.sessionIds === undefined ? refs.map(ref => ref.path) : []) : undefined;
             const fresh: PileItemRefV1[] = [];
             const unavailable: PileReviewV1['staying'] = [];
             for (const ref of refs) {
@@ -536,14 +496,14 @@ export function createStorageOperations(input: Readonly<{
             result.staying.push(...unavailable);
             await assertActor(actor); return result;
         },
-        async trashMove(request: MachineStorageTrashMoveInputV1, { actor }: ActorOptions, findAgentSessions?: AgentSessionLookup) {
+        async trashMove(request: MachineStorageTrashMoveInputV1, { actor }: ActorOptions) {
             policy();
             await assertActor(actor);
             const result = await applyPile({ items: request.items, mode: 'trash', actor: { accountId: actor.accountId, kind: actor.kind },
                 removalContext: actor.removalContext,
                 custodianAccountId: actor.custodianAccountId, emptyAfter: request.emptyAfter,
                 assertCurrent: () => assertActor(actor), assertCurrentAuthority: async item => { await assertEffectActor(actor, item); policy(); } },
-                { ...await reviewDeps(actor, undefined, findAgentSessions), trashStore: await getTrash(), resolveAdapter: catalog.resolveAdapter,
+                { ...await reviewDeps(actor), trashStore: await getTrash(), resolveAdapter: catalog.resolveAdapter,
                     removeActed: (accountId, ids) => pile.removeActed(accountId, ids, () => assertEffectActor(actor)) });
             input.invalidate(); return result;
         },

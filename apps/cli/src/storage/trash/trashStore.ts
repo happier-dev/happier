@@ -36,7 +36,13 @@ const storedManifestSchema = createStoredReadSchema(manifestSchema);
 type Attribution = MachineGuardActivityEntryV1['attribution'];
 export type TrashSelection = Readonly<{ entryIds?: readonly string[]; batchId?: string; volumeId?: string }>;
 export type TrashEntryAuthorityCheck = (entry: TrashEntryV1, ownerData?: JsonValue) => Promise<void>;
+export type TrashRollbackPrepared = (input: Readonly<{
+    payloadPath: string;
+    beforeEffect(): Promise<void>;
+    assertRestorePath(path: string): Promise<void>;
+}>) => Promise<void>;
 export type TrashOwnerAdapter = Readonly<{
+    rollbackPrepared?: TrashRollbackPrepared;
     requiresIdle?: boolean;
     retire?(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
     reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void>;
@@ -155,7 +161,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
                     // An interrupted prepare can leave a directory without a manifest.
                     // Keep unknown bytes untouched: without the manifest neither owner
                     // authority nor safe recovery can be established for this entry.
-                    logger.warnLocalFile('[storage/trash] Retaining unreadable entry', { volumeId: root.volumeId, entryId, error });
+                    logger.warnLocalFile('[storage/trash] Retaining unreadable entry', { entryId });
                 }
             }
         }
@@ -427,6 +433,20 @@ export function createTrashStore(deps: TrashStoreDeps) {
                         await input.beforeEffect?.();
                     };
                     if (recoveryAdapter?.requiresIdle && input.canRunOwnerOperation && !await input.canRunOwnerOperation()) continue;
+                    if (record.manifest.phase === 'prepared' && recoveryAdapter?.rollbackPrepared) {
+                        try {
+                            if (await present(payloadIdentityPath(record))) {
+                                await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
+                            }
+                            await recoveryAdapter.rollbackPrepared({ payloadPath: record.payloadPath, beforeEffect: assertEligible, assertRestorePath });
+                            await cleanup(record, assertEligible);
+                            changed = true;
+                        } catch {
+                            logger.warnLocalFile('[storage/trash] Retaining interrupted retirement for recovery',
+                                { entryId: record.manifest.entry.entryId });
+                        }
+                        continue;
+                    }
                     if (!await present(payloadIdentityPath(record))) {
                         if (record.manifest.phase === 'restoring') {
                             if (!record.manifest.restorePath) throw new Error('Missing restore destination');

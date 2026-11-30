@@ -492,9 +492,18 @@ function declaringExternalSessionsRegistration(
 }
 
 describe('contribution-owned External Sessions managed endpoint', () => {
-    it('advertises and performs database candidate removal through the same occurrence lifecycle', async () => {
+    it('keeps native database browsing read-only even when a plugin declares candidate removal', async () => {
         const managed = createManagedServicesDouble();
         const retire = new AbortController();
+        const localHistory: NonNullable<AgentExternalSessionsContribution['localHistory']> = {
+            storage: 'database',
+            async describeLogs() { return { ok: true, value: { logs: [] } }; },
+            async remove({ remoteSessionId, managedEndpointDelete }) {
+                if (!managedEndpointDelete) throw new Error('Missing admitted Session deletion');
+                const response = await managedEndpointDelete({ pathAndQuery: `/session/${remoteSessionId}` });
+                return { ok: true, value: { removed: response.ok } };
+            },
+        };
         const registry = await createTargetAgentRuntimeRegistry({
             agents: [{ id: 'assistant', pluginId: 'acme.agent.fixture' }],
             activationTargets: [target()],
@@ -525,18 +534,11 @@ describe('contribution-owned External Sessions managed endpoint', () => {
         });
         const lease = registry.get('assistant');
         const source = { kind: 'opencodeServer', managedEndpoint: true };
-        const lifecycle = lease?.externalSessionCandidateLifecycle;
-        expect(lifecycle).toBeDefined();
-        const list = () => lease!.externalSessions!.listCandidates({ source, maxItems: 5, maxSerializedBytes: 1_048_576, signal: retire.signal });
-        await expect(lifecycle!.runListingRequest(list)).resolves.toMatchObject({ negotiatedDeleteSupport: true });
-        await expect(lifecycle!.deleteCandidate({ source, remoteSessionId: 'session-1' })).resolves.toMatchObject({ ok: true });
-        expect(managed.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            method: 'DELETE', pathAndQuery: '/session/session-1',
-        }));
-        retire.abort();
-        await expect(lifecycle!.runListingRequest(list)).resolves.toMatchObject({ negotiatedDeleteSupport: false });
-        await expect(lifecycle!.deleteCandidate({ source, remoteSessionId: 'session-1' })).rejects.toMatchObject({ code: 'unavailable' });
-        expect(managed.request).toHaveBeenCalledTimes(1);
+        expect(lease?.externalSessionCandidateLifecycle).toBeUndefined();
+        await expect(lease!.externalSessions!.listCandidates({
+            source, maxItems: 5, maxSerializedBytes: 1_048_576, signal: retire.signal,
+        })).resolves.toMatchObject({ ok: true });
+        expect(managed.request).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'DELETE' }));
     });
 
     it('serves a browse listing from a daemon-owned service with no Session runner endpoint', async () => {

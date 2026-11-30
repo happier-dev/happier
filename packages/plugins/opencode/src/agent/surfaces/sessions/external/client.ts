@@ -5,9 +5,8 @@ import {
 import type {
   AgentExternalSessionSource,
   AgentExternalSessionsManagedEndpointRead,
-  AgentLocalHistoryManagedEndpointDelete,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { toNativeResponse, type OpenCodeNativeFetch } from '../../../runtime/server/transport.js';
+import type { OpenCodeNativeFetch } from '../../../runtime/server/transport.js';
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
   normalizeOpenCodeV2Messages,
@@ -17,7 +16,7 @@ import {
   readOpenCodeV2MessagePage,
   readOpenCodeV2SessionListPage,
 } from '../../../runtime/server/openCodeV2Wire.js';
-import { asRecord, readNonBlankOpaqueIdentifier } from '../../../runtime/server/openCodeParsing.js';
+import { readNonBlankOpaqueIdentifier } from '../../../runtime/server/openCodeParsing.js';
 import { createManagedEndpointFetch } from './managedEndpointFetch.js';
 
 export type OpenCodeExternalSessionSourceValidationResult =
@@ -66,7 +65,6 @@ export type OpenCodeExternalSessionClient = Readonly<{
     nextCursor: string | null;
   }>>;
   sessionGet: (opts: Readonly<{ sessionId: string; signal?: AbortSignal }>) => Promise<unknown>;
-  sessionDelete: (opts: Readonly<{ sessionId: string; signal?: AbortSignal }>) => Promise<boolean>;
   sessionStatusList: (opts?: Readonly<{ signal?: AbortSignal }>) => Promise<Record<string, { type?: string }>>;
   sessionMessagesList: (opts: Readonly<{
     sessionId: string;
@@ -81,12 +79,6 @@ export type OpenCodeExternalSessionClient = Readonly<{
 }>;
 
 type OpenCodeFetch = OpenCodeNativeFetch;
-export class OpenCodeExternalSessionDeleteRefusal extends Error {
-  constructor(readonly reason: 'local_history_session_in_use' | 'local_history_session_activity_unavailable') {
-    super(reason);
-    this.name = 'OpenCodeExternalSessionDeleteRefusal';
-  }
-}
 
 const OPENCODE_SOURCE_FIELD_MAX_LENGTH = 10_000;
 type OpenCodeNormalizedSourceFieldResult =
@@ -378,7 +370,6 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   dialect: OpenCodeServerDialect;
   env?: Readonly<Record<string, string | undefined>>;
   managedEndpointRead?: AgentExternalSessionsManagedEndpointRead;
-  managedEndpointDelete?: AgentLocalHistoryManagedEndpointDelete;
   baseUrlAuthority?: 'configured' | 'canonical';
   maxResponseBytes?: number;
 }>): Promise<OpenCodeExternalSessionClient> {
@@ -423,55 +414,9 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
     );
     return v2 ? readOpenCodeV2ActiveSessionStatusMap(raw) : parseOpenCodeSessionStatusMap(raw);
   };
-  const wouldDeleteActiveSession = async (sessionId: string, signal?: AbortSignal): Promise<boolean> => {
-    const statuses = await sessionStatusList({ signal });
-    const activeIds = Object.keys(statuses).filter((id) => statuses[id]?.type !== 'idle');
-    if (activeIds.includes(sessionId)) return true;
-
-    // Native DELETE cascades. Walk only ancestors of sessions reported active
-    // by this instance. Once a lineage is known to be unrelated, reuse it.
-    const unrelated = new Set<string>();
-    for (const activeId of activeIds) {
-      const lineage = new Set<string>();
-      let id: string | undefined = activeId;
-      while (id !== undefined && !unrelated.has(id)) {
-        if (id === sessionId) return true;
-        if (lineage.has(id)) throw new Error('Invalid recursive OpenCode session lineage');
-        lineage.add(id);
-        const row = asRecord(await sessionGet({ sessionId: id, signal }));
-        if (row?.id !== id) throw new Error('Missing OpenCode session lineage');
-        const parentId = readNonBlankOpaqueIdentifier(row.parentID);
-        if (row.parentID !== undefined && !parentId) throw new Error('Invalid OpenCode parent session identity');
-        id = parentId ?? undefined;
-      }
-      for (const id of lineage) unrelated.add(id);
-    }
-    return false;
-  };
-  const sessionDelete: OpenCodeExternalSessionClient['sessionDelete'] = async ({ sessionId, signal }) => {
-    if (!params.managedEndpointDelete) throw new Error('OpenCode managed endpoint deletion is unavailable.');
-    const pathAndQuery = sessionTarget(sessionId);
-    const inUse = await wouldDeleteActiveSession(sessionId, signal).catch(() => {
-      signal?.throwIfAborted();
-      throw new OpenCodeExternalSessionDeleteRefusal('local_history_session_activity_unavailable');
-    });
-    if (inUse) throw new OpenCodeExternalSessionDeleteRefusal('local_history_session_in_use');
-    signal?.throwIfAborted();
-    const response = await params.managedEndpointDelete({ pathAndQuery });
-    if (response.status !== (v2 ? 204 : 200)) {
-      await response.body?.cancel().catch(() => undefined);
-      if (response.status === 404) return false;
-      throw new OpenCodeExternalSessionHttpError(response.status, `OpenCode session deletion failed: HTTP ${response.status}`);
-    }
-    if (!v2 && (await readResponseText(toNativeResponse(response), maxResponseBytes)).trim() !== 'true') {
-      throw new Error('OpenCode session deletion returned an invalid success response.');
-    }
-    return true;
-  };
   if (v2) {
     return {
       sessionGet,
-      sessionDelete,
       sessionList: async ({ limit, search, cursor, signal }) => {
         const sourceToken = readSourceTokenSessionListCursor(cursor, params.dialect);
         // A continuation sends the token alone: it already carries the search,
@@ -526,7 +471,6 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
 
   return {
     sessionGet,
-    sessionDelete,
     sessionList: async ({ limit, search, cursor, signal }) => {
       const sessionCursor = readUpdatedAtMsSessionListCursor(cursor, params.dialect);
       const result = await fetchJsonResponse<unknown>(buildRequestTarget('/experimental/session', {

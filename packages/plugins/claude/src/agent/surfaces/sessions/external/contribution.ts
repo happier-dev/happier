@@ -22,7 +22,8 @@ import {
 import { CLAUDE_ASSISTANT_USAGE_SOURCE } from '../../../usage/buildAssistantObservation.js';
 import { CLAUDE_SDK_RESULT_USAGE_SOURCE } from '../../../usage/buildSdkResultObservation.js';
 import { createHash } from 'node:crypto';
-import { lstat, readdir, realpath, utimes } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -453,17 +454,25 @@ function createClaudeLocalHistory(readEnv: () => NodeJS.ProcessEnv): AgentLocalH
                 const log = await lookupLocalHistoryLog(request, source.value.legacySource, env, request.signal);
                 if (!log.ok) return log;
                 if (!log.value) return failed('candidate_not_found', 'local_history_log_missing');
-                const beforeTouch = invocationFailure(request);
-                if (beforeTouch) return beforeTouch;
                 const { filePath, stats, projectId } = log.value;
-                await utimes(filePath, stats.atimeMs / 1000, Date.now() / 1000);
-                const after = await lstat(filePath);
-                if (!after.isFile()) return failed('candidate_not_found', 'local_history_log_missing');
-                return ok({
-                    activityMs: stats.mtimeMs,
-                    touchedMtimeMs: after.mtimeMs,
-                    linkData: { projectId },
-                });
+                const file = await open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+                try {
+                    const current = await file.stat();
+                    if (!current.isFile() || current.dev !== stats.dev || current.ino !== stats.ino
+                        || current.size !== stats.size || current.mtimeMs !== stats.mtimeMs || current.ctimeMs !== stats.ctimeMs) {
+                        return failed('source_invalid', 'local_history_log_changed');
+                    }
+                    const beforeTouch = invocationFailure(request);
+                    if (beforeTouch) return beforeTouch;
+                    await file.utimes(current.atimeMs / 1000, Date.now() / 1000);
+                    return ok({
+                        activityMs: current.mtimeMs,
+                        touchedMtimeMs: (await file.stat()).mtimeMs,
+                        linkData: { projectId },
+                    });
+                } finally {
+                    await file.close();
+                }
             } catch (error) {
                 return invocationFailure(request) ?? (missingPath(error)
                     ? failed('candidate_not_found', 'local_history_log_missing')

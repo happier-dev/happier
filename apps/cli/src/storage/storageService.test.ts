@@ -96,7 +96,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         if (scratch) await rm(scratch, { recursive: true, force: true });
     });
 
-    it('keeps live Agent logs and moves a complete finished session through the Storage pile and Undo', async () => {
+    it('keeps live and apparently idle Agent logs out of the Storage pile and hides linkage', async () => {
         const root = join(scratch, 'agent-sessions');
         const home = join(root, 'home');
         const project = join(root, 'agent', 'project');
@@ -114,6 +114,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         const actor: StorageOperationActor = { accountId: 'owner', kind: 'person', custodianAccountId: 'owner',
             assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
         let running = true;
+        let annotation: 'clear' | 'linked_without_transcript' = 'clear';
         let scopedReads = 0;
         type TestCatalog = StorageServiceDeps['catalog'];
         const provider = {
@@ -123,10 +124,9 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 return paths.includes(log) && await lstat(log).catch(() => null) ? [{
                     agentId: 'claude', sourceKey: 'fixture', title: 'Agent session', remoteSessionId: 'external-session',
                     paths: [log, attachments] as const, updatedAtMs: modified.getTime(), keptAtMs: null, sizeBytes: 18,
-                    annotation: 'clear' as const, project, subagentTranscripts: 1, leavesAtMs: null, linkedSessionId: null,
+                    annotation, project, subagentTranscripts: 1, leavesAtMs: null, linkedSessionId: null,
                 }] : [];
             },
-            readCleanupCandidates: async () => ({ items: [], find: async () => [] }),
         };
         const catalog = {
             happyHomeDir: home, activeServerDir: home, tempRoot: join(root, 'absent-temp'),
@@ -145,15 +145,19 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect((await service.itemsCheck([ref], { actor })).staying)
                 .toMatchObject([{ reason: { code: 'in_use' } }]);
             running = false;
-            expect((await service.pileSet({ machineId: 'machine', add: [ref] }, { actor })).items).toHaveLength(1);
             const reviewed = (await service.itemsCheck([ref], { actor })).items[0];
-            expect(reviewed.verdict).toBe('caution');
+            expect(reviewed.verdict).toBe('forbidden');
+            await expect(service.pileSet({ machineId: 'machine', add: [ref] }, { actor }))
+                .rejects.toMatchObject({ code: 'storage_item_not_collectable' });
+            annotation = 'linked_without_transcript';
+            const sharedActor = { ...actor, accountId: 'shared-manager' };
+            expect((await service.itemsCheck([ref], { actor: sharedActor })).staying)
+                .toMatchObject([{ reason: { code: 'facts_unavailable' } }]);
+            expect(JSON.stringify((await service.itemsCheck([ref], { actor: sharedActor })).staying))
+                .not.toContain('linked_without_transcript');
             const moved = await service.trashMove({ machineId: 'machine', items: [{ ref: reviewed.ref, expect: reviewed.expect }] }, { actor });
-            expect(moved.outcomes).toMatchObject([{ status: 'moved' }]);
-            await expect(lstat(log)).rejects.toMatchObject({ code: 'ENOENT' });
-            await expect(lstat(attachments)).rejects.toMatchObject({ code: 'ENOENT' });
-            expect(await service.trashRestore({ machineId: 'machine', entryIds: moved.trashEntryIds }, { actor }))
-                .toMatchObject({ outcomes: [{ status: 'restored' }] });
+            expect(moved.outcomes[0]?.status).not.toBe('moved');
+            expect(await service.trashEntries()).toEqual([]);
             expect(await readFile(log, 'utf8')).toBe('transcript');
             expect(await readFile(subagent, 'utf8')).toBe('subagent');
             expect((await lstat(log)).mtimeMs).toBe(modified.getTime());
@@ -169,7 +173,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         const history = createLocalHistoryService({ machineId: target.machineId, activeServerDir: home,
             discover: async () => [{ key: { agentId: 'codex', sourceKey: 'fixture' }, label: 'Fixture', storage: 'files',
                 async listMetadata() { walks++; return []; }, async describe() { return []; } }],
-            readCleanupPolicy: async () => ({}), publishKeptDueAtMs() {} });
+            publishKeptDueAtMs() {} });
         const routes = createDaemonStorageRoutes({ target: () => target, readOwnSessionIds: () => new Set(),
             deps: async () => ({ resourcesPolicy: await createStoragePolicyFixture(), homeDir: home, readVolumes: () => [],
                 catalog: { happyHomeDir: home, activeServerDir: home, tempRoot: join(home, 'absent-temp') },

@@ -17,7 +17,7 @@ const context = (): RpcHandlerContext => ({
     verifyMachineAdmissionCurrent: async () => true,
 });
 
-it('lists, snoozes and sets Never through the registered Manage routes and real Claude provider', async () => {
+it('lists and snoozes while refusing unsafe native retention writes through the registered Manage routes and real Claude provider', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-local-history-rpc-'));
     const claudeHome = join(root, 'claude');
     const project = join(claudeHome, 'projects', '-workspace');
@@ -37,7 +37,7 @@ it('lists, snoozes and sets Never through the registered Manage routes and real 
     const handlers: RpcHandlerMap = new Map();
     const routes = createDaemonStorageRoutes({ target: () => identity, readOwnSessionIds: () => new Set(), deps: async () => {
         const history = createLocalHistoryService({ machineId: identity.machineId, serverId: identity.serverId,
-            activeServerDir: root, keptSessionsFile, readCredentials: async () => null, readCleanupPolicy: async () => ({}),
+            activeServerDir: root, keptSessionsFile, readCredentials: async () => null,
             publishKeptDueAtMs: value => { published.push(value); } });
         return { resourcesPolicy: await createStoragePolicyFixture(),
             catalog: { happyHomeDir: root, activeServerDir: root, tempRoot: join(root, 'tmp') },
@@ -62,7 +62,7 @@ it('lists, snoozes and sets Never through the registered Manage routes and real 
         const native = status.sources.find(row => row.source.agentId === 'claude');
         const source = native?.source;
         expect(source).toBeDefined();
-        expect(native?.retention).toMatchObject({ currentDays: 30, writable: true });
+        expect(native?.retention).toMatchObject({ currentDays: 30, writable: false });
         const page = LocalHistorySessionsListResultV1Schema.parse(
             await handlers.get(LOCAL_HISTORY_ACTION.list)!({ ...request, source }, context()));
         expect(page.rows).toMatchObject([{ remoteSessionId, sizeBytes: Buffer.byteLength(original), kept: false }]);
@@ -72,10 +72,22 @@ it('lists, snoozes and sets Never through the registered Manage routes and real 
         expect(await readFile(logPath, 'utf8')).toBe(original);
         if (process.platform !== 'win32') expect((await stat(keptSessionsFile)).mode & 0o777).toBe(0o600);
         expect(published).toEqual([expect.any(Number)]);
-        await expect(handlers.get(LOCAL_HISTORY_ACTION.setRetention)!({ ...request, source, days: 'never',
-            expectedCurrentDays: 30 }, context())).resolves.toEqual({ currentDays: 36500, never: true });
-        expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 36500 });
-        expect(published.at(-1)).toBeNull();
+        await expect(handlers.get(LOCAL_HISTORY_ACTION.status)!({ ...request, retentionPreview: { source, days: 1 } }, context()))
+            .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_safety_unavailable' });
+        const setRetention = handlers.get(LOCAL_HISTORY_ACTION.setRetention)!;
+        await expect(setRetention({ ...request, source, days: 'never' }, context()))
+            .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_review_required' });
+        await expect(setRetention({ ...request, source, days: 1, expectedCurrentDays: 30 }, context()))
+            .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_safety_unavailable' });
+        expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet' });
+        expect(published).toEqual([expect.any(Number)]);
+        const cleanup = { ...request, agentId: 'codex', olderThanDays: 30 };
+        await expect(handlers.get(LOCAL_HISTORY_ACTION.preview)!(cleanup, context()))
+            .rejects.toMatchObject({ rpcErrorCode: 'local_history_cleanup_safety_unavailable' });
+        await expect(handlers.get(LOCAL_HISTORY_ACTION.setCleanup)!(cleanup, context()))
+            .rejects.toMatchObject({ rpcErrorCode: 'local_history_cleanup_review_required' });
+        await expect(handlers.get(LOCAL_HISTORY_ACTION.setCleanup)!({ ...cleanup, expectedCurrentDays: null }, context()))
+            .rejects.toMatchObject({ rpcErrorCode: 'local_history_cleanup_safety_unavailable' });
     } finally {
         routes.dispose();
         await runtime?.dispose();

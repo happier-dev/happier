@@ -35,7 +35,6 @@ describe('Local History native keep', () => {
                     async read() {
                         return { currentDays: 30, never: false, defaultDays: 30, minDays: 1, neverDays: 36500, presets: [30, 90], writable: true };
                     },
-                    async write() { throw new Error('Keep does not edit retention'); },
                 },
                 async keep() {
                     const before = await stat(logPath);
@@ -45,7 +44,7 @@ describe('Local History native keep', () => {
             };
             const deps = {
                 machineId: 'machine', activeServerDir: directory, now: () => time,
-                readCleanupPolicy: async () => ({}), discover: async () => [source],
+                discover: async () => [source],
                 publishKeptDueAtMs: async (notice: number | null) => { notices.push(notice); },
             };
             const service = createLocalHistoryService(deps);

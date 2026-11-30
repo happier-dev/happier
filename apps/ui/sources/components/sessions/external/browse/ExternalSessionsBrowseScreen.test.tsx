@@ -936,6 +936,26 @@ describe('ExternalSessionsBrowseScreen', () => {
             expect(candidateDeleteSpy).not.toHaveBeenCalled();
         });
 
+        it('keeps OpenCode browsing read-only even when an older daemon advertises native deletion', async () => {
+            candidatesListSpy.mockResolvedValue({
+                ok: true,
+                candidates: [{ remoteSessionId: 'native-session-1', title: 'OpenCode Session', updatedAtMs: 1_700_000_000_000 }],
+                nextCursor: null,
+                capabilities: { deleteCandidate: true },
+            });
+            const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
+            const screen = await renderScreen(<ExternalSessionsBrowseScreen
+                lockScope={{ serverId: serverA, machineId: 'machine-1', providerId: 'opencode', source: { kind: 'opencodeServer' } }}
+            />);
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.findByTestId('direct-session-candidate:native-session-1')).not.toBeNull();
+            });
+
+            expect(findCandidateActions(screen)).toBeUndefined();
+            expect(candidateDeleteSpy).not.toHaveBeenCalled();
+        });
+
         it('confirms, deletes the exact opaque id, and removes the row only after the Agent commits', async () => {
             candidatesListSpy.mockResolvedValue({
                 ok: true,

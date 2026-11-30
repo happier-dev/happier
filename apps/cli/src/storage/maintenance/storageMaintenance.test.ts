@@ -111,7 +111,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
   afterAll(async () => { await disposeNative?.(); await fs.rm(scratch, { recursive: true, force: true }); });
 
-  it('walks enabled Agent logs once at startup and preserves live, kept, and linked sessions', async () => {
+  it('preserves all native logs at startup even with a previously enabled cleanup policy', async () => {
     const f = await fixture();
     const old = new Date(Date.now() - 40 * day);
     const project = join(f.home, '..', 'agent-history');
@@ -126,8 +126,6 @@ describe('one due-time storage maintenance owner with real retained files', () =
         annotation: remoteSessionId === 'linked' ? 'linked_without_transcript' as const : 'clear' as const };
     }));
     type Catalog = Parameters<typeof createStorageService>[0]['catalog'];
-    let walks = 0;
-    let annotationsAvailable = false;
     const find = async (paths: readonly string[]) => rows.filter(row => paths.includes(row.path) || paths.includes(project));
     const catalog = { happyHomeDir: f.home, activeServerDir: f.home, tempRoot: join(f.home, 'absent-temp'),
       readProjects: () => ({ status: 'ready' as const, projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [] }),
@@ -135,11 +133,6 @@ describe('one due-time storage maintenance owner with real retained files', () =
       agentSessions: {
         roots: async () => [project],
         find,
-        readCleanupCandidates: async () => {
-          walks++;
-          const items = annotationsAvailable ? rows : rows.map(row => ({ ...row, annotation: 'unknown' as const }));
-          return { items, find };
-        },
       },
     } satisfies Catalog;
     function service() {
@@ -149,34 +142,13 @@ describe('one due-time storage maintenance owner with real retained files', () =
           isOnPower: f.isOnPower, subscribePower: f.subscribeIdle, logs: f.logs, recordings: f.recordings,
           activityLog: f.activityLog, actorAccountId: 'custodian', onError: error => f.errors.push(error) } });
     }
-    const off = service();
-    try { await off.initialize(); expect(walks).toBe(0); }
-    finally { off.dispose(); }
-    const cleanup = { agentSessionCleanup: { codex: { olderThanDays: 30 } } };
-    await f.setPolicy(cleanup);
-    const unavailable = service();
-    try {
-      await unavailable.initialize();
-      expect(walks).toBe(1);
-      expect(await fs.readFile(rows[0].path, 'utf8')).toBe('due');
-    } finally { unavailable.dispose(); }
-    annotationsAvailable = true;
+    await f.setPolicy({ agentSessionCleanup: { codex: { olderThanDays: 30 } } });
     const on = service();
     try {
       await on.initialize();
-      expect(walks).toBe(2);
       expect(f.errors).toEqual([]);
-      await expect(fs.lstat(rows[0].path)).rejects.toMatchObject({ code: 'ENOENT' });
-      for (const row of rows.slice(1)) expect(await fs.readFile(row.path, 'utf8')).toBe(row.remoteSessionId);
-      const entries = await on.trashEntries();
-      expect(entries).toMatchObject([{ categoryId: 'agentSessions', originalPath: rows[0].path }]);
-      expect((await f.activityLog.list({ range: 'today' })).entries).toEqual(expect.arrayContaining([
-        expect.objectContaining({ kind: 'housekeeping', subject: expect.objectContaining({ agentSessions: 1 }) }),
-      ]));
-      f.setIdlePower(false, false);
-      f.setIdlePower(true, true);
-      await on.summary();
-      expect(walks).toBe(2);
+      for (const row of rows) expect(await fs.readFile(row.path, 'utf8')).toBe(row.remoteSessionId);
+      expect(await on.trashEntries()).toEqual([]);
     } finally { on.dispose(); }
   });
 

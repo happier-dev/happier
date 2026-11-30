@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { applyClaudeSessionRetentionSettings, readClaudeLocalHistoryRetention, readClaudeSessionRetentionPolicy, writeClaudeLocalHistoryRetention } from './sessionRetention.js';
 
 describe('Claude persistent session retention', () => {
-  it('uses the provider default, writes Never through a link, and refuses local policy and invalid writes without changing the file', async () => {
+  it('reads the provider default and refuses Local History writes without changing linked settings', async () => {
     const configDir = await mkdtemp(join(tmpdir(), 'claude-local-history-retention-'));
     try {
       const systemDir = join(configDir, 'system');
@@ -17,19 +17,14 @@ describe('Claude persistent session retention', () => {
       await symlink(settings, alias);
       const target = { configDir, systemDir };
 
-      await expect(readClaudeLocalHistoryRetention(target)).resolves.toMatchObject({ currentDays: 30, writable: true });
-      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 'never' })).resolves.toEqual({
-        ok: true, value: { currentDays: 36500, never: true },
-      });
+      await expect(readClaudeLocalHistoryRetention(target)).resolves.toMatchObject({ currentDays: 30, writable: false });
       const persisted = await readFile(settings, 'utf8');
-      expect(Object.keys(JSON.parse(persisted))).toEqual(['hooks', 'model', 'cleanupPeriodDays']);
-      expect(JSON.parse(persisted)).toEqual({ hooks: { Stop: [] }, model: 'sonnet', cleanupPeriodDays: 36500 });
-      expect((await lstat(alias)).isSymbolicLink()).toBe(true);
-      if (process.platform !== 'win32') expect((await stat(settings)).mode & 0o777).toBe(0o640);
-      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 0 })).resolves.toMatchObject({ ok: false });
-      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 90, expectedCurrentDays: 30 })).resolves.toMatchObject({
-        ok: false, message: 'local_history_retention_changed',
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 'never', expectedCurrentDays: 30 })).resolves.toMatchObject({
+        ok: false, code: 'unsupported', message: 'local_history_retention_safety_unavailable',
       });
+      expect(await readFile(settings, 'utf8')).toBe(persisted);
+      expect((await lstat(alias)).isSymbolicLink()).toBe(true);
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 0 })).resolves.toMatchObject({ ok: false });
 
       await writeFile(join(systemDir, 'managed-settings.json'), '{"cleanupPeriodDays":90}');
       await expect(readClaudeLocalHistoryRetention(target)).resolves.toMatchObject({
@@ -51,7 +46,7 @@ describe('Claude persistent session retention', () => {
     }
   });
 
-  it('requires an observed retention period before shortening native logs', async () => {
+  it('refuses shortening native retention even with the current period confirmed', async () => {
     const configDir = await mkdtemp(join(tmpdir(), 'claude-retention-review-'));
     try {
       const path = join(configDir, 'settings.json');
@@ -64,8 +59,9 @@ describe('Claude persistent session retention', () => {
       });
       expect(await readFile(path, 'utf8')).toBe(original);
       await expect(writeClaudeLocalHistoryRetention({ ...target, days: 7, expectedCurrentDays: 30 })).resolves.toEqual({
-        ok: true, value: { currentDays: 7, never: false },
+        ok: false, code: 'unsupported', message: 'local_history_retention_safety_unavailable',
       });
+      expect(await readFile(path, 'utf8')).toBe(original);
     } finally {
       await rm(configDir, { recursive: true, force: true });
     }

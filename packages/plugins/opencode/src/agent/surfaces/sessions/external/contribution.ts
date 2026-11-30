@@ -12,7 +12,6 @@ import type {
   AgentExternalSessionsResult,
   AgentExternalSessionsTranscriptPage,
   AgentLocalHistoryContribution,
-  AgentLocalHistoryManagedEndpointDelete,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   createAgentExternalSessionsProducerOverflowFailure,
@@ -27,7 +26,6 @@ import {
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
   createOpenCodeExternalSessionClient,
-  OpenCodeExternalSessionDeleteRefusal,
   OpenCodeExternalSessionHttpError,
   type OpenCodeExternalSessionSource,
   projectOpenCodeExternalSessionSource,
@@ -360,18 +358,18 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
   const historyClient = async (
     source: OpenCodeExternalSessionSource,
     request: AgentExternalSessionsInvocation,
-    managedEndpointDelete?: AgentLocalHistoryManagedEndpointDelete,
   ) => await createOpenCodeExternalSessionClient({
     source,
     dialect: await resolveRequestDialect(source, request),
     env: readEnv(),
     managedEndpointRead: request.managedEndpointRead,
-    managedEndpointDelete,
     maxResponseBytes: request.maxSerializedBytes,
   });
 
   return Object.freeze({
     localHistory: {
+      // Native activity belongs to each OpenCode instance and DELETE can cascade
+      // through its shared database. The browse endpoint cannot reconcile those authorities.
       storage: 'database',
       async describeLogs(request) {
         const stopped = invocationFailure(request);
@@ -393,22 +391,6 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
           return invocationFailure(request) ?? ok({ logs });
         } catch (error) {
           return operationFailure(request, error, 'OpenCode database session metadata is unavailable.');
-        }
-      },
-      async remove(request) {
-        const stopped = invocationFailure(request);
-        if (stopped) return stopped;
-        if (!request.managedEndpointDelete) return failed('agent_unavailable', 'OpenCode managed endpoint deletion is unavailable.');
-        const validation = validateSource({ source: request.source, env: readEnv() });
-        if (!validation.ok) return validation;
-        try {
-          const client = await historyClient(validation.value.source, request, request.managedEndpointDelete);
-          return ok({ removed: await client.sessionDelete({ sessionId: request.remoteSessionId, signal: request.signal }) });
-        } catch (error) {
-          if (error instanceof OpenCodeExternalSessionDeleteRefusal) {
-            return invocationFailure(request) ?? failed('unavailable', error.reason, true);
-          }
-          return operationFailure(request, error, 'OpenCode database session removal failed.');
         }
       },
     } satisfies AgentLocalHistoryContribution,

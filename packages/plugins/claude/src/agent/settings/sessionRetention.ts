@@ -34,8 +34,6 @@ export async function applyClaudeSessionRetentionSettings(params: Readonly<{
   configDir: string;
   id: string;
   policy: ClaudeSessionRetentionPolicyV1 | null;
-  expectedCurrentDays?: number | null;
-  requireExpectedCurrentDaysWhenShortening?: true;
   signal?: AbortSignal;
 }>): Promise<RetentionTarget> {
   const result = (status: RetentionTarget['status'], currentDays: number | null, reason?: string): RetentionTarget => ({
@@ -56,14 +54,6 @@ export async function applyClaudeSessionRetentionSettings(params: Readonly<{
     }
     const currentDays = readClaudeCleanupPeriodDays(settings.cleanupPeriodDays) ?? null;
     if (settings.cleanupPeriodDays != null && currentDays === null) return result('error', null, 'invalid_settings');
-    const effectiveDays = currentDays ?? CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS;
-    if (params.expectedCurrentDays !== undefined && params.expectedCurrentDays !== effectiveDays) {
-      return result('error', currentDays, 'local_history_retention_changed');
-    }
-    if (params.requireExpectedCurrentDaysWhenShortening && params.expectedCurrentDays === undefined
-      && params.policy?.mode === 'days' && params.policy.days < effectiveDays) {
-      return result('error', currentDays, 'local_history_retention_review_required');
-    }
     if (!params.policy) return result('unmanaged', currentDays);
     if (params.policy.mode === 'providerDefault') {
       if (!Object.hasOwn(settings, 'cleanupPeriodDays')) return result('applied', null);
@@ -123,7 +113,7 @@ export async function readClaudeLocalHistoryRetention(target: LocalHistoryRetent
   if (readClaudeSessionRetentionPolicy(target.accountSettings ?? {})) {
     return { ...effective, writable: false, blockedReason: 'managed' as const };
   }
-  return { ...effective, writable: true };
+  return { ...effective, writable: false };
 }
 
 export async function writeClaudeLocalHistoryRetention(target: LocalHistoryRetentionTarget & Readonly<{
@@ -133,32 +123,17 @@ export async function writeClaudeLocalHistoryRetention(target: LocalHistoryReten
 }>): Promise<AgentExternalSessionsResult<ReturnType<typeof retentionValue>>> {
   const days = target.days === 'never' ? CLAUDE_NEVER_CLEANUP_PERIOD_DAYS : readClaudeCleanupPeriodDays(target.days);
   if (days === undefined) return { ok: false, code: 'invalid_request', message: 'local_history_retention_invalid_days' };
-  const managed = await readClaudeManagedRetention(target.systemDir);
-  if (managed.status === 'present') return { ok: false, code: 'not_authorized', message: 'local_history_retention_managed' };
-  if (managed.status === 'unreadable' || target.accountSettings === null) {
-    return { ok: false, code: 'source_invalid', message: 'local_history_retention_unreadable' };
+  if (target.expectedCurrentDays === undefined) {
+    return { ok: false, code: 'source_invalid', message: 'local_history_retention_review_required' };
   }
-  if (readClaudeSessionRetentionPolicy(target.accountSettings ?? {})) {
+  const current = await readClaudeLocalHistoryRetention(target);
+  if (current.blockedReason === 'managed') {
     return { ok: false, code: 'not_authorized', message: 'local_history_retention_managed' };
   }
-  const outcome = await applyClaudeSessionRetentionSettings({
-    configDir: target.configDir,
-    id: 'local_history',
-    expectedCurrentDays: target.expectedCurrentDays,
-    requireExpectedCurrentDaysWhenShortening: true,
-    policy: { mode: 'days', days },
-    signal: target.signal,
-  });
-  if (outcome.status === 'applied') return { ok: true, value: retentionValue(outcome.currentDays) };
-  switch (outcome.reason) {
-    case 'local_history_retention_changed':
-    case 'local_history_retention_review_required':
-      return { ok: false, code: 'source_invalid', message: outcome.reason };
-    case 'invalid_settings':
-      return { ok: false, code: 'source_invalid', message: 'local_history_retention_unreadable' };
-    case 'settings_permission_denied':
-      return { ok: false, code: 'not_authorized', message: 'local_history_retention_permission_denied' };
-    default:
-      return { ok: false, code: 'agent_error', message: 'local_history_retention_write_failed' };
+  if (current.blockedReason === 'unreadable') {
+    return { ok: false, code: 'source_invalid', message: 'local_history_retention_unreadable' };
   }
+  // The native settings document has no compare-and-swap shared with Claude
+  // or other editors. Shortening would also change existing Keep deadlines.
+  return { ok: false, code: 'unsupported', message: 'local_history_retention_safety_unavailable' };
 }

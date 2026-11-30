@@ -13,6 +13,8 @@ import { ensureProtectedLocalStateDirectory, writeProtectedLocalStateFileAtomic 
 import { createStorageFilesystemAdapter } from './filesystemAdapter';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { sessionFolders } from '../categories/sessionFolders';
+import { agentSessions } from '../categories/agentSessions';
+import { readStoragePathIdentity } from './removeStoragePath';
 import { MachineGuardActivityStoredReadV1Schema } from '@happier-dev/protocol/machines/guard/activityV1';
 
 let disposeNative: (() => Promise<void>) | undefined;
@@ -509,6 +511,35 @@ describe('Trash with the real filesystem and native measurement', () => {
         expect(await restarted.list()).toEqual([]);
         expect((await f.activityLog.list({ range: 'today' })).entries.filter(entry => entry.kind === 'trash_emptied')).toHaveLength(1);
     });
+    it('rolls back an interrupted Agent history move without retiring its remaining files', async () => {
+        const f = await fixture('native-history-partial-retire');
+        const primary = join(f.source, 'agent.jsonl');
+        const sidecar = join(f.source, 'agent');
+        await mkdir(sidecar);
+        await writeFile(primary, 'native transcript');
+        await writeFile(join(sidecar, 'companion'), 'native sidecar');
+        const ownerData = { members: await Promise.all([primary, sidecar].map(async path => {
+            const { dev, ino, kind } = await readStoragePathIdentity(path);
+            return { path, identity: { dev, ino, kind } };
+        })) };
+        const categoryDeps = { happyHomeDir: f.home, activeServerDir: f.home };
+        const deps = { ...f.deps, resolveOwnerAdapter: (_category: unknown, data: Parameters<NonNullable<typeof agentSessions.adapterForEntry>>[0]) =>
+            agentSessions.adapterForEntry!(data, categoryDeps) };
+        const prepared = await createTrashStore(deps).prepare({
+            path: primary, batchId: 'native', title: 'Agent session', size: emptySize, categoryId: 'agentSessions',
+            ownerData, payloadIdentityLeaf: 'primary', movedBy: { accountId: 'alice', kind: 'person' },
+        });
+        await mkdir(prepared.payloadPath);
+        await rename(primary, join(prepared.payloadPath, 'primary'));
+
+        const restarted = createTrashStore(deps);
+        await restarted.reconcile();
+        expect(await readFile(primary, 'utf8')).toBe('native transcript');
+        expect(await readFile(join(sidecar, 'companion'), 'utf8')).toBe('native sidecar');
+        expect(await restarted.list()).toEqual([]);
+        expect(await restarted.read(prepared.entry.entryId)).toBeNull();
+    });
+
     it('finishes session retirement bookkeeping before publishing an interrupted prepared payload as moved', async () => {
         const f = await fixture('managed-retire-crash');
         const owner = createManagedSessionDirectories({ activeServerDir: f.home });

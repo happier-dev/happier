@@ -1,4 +1,4 @@
-import { getMachineResourcesPolicyV1, mutateMachineResourcesPolicyV1, readMachineResourcesPolicyV1SnapshotFromMetadata, MachineResourcesPolicyMutationV1Schema, type MachineResourcesPolicyV1, type MachineResourcesPolicyGetResultV1, type MachineResourcesPolicyMutationResultV1, type MachineAgentSessionCleanupChangeV1 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { getMachineResourcesPolicyV1, mutateMachineResourcesPolicyV1, readMachineResourcesPolicyV1SnapshotFromMetadata, MachineResourcesPolicyMutationV1Schema, type MachineResourcesPolicyV1, type MachineResourcesPolicyGetResultV1, type MachineResourcesPolicyMutationResultV1 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import type { MachineGuardStateV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
@@ -10,8 +10,6 @@ export type MachineResourcesPolicyRuntime = Readonly<{
   subscribe: (listener: () => void) => () => void;
   subscribeKey: (key: keyof MachineResourcesPolicyV1, listener: () => void) => () => void;
   set: (input: unknown, options?: Readonly<{ signal?: AbortSignal }>) => Promise<MachineResourcesPolicyMutationResultV1>;
-  setAgentSessionCleanup: (input: MachineAgentSessionCleanupChangeV1 & Readonly<{ expectedRevision: number }>,
-    options?: Readonly<{ signal?: AbortSignal }>) => Promise<MachineResourcesPolicyMutationResultV1>;
   stop: () => void;
 }>;
 export function createMachineResourcesPolicyRuntime(dependencies: Readonly<{
@@ -93,9 +91,6 @@ export function createMachineResourcesPolicyRuntime(dependencies: Readonly<{
       return () => { subscribed.delete(listener); if (!subscribed.size && keyListeners.get(key) === subscribed) keyListeners.delete(key); };
     },
     set,
-    setAgentSessionCleanup({ expectedRevision, ...agentSessionCleanup }, options) {
-      return set({ expectedRevision, patch: {} }, { ...options, agentSessionCleanup });
-    },
     stop() { stopped = true; snapshot = { status: 'unavailable' }; listeners.clear(); keyListeners.clear(); },
   };
 }

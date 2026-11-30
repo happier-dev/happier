@@ -1,15 +1,11 @@
 import * as React from 'react';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import {
-    LocalHistoryCleanupPreviewResultV1Schema,
-    LocalHistoryCleanupSetResultV1Schema,
     LocalHistoryDueListResultV1Schema,
     LocalHistoryItemsResultV1Schema,
-    LocalHistoryRetentionSetResultV1Schema,
     LocalHistorySessionsListResultV1Schema,
     LocalHistoryStatusResultV1Schema,
     type LocalHistoryItemV1,
-    type LocalHistoryRetentionSetInputV1,
     type LocalHistorySessionsListInputV1,
     type LocalHistoryStatusInputV1,
 } from '@happier-dev/protocol/storage/localHistoryV1';
@@ -20,7 +16,6 @@ import { useMachineStorageTarget, type MachineStorageHookInput } from './useMach
 type WithoutTarget<T> = Omit<T, 'machineId' | 'serverId'>;
 export type LocalHistoryQuery = WithoutTarget<LocalHistorySessionsListInputV1>;
 type RetentionQuery = WithoutTarget<LocalHistoryStatusInputV1>;
-type RetentionChange = WithoutTarget<LocalHistoryRetentionSetInputV1>;
 
 export function readLocalHistoryStatus(target: MachineStorageReadInput, query: RetentionQuery) {
     return requestMachineStorageAction(target, LOCAL_HISTORY_ACTION.status, query, LocalHistoryStatusResultV1Schema);
@@ -38,13 +33,6 @@ export function useMachineLocalHistory(target: MachineStorageHookInput) {
     const { key, enabled, offline } = useMachineStorageTarget(target);
     return React.useMemo(() => ({
         key, enabled, offline,
-        previewRetention: (retentionPreview: NonNullable<RetentionQuery['retentionPreview']>) => readLocalHistoryStatus(key, { retentionPreview }),
-        setRetention: (change: RetentionChange, reviewedByPerson: boolean) =>
-            requestMachineStorageAction({ ...key, reviewedByPerson }, LOCAL_HISTORY_ACTION.setRetention, change, LocalHistoryRetentionSetResultV1Schema),
-        previewCleanup: (agentId: string, olderThanDays: number, signal?: AbortSignal) =>
-            requestMachineStorageAction({ ...key, signal }, LOCAL_HISTORY_ACTION.preview, { agentId, olderThanDays }, LocalHistoryCleanupPreviewResultV1Schema),
-        setCleanup: (agentId: string, olderThanDays: number | null, expectedCurrentDays: number | null, reviewedByPerson: boolean) =>
-            requestMachineStorageAction({ ...key, reviewedByPerson }, LOCAL_HISTORY_ACTION.setCleanup, { agentId, olderThanDays, expectedCurrentDays }, LocalHistoryCleanupSetResultV1Schema),
         keep: (items: readonly LocalHistoryItemV1[]) =>
             requestMachineStorageAction(key, LOCAL_HISTORY_ACTION.keep, { items }, LocalHistoryItemsResultV1Schema),
         letGo: (items: readonly LocalHistoryItemV1[]) =>

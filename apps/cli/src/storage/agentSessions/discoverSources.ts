@@ -62,8 +62,7 @@ export async function discoverLocalHistorySources(
         const account = credentials && configuredExternalSessionSourcesUseConnectedProfiles(agents)
             ? await fetchAccountProfile({ token: credentials.token, signal }).catch(() => {
                 signal?.throwIfAborted();
-                // Locally configured default sources remain usable if the Home
-                // is offline. Destructive annotation still fails closed below.
+                // Locally configured default sources remain usable if the Home is offline.
                 return { connectedServicesV2: [] };
             })
             : { connectedServicesV2: [] };
@@ -99,7 +98,7 @@ export async function discoverLocalHistorySources(
             const label = (typeof title === 'string' ? title : title?.fallback) || agent.id;
             admitted.set(localHistorySourceKey(key), {
                 key, label, storage: history.storage,
-                ...((history.storage === 'files' || history.remove) && { externalSource: source }),
+                externalSource: source,
                 ...(credentials && { annotation: { credentials, machineId: input.machineId, agentId: agentId.data, source, sourceKeyOwner } }),
                 ...(history.resolveRoots && {
                     async resolveRoots(signal) { return (await history.resolveRoots!({ source, signal })).roots; },
@@ -156,7 +155,6 @@ export async function discoverLocalHistorySources(
                 ...(history.retention && {
                     retention: {
                         read: signal => history.retention!.read({ source, signal }),
-                        write: ({ days, expectedCurrentDays }, signal) => history.retention!.write({ source, days, expectedCurrentDays, signal }),
                     },
                 }),
                 ...(history.keep && { keep: (locator, signal) => history.keep!({ source, ...locator, signal }) }),

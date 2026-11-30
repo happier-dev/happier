@@ -269,43 +269,35 @@ describe('MachineStorageTab', () => {
         expect(historyWatches()).toHaveLength(1);
     });
 
-    it('requires a complete preview before turning automatic cleanup on', async () => {
+    it('keeps native history browsable while hiding unsafe controls even with an older daemon', async () => {
+        const claude = { agentId: 'claude', sourceKey: 'native' };
+        const opencode = { agentId: 'opencode', sourceKey: 'native' };
         const status: LocalHistoryStatusResultV1 = {
-            sources: [{ source: { agentId: 'codex', sourceKey: 'default' }, label: 'Codex', storage: 'files',
-                canKeep: false, retention: null, olderThanDays: null, count: 3, sizeBytes: GB }],
+            sources: [
+                { source: { agentId: 'codex', sourceKey: 'default' }, label: 'Codex', storage: 'files',
+                    canKeep: true, retention: null, olderThanDays: 90, count: 0, sizeBytes: 0 },
+                { source: claude, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: 0, sizeBytes: 0,
+                    retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true } },
+                { source: opencode, label: 'OpenCode', storage: 'database', canKeep: false,
+                    retention: null, olderThanDays: null, count: 1, sizeBytes: null },
+            ],
             keptDueAtMs: null,
         };
-        let complete = false;
-        const writes: Rpc[] = [];
+        const row: LocalHistorySessionRowV1 = {
+            source: opencode, remoteSessionId: 'database-log', title: 'Native OpenCode log', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: null, subagentTranscripts: null, linkedSessionId: null,
+            leavesAtMs: null, kept: false, ref: null, item: null, externalSource: { kind: 'opencodeServer' },
+        };
         const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
             if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
-            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [], nextCursor: null, totalCount: 0 };
-            if (rpc.method === LOCAL_HISTORY_ACTION.preview) return { count: 3, bytes: GB, annotationsIncomplete: !complete };
-            if (rpc.method === LOCAL_HISTORY_ACTION.setCleanup) {
-                writes.push(rpc);
-                return { olderThanDays: 90, applied: null };
-            }
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [row], nextCursor: null, totalCount: 1 };
         });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex'));
-        expect(screen.findByTestId('local-history-retention-codex-default-switch')).not.toBeNull();
-        modal.current!.spies.show.mockClear();
-        await act(async () => screen.findByTestId('local-history-retention-codex-default-switch')!.props.onValueChange(true));
-        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
-        const Sheet = shown.component;
-        const close = vi.fn();
-        const sheet = await renderScreen(<Sheet {...shown.props} onClose={close} />);
-        await act(async () => sheet.findByTestId('local-history-cleanup-days')!.props.onChangeText('90'));
-        await act(async () => sheet.pressByTestId('local-history-cleanup-preview'));
-        await vi.waitFor(() => expect(sheet.getTextContent()).toContain(t('machineStorage.localHistory.cleanupPreviewIncomplete')));
-        expect(sheet.findByTestId('local-history-cleanup-confirm')).toBeNull();
-        expect(writes).toHaveLength(0);
-        complete = true;
-        await act(async () => sheet.pressByTestId('local-history-cleanup-preview'));
-        await vi.waitFor(() => expect(sheet.getTextContent()).toContain(t('machineStorage.localHistory.cleanupPreviewMessage', { count: 3, size: formatMachineBytes(GB, 'storage') })));
-        await act(async () => sheet.pressByTestId('local-history-cleanup-confirm'));
-        await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
-        expect(writes.map(({ payload }) => payload)).toEqual([expect.objectContaining({ agentId: 'codex', olderThanDays: 90, expectedCurrentDays: null })]);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Native OpenCode log'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude Code'));
+        expect(screen.findByTestId('local-history-retention-codex-default-switch')).toBeNull();
+        expect(screen.findByTestId('local-history-retention-claude-native-period')).toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.databaseDelete'));
     });
 
     it('reads the native transcript only in a visible Keep card and snoozes its log', async () => {

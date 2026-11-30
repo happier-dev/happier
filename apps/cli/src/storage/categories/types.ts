@@ -65,7 +65,6 @@ export type StorageCategoryDiscoverySnapshot = Readonly<{
 export type StorageWorktree = Readonly<{ path: string; repositoryRoot: string; title?: string;
     isMain?: boolean; facts?: ScmWorktreeEnrichmentEntry; pullRequestState?: 'open' | 'closed' | 'merged' | null;
     retentionSupported?: boolean; fingerprint?: string; retentionKind?: 'main' | 'common' | 'orphan' }>;
-export type AgentSessionLookup = AgentSessionsInventory['find'];
 export type StorageCategoryCatalogDeps = Readonly<{
     happyHomeDir: string;
     activeServerDir: string;
@@ -81,7 +80,7 @@ export type StorageCategoryCatalogDeps = Readonly<{
     readSessionDraftPresence?: (sessionId: string) => Promise<SessionDraftPresence>;
     trashRoots?: () => readonly string[];
     readTrackedSessions?: () => readonly StorageTrackedSession[];
-    agentSessions?: Pick<AgentSessionsInventory, 'roots' | 'find' | 'readCleanupCandidates'> & Partial<Pick<AgentSessionsInventory, 'invalidate'>>;
+    agentSessions?: Pick<AgentSessionsInventory, 'roots' | 'find'> & Partial<Pick<AgentSessionsInventory, 'invalidate'>>;
     readAcpCatalog?: () => AcpCatalogSnapshotV1 | undefined;
     acpAccountId?: string;
     isAcpDefinitionInUse?: (definitionId: string) => boolean | Promise<boolean>;
@@ -110,6 +109,8 @@ export type StorageCategoryAdapter = Readonly<{
     payloadIdentityLeaf?: string;
     /** Git-touching maintenance waits for the daemon's existing idle boundary. */
     requiresIdle?: boolean;
+    /** Return payload already moved during an interrupted retirement. */
+    rollbackPrepared?: import('../trash/trashStore').TrashRollbackPrepared;
     retire(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>): Promise<void>;
     reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void>;
         assertRestorePath?: (path: string) => Promise<void> }>): Promise<void>;
@@ -130,7 +131,6 @@ export type StorageCategoryContext = Readonly<{
     discoveryPaths?: readonly string[];
     requestedPaths?: readonly string[];
     agentSessionRoots?: readonly string[];
-    findAgentSessions?: AgentSessionLookup;
     pathComparator: StoragePathComparator;
     deps: StorageCategoryCatalogDeps;
     now: number;

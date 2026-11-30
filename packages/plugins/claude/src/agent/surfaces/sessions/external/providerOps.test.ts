@@ -11,12 +11,21 @@ import { classifyClaudeNativeTranscriptRow } from '../../../transcripts/nativeSe
 import { projectClaudeTranscriptRowToProviderPayload } from '../../../runtime/terminal/unified/providerTranscript.js';
 
 const roots: string[] = [];
-const fsBoundary = vi.hoisted(() => ({ failNextOpen: false, opens: 0, transcriptStats: 0, directoryReads: 0 }));
+const fsBoundary = vi.hoisted(() => ({ failNextOpen: false, opens: 0, transcriptStats: 0, directoryReads: 0, replaceAfterRealpath: undefined as { path: string; replacement: string } | undefined }));
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
     return { ...actual, lstat: (...args: Parameters<typeof actual.lstat>) => {
         if (String(args[0]).endsWith('.jsonl')) fsBoundary.transcriptStats++;
         return actual.lstat(...args);
+    }, realpath: async (...args: Parameters<typeof actual.realpath>) => {
+        const path = await actual.realpath(...args);
+        const replacement = fsBoundary.replaceAfterRealpath;
+        if (replacement && String(args[0]) === replacement.path) {
+            fsBoundary.replaceAfterRealpath = undefined;
+            await actual.rename(replacement.path, replacement.path + '.original');
+            await actual.symlink(replacement.replacement, replacement.path);
+        }
+        return path;
     }, readdir: (...args: Parameters<typeof actual.readdir>) => {
         fsBoundary.directoryReads++;
         return actual.readdir(...args);
@@ -93,12 +102,14 @@ describe('Claude native External Sessions contribution', () => {
         await expect(retention.read(request)).resolves.toMatchObject({ ok: true, value: {
             currentDays: 90, writable: false, blockedReason: 'managed',
         } });
-        await expect(retention.write({ ...request, days: 365 })).resolves.toMatchObject({ ok: false, code: 'not_authorized' });
+        await expect(retention.write({ ...request, days: 365, expectedCurrentDays: 90 })).resolves.toMatchObject({ ok: false, code: 'not_authorized' });
         expect(await readFile(settings, 'utf8')).toBe(contents);
 
         const unset = { ...request, readAccountSettings: async () => ({}) };
-        await expect(retention.read(unset)).resolves.toMatchObject({ ok: true, value: { currentDays: 90, writable: true } });
-        await expect(retention.write({ ...unset, days: 365 })).resolves.toMatchObject({ ok: true, value: { currentDays: 365 } });
+        await expect(retention.read(unset)).resolves.toMatchObject({ ok: true, value: { currentDays: 90, writable: false } });
+        await expect(retention.write({ ...unset, days: 365, expectedCurrentDays: 90 })).resolves.toMatchObject({
+            ok: false, code: 'unsupported', message: 'local_history_retention_safety_unavailable',
+        });
     });
 
     it('resolves exact Storage paths to owned Claude logs without a corpus walk', async () => {
@@ -194,6 +205,27 @@ describe('Claude native External Sessions contribution', () => {
         expect(touchedStats.atimeMs).toBe(originalStats.atimeMs);
         expect(await readFile(original)).toEqual(originalContents);
         expect((await stat(sibling)).mtimeMs).toBe(siblingStats.mtimeMs);
+    });
+
+    it.skipIf(process.platform === 'win32')('does not touch a symlink substituted after authorizing a Claude transcript', async () => {
+        const configDir = await realpath(await mkdtemp(join(tmpdir(), 'claude-keep-race-')));
+        roots.push(configDir);
+        const file = await createTranscript({ configDir, projectId: 'project', remoteSessionId: 'native', title: 'session' });
+        const outside = join(configDir, 'unrelated.txt');
+        await writeFile(outside, 'unrelated');
+        const old = new Date('2025-01-01T00:00:00Z');
+        await utimes(outside, old, old);
+        fsBoundary.replaceAfterRealpath = { path: file, replacement: outside };
+        try {
+            const history = createClaudeExternalSessionsContribution({ env: { HOME: configDir } }).localHistory;
+            const result = await history?.keep?.({ ...invocation(), source: { kind: 'claudeConfig', configDir },
+                remoteSessionId: 'native', linkData: { projectId: 'project' } });
+            expect(fsBoundary.replaceAfterRealpath).toBeUndefined();
+            expect((await stat(outside)).mtimeMs).toBe(old.getTime());
+            expect(result).toMatchObject({ ok: false });
+        } finally {
+            fsBoundary.replaceAfterRealpath = undefined;
+        }
     });
 
     it.each(['page', 'follow'] as const)('preserves an actionable record-limit failure for %s reads', async operation => {
@@ -1134,6 +1166,39 @@ describe('Claude native External Sessions contribution', () => {
                 linkData: { projectId: 'search-project' },
             },
         });
+    });
+
+    it('sizes a large candidate page with linear candidate encoding work', async () => {
+        const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-candidate-sizing-'));
+        roots.push(configDir);
+        const count = 20;
+        for (let index = 0; index < count; index += 1) {
+            await createTranscript({ configDir, projectId: 'sizing-project', remoteSessionId: `sizing-${index}`,
+                title: 'Café 😀 "quoted"' });
+        }
+        const contribution = providerOps.createClaudeExternalSessionsContribution({ env: { HAPPIER_CLAUDE_CONFIG_DIR: configDir } });
+        const stringify = JSON.stringify;
+        let encodedCandidates = 0;
+        const spy = vi.spyOn(JSON, 'stringify').mockImplementation((...args: Parameters<typeof JSON.stringify>) => {
+            const value: unknown = args[0];
+            if (value !== null && typeof value === 'object') {
+                const envelope = Reflect.get(value, 'value');
+                const candidates: unknown = envelope?.candidates;
+                if (Array.isArray(candidates)) encodedCandidates += candidates.length;
+                if (typeof Reflect.get(value, 'remoteSessionId') === 'string') encodedCandidates += 1;
+            }
+            return stringify(...args);
+        });
+        try {
+            const result = await contribution.listCandidates({
+                ...invocation(64 * 1024), source: { kind: 'claudeConfig', configDir }, maxItems: count,
+            });
+            expect(result.ok && result.value.candidates).toHaveLength(count);
+            expect(encodedCandidates).toBeGreaterThanOrEqual(count);
+            expect(encodedCandidates).toBeLessThanOrEqual(3 * count);
+        } finally {
+            spy.mockRestore();
+        }
     });
 
     it('keeps candidate pages within the host byte budget without losing the next candidate', async () => {

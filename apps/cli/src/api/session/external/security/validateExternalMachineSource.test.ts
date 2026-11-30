@@ -445,6 +445,21 @@ describe('validateExternalMachineSource', () => {
     }
   });
 
+  it('refuses native deletion for an admitted OpenCode server without sending a DELETE', async () => {
+    const configured = await listenOnLoopback();
+    try {
+      publishAgentSettings({ opencodeServerBaseUrl: configured.baseUrl });
+      const { executeExternalSessionCandidateDeleteAction } = await import('@/session/actions/externalSessions/discoveryLinkActions');
+
+      await expect(executeExternalSessionCandidateDeleteAction({
+        agentId: 'opencode',
+        source: { kind: 'opencodeServer', baseUrl: configured.baseUrl },
+        remoteSessionId: 'session-1',
+      })).resolves.toMatchObject({ ok: false, errorCode: 'agent_unavailable', error: 'candidate_delete_not_supported' });
+      expect(configured.received.some(request => request.startsWith('DELETE '))).toBe(false);
+    } finally { await configured.close(); }
+  });
+
   /**
    * Why the comparison against an authorized instance cannot move ahead of the
    * Agent leaf: it is only meaningful on canonicalized values. A trailing slash

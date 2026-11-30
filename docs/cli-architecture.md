@@ -5500,24 +5500,21 @@ Forever for logs, Never for Trash, or no schedule. The admitted custodian edits 
 through `machines.resources.policy.set` and the existing metadata-field CAS owner.
 
 In 0.3 development, Machines › Storage › Agent sessions uses the External
-Sessions contribution to list native logs by metadata and hydrate the displayed
-page. Local History Actions require Machine Manage. Removing file-backed
-sessions uses the Storage pile, Guard, Trash and Undo. Codex archives can also
-be read through External Sessions when the rollout is compressed. Codex cleanup
-leaves native activity timestamps alone.
+Sessions contribution to list native logs and hydrate the displayed page. Local
+History Actions require Machine Manage. Codex archives are also available through
+External Sessions. Native history is protected from Storage pile collection,
+Trash and Delete now while the machine cannot establish custody of standalone
+sessions. Existing Trash entries retain their normal restore flow.
 
-The resources policy also stores an automatic cleanup period per opted-in Agent
-on the selected Machine. Enabling cleanup or shortening its period uses the
-Local History preview and approval flow. The existing maintenance owner runs a
-pass at daemon start for eligible file-backed sources and moves eligible sessions
-to Trash. Running, kept, and linked sessions are excluded. Incomplete link
-annotations block the batch. Database-backed sources and native retention
-providers are outside automatic cleanup. Claude's built-in retention maps
-Never to 36500 days. Snooze touches the native log and keeps a private local
-record. Machine state publishes the next due date so clients can show a reminder.
-Manual OpenCode deletion uses the native endpoint and may remove child sessions.
-The managed endpoint's activity check refuses deletion when the session or a
-descendant is active or the active ancestry cannot be verified.
+Previously saved per-Agent automatic cleanup periods have no effect. The daemon
+refuses cleanup and native-retention writes, and the page hides their controls.
+Claude retention stays visible and Claude Keep moves the selected log's timestamp
+forward. Happier persists a private reminder and publishes its next due date.
+The Claude settings document offers no shared conditional write. Claude can also
+sweep application data beyond the histories visible to Happier.
+OpenCode history remains browsable. Happier declines native deletion because
+OpenCode activity is instance-local and native deletion can cascade through the
+shared database.
 
 The service's readiness-aware reader is the sole Storage policy source. Unavailable
 or locked policy never becomes default retention or an empty protected-folder list.

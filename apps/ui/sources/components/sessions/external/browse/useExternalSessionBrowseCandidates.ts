@@ -536,7 +536,8 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
              */
             if (mode !== 'merge' || nextItems.length > 0) setCandidatesAuthoritative(true);
             if (mode !== 'append') {
-                setCandidateDeleteSupported(result.capabilities?.deleteCandidate === true);
+                // Older daemons advertised OpenCode deletion using instance-local activity.
+                setCandidateDeleteSupported(scopedSource.kind !== 'opencodeServer' && result.capabilities?.deleteCandidate === true);
             }
             if (mode !== 'append') {
                 setAutoLinkPolicyScope(result.autoLinkPolicyScopeV1 ?? null);

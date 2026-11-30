@@ -3435,11 +3435,6 @@ export async function startDaemon(
           createLocalHistoryService({
             machineId: target.machineId, serverId: target.serverId, activeServerDir,
             readCredentials: async () => credentials === capturedCredentials ? capturedCredentials : null,
-            readCleanupPolicy: async () => {
-              const snapshot = resourcesPolicy.read();
-              if (snapshot.status !== 'ready') throw storagePolicyUnavailableError();
-              return snapshot.policy.storage.agentSessionCleanup;
-            },
             projectItems: async rows => (await storageRoutes!.getService(target)).projectAgentSessionItems(rows),
             async publishKeptDueAtMs(keptDueAtMs) {
               const current = machineResourceTarget();
@@ -3586,7 +3581,6 @@ export async function startDaemon(
             agentSessions: {
               roots: async () => (await getLocalHistory()).inventory.roots(),
               find: async paths => (await getLocalHistory()).inventory.find(paths),
-              readCleanupCandidates: async (agentIds, cutoffs) => (await getLocalHistory()).inventory.readCleanupCandidates(agentIds, cutoffs),
               invalidate: () => { void localHistory?.then(owner => owner.inventory.invalidate(), () => {}); },
             },
             readAcpCatalog: () => getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey(capturedCredentials)

@@ -64,55 +64,14 @@ function invocation(overrides: Partial<{
 }
 
 describe('OpenCode public External Sessions contribution', () => {
-  it.each(['v1', 'v2'] as const)('protects active database sessions and removes idle sessions through the %s managed endpoint', async (dialect) => {
-    const id = 'ses_fixture';
-    const v2 = dialect === 'v2';
-    const sessionsPath = v2 ? '/api/session' : '/session';
-    const path = `${sessionsPath}/${id}`;
-    let exists = true;
-    let active: string | undefined;
-    const lineage = {
-      ses_grandchild: { id: 'ses_grandchild', parentID: 'ses_child' },
-      ses_child: { id: 'ses_child', parentID: id },
-      ses_unrelated: { id: 'ses_unrelated' },
-    };
-    const response = (value: Response) => ({
-      ok: value.ok, status: value.status, statusText: value.statusText, headers: {}, body: value.body,
-    });
-    const json = (value: unknown) => response(Response.json(v2 ? { data: value } : value));
-    const managedEndpointRead = async ({ pathAndQuery }: { pathAndQuery: string }) => {
-      const requestedPath = new URL(pathAndQuery, baseUrl).pathname;
-      if (v2 && requestedPath === '/api/info') return response(new Response(JSON.stringify({ version: '2.0.15', pid: 123, urls: [], paths: { tmp: '/tmp' } })));
-      const health = v1ProbeResponse(requestedPath);
-      if (health) return response(health);
-      if (requestedPath === `${sessionsPath}/${v2 ? 'active' : 'status'}`) {
-        return json(active ? { [active]: { type: v2 ? 'running' : 'busy' } } : {});
-      }
-      if (requestedPath === path && exists) return json({ id });
-      const row = Object.entries(lineage).find(([key]) => requestedPath === `${sessionsPath}/${key}`)?.[1];
-      return row ? json(row) : response(new Response(null, { status: 404 }));
-    };
-    const managedEndpointDelete = async ({ pathAndQuery }: { pathAndQuery: string }) => {
-      expect(pathAndQuery).toBe(v2 ? path : `${path}?directory=%2Ftmp%2Fproject`);
-      if (!exists) return response(new Response(null, { status: 404 }));
-      exists = false;
-      return response(v2 ? new Response(null, { status: 204 }) : new Response('true'));
-    };
+  it('describes native database sessions without offering deletion', async () => {
+    const remoteSessionId = 'ses_fixture';
+    stubV1ServerFetch(async () => Response.json({ id: remoteSessionId }));
     const history = createOpenCodeExternalSessionsContribution({ env }).localHistory;
-    if (!history?.remove) throw new Error('OpenCode database history removal is unavailable');
-    const request = { ...invocation({ managedEndpointRead }), source };
-    const remove = () => history.remove!({ ...request, remoteSessionId: id, managedEndpointDelete });
-    expect(history.storage).toBe('database');
-    active = id;
-    expect(await remove()).toMatchObject({ ok: false, code: 'unavailable', message: 'local_history_session_in_use', retryable: true });
-    active = 'ses_grandchild';
-    expect(await remove()).toMatchObject({ ok: false, code: 'unavailable', message: 'local_history_session_in_use', retryable: true });
-    active = 'ses_unreadable';
-    expect(await remove()).toMatchObject({ ok: false, code: 'unavailable', message: 'local_history_session_activity_unavailable', retryable: true });
-    active = 'ses_unrelated';
-    expect(await remove()).toEqual({ ok: true, value: { removed: true } });
-    active = undefined;
-    expect(await remove()).toEqual({ ok: true, value: { removed: false } });
+    expect(history?.storage).toBe('database');
+    await expect(history?.describeLogs({ ...invocation(), source, candidates: [{ remoteSessionId }] }))
+      .resolves.toMatchObject({ ok: true, value: { logs: [{ remoteSessionId, exists: true }] } });
+    expect(history?.remove).toBeUndefined();
   });
 
   it('preserves literal whitespace in a content query', async () => {
