@@ -64,7 +64,8 @@ it('opens selection customization from overflow and persists one list edit witho
         expect(menu.props.items.at(-1)!.id).toBe('customize-bar');
         await act(async () => { menu.props.onSelect('customize-bar'); });
         const config = vi.mocked(Modal.show).mock.calls.at(-1)![0];
-        const props = config.props!;
+        // Modal.show's config is the generic modal union; this call is the customizer's.
+        const props = config.props as React.ComponentProps<typeof NavigationPlacementCustomizer>;
         expect(config.component).toBe(NavigationPlacementCustomizer);
         // The sheet is titled as a place, not as the menu command that opened it.
         expect(props.title).toBe('navigationPlacement.customizeBarTitle');
