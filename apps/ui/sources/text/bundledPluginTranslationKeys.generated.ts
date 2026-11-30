@@ -1634,6 +1634,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.widget.noConversations'
     | 'plugins.channels.widget.paused'
     | 'plugins.channels.widget.title'
+    | 'plugins.database.access.agents'
     | 'plugins.database.access.agentsAsk'
     | 'plugins.database.access.agentsOff'
     | 'plugins.database.access.agentsRead'
@@ -1664,6 +1665,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.cleared'
     | 'plugins.database.capture.incomplete'
     | 'plugins.database.capture.inspectRequest'
+    | 'plugins.database.capture.lastGapStoreBusy'
     | 'plugins.database.capture.likelyNPlusOne'
     | 'plugins.database.capture.lost'
     | 'plugins.database.capture.noLikelyNPlusOne'
@@ -1684,6 +1686,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.unavailable'
     | 'plugins.database.connect.checkoutUnavailable'
     | 'plugins.database.connect.chooseFile'
+    | 'plugins.database.connect.connectionString'
     | 'plugins.database.connect.defaultName'
     | 'plugins.database.connect.description'
     | 'plugins.database.connect.fileOutsideCheckout'
@@ -6465,6 +6468,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.widget.noConversations",
   "plugins.channels.widget.paused",
   "plugins.channels.widget.title",
+  "plugins.database.access.agents",
   "plugins.database.access.agentsAsk",
   "plugins.database.access.agentsOff",
   "plugins.database.access.agentsRead",
@@ -6495,6 +6499,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.cleared",
   "plugins.database.capture.incomplete",
   "plugins.database.capture.inspectRequest",
+  "plugins.database.capture.lastGapStoreBusy",
   "plugins.database.capture.likelyNPlusOne",
   "plugins.database.capture.lost",
   "plugins.database.capture.noLikelyNPlusOne",
@@ -6515,6 +6520,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.unavailable",
   "plugins.database.connect.checkoutUnavailable",
   "plugins.database.connect.chooseFile",
+  "plugins.database.connect.connectionString",
   "plugins.database.connect.defaultName",
   "plugins.database.connect.description",
   "plugins.database.connect.fileOutsideCheckout",
