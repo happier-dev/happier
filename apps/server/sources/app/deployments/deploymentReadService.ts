@@ -16,7 +16,7 @@ import { loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, read
 import { readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
 import { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1 } from '@happier-dev/deployments';
 import { loadDeploymentTargetRowsInTx, projectDeploymentRuntimeReinstallMembers, projectDeploymentTargetHeader,
-    readDeploymentCurrentMachineInstallationsInTx } from './deploymentTargetLinkService';
+    readDeploymentEnvironmentMachinesInTx } from './deploymentTargetLinkService';
 import { DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readCompleteTeardownTargetLinkIdsInTx } from './deploymentDispositionService';
@@ -215,8 +215,12 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     ]);
     const contentFailure = failures.find(failure => failure !== null);
     if (contentFailure) return contentFailure;
-    const controllerMachine = await tx.machine.findUnique({ where: { id: loaded.row.controllerMachineId },
-        select: { active: true, lastActiveAt: true, revokedAt: true } });
+    const runtimeLink = targetRows.find(row => row.id === loaded.row.runtimeTargetLinkId);
+    const { currentMachines, controllerMachine } = await readDeploymentEnvironmentMachinesInTx(tx, {
+        runtimeLink,
+        buildMachineId: loaded.row.buildMachineId,
+        controllerMachineId: loaded.row.controllerMachineId,
+    });
     const controller = projectDeploymentControllerAvailabilityV1(loaded.row.controllerMachineId, controllerMachine
         ? { ...serializeMachinePresence(controllerMachine), revokedAt: controllerMachine.revokedAt?.getTime() ?? null }
         : null);
@@ -237,8 +241,6 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         return revision === undefined ? [] : [{ resourceId: capture.resourceId, revision }];
     });
     // Deploy admission consumes this scope; operational purposes keep their own exact owners.
-    const runtimeLink = targetRows.find(row => row.id === loaded.row.runtimeTargetLinkId);
-    const currentMachines = await readDeploymentCurrentMachineInstallationsInTx(tx, runtimeLink, loaded.row.buildMachineId);
     const required = await readDeploymentEnvironmentRequiredSecretUsesInTx(tx, loaded.row, DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1,
         targetRows, currentMachines);
     const coverage = await readEnvironmentSecretGrantCoverageInTx(tx, {

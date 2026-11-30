@@ -71,6 +71,36 @@ export async function lockDeploymentEnvironmentInTx(tx: Tx, environmentId: strin
     // SQLite's existing serialized writer transaction owns its write exclusion.
 }
 
+/** Batch-lock Environment rows in deterministic ascending id order across every supported database provider. */
+export async function lockDeploymentEnvironmentsInTx(tx: Tx, environmentIds: readonly string[]): Promise<void> {
+    const unique = [...new Set(environmentIds)].sort();
+    if (unique.length === 0) return;
+    if (unique.length === 1) {
+        await lockDeploymentEnvironmentInTx(tx, unique[0]!);
+        return;
+    }
+    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    if (provider === 'postgres') {
+        for (const chunk of portableQueryChunks({ values: unique, bindingsPerValue: 1 })) {
+            const placeholders = chunk.map((_, index) => `$${index + 1}`).join(', ');
+            await tx.$queryRawUnsafe(
+                `SELECT "id" FROM "DeploymentEnvironment" WHERE "id" IN (${placeholders}) ORDER BY "id" ASC FOR UPDATE`,
+                ...chunk,
+            );
+        }
+    }
+    if (provider === 'mysql') {
+        for (const chunk of portableQueryChunks({ values: unique, bindingsPerValue: 1 })) {
+            const placeholders = chunk.map(() => '?').join(', ');
+            await tx.$queryRawUnsafe(
+                `SELECT \`id\` FROM \`DeploymentEnvironment\` WHERE \`id\` IN (${placeholders}) ORDER BY \`id\` ASC FOR UPDATE`,
+                ...chunk,
+            );
+        }
+    }
+    // SQLite's existing serialized writer transaction owns its write exclusion.
+}
+
 /** A named data companion inherits the template of its one persisted preview relation. */
 export function readDeploymentPreviewTemplateEnvironmentId(row: Readonly<{
     previewTemplateEnvironmentId: string | null;

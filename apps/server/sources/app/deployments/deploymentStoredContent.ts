@@ -169,8 +169,8 @@ export function projectPlainDeploymentStoredContent<T>(artifact: ArtifactForCall
     const revisionFailure = projectDeploymentStoredContentRevision(artifact, reference);
     if (revisionFailure) return revisionFailure;
     if (artifact.encryptionMode === 'e2ee') return { ok: true, content: null };
-    const header = ArtifactHeaderMetadataV1Schema.safeParse(decodePlainArtifactStoredContent(privacyKit.encodeBase64(artifact.header)));
-    const body = ArtifactBodyEnvelopeV1StoredSchema.safeParse(decodePlainArtifactStoredContent(privacyKit.encodeBase64(artifact.body)));
+    const header = ArtifactHeaderMetadataV1Schema.safeParse(decodePlainArtifactStoredContent(artifact.header));
+    const body = ArtifactBodyEnvelopeV1StoredSchema.safeParse(decodePlainArtifactStoredContent(artifact.body));
     if (!header.success || !body.success) return recordStoredContentFailure(deploymentArtifactReadFailureV1(header.success ? 'body' : 'header'));
     const opened = open(reference, { artifactId: artifact.id,
         revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },

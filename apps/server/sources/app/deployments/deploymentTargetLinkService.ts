@@ -33,28 +33,78 @@ export function readDeploymentTargetRuntimeInstallations(row: RuntimePlacement):
 
 /** Reinstall and secret scope consume the same current placement. Sealing also needs a key and
  * an active custodian; read those facts in the same statement without a second relation lookup. */
-export async function readDeploymentCurrentMachineInstallationsInTx(tx: Tx, link: RuntimePlacement | null | undefined,
-    buildMachineId?: string | null,
-): Promise<CurrentInstallations> {
-    const ids = [...new Set([...(link ? readDeploymentTargetRuntimeInstallations(link).map(member => member.machineId) : []),
-        ...(buildMachineId ? [buildMachineId] : [])])];
-    const current = new Map<string, Readonly<{ installationId: string; canSeal: boolean }>>();
-    if (!ids.length) return current;
+export type DeploymentControllerMachinePresence = Readonly<{
+    active: boolean;
+    lastActiveAt: Date;
+    revokedAt: Date | null;
+}>;
+
+const toMachineDate = (value: Date | string | number | bigint): Date =>
+    value instanceof Date ? value : new Date(typeof value === 'bigint' ? Number(value) : value);
+
+/**
+ * One Machine query for Environment reads: current sealing installations plus
+ * optional controller presence, avoiding a second Machine lookup on detail views.
+ */
+export async function readDeploymentEnvironmentMachinesInTx(tx: Tx, input: Readonly<{
+    runtimeLink: RuntimePlacement | null | undefined;
+    buildMachineId?: string | null;
+    controllerMachineId?: string | null;
+}>): Promise<Readonly<{
+    currentMachines: CurrentInstallations;
+    controllerMachine: DeploymentControllerMachinePresence | null;
+}>> {
+    const ids = [...new Set([
+        ...(input.runtimeLink ? readDeploymentTargetRuntimeInstallations(input.runtimeLink).map(member => member.machineId) : []),
+        ...(input.buildMachineId ? [input.buildMachineId] : []),
+        ...(input.controllerMachineId ? [input.controllerMachineId] : []),
+    ])];
+    const currentMachines = new Map<string, Readonly<{ installationId: string; canSeal: boolean }>>();
+    let controllerMachine: DeploymentControllerMachinePresence | null = null;
+    if (!ids.length) return { currentMachines, controllerMachine };
     const { sql, raw, join } = getActivePrismaRuntime();
     const quote = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'sqlite')) === 'mysql' ? '`' : '"';
     const identifier = (name: string) => raw(`${quote}${name}${quote}`);
     for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1 })) {
-        const rows = await tx.$queryRaw<Array<{ id: string; installationId: string; sealingKey: number | bigint; accountStatus: string }>>(sql`
+        const rows = await tx.$queryRaw<Array<{
+            id: string;
+            installationId: string | null;
+            sealingKey: number | bigint;
+            accountStatus: string;
+            active: boolean | number;
+            lastActiveAt: Date | string | number | bigint;
+            revokedAt: Date | string | number | bigint | null;
+            replacedByMachineId: string | null;
+        }>>(sql`
             SELECT m.id, m.${identifier('installationId')}, a.status AS ${identifier('accountStatus')},
-                CASE WHEN m.${identifier('installationPublicKey')} IS NULL THEN 0 ELSE 1 END AS ${identifier('sealingKey')}
+                CASE WHEN m.${identifier('installationPublicKey')} IS NULL THEN 0 ELSE 1 END AS ${identifier('sealingKey')},
+                m.${identifier('active')}, m.${identifier('lastActiveAt')}, m.${identifier('revokedAt')}, m.${identifier('replacedByMachineId')}
             FROM ${identifier('Machine')} m JOIN ${identifier('Account')} a ON a.id = m.${identifier('accountId')}
-            WHERE m.id IN (${join([...chunk])}) AND m.${identifier('installationId')} IS NOT NULL
-                AND m.${identifier('revokedAt')} IS NULL AND m.${identifier('replacedByMachineId')} IS NULL
+            WHERE m.id IN (${join([...chunk])})
         `);
-        for (const row of rows) current.set(row.id, { installationId: row.installationId,
-            canSeal: row.accountStatus === 'active' && Boolean(row.sealingKey) });
+        for (const row of rows) {
+            if (row.installationId !== null && row.revokedAt === null && row.replacedByMachineId === null) {
+                currentMachines.set(row.id, {
+                    installationId: row.installationId,
+                    canSeal: row.accountStatus === 'active' && Boolean(row.sealingKey),
+                });
+            }
+            if (input.controllerMachineId && row.id === input.controllerMachineId) {
+                controllerMachine = {
+                    active: Boolean(row.active),
+                    lastActiveAt: toMachineDate(row.lastActiveAt),
+                    revokedAt: row.revokedAt == null ? null : toMachineDate(row.revokedAt),
+                };
+            }
+        }
     }
-    return current;
+    return { currentMachines, controllerMachine };
+}
+
+export async function readDeploymentCurrentMachineInstallationsInTx(tx: Tx, link: RuntimePlacement | null | undefined,
+    buildMachineId?: string | null,
+): Promise<CurrentInstallations> {
+    return (await readDeploymentEnvironmentMachinesInTx(tx, { runtimeLink: link, buildMachineId })).currentMachines;
 }
 
 /**

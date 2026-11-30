@@ -5,7 +5,7 @@ import { disableAutomationInTx } from '@/app/automations/automationCrudService';
 import { admitAutomationRunsTx } from '@/app/automations/automationRunAdmissionService';
 import { AutomationValidationError } from '@/app/automations/automationValidation';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
-import { lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { lockDeploymentEnvironmentsInTx } from './deploymentEnvironmentService';
 
 /**
  * The Source CAS calls this only for a changed repository, before publication.
@@ -21,10 +21,10 @@ export async function retireDeploymentPreviewsForSourceReplacementInTx(tx: Tx, i
         { previewChildren: { some: { deletedAt: null } } }],
     }, select: { id: true }, orderBy: { id: 'asc' } });
     // Child creation and definition mutation take this same existing template lock.
-    for (const template of templates) await lockDeploymentEnvironmentInTx(tx, template.id);
+    const templateIds = templates.map(template => template.id);
+    await lockDeploymentEnvironmentsInTx(tx, templateIds);
     const admissionJobs: { id: string; accountId: string }[] = [];
     const cleanupJobs: { id: string; accountId: string }[] = [];
-    const templateIds = templates.map(template => template.id);
     for (const ids of portableQueryChunks({ values: templateIds, bindingsPerValue: 1, fixedBindings: 3 })) {
         const jobs = await tx.automation.findMany({ where: { deploymentEnvironmentId: { in: [...ids] },
             deploymentPreviewRole: { in: ['preview_admission', 'preview_cleanup'] }, deletedAt: null, enabled: true },
@@ -62,6 +62,7 @@ export async function retireDeploymentPreviewsForSourceReplacementInTx(tx: Tx, i
             throw new AutomationValidationError('Preview admission Workflow is unavailable');
         }
     }
+    if (cleanupJobs.length === 0) return;
     const now = await readTransactionDatabaseTime(tx);
     const owners = [...new Set(cleanupJobs.map(job => job.accountId))].sort();
     for (const accountId of owners) {

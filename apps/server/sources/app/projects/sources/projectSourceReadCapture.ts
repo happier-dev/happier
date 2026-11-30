@@ -75,6 +75,7 @@ export async function resolveProjectSourceAccessFromCapture(tx: Tx, input: Reado
     actorAccountId: string;
     authentication?: Partial<TeamOperationAuthenticationContext>;
     capture: ProjectSourceAccessCapture;
+    qualifiedTeamIds?: ReadonlySet<string>;
 }>): Promise<ReadonlyMap<string, ProjectSourceAccessResult>> {
     const { capture, actorAccountId } = input;
     const account = capture.actor;
@@ -99,7 +100,13 @@ export async function resolveProjectSourceAccessFromCapture(tx: Tx, input: Reado
         groups.set(group.teamId, ids);
     }
     const readCapture = materializeTeamAuthenticationReadCapture(capture);
-    const qualified = await qualifyTeamOperationAuthenticationsInTx(tx, { contexts: [...contexts.values()], ...input.authentication }, readCapture);
+    const unverifiedContexts = [...contexts.values()].filter(context => !input.qualifiedTeamIds?.has(context.team.id));
+    const qualified = new Map<string, Readonly<{ ok: true }> | Readonly<{ ok: false; error: string }>>(unverifiedContexts.length
+        ? await qualifyTeamOperationAuthenticationsInTx(tx, { contexts: unverifiedContexts, ...input.authentication }, readCapture)
+        : []);
+    for (const teamId of contexts.keys()) {
+        if (input.qualifiedTeamIds?.has(teamId)) qualified.set(teamId, { ok: true });
+    }
     const admission = composeProjectSourceAdmission({ actorAccountId, active: account?.status === 'active', contexts, qualified, groups });
     return admitProjectSourceRows(capture.sources.map(row => ({ ...row, deletedAt: date(row.deletedAt),
         createdAt: new Date(row.createdAt), updatedAt: new Date(row.updatedAt) })), admission);

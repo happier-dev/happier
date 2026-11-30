@@ -76,7 +76,9 @@ function ownerFromRow(row: SourceRow) {
 
 /** Current membership and credential owners decide; Home governance never grants Source management. */
 export async function resolveProjectSourceAdmissionInTx(tx: Tx, actorAccountId: string, grants: readonly ProjectSourceGrantV1[], authentication: Authentication,
-    owners: readonly ProjectSourceOwnerV1[] = [], admittedTeamActors: readonly TeamActorContext[] = []) {
+    owners: readonly ProjectSourceOwnerV1[] = [], admittedTeamActors: readonly TeamActorContext[] = [],
+    qualifiedTeamIds?: ReadonlySet<string>,
+) {
     const admittedByTeam = new Map(admittedTeamActors.map(context => [context.team.id, context]));
     const accountStatus = admittedTeamActors[0] ? admittedTeamActors[0].accountStatus
         : (await tx.account.findUnique({ where: { id: actorAccountId }, select: { status: true } }))?.status;
@@ -90,7 +92,13 @@ export async function resolveProjectSourceAdmissionInTx(tx: Tx, actorAccountId: 
         const admitted = admittedByTeam.get(teamId);
         if (admitted) contexts.set(teamId, admitted);
     }
-    const qualified = await qualifyTeamOperationAuthenticationsInTx(tx, { contexts: [...contexts.values()], ...authentication });
+    const unverifiedContexts = [...contexts.values()].filter(context => !qualifiedTeamIds?.has(context.team.id));
+    const qualified = new Map<string, Readonly<{ ok: true }> | Readonly<{ ok: false; error: string }>>(unverifiedContexts.length
+        ? await qualifyTeamOperationAuthenticationsInTx(tx, { contexts: unverifiedContexts, ...authentication })
+        : []);
+    for (const teamId of contexts.keys()) {
+        if (qualifiedTeamIds?.has(teamId)) qualified.set(teamId, { ok: true });
+    }
     const groupIds = await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, { teamIds, accountId: actorAccountId });
     const groups = new Map([...groupIds].map(([teamId, ids]) => [teamId, new Set(ids)]));
     return composeProjectSourceAdmission({ actorAccountId, active, contexts, qualified, groups });
@@ -257,7 +265,9 @@ export interface ProjectSourceAccess {
 export type ProjectSourceAccessResult = ProjectSourceAccess | Readonly<{ ok: false; failure: ReturnType<typeof unavailable> | ReturnType<typeof invalid> }>;
 
 /** Singleton and set readers share one current Account, Team and credential census. */
-async function admitSourceRowsInTx(tx: Tx, actorAccountId: string, rows: readonly SourceRow[], authentication: Authentication) {
+async function admitSourceRowsInTx(tx: Tx, actorAccountId: string, rows: readonly SourceRow[], authentication: Authentication,
+    options: Readonly<{ admittedTeamActors?: readonly TeamActorContext[]; qualifiedTeamIds?: ReadonlySet<string> }> = {},
+) {
     const result = new Map<string, ProjectSourceAccessResult>();
     if (!rows.length) return result;
     const entries = rows.map(row => {
@@ -266,7 +276,7 @@ async function admitSourceRowsInTx(tx: Tx, actorAccountId: string, rows: readonl
         return { row, grants: audience.success ? audience.data : [], owner: parsedOwner.success ? parsedOwner.data : undefined };
     });
     const admission = await resolveProjectSourceAdmissionInTx(tx, actorAccountId, entries.flatMap(entry => entry.grants), authentication,
-        entries.flatMap(entry => entry.owner ? [entry.owner] : []));
+        entries.flatMap(entry => entry.owner ? [entry.owner] : []), options.admittedTeamActors, options.qualifiedTeamIds);
     return admitProjectSourceEntries(entries, admission);
 }
 
@@ -316,7 +326,7 @@ export async function resolveProjectSourceAccessInTx(tx: Tx, actorAccountId: str
 /** Exact demand only; transport chunks do not repeat the Source policy census. */
 export async function resolveProjectSourcesAccessInTx(tx: Tx, actorAccountId: string, sourceIds: readonly string[],
     authentication: Authentication = {},
-    options: Readonly<{ includeDeleted?: boolean }> = {},
+    options: Readonly<{ includeDeleted?: boolean; admittedTeamActors?: readonly TeamActorContext[]; qualifiedTeamIds?: ReadonlySet<string> }> = {},
 ): Promise<ReadonlyMap<string, ProjectSourceAccessResult>> {
     if (sourceIds.length === 0) return new Map();
     const provider = getDbProviderFromEnv(process.env, 'postgres');
@@ -327,13 +337,14 @@ export async function resolveProjectSourcesAccessInTx(tx: Tx, actorAccountId: st
         const rows = await tx.$queryRaw<Array<{ capture: ProjectSourceAccessCapture }>>(prismaRuntime.sql`
             SELECT ${projectSourceAccessCaptureSql({ actorAccountId: prismaRuntime.sql`${actorAccountId}`, sourceIds: ids,
                 env: authentication.env })} AS capture`);
-        return resolveProjectSourceAccessFromCapture(tx, { actorAccountId, authentication, capture: rows[0]!.capture });
+        return resolveProjectSourceAccessFromCapture(tx, { actorAccountId, authentication, capture: rows[0]!.capture,
+            qualifiedTeamIds: options.qualifiedTeamIds });
     }
     const rows: SourceRow[] = [];
     for (const ids of portableQueryChunks({ values: [...new Set(sourceIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
         rows.push(...await tx.projectSource.findMany({ where: { id: { in: [...ids] }, ...(options.includeDeleted ? {} : { deletedAt: null }) } }));
     }
-    return admitSourceRowsInTx(tx, actorAccountId, rows, authentication);
+    return admitSourceRowsInTx(tx, actorAccountId, rows, authentication, options);
 }
 
 /** Internal Source facts only; installed consumers separately prove the owner's Machine grant. */

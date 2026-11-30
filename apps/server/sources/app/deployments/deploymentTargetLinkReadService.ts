@@ -5,7 +5,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_
 import type { Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx } from '@/app/teams/actorContext';
+import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx, type TeamActorContext } from '@/app/teams/actorContext';
 import { isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { deploymentFailure, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication } from './deploymentAdmission';
@@ -36,6 +36,7 @@ export async function listDeploymentTargetLinksInTx(tx: Tx, actorAccountId: stri
     authentication: DeploymentAuthentication = {},
 ): Promise<DeploymentTargetLinksListResultV1> {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return deploymentFailure('deployment_unavailable');
+    let admittedTeamActor: TeamActorContext | undefined;
     if (input.scope.kind === 'account') {
         if (input.scope.accountId !== actorAccountId || !(await tx.account.findFirst({ where: { id: actorAccountId, status: 'active' }, select: { id: true } }))) {
             return deploymentFailure('deployment_unavailable');
@@ -45,6 +46,7 @@ export async function listDeploymentTargetLinksInTx(tx: Tx, actorAccountId: stri
         if (!context?.membership || !isEffectiveTeamMembership({ accountStatus: context.accountStatus,
             membershipStatus: context.membership.status, teamArchivedAt: context.team.archivedAt })) return deploymentFailure('deployment_unavailable');
         if (!(await qualifyTeamOperationAuthenticationInTx(tx, { ...authentication, context })).ok) return deploymentFailure('deployment_unavailable');
+        admittedTeamActor = context;
     }
     const scope = input.scope;
     const selection = input.selection;
@@ -58,7 +60,10 @@ export async function listDeploymentTargetLinksInTx(tx: Tx, actorAccountId: stri
     include: { environment: { include: { principals: deploymentEnvironmentPrincipalSelect } }, machines: { orderBy: { position: 'asc' } } } });
     const window = rows.slice(0, limit);
     const sourceIds = [...new Set(window.map(({ environment }) => environment.projectSourceId))];
-    const reads = await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, authentication, { includeDeleted: true });
+    const reads = await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, authentication, {
+        includeDeleted: true,
+        ...(admittedTeamActor ? { admittedTeamActors: [admittedTeamActor], qualifiedTeamIds: new Set([admittedTeamActor.team.id]) } : {}),
+    });
     const sources = new Map(sourceIds.map(id => [id, projectDeploymentSourceAdmissionRead(reads.get(id))]));
     const candidates: { row: (typeof rows)[number]; environment: ReturnType<typeof projectDeploymentEnvironmentHeader>;
         targetLink: ReturnType<typeof projectDeploymentTargetHeader> }[] = [];

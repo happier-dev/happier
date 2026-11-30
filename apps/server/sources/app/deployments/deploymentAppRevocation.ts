@@ -1,5 +1,6 @@
 import type { Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { readAutomationMachineAssignmentRemovalPublicationAudienceInTx } from '@/app/automations/automationMachineAssignmentRemoval';
 import { readDeploymentEnvironmentAutomationDisableAudienceInTx } from '@/app/automations/automationDeploymentEnvironment';
@@ -17,19 +18,37 @@ export async function prepareDeploymentAppMachineRevocationInTx(tx: Tx, input: R
     disableEnvironmentAutomations?: Readonly<{ observationOnly?: boolean }>;
     environmentRemoval?: Readonly<{ telemetryMachineId: string | null; savedSecretResourceIds: readonly string[] }>;
 }>): Promise<() => Promise<void>> {
-    const receipts = await tx.deployment.findMany({ where: { environmentId: input.environmentId,
-        ...(input.targetLinkId ? { targetLinkId: input.targetLinkId } : {}) },
-        select: { id: true, acceptedControllerMachineId: true, acceptedControllerInstallationId: true } });
-    const ids = receipts.filter(receipt => !input.removedMachines || input.removedMachines.some(member =>
-        member.machineId === receipt.acceptedControllerMachineId
-        && member.installationId === receipt.acceptedControllerInstallationId)).map(receipt => receipt.id);
-    const machines: { id: string; accountId: string }[] = [];
-    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1 })) machines.push(...await tx.machine.findMany({
-        where: { deploymentAppDeploymentId: { in: [...chunk] }, revokedAt: null }, select: { id: true, accountId: true } }));
+    if (input.removedMachines && input.removedMachines.length === 0) return async () => {};
+    const { sql, raw, empty } = getActivePrismaRuntime();
+    const quote = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'sqlite')) === 'mysql' ? '`' : '"';
+    const identifier = (name: string) => raw(`${quote}${name}${quote}`);
+    const rows = await tx.$queryRaw<Array<{
+        id: string;
+        accountId: string;
+        acceptedControllerMachineId: string | null;
+        acceptedControllerInstallationId: string | null;
+    }>>(sql`
+        SELECT m.${identifier('id')}, m.${identifier('accountId')},
+            d.${identifier('acceptedControllerMachineId')}, d.${identifier('acceptedControllerInstallationId')}
+        FROM ${identifier('Machine')} m
+        JOIN ${identifier('Deployment')} d ON d.${identifier('id')} = m.${identifier('deploymentAppDeploymentId')}
+        WHERE m.${identifier('revokedAt')} IS NULL
+            AND m.${identifier('deploymentAppDeploymentId')} IS NOT NULL
+            AND d.${identifier('environmentId')} = ${input.environmentId}
+            ${input.targetLinkId ? sql`AND d.${identifier('targetLinkId')} = ${input.targetLinkId}` : empty}
+    `);
+    const machines = rows
+        .filter(row => !input.removedMachines || input.removedMachines.some(member =>
+            member.machineId === row.acceptedControllerMachineId
+            && member.installationId === row.acceptedControllerInstallationId))
+        .map(row => ({ id: row.id, accountId: row.accountId }));
     if (!machines.length) return async () => {};
-    const audiences = await Promise.all(machines.map(machine => readAutomationMachineAssignmentRemovalPublicationAudienceInTx(tx, {
-        accountId: machine.accountId, machineId: machine.id,
-    })));
+    const audiences = [];
+    for (const machine of machines) {
+        audiences.push(await readAutomationMachineAssignmentRemovalPublicationAudienceInTx(tx, {
+            accountId: machine.accountId, machineId: machine.id,
+        }));
+    }
     if (input.disableEnvironmentAutomations) {
         audiences.push(await readDeploymentEnvironmentAutomationDisableAudienceInTx(tx, input.environmentId, input.disableEnvironmentAutomations));
     }
