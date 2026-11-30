@@ -1545,7 +1545,10 @@ export const DeploymentEnvironmentDraft = React.memo(
       <View testID="project-deployments.draft.map">
         <ItemGroup>{codeCard}</ItemGroup>
         <View pointerEvents="none" style={styles.bridgeDown}>
+          {/* The bridge turned down: a hairline, the chevron, a hairline, in the gap between the cards (lab dt12p). */}
+          <View style={[styles.bridgeDownLine, { backgroundColor: theme.colors.border.subtle }]} />
           <Icon name="caret-down" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+          <View style={[styles.bridgeDownLine, { backgroundColor: theme.colors.border.subtle }]} />
         </View>
         <ItemGroup>{renderPlaceCard(platformEditor)}</ItemGroup>
       </View>
@@ -1754,7 +1757,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center', justifyContent: 'center' },
   bridgeLine: { position: 'absolute', left: 0, right: 0, top: '50%', height: StyleSheet.hairlineWidth },
   bridgeNode: { borderRadius: theme.space.s8, padding: theme.space.s2 },
-  bridgeDown: { alignItems: 'center', marginVertical: -theme.space.s8 },
+  // The next card's section spacing sits below the bridge; pulling it up centres the bridge in the gap.
+  bridgeDown: { alignItems: 'center', gap: theme.space.s2, marginTop: theme.space.s4, marginBottom: -theme.space.s16 },
+  bridgeDownLine: { width: StyleSheet.hairlineWidth, height: theme.space.s8 },
   route: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
   routeText: { flexShrink: 1, minWidth: 0 },
   resultText: { flex: 1, minWidth: 0 },
