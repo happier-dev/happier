@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ExecutionRunPublicState } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -3415,12 +3416,14 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
-  it('surfaces transcript persistence in public state for voice_agent runs', async () => {
+  it('publishes one ready Voice Run with both the transcript and the resume handle', async () => {
+    const publicStates: ExecutionRunPublicState[] = [];
     const manager = createExecutionRunManager({
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
-      createRuntime: () => createPromptEchoRuntime(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
       sendAcp: async () => {},
+      onPublicStateUpdated: run => publicStates.push(run),
       getNowMs: () => 1_700_000_000_000,
     });
 
@@ -3437,10 +3440,14 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       transcript: { persistenceMode: 'persistent', epoch: 3 },
     });
 
-    expect(manager.getPublic(started.runId)?.transcript, JSON.stringify(manager.getPublic(started.runId))).toMatchObject({
-      persistenceMode: 'persistent',
-      epoch: 3,
-    });
+    const publications = publicStates.filter(run => run.runId === started.runId);
+    expect(publications).toContainEqual(expect.objectContaining({ status: 'running', turnInFlight: true }));
+    const ready = publications.filter(run => run.lifecycle?.state === 'current' && run.turnInFlight === false);
+    expect(ready).toEqual([expect.objectContaining({
+      transcript: { persistenceMode: 'persistent', epoch: 3 },
+      resumeHandle: expect.objectContaining({ kind: 'provider_session.v1', providerSessionId: expect.any(String) }),
+    })]);
+    expect(ready[0]).toEqual(manager.getPublic(started.runId));
   });
 
   it('applies voice_agent prepareStartParams before starting replay-backed runs', async () => {

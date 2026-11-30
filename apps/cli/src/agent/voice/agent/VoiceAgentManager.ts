@@ -118,7 +118,7 @@ export class VoiceAgentManager {
   private readonly responseTimeoutMs: number | null;
   private readonly onIdleReaped: ((voiceAgentId: string) => Promise<void>) | null;
   private readonly onTerminalFailure: ((voiceAgentId: string, reason: 'backend_replacement_failed') => Promise<void>) | null;
-  private readonly onActivityChanged: ((voiceAgentId: string) => void) | null;
+  private readonly onActivityChanged: ((voiceAgentId: string, cause?: 'start_completed') => void) | null;
   private readonly onResumeHandleChanged: ((voiceAgentId: string, handle: ExecutionRunResumeHandle | null) => void) | null;
   private readonly prepareFollowContext: ((input: Readonly<{
     executionRunId: string;
@@ -147,11 +147,11 @@ export class VoiceAgentManager {
       || this.readCurrentRuntimeAuthority(voiceAgentId)?.runtimeState === 'active_turn';
   }
 
-  private notifyActivityChanged(voiceAgentId: string): void {
+  private notifyActivityChanged(voiceAgentId: string, cause?: 'start_completed'): void {
     const voiceAgent = this.voiceAgents.get(voiceAgentId);
     if (voiceAgent) this.updateIdleDeadline(voiceAgent);
     try {
-      this.onActivityChanged?.(voiceAgentId);
+      this.onActivityChanged?.(voiceAgentId, cause);
     } catch (error) {
       logger.infoFile('[VOICE AGENT] Failed to publish work activity', { voiceAgentId, error });
     }
@@ -712,7 +712,7 @@ export class VoiceAgentManager {
     responseTimeoutMs?: number | null;
     onIdleReaped?: (voiceAgentId: string) => Promise<void>;
     onTerminalFailure?: (voiceAgentId: string, reason: 'backend_replacement_failed') => Promise<void>;
-    onActivityChanged?: (voiceAgentId: string) => void;
+    onActivityChanged?: (voiceAgentId: string, cause?: 'start_completed') => void;
     onResumeHandleChanged?: (voiceAgentId: string, handle: ExecutionRunResumeHandle | null) => void;
     prepareFollowContext?: (input: Readonly<{
       executionRunId: string;
@@ -1116,7 +1116,7 @@ export class VoiceAgentManager {
       ensureCurrentStart();
       this.startingVoiceAgents.delete(voiceAgentId);
       this.voiceAgents.set(voiceAgentId, instance);
-      this.notifyActivityChanged(voiceAgentId);
+      this.notifyActivityChanged(voiceAgentId, 'start_completed');
 
       return {
         voiceAgentId,

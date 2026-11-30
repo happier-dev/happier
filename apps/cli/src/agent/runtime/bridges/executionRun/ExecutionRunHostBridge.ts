@@ -1435,7 +1435,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       responseTimeoutMs: configuration.voiceAgentResponseTimeoutMs,
       onIdleReaped: this.handleVoiceAgentIdleReaped.bind(this),
       onTerminalFailure: this.handleVoiceAgentTerminalFailure.bind(this),
-      onActivityChanged: (voiceAgentId) => {
+      onActivityChanged: (voiceAgentId, cause) => {
+        // The Run's start or resume publishes readiness together with its
+        // applied Voice configuration and resume handle.
+        if (cause === 'start_completed') return;
         const run = this.runs.get(voiceAgentId);
         const controller = this.controllers.get(voiceAgentId);
         if (
@@ -3060,7 +3063,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         startedController.readNativeOfferedModel = resolution.readNativeOfferedModel;
         startedController.nativeModelRegistry = resolution.nativeModelRegistry;
       }
-      this.emitPublicStateUpdated(started.runId);
+      if (preparedParams.intent !== 'voice_agent') this.emitPublicStateUpdated(started.runId);
       await this.emitLifecycleHookEvent({
         eventId: 'executionRun.started',
         runId: started.runId,
