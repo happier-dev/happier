@@ -36,6 +36,7 @@ export type SessionListRowFacts = Readonly<{
      * its separator), so it reaches rows here rather than through `extraData`, which redrew every cell.
      */
     selection: SessionListRowSelection;
+    agentSwitchingByServerId: Readonly<Record<string, boolean | null>>;
 }>;
 
 export type SessionListRowSelection = Readonly<{
@@ -122,7 +123,7 @@ export type SessionListRowContextChoices = Omit<SessionListRowContextInput, 'pro
 
 /** A Session row that reads its own reachable display and Project context from the row facts. */
 export const SessionListSessionRowWithFacts = React.memo(function SessionListSessionRowWithFacts(props: Readonly<
-    Omit<SessionListRowViewModelBoundaryProps, 'pluginDetails' | 'reachableSessionDisplay' | 'selectedSessionId' | 'selectedSessionServerId'
+    Omit<SessionListRowViewModelBoundaryProps, 'agentSwitchingEnabled' | 'pluginDetails' | 'reachableSessionDisplay' | 'selectedSessionId' | 'selectedSessionServerId'
         | 'unscopedSelectionIsUnique' | keyof SessionListSelectedRowContextInput> & {
         item: SessionRowItem;
         rowContextChoices: SessionListRowContextChoices;
@@ -136,6 +137,7 @@ export const SessionListSessionRowWithFacts = React.memo(function SessionListSes
         // Only the selected row sees the selection: the other rows' inputs stay equal when it moves.
         const own = facts.selection.sessionId === item.sessionId;
         return {
+            agentSwitchingEnabled: item.serverId ? facts.agentSwitchingByServerId[item.serverId.trim()] === true : false,
             pluginDetails: facts.pluginDetails,
             selectedSessionId: own ? facts.selection.sessionId : null,
             selectedSessionServerId: own ? facts.selection.serverId : null,

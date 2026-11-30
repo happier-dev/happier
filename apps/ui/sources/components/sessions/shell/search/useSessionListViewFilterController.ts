@@ -19,6 +19,7 @@ import {
     useSessionListFeatureHomeSupportByServerId,
     type SessionListQueryHomeInput,
 } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
+import { resolveOrdinarySessionListHomeOwner } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 
 import {
     buildSessionListFilterQueryHomes,
@@ -259,9 +260,14 @@ export function useSessionListViewFilterController(
             viewerAccountIdByServerId,
         }).map((home) => ({
             ...home,
-            ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(displayFilters, home.query),
+            ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(displayFilters, home.query,
+                // On an already active mixed-Home query, keep the incumbent
+                // legacy corpus available across every Source value.
+                queryEnabled && homeSupportByServerId[home.serverId] === false
+                    && resolveOrdinarySessionListHomeOwner(home.serverId) !== null),
         })),
-        [corpusStorage, includeInactive, mountedHomeServerIds, queryEnabled, retained.filters.show, displayFilters, spaceMembership, viewerAccountIdByServerId, projectRefs],
+        [corpusStorage, includeInactive, mountedHomeServerIds, queryEnabled, homeSupportByServerId, retained.filters.show,
+            displayFilters, spaceMembership, viewerAccountIdByServerId, projectRefs],
     );
     const useQuerySource = Boolean(spaceMembership) || shouldUseSessionListFilterQuerySource(displayFilters, {
         mountedHomeServerIds,

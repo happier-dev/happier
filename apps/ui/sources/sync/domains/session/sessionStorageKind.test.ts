@@ -51,6 +51,27 @@ function layoutOne(metadata: Record<string, unknown>, options?: { projected: boo
  * before the operation claim and before any stop or export.
  */
 describe('session transcript-storage projection', () => {
+    it('parses a shared owner metadata object once across rebuilt rows and reclassifies a changed owner view', () => {
+        let linkReads = 0;
+        const ownerMetadataView = {
+            path: '/repo',
+            get externalSessionV1() {
+                linkReads += 1;
+                return VALID_LINK;
+            },
+        };
+        const first = { metadataLayoutVersion: 1, metadata: { path: '/repo' }, ownerMetadataView };
+        expect(getSessionStorageKind(first)).toBe('direct');
+        const coldReads = linkReads;
+        expect(coldReads).toBeGreaterThan(0);
+        for (let index = 0; index < 20; index += 1) {
+            expect(getSessionStorageKind({ ...first, metadata: { path: '/renamed' } })).toBe('direct');
+        }
+        expect.soft(linkReads - coldReads).toBe(0);
+        expect(getSessionStorageKind({ ...first, ownerMetadataView: { path: '/repo' } })).toBe('persisted');
+        expect(getSessionStorageKind({ ...first, ownerMetadataView: null })).toBe('persisted');
+    });
+
     it('reads a readable owner view that carries no link as persisted, and a link as direct', () => {
         expect(getSessionStorageKind(layoutZero({ path: '/repo' }))).toBe('persisted');
         expect(getSessionStorageKind(layoutZero({ path: '/repo', externalSessionV1: VALID_LINK }))).toBe('direct');

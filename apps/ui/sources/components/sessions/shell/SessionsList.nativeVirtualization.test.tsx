@@ -597,6 +597,29 @@ describe('SessionsList (native virtualization)', () => {
         resetServerFeaturesClientForTests();
     });
 
+    it('observes Agent switching once for the list and publishes a Home feature change to its rows', async () => {
+        const featureHooks = await import('@/hooks/server/useFeatureEnabled');
+        const featureSubscriptions = vi.spyOn(featureHooks, 'useFeatureEnabled');
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: false } } } });
+        primeServerFeaturesSnapshot({ serverId: 'srv_server_a', snapshot: { status: 'ready', features } });
+        realStorage.getState().applySettingsLocal({ featureToggles: {
+            ...realStorage.getState().settings.featureToggles, sessions: true, 'sessions.agentSwitching': true,
+        } });
+        try {
+            const screen = await renderSessionsList();
+            const rowFlags = () => screen.findAllByType(SessionItem).map(row => row.props.agentSwitchingEnabled);
+            expect(rowFlags()).toEqual([false, false]);
+            const next = structuredClone(features);
+            expect(tryWriteServerEnabledBitInPlace(next, 'sessions.agentSwitching', true)).toBe(true);
+            await act(async () => primeServerFeaturesSnapshot({ serverId: 'srv_server_a', snapshot: { status: 'ready', features: next } }));
+            expect(rowFlags()).toEqual([true, true]);
+            expect(featureSubscriptions.mock.calls.filter(([featureId, scope]) =>
+                featureId === 'sessions.agentSwitching' && scope?.scopeKind === 'spawn')).toHaveLength(0);
+        } finally {
+            featureSubscriptions.mockRestore();
+        }
+    });
+
     it('preloads the transcript markdown runtime before a session is opened from the list', async () => {
         await renderSessionsList();
         expect(preloadEnrichedMarkdownRuntimeSpy).toHaveBeenCalledOnce();

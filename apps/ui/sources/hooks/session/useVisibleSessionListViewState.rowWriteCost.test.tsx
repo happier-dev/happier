@@ -35,6 +35,42 @@ describe('visible Session list index cost per row write at a thousand Sessions',
         vi.useRealTimers();
     });
 
+    it('switches transcript Source without re-normalizing Project order', async () => {
+        const serverId = getActiveServerSnapshot().serverId;
+        storage.getState().applySettingsLocal({ sessionListLayoutV1: 'projects' });
+        storage.getState().applySessions([
+            createSessionFixture({ id: 'persisted-source', serverId, metadata: { path: '/persisted' } }),
+            createSessionFixture({ id: 'direct-source', serverId, metadata: { path: '/direct', externalSessionV1: {
+                v: 1, agentId: 'codex', machineId: 'm', remoteSessionId: 'remote-1', source: { kind: 'codexHome', home: 'user' },
+            } } }),
+        ]);
+        const state = storage.getState();
+        state.applyServerScopedSessionListRows(serverId,
+            Object.values(state.sessionListRowsByServerId[serverId] ?? {}), { source: 'ordinary', mode: 'replace' });
+        const ordering = vi.spyOn(await import('@/sync/domains/session/listing/sessionListOrderingStateV1'),
+            'normalizeSessionListGroupOrderV1ForIndexSource');
+        let source: 'all' | 'persisted' | 'direct' = 'all';
+        const hook = await renderHook(() => useVisibleSessionListViewState(source));
+        try {
+            await flushHookEffects();
+            expect(sessionIds(hook.getCurrent().visibleSessionListIndex)).toEqual(expect.arrayContaining([
+                expect.stringMatching(/:persisted-source$/), expect.stringMatching(/:direct-source$/),
+            ]));
+            expect(ordering.mock.calls.length).toBeGreaterThan(0);
+            ordering.mockClear();
+            for (const [next, expected] of [['direct', 'direct-source'], ['persisted', 'persisted-source']] as const) {
+                source = next;
+                await hook.rerender();
+                await flushHookEffects();
+                expect(sessionIds(hook.getCurrent().visibleSessionListIndex)).toEqual([expect.stringMatching(new RegExp(`:${expected}$`))]);
+            }
+            expect(ordering.mock.calls).toHaveLength(0);
+        } finally {
+            ordering.mockRestore();
+            await hook.unmount();
+        }
+    });
+
     it('does no row projection while inactive and presents current rows when demand returns', async () => {
         const previousStackLimit = Error.stackTraceLimit;
         Error.stackTraceLimit = 80;

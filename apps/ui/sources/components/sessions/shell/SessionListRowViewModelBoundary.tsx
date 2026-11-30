@@ -45,7 +45,6 @@ import type {
 import { deleteSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { useSessionListRowExistingDraft } from './useSessionListRowExistingDraft';
 import type { SessionItemProps } from './SessionItem';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useEffectiveSessionAppearanceColor } from '@/hooks/session/useSessionAppearance';
 import { readSessionAppearanceWorkspaceKey } from '@/sync/domains/session/organization/appearanceWorkspaceKey';
 import { useSessionProjectScmSummarySelection } from '@/sync/store/scmHooks';
@@ -57,6 +56,7 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     /** This row's exact-Home list currentness, from the canonical per-Home observation owner. */
     homeObservation?: SessionListHomeObservation | null;
     activeColorMode?: 'activityAndAttention' | 'attentionOnly' | 'allActive' | null;
+    agentSwitchingEnabled: boolean;
     allKnownTags: string[];
     attentionStandingEnabled: boolean;
     attentionStandingPolicy: SessionAttentionStandingPolicy;
@@ -146,10 +146,6 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
     ), [session, reminderAtMs, props.homeObservation]);
     const runtimeNowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, surfaceDataActive);
     const relativeNowMs = runtimeNowMs;
-    const agentSwitchingEnabled = useFeatureEnabled('sessions.agentSwitching', {
-        scopeKind: 'spawn',
-        serverId: props.item.serverId ?? null,
-    });
     const { draft, preview: draftPreview } = useSessionListRowExistingDraft({
         activeScope: props.draftScope,
         serverId: props.item.serverId,
@@ -277,7 +273,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         <SessionListSessionItem
             item={props.item}
             rowViewModel={previewRowViewModel}
-            agentSwitchingEnabled={agentSwitchingEnabled}
+            agentSwitchingEnabled={props.agentSwitchingEnabled}
             rowHeight={props.rowHeight}
             dragEnabled={props.dragEnabled}
             treeRowId={props.treeRowId}

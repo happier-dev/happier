@@ -651,6 +651,55 @@ describe('saved Session spaces through the mounted query transport', () => {
             await screen.unmount();
         } finally { standardCleanup(); await boundary.dispose(); }
     });
+    it('switches Source over an already loaded legacy corpus without a list request', async () => {
+        const boundary = await createSessionListQuerySourceHarness();
+        const home = boundary.serverIds[0]!;
+        try {
+            await boundary.http.selectHomes([home]);
+            const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true,
+                filteredListing: { enabled: false } } } });
+            for (const path of ['/v1/features', '/v1/features/authenticated']) boundary.http.answer(home, path, { body: features });
+            await getServerFeaturesSnapshot({ serverId: home, force: true });
+            const settings = settingsParse({ ...storage.getState().settings,
+                featureToggles: { ...storage.getState().settings.featureToggles, 'sessions.direct': true } });
+            storage.setState({ settings, settingsScope: { serverId: home, accountId: boundary.accountId(home) } });
+            const persisted = createSessionFixture({ id: 'legacy-persisted', serverId: home, ownerAccountId: boundary.accountId(home) });
+            const direct = createSessionFixture({ id: 'legacy-direct', serverId: home, ownerAccountId: boundary.accountId(home),
+                metadata: { path: '/direct', externalSessionV1: {
+                    v: 1, agentId: 'codex', machineId: 'm', remoteSessionId: 'remote-1', source: { kind: 'codexHome', home: 'user' },
+                } } });
+            storage.getState().applySessions([persisted, direct]);
+            storage.getState().applyServerScopedSessionListRows(home,
+                Object.values(storage.getState().sessionListRowsByServerId[home] ?? {}), { source: 'ordinary', mode: 'replace' });
+            boundary.http.answer(home, '/v2/sessions', { body: V2SessionListResponseSchema.parse({
+                sessions: [], nextCursor: null, hasNext: false,
+            }) });
+            const probe = await renderHook(() => {
+                const controller = useSessionListViewFilterController('active', undefined, 'sessions');
+                const state = useVisibleSessionListViewState(controller.displayFilters.source, {
+                    queryHomes: controller.pagingHomes, workFilter: controller.displayFilters,
+                });
+                return { controller, state };
+            });
+            const ids = () => probe.getCurrent().state.visibleSessionListIndex?.flatMap(item =>
+                item.type === 'session' ? [item.sessionId] : []).sort();
+            await waitForSessionListQueryState(() => {
+                expect(probe.getCurrent().controller.sourceAvailable).toBe(true);
+                expect(probe.getCurrent().controller.queryEnabled).toBe(false);
+                expect(ids()).toEqual([direct.id, persisted.id].sort());
+            });
+            const baseline = boundary.http.requests.length;
+            for (const [source, expected] of [['direct', direct.id], ['persisted', persisted.id]] as const) {
+                await act(async () => probe.getCurrent().controller.setSource(source));
+                await flushHookEffects();
+                expect(ids()).toEqual([expected]);
+                expect(Number(probe.getCurrent().state.query?.active)).toBe(0);
+            }
+            expect(boundary.http.requests.slice(baseline)
+                .filter(request => /^\/v[12]\/sessions(?:[/?]|$)/.test(request.path))).toHaveLength(0);
+        } finally { standardCleanup(); await boundary.dispose(); }
+    });
+
     it('keeps local-field switches transport-free and requests one corpus for a structural scope switch', async () => {
         const boundary = await createSessionListQuerySourceHarness();
         const home = boundary.serverIds[0]!;

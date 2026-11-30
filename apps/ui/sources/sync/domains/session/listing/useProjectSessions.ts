@@ -11,7 +11,6 @@ import { resolveSessionListQueryPresentation } from './sessionListIndexPresentat
 import { createProjectSessionListMatcher, projectSessionList } from './projectSessionList';
 import { canSessionListOrdinaryPageAnswerQuery } from './sessionListQueryController';
 import { computeVisibleSessionListIndex } from './computeVisibleSessionListIndex';
-import { filterSessionListIndexByStorageKind } from './filterSessionListIndexByStorageKind';
 import { useServerCredentialAccountScopes } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionListRenderableSession } from './sessionListRenderable';
@@ -70,7 +69,7 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
     const rows = useSessionListRowsByServerId(homeIds, selectProjectRows);
     const source = React.useMemo(() => {
         const resolveSessionRow = (_serverId: string | null | undefined, sessionId: string) => rows[sessionId] ?? null;
-        return computeVisibleSessionListIndex({ source: filterSessionListIndexByStorageKind(query.source, filters.source, resolveSessionRow),
+        return computeVisibleSessionListIndex({ source: query.source,
             resolveSessionRow, hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {}, workFilter: filters, workspaceRefs: refs,
             viewerAccountIdByServerId: viewer ? new Map([[viewer.serverId, viewer.accountId]]) : undefined,
             presentation: { enabled: true, presentation: 'flat-with-badge', selectedServerIds: homeIds } });

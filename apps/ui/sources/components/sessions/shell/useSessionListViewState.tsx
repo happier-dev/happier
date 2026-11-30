@@ -27,6 +27,7 @@ import { useIsTablet } from '@/utils/platform/responsive';
 import { useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
 import { useSessionListActionCommands } from './selection/useSessionListActionCommands';
 import { getAllKnownTags, getTagsForSession } from './sessionTagUtils';
+import { useSessionListFeatureHomeSupportByServerId } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import { resolveSessionListShellFlags } from './resolveSessionListShellFlags';
 import { resolveSessionListDensityViewState } from './resolveSessionListDensityViewState';
@@ -2465,14 +2466,17 @@ export function useSessionListViewStateFromPaneState(
     });
     const listItemsRef = React.useRef(renderedListItems);
     listItemsRef.current = renderedListItems;
-    // A Project label directly under its section's label sits tight to it (phone-system lab D2): one pass per list.
-    const firstInSectionHeaders = React.useMemo(() => {
+    const { firstInSectionHeaders, rowHomeIds } = React.useMemo(() => {
         const headers = new Set<SessionListIndexItem>();
+        const homes = new Set<string>();
         renderedListItems.forEach((item, index) => {
+            // A Project label directly under its section's label sits tight to it.
             if (item.type === 'header' && item.headerKind === 'project' && renderedListItems[index - 1]?.type === 'header') headers.add(item);
+            if (item.type === 'session' && item.serverId) homes.add(item.serverId);
         });
-        return headers;
+        return { firstInSectionHeaders: headers, rowHomeIds: [...homes] };
     }, [renderedListItems]);
+    const agentSwitchingByServerId = useSessionListFeatureHomeSupportByServerId('sessions.agentSwitching', rowHomeIds, true);
     const firstInSectionHeadersRef = React.useRef(firstInSectionHeaders);
     firstInSectionHeadersRef.current = firstInSectionHeaders;
     const renderHeaderItemRef = React.useRef(renderHeaderItem);
@@ -2501,7 +2505,8 @@ export function useSessionListViewStateFromPaneState(
         reachableSessionDisplayByKey: renderModels.reachableSessionDisplayByKey,
         projectHeaderViewModelState: renderModels.projectHeaderViewModelState,
         selection: { sessionId: selectedSessionId, serverId: selectedSessionServerId, unscopedSelectionIsUnique },
-    }), [renderModels.projectHeaderViewModelState, renderModels.reachableSessionDisplayById, renderModels.reachableSessionDisplayByKey,
+        agentSwitchingByServerId,
+    }), [agentSwitchingByServerId, renderModels.projectHeaderViewModelState, renderModels.reachableSessionDisplayById, renderModels.reachableSessionDisplayByKey,
         selectedSessionId, selectedSessionServerId, unscopedSelectionIsUnique]);
     const virtualizedRowExtraData = React.useMemo(() => ({
         allKnownTagsSignature,

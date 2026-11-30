@@ -457,7 +457,7 @@ describe('sessionListViewFilters', () => {
         })).toBe(false);
     });
 
-    it('pages the ordinary corpus on every selected Home only for local Source/search facets', () => {
+    it('keeps Source on the existing corpus and retains ordinary paging for text search', () => {
         const sourceOnly = createSessionListViewFilterDefaults({
             homeServerIds: ['home-a', 'home-b'],
             source: 'direct',
@@ -468,19 +468,12 @@ describe('sessionListViewFilters', () => {
             mountedHomeServerIds: ['home-a', 'home-b'],
         });
 
-        expect(homes.map((home) => ({
-            serverId: home.serverId,
-            adapter: resolveSessionListFilterOrdinaryPageAdapter(sourceOnly, home.query),
-        }))).toEqual([
-            {
-                serverId: 'home-a',
-                adapter: { path: '/v2/sessions', allowV1Fallback: true, membership: 'ordinary' },
-            },
-            {
-                serverId: 'home-b',
-                adapter: { path: '/v2/sessions', allowV1Fallback: true, membership: 'ordinary' },
-            },
-        ]);
+        expect(homes.map(home => resolveSessionListFilterOrdinaryPageAdapter(sourceOnly, home.query)))
+            .toEqual([null, null]);
+        for (const source of ['all', 'direct', 'persisted'] as const) {
+            expect(resolveSessionListFilterOrdinaryPageAdapter({ ...sourceOnly, source }, homes[1]!.query, true))
+                .toEqual({ path: '/v2/sessions', allowV1Fallback: true, membership: 'ordinary' });
+        }
 
         const textSearch = createSessionListViewFilterDefaults({
             homeServerIds: ['home-a', 'home-b'],

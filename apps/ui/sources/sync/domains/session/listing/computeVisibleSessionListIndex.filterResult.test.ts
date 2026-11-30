@@ -7,6 +7,44 @@ import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionLis
 import { computeVisibleSessionListProjection } from './computeVisibleSessionListIndex';
 
 describe('visible Session membership projection', () => {
+    it('projects Source from one row lookup per Session and keeps converted history with Happier Runs', () => {
+        const rows = new Map([
+            createSessionListRenderableSessionFixture({ id: 'indexed-direct', active: true, metadata: { path: '/external' } }),
+            createSessionListRenderableSessionFixture({ id: 'converted', active: true, metadata: {
+                path: '/happier', externalHistoryImportV1: { v: 1, importedAt: 1_000 },
+            } }),
+        ].map(row => [row.id, row]));
+        const source: SessionListIndexItem[] = [
+            { type: 'session', serverId: 'home', sessionId: 'indexed-direct', storageKind: 'direct' },
+            { type: 'session', serverId: 'home', sessionId: 'converted' },
+        ];
+        const resolves = new Map<string, number>();
+        const params = {
+            source,
+            resolveSessionRow: (_home: string | null | undefined, id: string) => {
+                resolves.set(id, (resolves.get(id) ?? 0) + 1);
+                return rows.get(id) ?? null;
+            },
+            workflowRuns: [{ serverId: 'home', summary: createWorkflowRunSummaryFixture({ id: 'run' }) }],
+            workFilter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: 'both',
+                scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'] }),
+            hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {}, nowMs: 20,
+            sessionListAttentionPlacementV1: 'inPlace' as const, presentation: { enabled: false, presentation: 'grouped' as const },
+        };
+        const ids = (result: ReturnType<typeof computeVisibleSessionListProjection>) => (result.items ?? []).flatMap(item =>
+            item.type === 'session' ? [item.sessionId] : item.type === 'workflow_run' ? [item.runId] : []).sort();
+        const direct = computeVisibleSessionListProjection({ ...params, storageFilter: 'direct' });
+        expect(ids(direct)).toEqual(['indexed-direct']);
+        expect(direct.filterResult.matchedCount).toBe(1);
+        expect([...resolves]).toEqual([['indexed-direct', 1], ['converted', 1]]);
+        resolves.clear();
+        const persisted = computeVisibleSessionListProjection({ ...params, storageFilter: 'persisted',
+            previousMembership: direct.membership });
+        expect(ids(persisted)).toEqual(['converted', 'run']);
+        expect(persisted.filterResult.matchedCount).toBe(2);
+        expect([...resolves]).toEqual([['indexed-direct', 1], ['converted', 1]]);
+    });
+
     it('admits proven manual membership despite unknown smart facts, qualified to the current Home Account', () => {
         const row = createSessionListRenderableSessionFixture({ id: 'manual', active: true, ownerAccountId: 'me', metadata: null,
             viewer: { ...createSessionViewerFixture(), tagIds: ['member'] } });

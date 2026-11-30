@@ -324,16 +324,15 @@ export function buildSessionListFilterQueryHomes(
 }
 
 /**
- * Source and text search are local projections over canonical Session rows. When
- * a Home cannot serve filtered listing, the existing ordinary per-Home page
- * adapter can still advance that corpus so either projection does not silently
- * stop at the active Home's first page. Structural Team/Group/tag/attention
- * queries never receive this adapter: the released GET does not answer those
- * predicates and must not broaden them.
+ * Source narrows the existing Session corpus without changing its paging owner.
+ * Text search and other compatible refinements can use the ordinary per-Home
+ * adapter when filtered listing is unavailable. Structural queries require their
+ * own server evidence.
  */
 export function resolveSessionListFilterOrdinaryPageAdapter(
     filters: SessionListViewFilters,
     query: SessionListQueryV1,
+    canReuseManagedOrdinaryCorpus = false,
 ): SessionListOrdinaryPageAdapter | null {
     if (!canSessionListOrdinaryPageAnswerQuery(query)) return null;
     if (query.storage === 'archived') {
@@ -341,13 +340,13 @@ export function resolveSessionListFilterOrdinaryPageAdapter(
     }
     if (
         (
-            filters.source !== 'all'
+            canReuseManagedOrdinaryCorpus
             || filters.bot !== undefined
             || filters.projects !== undefined
             || Boolean(filters.statuses?.include.length || filters.statuses?.exclude.length)
             || filters.searchQuery.trim().length > 0
             // A tag selection the request does not carry is a local projection over
-            // this corpus, exactly like Source and text search.
+            // this corpus, like text search.
             || filters.tagIds.include.length + filters.tagIds.exclude.length > 0
         )
         && query.storage === 'active'

@@ -52,6 +52,7 @@ describe('sessionListRowFacts render isolation', () => {
         projectDisplayByKey: new Map(),
         groupProjectByGroupKey: new Map(),
       } as any,
+      agentSwitchingByServerId: {},
       selection: { sessionId: null, serverId: null, unscopedSelectionIsUnique: true },
     });
 
@@ -113,6 +114,7 @@ describe('sessionListRowFacts render isolation', () => {
         projectDisplayByKey: new Map(),
         groupProjectByGroupKey: new Map(),
       } as any,
+      agentSwitchingByServerId: {},
       selection: { sessionId: 'other', serverId: 's1', unscopedSelectionIsUnique: true },
     };
 

@@ -29,7 +29,6 @@ import {
     normalizeSessionWorkspaceOrderV1ForSource,
     type SessionWorkspaceOrderV1,
 } from '@/sync/domains/session/listing/sessionWorkspaceOrderStateV1';
-import { filterSessionListIndexByStorageKind } from '@/sync/domains/session/listing/filterSessionListIndexByStorageKind';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import { areSessionListIndexItemsEqual, buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { projectSessionSectionListIndex, type SessionSection } from '@/sync/domains/session/organization/sections';
@@ -542,7 +541,7 @@ function buildVisibleSessionListIndex(params: Readonly<{
             presentation: params.selection.presentation,
             selectedServerIds: params.selection.allowedServerIds,
         },
-        storageFilterApplied: params.storageFilter !== 'all',
+        storageFilter: params.storageFilter,
         nowMs: params.nowMs,
         rowOnlyChangeSinceMembership: params.rowChange?.sessionIds,
     });
@@ -558,9 +557,7 @@ function buildVisibleSessionListIndex(params: Readonly<{
         if (kept) return kept;
     }
     const sectionSource = buildSectionSessionListIndex({ ...params, source: projectSource() });
-    const projection = computeVisibleSessionListProjection(computeParams(sectionSource.items));
-    if (!projection.items || params.storageFilter === 'all') return projection;
-    return { ...projection, items: filterSessionListIndexByStorageKind(projection.items, params.storageFilter, resolveSessionRow) };
+    return computeVisibleSessionListProjection(computeParams(sectionSource.items));
 }
 
 export function useVisibleSessionListViewState(
@@ -746,7 +743,6 @@ export function useVisibleSessionListViewState(
         sessionListGroupOrderV1,
         sessionListLayoutChoice,
         source,
-        storageFilter,
     ]);
 
     const normalizedWorkspaceOrder = React.useMemo(() => {
