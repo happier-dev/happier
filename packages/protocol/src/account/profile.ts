@@ -154,6 +154,7 @@ export type LinkedIdentityManagementV1 = z.infer<typeof LinkedIdentityManagement
 
 export const AccountProfileSchema = lazyZodSchema(() => z.pipe(z.looseObject({
   id: z.string(),
+  deploymentArrival: z.optional(z.boolean()),
   timestamp: z._default(z.optional(z.number().check(z.int(), z.minimum(0))), 0),
   name: z.optional(z.nullable(z.string())),
   firstName: z._default(z.optional(z.nullable(z.string())), null),

@@ -21,6 +21,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { listDeploymentEnvironmentsInTx } from './deploymentReadService';
 import { listDeploymentDataPageInTx, listDeploymentDomainPageInTx } from './deploymentAccountPageReadService';
 import { sealDeploymentReadCursor } from './deploymentReadCursor';
@@ -354,6 +355,15 @@ describe('deployment detail admission cost', () => {
                 url: `/v1/deployments/environments?${new URLSearchParams({ serverId, projection: 'activity' })}`,
                 headers: { 'x-test-user-id': stranger.id } });
             expect(hiddenSummary.json()).toMatchObject({ activity: { running: false, failed: false, environmentCount: 0 }, items: [] });
+            await withAuthenticatedTestApp(registerAccountProfileRoute, async profileApp => {
+                const readProfile = (accountId: string, url: string) => profileApp.inject({
+                    method: 'GET', url, headers: { 'x-test-user-id': accountId },
+                });
+                const url = '/v1/account/profile?includeDeploymentArrival=1';
+                expect((await readProfile(owner.id, url)).json()).toMatchObject({ deploymentArrival: true });
+                expect((await readProfile(stranger.id, url)).json()).toMatchObject({ deploymentArrival: false });
+                expect((await readProfile(owner.id, '/v1/account/profile')).json()).not.toHaveProperty('deploymentArrival');
+            });
             await db.deployment.create({ data: { ...receipt, requestKey: randomUUID(), actionOperationId: randomUUID(),
                 state: 'succeeded', requestedAt: new Date(2000) } });
             const recovered = await app.inject({ method: 'GET', url: `/v1/deployments/environments?${summaryQuery}`,

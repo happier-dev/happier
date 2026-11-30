@@ -23,6 +23,10 @@ function arrivalKey(scope: ServerAccountScope, id: string): string {
   return `${serverAccountScopeKeySuffix(scope)}:${id}`;
 }
 
+export function readAppRailArrival(scope: ServerAccountScope, id: string): boolean {
+  return appRailArrivalsState.read(arrivalKey(scope, id)) === true;
+}
+
 export function useAppRailArrival(
   scope: ServerAccountScope | null,
   id: string,
@@ -41,7 +45,7 @@ export function recordAppRailArrival(
   id: string,
 ): boolean {
   const key = arrivalKey(scope, id);
-  if (appRailArrivalsState.read(key) === true) return false;
+  if (readAppRailArrival(scope, id)) return false;
   try {
     appRailArrivalsState.set(key, true);
     return true;

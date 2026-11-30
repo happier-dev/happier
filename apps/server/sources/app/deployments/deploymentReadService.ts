@@ -310,6 +310,43 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
     } satisfies ReturnType<typeof DeploymentReceiptGetResultV1Schema.parse>;
 }
 
+/** Content-free activity for the exact authorized Account and optional admitted Source. */
+async function readDeploymentActivityInTx(tx: Tx, actorAccountId: string, authentication: DeploymentAuthentication,
+    projectSourceId?: string, sources?: ReadonlyMap<string, DeploymentSourceAdmission | null>) {
+    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    const sourceFilter = projectSourceId === undefined ? ''
+        : ` AND e."projectSourceId" = ${provider === 'postgres' ? '$1' : '?'}`;
+    // Same latest-attempt ordering as the list below. Aggregate Environment counts
+    // by Source/state before admission; never load inventories or private content.
+    const sql = `SELECT e."projectSourceId" AS "projectSourceId", d."state" AS "state", COUNT(*) AS "environmentCount"
+        FROM "DeploymentEnvironment" e JOIN "Deployment" d ON d."id" = (
+            SELECT newest."id" FROM "Deployment" newest WHERE newest."environmentId" = e."id"
+            AND newest."state" <> '${DEPLOYMENT_SKIPPED_STATE_V1}'
+            ORDER BY newest."requestedAt" DESC, newest."id" DESC LIMIT 1
+        ) WHERE e."deletedAt" IS NULL${sourceFilter}
+        GROUP BY e."projectSourceId", d."state"`;
+    const rows = await tx.$queryRawUnsafe<Array<{ projectSourceId: string; state: string; environmentCount: bigint | number | string }>>(
+        provider === 'mysql' ? sql.replaceAll('"', '`') : sql,
+        ...(projectSourceId === undefined ? [] : [projectSourceId]));
+    const sourceIds = [...new Set(rows.map(row => row.projectSourceId))].filter(id => !sources?.has(id));
+    const admissions = sourceIds.length ? await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, authentication, { includeDeleted: true }) : null;
+    const activity = { running: false, failed: false, attentionCount: 0, environmentCount: 0 };
+    for (const row of rows) {
+        if (!sources?.get(row.projectSourceId) && admissions?.get(row.projectSourceId)?.ok !== true) continue;
+        const fact = projectDeploymentReceiptActivityV1(DeploymentStateV1Schema.parse(row.state));
+        activity.running ||= fact.running;
+        activity.failed ||= fact.failed;
+        if (fact.running || fact.failed) activity.attentionCount += Number(row.environmentCount);
+        activity.environmentCount += Number(row.environmentCount);
+    }
+    return activity;
+}
+
+export async function readDeploymentArrivalInTx(tx: Tx, actorAccountId: string, authentication: DeploymentAuthentication) {
+    const activity = await readDeploymentActivityInTx(tx, actorAccountId, authentication);
+    return activity.environmentCount > 0;
+}
+
 /** Source and exact Machine selectors reach the relational owner before pagination, never private bodies. */
 export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: string, input: DeploymentEnvironmentListInputV1,
     authentication: DeploymentAuthentication = {},
@@ -330,34 +367,9 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         sources.set(input.projectSourceId, source.admission);
     }
     if (input.projection === 'activity') {
-        const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
-        const sourceFilter = input.projectSourceId === undefined ? ''
-            : ` AND e."projectSourceId" = ${provider === 'postgres' ? '$1' : '?'}`;
-        // Same latest-attempt ordering as the list below. Aggregate Environment counts
-        // by Source/state before admission; never load inventories or private content.
-        const sql = `SELECT e."projectSourceId" AS "projectSourceId", d."state" AS "state", COUNT(*) AS "environmentCount"
-            FROM "DeploymentEnvironment" e JOIN "Deployment" d ON d."id" = (
-                SELECT newest."id" FROM "Deployment" newest WHERE newest."environmentId" = e."id"
-                AND newest."state" <> '${DEPLOYMENT_SKIPPED_STATE_V1}'
-                ORDER BY newest."requestedAt" DESC, newest."id" DESC LIMIT 1
-            ) WHERE e."deletedAt" IS NULL${sourceFilter}
-            GROUP BY e."projectSourceId", d."state"`;
-        const rows = await tx.$queryRawUnsafe<Array<{ projectSourceId: string; state: string; environmentCount: bigint | number | string }>>(
-            provider === 'mysql' ? sql.replaceAll('"', '`') : sql,
-            ...(input.projectSourceId === undefined ? [] : [input.projectSourceId]));
-        const sourceIds = [...new Set(rows.map(row => row.projectSourceId))].filter(id => !sources.has(id));
-        const admissions = sourceIds.length ? await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, authentication, { includeDeleted: true }) : null;
-        const activity = { running: false, failed: false, attentionCount: 0, environmentCount: 0 };
-        for (const row of rows) {
-            if (!sources.get(row.projectSourceId) && admissions?.get(row.projectSourceId)?.ok !== true) continue;
-            const fact = projectDeploymentReceiptActivityV1(DeploymentStateV1Schema.parse(row.state));
-            activity.running ||= fact.running;
-            activity.failed ||= fact.failed;
-            if (fact.running || fact.failed) activity.attentionCount += Number(row.environmentCount);
-            activity.environmentCount += Number(row.environmentCount);
-        }
         return { ok: true as const, items: [], currentDeployments: [], runtimeTargetLinks: [],
-            nextCursor: null, coverage: 'complete' as const, activity };
+            nextCursor: null, coverage: 'complete' as const,
+            activity: await readDeploymentActivityInTx(tx, actorAccountId, authentication, input.projectSourceId, sources) };
     }
     // Deployment content uses the incumbent Artifact-backed structural page budget.
     const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);

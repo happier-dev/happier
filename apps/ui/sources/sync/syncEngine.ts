@@ -1,7 +1,8 @@
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { dispatchKvFeedChanges, hasPushedSelfContainedKvCursor } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
-import { readNavigationSurfacePlacements, readPhonePinnedBotSessionIds } from '@/sync/domains/settings/navigationPlacement';
+import { readNavigationPlacementPreferences, readNavigationSurfacePlacements, readPhonePinnedBotSessionIds } from '@/sync/domains/settings/navigationPlacement';
+import { readAppRailArrival } from '@/sync/domains/state/appRailArrivalsUiState';
 import { readSessionOrganizationWorkspaceLabel } from '@/sync/domains/session/organization/viewState';
 import { requireSessionOrganizationMutationScope, writeSessionOrganizationWorkspaceLabels } from '@/sync/ops/sessionOrganization';
 import { registerSyncRuntime } from './sync';
@@ -10957,10 +10958,13 @@ class Sync {
         const targetCurrent = this.createAppliedTransportScopeGuard(target);
         const shouldContinue = () => this.serverScopeGeneration === generation && targetCurrent();
         const profileScope = this.pendingSettingsScope;
+        const appRail = readNavigationPlacementPreferences(readNavigationSurfacePlacements(storage.getState().localSettings), 'appRail');
         await fetchAndApplyProfile({
             credentials,
             request: this.createAppliedTransportRequest(target),
             shouldContinue,
+            includeDeploymentArrival: profileScope !== null && appRail?.placements.deployments === undefined
+                && !readAppRailArrival(profileScope, 'deployments'),
             applyProfile: (profile) => {
                 if (!shouldContinue()) return;
                 if (profileScope) {

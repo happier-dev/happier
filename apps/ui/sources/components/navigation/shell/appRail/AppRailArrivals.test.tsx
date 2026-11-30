@@ -142,46 +142,56 @@ const savedRail = () =>
     'appRail',
   );
 
-it('reads deployment activity once on a fresh rail, releases idle demand, and pins the first deployment from a Home change', async () => {
+it('uses the scoped bootstrap on a fresh rail and pins the first deployment from a Home change', async () => {
   const requests: string[] = [];
   let environmentCount = 0;
   await withAccount(async (scope) => {
+    storage.getState().applyProfileForScope(scope, { ...storage.getState().profile, deploymentArrival: false });
     const screen = await renderScreen(<Rail scope={scope} />);
     const lifetime = captureActiveServerAccountScopeLifetime();
     expect(lifetime?.scope).toEqual(scope);
     const { controller } = readDeploymentProjectOwner(lifetime!, undefined);
-    const snapshot = controller.acquireActivity({ mounted: false, visible: false, focused: false });
-    try {
-      await vi.waitFor(() => expect(snapshot.getSnapshot().value?.environmentCount).toBe(0));
-    } finally {
-      snapshot.release();
-    }
-    expect(requests).toEqual(['activity']);
+    expect(requests).toEqual([]);
     expect(arrivedText(screen)).toBe('');
 
     // A controller revalidation starts transport only while a borrower is active.
     await act(async () => { await controller.refreshDemanded(); });
-    expect(requests, 'the settled rail still borrows deployment activity').toEqual(['activity']);
+    expect(requests, 'the settled rail still borrows deployment activity').toEqual([]);
 
     const environment = { projectSourceId: 'application', environmentId: 'production' };
     await act(async () => publishHomeAccountChange(scope.serverId,
       [buildDeploymentAccountChangeV1({ ...environment, revision: 1 }).entityId], { changeKinds: ['account'] }));
-    expect(requests).toEqual(['activity']);
+    expect(requests).toEqual([]);
     environmentCount = 1;
     await act(async () => publishHomeAccountChange(scope.serverId,
       [buildDeploymentAccountChangeV1({ ...environment, revision: 2, activityChanged: true }).entityId], { changeKinds: ['account'] }));
     await vi.waitFor(() => expect(arrivedText(screen)).toBe('deployments'));
-    expect(requests).toEqual(['activity', 'activity']);
+    expect(requests).toEqual(['activity']);
     expect(readPresentationNotices().find(notice => notice.key === 'app-rail-arrival:deployments')?.action?.label)
       .toBe('navigationPlacement.moveToMore');
     await act(async () => { await controller.refreshDemanded(); });
-    expect(requests).toEqual(['activity', 'activity']);
+    expect(requests).toEqual(['activity']);
   }, { mode: 'e2ee', async handleRequest(path) {
     const url = new URL(path, 'https://arrival.test');
     if (url.pathname !== '/v1/deployments/environments') return null;
     requests.push(url.searchParams.get('projection') ?? 'collection');
     return Response.json({ ok: true, items: [], nextCursor: null,
       activity: { environmentCount, running: false, failed: false, attentionCount: 0 } });
+  } });
+});
+
+it('pins Deployments from an already populated Account bootstrap without an activity read', async () => {
+  const requests: string[] = [];
+  await withAccount(async scope => {
+    storage.getState().applyProfileForScope(scope, { ...storage.getState().profile, deploymentArrival: true });
+    const screen = await renderScreen(<Rail scope={scope} />);
+    await vi.waitFor(() => expect(arrivedText(screen)).toBe('deployments'));
+    expect(requests).toEqual([]);
+  }, { async handleRequest(path) {
+    if (!path.startsWith('/v1/deployments/environments')) return null;
+    requests.push(path);
+    return Response.json({ ok: true, items: [], nextCursor: null,
+      activity: { environmentCount: 0, running: false, failed: false } });
   } });
 });
 

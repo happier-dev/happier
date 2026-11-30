@@ -385,6 +385,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
 export async function fetchAndApplyProfile(params: {
     credentials: AuthCredentials;
     applyProfile: (profile: Profile) => void;
+    includeDeploymentArrival?: boolean;
     request?: ServerFetch;
     shouldContinue?: () => boolean;
 }): Promise<void> {
@@ -393,7 +394,7 @@ export async function fetchAndApplyProfile(params: {
     if (!shouldContinue()) return;
 
     const request = params.request ?? serverFetch;
-    const response = await request('/v1/account/profile', {
+    const response = await request(params.includeDeploymentArrival ? '/v1/account/profile?includeDeploymentArrival=1' : '/v1/account/profile', {
         headers: {
             'Authorization': `Bearer ${credentials.token}`,
             'Content-Type': 'application/json',

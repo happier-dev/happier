@@ -12,6 +12,9 @@ import { projectAccountNameToLegacyFieldsV1 } from '@happier-dev/protocol/accoun
 import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { buildUpdateAccountUpdate, eventRouter } from "@/app/events/eventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
+import { z } from "zod/v4";
+import { readDeploymentArrivalInTx } from "@/app/deployments/deploymentReadService";
+import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 
 export function registerAccountProfileRoute(app: Fastify): void {
     app.post('/v1/account/profile', {
@@ -54,6 +57,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
     });
     app.get('/v1/account/profile', {
         preHandler: app.authenticate,
+        schema: { querystring: z.object({ includeDeploymentArrival: z.literal('1').optional() }) },
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.profile"),
         },
@@ -61,7 +65,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
         const requestHomeEnv = await readRequestHomeEnv(request);
         const userId = request.userId;
         const connectedServiceAccountGroupsEnabled = isServerFeatureEnabledForRequest("connectedServices.accountGroups", requestHomeEnv);
-        const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1 } = await inReadSnapshot(async tx => {
+        const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival } = await inReadSnapshot(async tx => {
             const user = await tx.account.findUniqueOrThrow({
                 where: { id: userId },
                 select: {
@@ -79,15 +83,18 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 includeGroups: connectedServiceAccountGroupsEnabled,
                 env: requestHomeEnv,
             });
-            const [currentLinkedProviders, currentManagement] = await Promise.all([
+            const [currentLinkedProviders, currentManagement, deploymentArrival] = await Promise.all([
                 fetchLinkedProvidersForAccount({ tx, accountId: userId }),
                 buildLinkedIdentityManagementProjectionInTx(tx, { accountId: userId, env: requestHomeEnv }),
+                request.query.includeDeploymentArrival === '1'
+                    ? readDeploymentArrivalInTx(tx, userId, readTeamOperationAuthenticationFromRequest(request)) : undefined,
             ]);
             return {
                 user,
                 connectedServiceProjection,
                 linkedProviders: currentLinkedProviders,
                 linkedIdentityManagementV1: currentManagement,
+                deploymentArrival,
             };
         });
         return reply.send({
@@ -104,6 +111,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
             connectedServiceCredentialRevisionsV1: connectedServiceProjection.connectedServiceCredentialRevisionsV1,
             connectedAccountsV4: connectedServiceProjection.connectedAccountsV4,
             connectedAccountGroupsV4: connectedServiceProjection.connectedAccountGroupsV4,
+            ...(deploymentArrival === undefined ? {} : { deploymentArrival }),
         });
     });
 }

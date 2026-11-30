@@ -1687,8 +1687,12 @@ infer a number from booleans or drain inventory pages. This extends the current
 
 The same projection also carries optional `environmentCount`, the number of readable
 Environments with at least one deploy attempt, summed from the same admitted rows.
-The app rail reads it only to decide whether Deployments joins the rail by default
-(owner 11-28); a missing count is unknown and leaves Deployments in More.
+For a fresh rail, the app requests `includeDeploymentArrival=1` on its
+authenticated Account profile bootstrap. The optional `deploymentArrival` bit
+uses the same audience-admitted activity projection. A populated bootstrap can
+pin Deployments without an activity request. Later Account changes still wake
+the finite activity read until the destination arrives. Earlier servers may omit
+the optional bit.
 
 The saved health observer adds optional `current` per-check results to its
 existing encrypted Account KV checkpoint. New readers accept checkpoints without

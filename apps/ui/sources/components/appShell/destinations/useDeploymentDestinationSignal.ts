@@ -1,13 +1,18 @@
 import * as React from 'react';
 import type { DeploymentActivityV1, DeploymentReadLeaseV1 } from '@happier-dev/deployments';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useProfile } from '@/sync/store/hooks';
 import { readDeploymentProjectOwner } from '@/components/projects/deployments/useDeploymentProject';
 
-/** Borrow the Account's activity only for the initial answer and subsequent activity wakes. */
+/** The scoped profile supplies the initial fact. Later activity wakes borrow a finite read. */
 export function useDeploymentDestinationSignal(onArrival: () => void): void {
     const lifetime = useActiveServerAccountScopeLifetime();
+    const arrived = useProfile(profile => profile.deploymentArrival === true, ['deploymentArrival']);
     React.useEffect(() => {
         if (!lifetime) return;
+        if (arrived && lifetime.isCurrent()) {
+            onArrival();
+            return;
+        }
         const owner = readDeploymentProjectOwner(lifetime, undefined);
         let lease: DeploymentReadLeaseV1<DeploymentActivityV1> | null = null;
         let readAgain = false;
@@ -36,11 +41,10 @@ export function useDeploymentDestinationSignal(onArrival: () => void): void {
             }
         };
         const unsubscribe = owner.subscribeActivityWake(() => { void read(); });
-        void read();
         return () => {
             unsubscribe();
             lease?.release();
             lease = null;
         };
-    }, [lifetime, onArrival]);
+    }, [arrived, lifetime, onArrival]);
 }
