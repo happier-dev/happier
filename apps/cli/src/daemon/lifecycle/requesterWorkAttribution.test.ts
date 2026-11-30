@@ -101,3 +101,55 @@ it('allows a guest-owned claimed Workflow coordinator to use its own Review acco
   current = false;
   expect(await canUseLocalRuntimeReviewAccount(workflowContext, 'guest', 'home')).toBe(false);
 });
+
+it('allows an admitted own-Account Workflow approval replay bootstrap to use local runtime Account while failing closed for guests, non-Workflows, API tokens, and revoked admissions', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000c3';
+  let current = true;
+  const machineAdmission = {
+    actorAccountId: 'owner', custodianAccountId: 'owner',
+    machineId: 'machine', installationId: 'installation',
+    role: 'manage' as const, encryptionMode: 'e2ee' as const,
+  };
+  const attribution = { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' };
+  const ownBootstrap = {
+    allowNativeAccountCredentials: true,
+    attribution,
+  } as unknown as NonNullable<Parameters<typeof canUseLocalRuntimeAccount>[0]>['requesterSessionBootstrap'];
+  const workflowReplayContext = {
+    executionRunWorkflowRunId: runId,
+    runtimeAccountId: 'owner',
+    requesterWorkAttributionV1: attribution,
+    machineAdmission,
+    requesterSessionBootstrap: ownBootstrap,
+    verifyMachineAdmissionCurrent: async () => current,
+  };
+  expect(await canUseLocalRuntimeAccount(workflowReplayContext, 'owner', 'home')).toBe(true);
+  // Guest bootstrap (allowNativeAccountCredentials: false) fails closed.
+  expect(await canUseLocalRuntimeAccount({
+    ...workflowReplayContext,
+    requesterSessionBootstrap: { allowNativeAccountCredentials: false, attribution } as unknown as typeof ownBootstrap,
+  }, 'owner', 'home')).toBe(false);
+  // Cross-Account guest Machine admission fails closed even if bootstrap flags were forged.
+  expect(await canUseLocalRuntimeAccount({
+    ...workflowReplayContext,
+    runtimeAccountId: 'guest',
+    machineAdmission: { ...machineAdmission, actorAccountId: 'guest' },
+  }, 'owner', 'home')).toBe(false);
+  // Cross-Account attribution on bootstrap fails closed.
+  expect(await canUseLocalRuntimeAccount({
+    ...workflowReplayContext,
+    requesterSessionBootstrap: { allowNativeAccountCredentials: true, attribution: { ...attribution, accountId: 'other' } } as unknown as typeof ownBootstrap,
+  }, 'owner', 'home')).toBe(false);
+  // Non-Workflow requesterSessionBootstrap (no executionRunWorkflowRunId) still fails closed.
+  const { executionRunWorkflowRunId: _removed, ...nonWorkflowContext } = workflowReplayContext;
+  expect(await canUseLocalRuntimeAccount(nonWorkflowContext, 'owner', 'home')).toBe(false);
+  // Restricted API token cannot borrow local runtime Account alongside a Workflow bootstrap.
+  const credential = { accountId: 'owner', principalId: 'owner', credentialId: '00000000-0000-4000-8000-000000000001',
+    grant: ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['execution.run.start'] }, targets: { sessions: [], machines: ['machine'] },
+      approve: false, origins: [], models: null, permissionModes: null, create: null }),
+  };
+  expect(await canUseLocalRuntimeAccount({ ...workflowReplayContext, externalActionCredential: credential }, 'owner', 'home')).toBe(false);
+  // Revoked Machine admission fails closed.
+  current = false;
+  expect(await canUseLocalRuntimeAccount(workflowReplayContext, 'owner', 'home')).toBe(false);
+});

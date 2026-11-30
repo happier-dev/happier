@@ -146,7 +146,6 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       || opts?.effectiveCallerPermissionMode !== undefined;
 
   const projectExecutionRunContext = (opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext => ({
-      ...(opts?.reviewedChildActionContext ? { reviewedChildActionContext: opts.reviewedChildActionContext } : {}),
       ...(opts?.admittedHostWorkflowRequester ? { admittedHostWorkflowRequester: opts.admittedHostWorkflowRequester } : {}),
       ...(opts?.surface ? { surface: opts.surface } : {}),
       ...(opts?.authority ? { authority: opts.authority } : {}),
@@ -229,6 +228,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           localActionContext: {
             ...localActionContext,
             // Private requester ports stay on this in-process dispatch only.
+            ...(opts?.reviewedChildActionContext ? { reviewedChildActionContext: opts.reviewedChildActionContext } : {}),
             ...(actionAutomationPort ? { actionAutomationPort } : {}),
             ...(opts?.externalActionExecutionAuthorization
               ? { externalActionExecutionAuthorization: opts.externalActionExecutionAuthorization } : {}),

@@ -89,12 +89,23 @@ export function carriesNonLocalRequesterAuthority(context: Readonly<{
 
 /** Only work for this runtime's own Account can borrow its local credentials. */
 export async function canUseLocalRuntimeAccount(
-  context: (ActionExecutorContext & Pick<RpcHandlerContext, 'callerInputAuthorization'>) | undefined,
+  context: (ActionExecutorContext & Pick<RpcHandlerContext, 'callerInputAuthorization' | 'requesterSessionBootstrap'>) | undefined,
   localAccountId: string | null,
   serverId?: string,
 ): Promise<boolean> {
-  return localAccountId !== null && hasOriginalRuntimeAccountAuthorities(context, localAccountId)
-    && await canUseAttributedRuntimeAccount(context, localAccountId, serverId);
+  if (localAccountId === null) return false;
+  const bootstrap = context?.requesterSessionBootstrap;
+  // A claimed Workflow approval replay carries the custodian's own admitted bootstrap.
+  // Machine custody and original-authority checks still apply to every remaining carrier.
+  const ownWorkflowBootstrap = Boolean(
+    context?.executionRunWorkflowRunId && context.machineAdmission
+    && bootstrap?.allowNativeAccountCredentials === true && bootstrap.attribution.accountId === localAccountId,
+  );
+  const authorityContext = ownWorkflowBootstrap && context
+    ? (({ requesterSessionBootstrap: _admittedWorkflowRequester, ...rest }) => rest)(context)
+    : context;
+  return hasOriginalRuntimeAccountAuthorities(authorityContext, localAccountId)
+    && await canUseAttributedRuntimeAccount(authorityContext, localAccountId, serverId);
 }
 
 function hasOriginalRuntimeAccountAuthorities(
