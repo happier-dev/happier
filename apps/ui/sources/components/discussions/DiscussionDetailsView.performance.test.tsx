@@ -384,6 +384,57 @@ it('loads one-round Debate facts for Agent returns on a cold Discussion and fold
     expect(reads()).toHaveLength(1);
 });
 
+it('resolves no pattern speakers for the retained messages outside the viewport until the panel opens', async () => {
+    const { serverId, fixture, newMessage, repository } = await prepareLongDiscussion();
+    const root = fixture.messages[0]!;
+    fixture.messages.splice(1, fixture.messages.length - 1, ...Array.from({ length: 20 }, (_, i) => newMessage(i + 2)),
+        { ...newMessage(22), replyTarget: { kind: 'message' as const, messageId: root.id },
+            producerV1: { v: 1, kind: 'workflow', runId: 'run-1', invocationRecordId: 'invocation-22', invocationAttempt: '0',
+                execution: { kind: 'action', actionId: 'review.verdict' }, outcome: 'answer' } });
+    const projection = await import('./discussionTimelineProjection');
+    const resolveSpeaker = vi.spyOn(projection, 'resolveDiscussionMessageSpeakerLabel');
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(22));
+        const hiddenRows = fixture.messages.slice(10, 20);
+        for (const row of hiddenRows) expect(screen.findByTestId(`session-discussion-message-actor-${row.id}`)).toBeNull();
+        const patternCalls = () => resolveSpeaker.mock.calls.filter(([row]) => hiddenRows.some(hidden => hidden.createdAt === row.createdAt));
+        expect(patternCalls()).toHaveLength(0);
+        const menu = screen.find(node => node.props.triggerTestID === 'session-discussion-actions-menu'
+            && Array.isArray(node.props.actions));
+        const save = menu.props.actions.find((action: { id: string }) => action.id === 'save-as-pattern');
+        expect(save).toBeDefined();
+        vi.stubGlobal('window', new EventTarget());
+        await act(async () => save.onSelect());
+        expect(new Set(patternCalls().map(([row]) => row.createdAt))).toEqual(new Set(hiddenRows.map(row => row.createdAt)));
+    } finally {
+        resolveSpeaker.mockRestore();
+        await screen.unmount();
+    }
+});
+
+it('offers no Run again or Another round once the Discussion is archived, keeping Save as pattern', async () => {
+    const { serverId, fixture, newMessage, repository, setArchived } = await prepareLongDiscussion();
+    const root = fixture.messages[0]!;
+    // One answer the Run published here, so its end row carries the Run's operations.
+    fixture.messages.splice(1, fixture.messages.length - 1, { ...newMessage(2), replyTarget: { kind: 'message' as const, messageId: root.id },
+        producerV1: { v: 1, kind: 'workflow', runId: 'run-1', invocationRecordId: 'invocation-2', invocationAttempt: '0',
+            execution: { kind: 'action', actionId: 'review.verdict' }, outcome: 'answer' } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-workflow-run-again:run-1')).not.toBeNull());
+        await act(async () => { setArchived(true); await repository.refreshSummary('committed-thread'); });
+        await flushHookEffects();
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-workflow-run-again:run-1')).toBeNull());
+        expect(screen.findByTestId('discussion-workflow-run-another-round:run-1')).toBeNull();
+        expect(screen.findByTestId('discussion-workflow-run-save-pattern:run-1')).not.toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it.each(['pending', 'failed'] as const)('shows readable cold-thread messages when the optional Run read is %s', async phase => {
     const { serverId, workflowRows } = await prepareLongDiscussion();
     const requested = createDeferred<void>();
@@ -405,7 +456,9 @@ it.each(['pending', 'failed'] as const)('shows readable cold-thread messages whe
             const card = screen.root.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'session-discussion-workflow-runs-state');
             expect(card?.props.kind).toBe('unavailable');
             homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { body: workflowRows });
-            await act(async () => card?.props.action.onPress());
+            const retry = card?.props.action;
+            if (!retry) throw new Error('Expected the workflow runs retry action');
+            await act(async () => { await retry.onPress(); });
             await vi.waitFor(() => expect(screen.findByTestId('session-discussion-workflow-runs-state')).toBeNull());
             expect(screen.getTextContent()).toContain('Root');
             expect(screen.findByTestId('discussion-workflow-run:run-1')).not.toBeNull();
@@ -1132,7 +1185,7 @@ it('starts a no-input Pattern with the current Discussion draft after its panel 
     const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'wait',
         document: { text: 'Continue when ready', references: [], attachments: [] } }] });
     await act(async () => { start.getCurrent().start({ id: 'wait-pattern', name: 'Pause for thought', description: '', definition,
-        source: { kind: 'inline', definition } }, { retainedDraft: '' }); });
+        source: { kind: 'saved', definitionId: 'wait-pattern', revision: { headerVersion: 1, bodyVersion: 1 } } }, { retainedDraft: '' }); });
     await act(async () => { writeDiscussionSessionDraft({ scope: accountLifetime.scope, address, patch: { text: 'A fresh question' } }); });
     const postsBefore = homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST').length;
     await act(async () => { start.getCurrent().composerProps!.onRun(undefined); });

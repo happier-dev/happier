@@ -5,14 +5,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import { type DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { DiscussionsList } from '@/components/discussions/DiscussionsList';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
+import { normalizePluginInstalledUiDeclarations, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussions/discussionRepositoryRegistry';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
 import type { DiscussionListFilterV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 
@@ -28,6 +36,7 @@ const discussionApi = vi.hoisted(() => ({ list: vi.fn(), archive: vi.fn(), resto
 const navigation = vi.hoisted(() => ({ push: vi.fn(), pathname: '/discussions', params: {} as Record<string, string> }));
 const rowCounters = vi.hoisted(() => new Map<string, ReturnType<typeof createRenderCommitCounter>>());
 const listViewport = vi.hoisted(() => ({ renderItemLimit: undefined as number | undefined }));
+let restoreAppliedHome: (() => void) | undefined;
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -93,6 +102,8 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
 
 afterEach(() => {
     standardCleanup();
+    restoreAppliedHome?.();
+    restoreAppliedHome = undefined;
     clearDiscussionRepositoryRegistryForTests();
     storage.setState(storage.getInitialState(), true);
     resetServerFeaturesClientForTests();
@@ -112,6 +123,7 @@ async function renderConversations(options: Readonly<{
     homeList?: boolean;
     column?: boolean;
     savedFilter?: DiscussionListFilterV1;
+    pluginUiProjection?: PluginUiProjectionModel;
 }> = {}) {
     await loadSyncSingletonForTests();
     const activeProfile = options.activeDifferentHome
@@ -141,15 +153,39 @@ async function renderConversations(options: Readonly<{
         expect(await selectCollectionSpace(settingsScope, 'discussion', 'review')).toBeUndefined();
     }
 
-    const screen = await renderScreen(
-        options.homeList ? <DiscussionsList
+    const list = options.homeList ? <DiscussionsList
             address={{ serverId: profile.id }}
             scope={{ serverId: profile.id, accountId: options.requestedAccountId ?? credentials.accountId }}
             presentation={options.column ? 'column' : 'pane'}
         /> : <SessionConversationsBody
                 address={{ serverId: profile.id, sessionId: 'conversation-session' }}
                 scope={{ serverId: profile.id, accountId: options.requestedAccountId ?? credentials.accountId }}
-            />,
+            />;
+    if (!options.pluginUiProjection) return { profile, screen: await renderScreen(list) };
+
+    const previousHome = getAppliedActiveServerSnapshot();
+    const wasAvailable = isAppliedActiveServerRuntimeAvailable();
+    restoreAppliedHome = () => publishAppliedActiveServerSnapshot(previousHome, wasAvailable);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    expect(accountLifetime?.scope).toEqual(settingsScope);
+    expect(accountLifetime?.isCurrent()).toBe(true);
+    const screen = await renderScreen(
+        <AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: options.pluginUiProjection,
+            pluginBrowserProjection: null,
+            phase: 'current',
+            interactionEnabled: true,
+            machineId: null,
+            serverId: activeServerId,
+            platform: 'web',
+            accountLifetime,
+            reloadConnectedAccountProjection() {},
+            clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables() {},
+        }}>
+            {list}
+        </AppShellPluginUiProjectionValueProvider>
     );
     return { profile, screen };
 }
@@ -227,33 +263,6 @@ function readListItems(screen: Awaited<ReturnType<typeof renderConversations>>['
 }
 
 describe('DiscussionsList and its Session anchor consumer', () => {
-    it.each(['active', 'archived'] as const)('renders only the changed %s Discussion among hundreds of retained summaries', async state => {
-        listViewport.renderItemLimit = 8;
-        let rows = Array.from({ length: 256 }, (_, index) => summary(`${state}-${index}`, {
-            title: `Review ${index}`, anchorSessionId: null, archivedAt: state === 'archived' ? 1 : null,
-        }));
-        discussionApi.list.mockImplementation((input: { state: string }) => succeededList(input.state === state ? rows : [], null));
-        const { profile, screen } = await renderConversations({ homeList: true, column: true,
-            ...(state === 'archived' ? { savedFilter: { state: 'archived', attention: 'any', unreadOnly: false } satisfies DiscussionListFilterV1 } : {}) });
-        await vi.waitFor(() => expect(rowCounters.size).toBeGreaterThan(1));
-        const repository = readRegisteredDiscussionRepository({ serverId: profile.id, accountId: credentials.accountId }, { serverId: profile.id });
-        if (!repository) throw new Error('Expected mounted canonical Discussion repository');
-        expect(repository.getListSnapshot().lists[state].items).toHaveLength(256);
-        await flushHookEffects();
-        const mounted = [...rowCounters.entries()];
-        expect(mounted.length).toBeLessThanOrEqual(8);
-        const changedId = mounted[0]![0];
-        const discussionId = changedId.slice('session-discussion-row-'.length);
-        for (const [, counter] of mounted) counter.reset();
-        rows = rows.map(row => row.id === discussionId ? { ...row, title: 'Updated review', messageSeq: 2,
-            latestMessage: { ...row.latestMessage, id: `${row.id}-message-2`, seq: 2, createdAt: 2 } } : row);
-        await act(async () => { await repository.refreshList(state); });
-        const counts = Object.fromEntries(mounted.map(([id, counter]) => [id, counter.read()]));
-        console.info('Discussion list changed-summary cost', { state, retained: rows.length, mounted: mounted.length, counts });
-        expect(screen.findHostByTestId(`session-discussion-row-title-${discussionId}`)?.findAll(node => node.children.includes('Updated review')).length).toBeGreaterThan(0);
-        expect(counts[changedId]!.renders).toBeGreaterThan(0);
-        expect(mounted.filter(([id]) => id !== changedId).map(([, counter]) => counter.read()))
-            .toEqual(mounted.filter(([id]) => id !== changedId).map(() => ({ renders: 0, commits: 0 })));
     it('shares pointer and keyboard selection, selects loaded records only, and clears with Escape', async () => {
         discussionApi.list.mockImplementation(async input => succeededList(input.state === 'active'
             ? [summary('pick-a', { title: 'A' }), summary('pick-b', { title: 'B' })] : [], null));
@@ -345,6 +354,68 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         expect(screen.findByTestId('session-discussion-row-active-1')!.props.accessibilityState.checked).toBe(true);
         expect(rowCounters.get('session-discussion-row-active-2')?.read().commits).toBe(0);
     });
+    it.each([false, true])('shows a declared Discussion detail only in its own Home (different Home: %s)', async activeDifferentHome => {
+        const plugin = definePlugin({
+            id: 'com.acme.discussions',
+            version: '1.0.0',
+            ui: { listExtensions: { 'discussion-messages': {
+                entity: 'discussion',
+                filterFields: [{ id: 'messages', title: 'Conversation length', source: { factKey: 'messageSeq' },
+                    value: { kind: 'number', unit: 'messages' } }],
+                rowMark: { fieldId: 'messages', slot: 'context' },
+            } } },
+        });
+        const manifest = PluginManifestV2Schema.parse(plugin.manifest);
+        const pluginUiProjection = normalizePluginInstalledUiDeclarations(
+            projectPluginPortableUiDeclarationsV1(manifest), undefined, {
+                id: manifest.id, displayName: manifest.displayName, version: manifest.version,
+                enabled: true, source: { kind: 'bundled', locator: manifest.id },
+            },
+        );
+        discussionApi.list.mockImplementation(async input => input.state === 'archived'
+            ? succeededList([], null)
+            : succeededList([summary('plugin-detail', { title: 'Release review', messageSeq: 17 })], null));
+        const { screen } = await renderConversations({ homeList: !activeDifferentHome, column: true, pluginUiProjection, activeDifferentHome });
+        await flushHookEffects();
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-row-plugin-detail')).not.toBeNull());
+        const row = screen.findByTestId('session-discussion-row-plugin-detail');
+        expect(row?.props.accessibilityLabel).toContain('Release review');
+        if (activeDifferentHome) {
+            expect(screen.getTextContent()).not.toContain('Conversation length: 17 messages');
+            expect(row?.props.accessibilityLabel).not.toContain('Conversation length: 17 messages');
+        } else {
+            expect(screen.getTextContent()).toContain('Conversation length: 17 messages');
+            expect(row?.props.accessibilityLabel).toContain('Conversation length: 17 messages');
+        }
+    });
+
+    it.each(['active', 'archived'] as const)('renders only the changed %s Discussion among hundreds of retained summaries', async state => {
+        listViewport.renderItemLimit = 8;
+        let rows = Array.from({ length: 256 }, (_, index) => summary(`${state}-${index}`, {
+            title: `Review ${index}`, anchorSessionId: null, archivedAt: state === 'archived' ? 1 : null,
+        }));
+        discussionApi.list.mockImplementation((input: { state: string }) => succeededList(input.state === state ? rows : [], null));
+        const { profile, screen } = await renderConversations({ homeList: true, column: true,
+            ...(state === 'archived' ? { savedFilter: { state: 'archived', attention: 'any', unreadOnly: false } satisfies DiscussionListFilterV1 } : {}) });
+        await vi.waitFor(() => expect(rowCounters.size).toBeGreaterThan(1));
+        const repository = readRegisteredDiscussionRepository({ serverId: profile.id, accountId: credentials.accountId }, { serverId: profile.id });
+        if (!repository) throw new Error('Expected mounted canonical Discussion repository');
+        expect(repository.getListSnapshot().lists[state].items).toHaveLength(256);
+        await flushHookEffects();
+        const mounted = [...rowCounters.entries()];
+        expect(mounted.length).toBeLessThanOrEqual(8);
+        const changedId = mounted[0]![0];
+        const discussionId = changedId.slice('session-discussion-row-'.length);
+        for (const [, counter] of mounted) counter.reset();
+        rows = rows.map(row => row.id === discussionId ? { ...row, title: 'Updated review', messageSeq: 2,
+            latestMessage: { ...row.latestMessage, id: `${row.id}-message-2`, seq: 2, createdAt: 2 } } : row);
+        await act(async () => { await repository.refreshList(state); });
+        const counts = Object.fromEntries(mounted.map(([id, counter]) => [id, counter.read()]));
+        console.info('Discussion list changed-summary cost', { state, retained: rows.length, mounted: mounted.length, counts });
+        expect(screen.findHostByTestId(`session-discussion-row-title-${discussionId}`)?.findAll(node => node.children.includes('Updated review')).length).toBeGreaterThan(0);
+        expect(counts[changedId]!.renders).toBeGreaterThan(0);
+        expect(mounted.filter(([id]) => id !== changedId).map(([, counter]) => counter.read()))
+            .toEqual(mounted.filter(([id]) => id !== changedId).map(() => ({ renders: 0, commits: 0 })));
         await screen.pressByTestIdAsync(changedId);
         expect(navigation.push).toHaveBeenLastCalledWith(expect.stringContaining(`/discussions/${discussionId}?`));
         for (const [, counter] of mounted) counter.reset();
@@ -592,6 +663,32 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         await act(async () => { menu.props.onSelect('manage'); });
         expect(navigation.push).toHaveBeenCalledWith('/settings/session/spaces?entity=discussion');
     });
+    it.each(['', '   '])('does no source-label projections for an empty search %j', async query => {
+        const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
+        const { address, scope, client, listResult } = await import('@/sync/ops/discussions/discussionRepository.testkit');
+        const { useDiscussionListSearch } = await import('@/sync/ops/discussions/useDiscussionListSearch');
+        const { renderHook } = await import('@/dev/testkit');
+        const rows = Array.from({ length: 20 }, (_, index) => summary(`search-${index}`, { title: `Row ${index}` }));
+        const list = vi.fn(async () => ({ kind: 'succeeded' as const, value: listResult(rows, 'older') }));
+        const repository = createDiscussionRepository({ scope, address, client: client({ list }) });
+        await repository.refreshList('active');
+        const retained = repository.getSnapshot().lists.active.items;
+        const project = vi.spyOn(retained, 'map');
+        const state = await renderHook(() => useDiscussionListSearch({ repository, scope, query, state: 'active',
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        }));
+        try {
+            expect(state.getCurrent().items).toBe(retained);
+            expect(state.getCurrent().sourceLabelsUnavailable).toBe(false);
+            expect(list).toHaveBeenCalledTimes(1);
+            expect(project.mock.calls.length * retained.length).toBe(0);
+        } finally {
+            project.mockRestore();
+            await state.unmount();
+            repository.clear();
+        }
+    });
+
     it('changes real loaded membership through typed Discussion Actions without another list read', async () => {
         discussionApi.list.mockImplementation(() => succeededList([
             summary('read', { title: 'Read', anchorSessionId: null }),

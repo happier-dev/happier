@@ -1977,6 +1977,65 @@ describe('Discussion repository', () => {
         expect(cursors).toEqual([null, 'later-page']);
     });
 
+    it('inspects each loaded list row a page-size-independent number of times when it pages further', async () => {
+        // Count `id` reads on already loaded rows while the next page lands. A loaded-membership
+        // scan per new row reads every loaded row once per arriving row, so it grows with page size.
+        const readsPerLoadedRow = async (pageSize: number) => {
+            let idReads = 0;
+            let counting = false;
+            // Only rows loaded before the third page carry the counting getter.
+            const page = (offset: number, counted: boolean) => Array.from({ length: pageSize }, (_, index) => {
+                const row = summary(`discussion-${offset + index}`, null, 1);
+                const { id } = row;
+                if (counted) Object.defineProperty(row, 'id', { enumerable: true, get: () => { if (counting) idReads++; return id; } });
+                return row;
+            });
+            const pages = [page(0, true), page(pageSize, true), page(pageSize * 2, false)];
+            const list = vi.fn<DiscussionRepositoryClient['list']>(async (input) => {
+                if (input?.state === 'archived') return { kind: 'succeeded', value: listResult([], null) };
+                const index = Number(input?.cursor ?? 0);
+                return { kind: 'succeeded', value: listResult(pages[index]!, index < 2 ? String(index + 1) : null) };
+            });
+            const repository = createDiscussionRepository({ scope, address, client: client({ list }) });
+            try {
+                await repository.refreshList('active');
+                await repository.loadMoreList('active');
+                const loaded = repository.getSnapshot().lists.active.items.length;
+                idReads = 0; counting = true;
+                await repository.loadMoreList('active');
+                counting = false;
+                expect(repository.getSnapshot().lists.active.items).toHaveLength(pageSize * 3);
+                return idReads / loaded;
+            } finally { repository.clear(); }
+        };
+        const small = await readsPerLoadedRow(20);
+        const large = await readsPerLoadedRow(80);
+        expect({ small, large }).toEqual({ small, large: small });
+    });
+
+    it('indexes retained rows once across a three-page list refresh', async () => {
+        const rows = Array.from({ length: 12 }, (_, index) => summary(`discussion-${index}`, null, 12 - index));
+        const list = vi.fn<DiscussionRepositoryClient['list']>(async input => {
+            const offset = Number(input?.cursor ?? 0);
+            return { kind: 'succeeded', value: listResult(
+                rows.slice(offset, offset + 4).map(row => ({ ...row })), offset < 8 ? String(offset + 4) : null,
+            ) };
+        });
+        const repository = createDiscussionRepository({ scope, address, client: client({ list }) });
+        await repository.refreshList('active');
+        await repository.loadMoreList('active');
+        await repository.loadMoreList('active');
+        const retained = repository.getSnapshot().lists.active.items;
+        const index = vi.spyOn(retained, 'map');
+        list.mockClear();
+        try {
+            await repository.refreshList('active');
+            expect(list.mock.calls.map(([input]) => input?.cursor)).toEqual([undefined, '4', '8']);
+            expect(repository.getSnapshot().lists.active.items).toBe(retained);
+            expect(index.mock.calls.length * retained.length).toBe(rows.length);
+        } finally { index.mockRestore(); repository.clear(); }
+    });
+
     it('keeps active and archived keyset pages separate and merges repeated rows stably', async () => {
         const first = summary('discussion-a', null, 3);
         const second = summary('discussion-b', null, 2);

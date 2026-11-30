@@ -121,7 +121,10 @@ function createManagedIdentityObservations<Data>() {
 }
 
 export const managedIdentityProviderObservations = createManagedIdentityObservations<ManagedIdentityProviderObservation>();
-export const managedGitHubAppsObservations = createManagedIdentityObservations<ManagedGitHubAppsListOutputV1>();
+export const managedGitHubAppsObservations = createManagedIdentityObservations<Readonly<{
+    complete?: ManagedGitHubAppsListOutputV1;
+    exact?: ReadonlyMap<string, ManagedGitHubAppsListOutputV1>;
+}>>();
 export const identityConnectionObservations = createManagedIdentityObservations<IdentityConnectionObservation>();
 
 /** Identity labels come from the same captured Account and owner as the sign-in administration screens. */

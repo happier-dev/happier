@@ -1,8 +1,9 @@
 import type { HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
+import { retainDeep, retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 
 export type HomeSettingsSnapshot = Readonly<{
@@ -54,10 +55,35 @@ export function applyHomeSettingsProjection(scope: ServerAccountScope, settings:
     publish({ scope, settings: retained, loading: false, failure: null, stale: !current });
 }
 
-/** Accepted writes refresh only the companion reads currently demanded on this exact scope. */
-export function adoptHomeSettingsProjection(scope: ServerAccountScope, settings: HomeSettingsProjectionV1): void {
+export type HomeSettingsWriteReceipt = Readonly<{
+    expectedRevision: number;
+    changedKeys?: readonly string[];
+}>;
+
+const homeNameKey = SERVER_CONFIG.HAPPIER_HOME_DISPLAY_NAME.key;
+
+function affectsSettingsCompanions(
+    previous: HomeSettingsSnapshot | null, next: HomeSettingsProjectionV1, receipt?: HomeSettingsWriteReceipt,
+): boolean {
+    const current = previous?.settings;
+    if (!current || previous.stale || previous.failure || !receipt
+        || receipt.expectedRevision !== current.revision || next.revision !== current.revision + 1
+        || receipt.changedKeys?.length !== 1 || receipt.changedKeys[0] !== homeNameKey) return true;
+
+    const companionInputs = ({ revision: _revision, entries, ...projection }: HomeSettingsProjectionV1) => ({
+        ...projection, entries: entries.filter(entry => entry.key !== homeNameKey),
+    });
+    const before = companionInputs(current);
+    return retainDeep(before, companionInputs(next)) !== before;
+}
+
+/** Invalidate demanded companions when the accepted write may have changed their inputs. */
+export function adoptHomeSettingsProjection(
+    scope: ServerAccountScope, settings: HomeSettingsProjectionV1, receipt?: HomeSettingsWriteReceipt,
+): void {
+    const affected = affectsSettingsCompanions(getHomeSettingsSnapshot(scope), settings, receipt);
     applyHomeSettingsProjection(scope, settings);
-    for (const listener of [...adoptionListeners.get(serverAccountScopeKeySuffix(scope)) ?? []]) listener();
+    if (affected) for (const listener of [...adoptionListeners.get(serverAccountScopeKeySuffix(scope)) ?? []]) listener();
 }
 
 export function subscribeHomeSettingsAdoptions(scope: ServerAccountScope, listener: () => void): () => void {

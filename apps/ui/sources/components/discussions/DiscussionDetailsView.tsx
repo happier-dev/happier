@@ -875,16 +875,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         [messages, resolveAccountLabel, resolveSessionLabel]);
     const selectableMessages = React.useMemo<readonly TranscriptSelectionToolbarMessage[]>(() => orderedSelectableMessages
         .map(({ message, text }) => ({ id: message.id, role: 'user' as const, text })), [orderedSelectableMessages]);
-    // Save as pattern chooses from the same committed messages, named as the thread names their speaker.
-    const patternCaptureMessages = React.useMemo<readonly DiscussionPatternCaptureMessage[]>(() => orderedSelectableMessages
-        .map(({ message, text }) => {
-            const author = resolveDiscussionMessageSpeakerLabel(message, {
-                account: resolveAccountLabel,
-                session: resolveSessionLabel,
-                workflowRun: () => null,
-            }, viewer);
-            return { id: message.id, author, text };
-        }), [orderedSelectableMessages, resolveAccountLabel, resolveSessionLabel, viewer]);
     const patternCaptureAnchorRef = React.useRef<View>(null);
     // What each Workflow Run published here: its answers, as the thread's committed replies carrying its provenance.
     const publishedByRun = React.useMemo(() => projectWorkflowRunPublishedAnswerIds(messages), [messages]);
@@ -1025,6 +1015,17 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const { chips: runChips, capture: patternCapture } = useDiscussionRunChips({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
         paneScopeId: pane.scopeId,
         disabled: !discussion?.capabilities.postMessages || composerBlocked || mutationsDisabled || discussion?.archivedAt !== null });
+    const patternCaptureOpen = patternCapture.state.status !== 'closed';
+    // Save as pattern chooses from the same committed messages, named as the thread names their speaker.
+    const patternCaptureMessages = React.useMemo<readonly DiscussionPatternCaptureMessage[] | null>(() => patternCaptureOpen ? orderedSelectableMessages
+        .map(({ message, text }) => {
+            const author = resolveDiscussionMessageSpeakerLabel(message, {
+                account: resolveAccountLabel,
+                session: resolveSessionLabel,
+                workflowRun: () => null,
+            }, viewer);
+            return { id: message.id, author, text };
+        }) : null, [patternCaptureOpen, orderedSelectableMessages, resolveAccountLabel, resolveSessionLabel, viewer]);
     const lifecycle = React.useCallback(async (kind: 'rename' | 'archive' | 'restore') => {
         if (!discussion) return; setLifecycleFailure(null);
         const result = kind === 'rename' ? await repository.rename(discussion.id, rename?.trim() ?? '') : kind === 'archive' ? await repository.archive(discussion.id) : await repository.restore(discussion.id);

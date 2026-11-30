@@ -64,36 +64,51 @@ type UnresolvedReason =
 
 const PANEL_WIDTH = 440;
 
+type PatternCaptureProps = Readonly<{
+  capture: Capture;
+  anchorRef: React.RefObject<View | null>;
+  discussionTitle: string;
+  accountLifetime: ServerAccountScopeLifetime;
+}>;
+
+// Keep the draft with this control when its editor is temporarily closed.
+export function DiscussionPatternCapturePanel(
+  props: PatternCaptureProps & Readonly<{ messages: readonly DiscussionPatternCaptureMessage[] | null }>,
+) {
+  const [chosen, setChosen] = React.useState<ReadonlySet<string>>(() => new Set());
+  const [typedName, setName] = React.useState<string | null>(null);
+  const reviewed = React.useRef<readonly string[]>([]);
+  return props.messages === null ? null : (
+    <DiscussionPatternCaptureEditor {...props} messages={props.messages}
+      chosen={chosen} setChosen={setChosen} typedName={typedName} setName={setName} reviewed={reviewed} />
+  );
+}
+
 /**
  * Save as pattern (lab T4s/Sp): from the Discussion's ⋯, choose the messages, review the steps built from
  * them (what each uses, who answers, what is asked each run), then open the unsaved draft in the Workflow
  * editor. The capture hook owns every read and the handoff; nothing here saves, starts or builds a graph.
  */
-export function DiscussionPatternCapturePanel(
-  props: Readonly<{
-    capture: Capture;
-    anchorRef: React.RefObject<View | null>;
-    discussionTitle: string;
+function DiscussionPatternCaptureEditor(
+  props: PatternCaptureProps & Readonly<{
     messages: readonly DiscussionPatternCaptureMessage[];
-    accountLifetime: ServerAccountScopeLifetime;
+    chosen: ReadonlySet<string>;
+    setChosen: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>;
+    typedName: string | null;
+    setName: React.Dispatch<React.SetStateAction<string | null>>;
+    reviewed: React.RefObject<readonly string[]>;
   }>,
 ) {
-  const { capture } = props;
+  const { capture, chosen, setChosen, typedName, setName, reviewed } = props;
   const { state } = capture;
-  const open = state.status !== 'closed';
   const choosing = state.status === 'selection';
-  const [chosen, setChosen] = React.useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
   // The name starts as the Discussion's title: an editable, prefilled value, never a placeholder.
-  const [typedName, setName] = React.useState<string | null>(null);
   const name = typedName ?? props.discussionTitle;
   // Choosing again starts from what was built last time; a fresh open starts empty.
   const requestIds = state.request?.messageIds;
   React.useEffect(() => {
     if (choosing && requestIds?.length) setChosen(new Set(requestIds));
-  }, [choosing, requestIds]);
-  const reviewed = React.useRef<readonly string[]>([]);
+  }, [choosing, requestIds, setChosen]);
   if (state.request?.messageIds.length)
     reviewed.current = state.request.messageIds;
 
@@ -105,7 +120,7 @@ export function DiscussionPatternCapturePanel(
         else next.add(id);
         return next;
       }),
-    [],
+    [setChosen],
   );
   const reviewChosen = React.useCallback(() => {
     const ids = props.messages
@@ -117,7 +132,7 @@ export function DiscussionPatternCapturePanel(
   const chooseAgain = React.useCallback(() => {
     setChosen(new Set(reviewed.current));
     void capture.review({ messageIds: [] });
-  }, [capture]);
+  }, [capture, reviewed, setChosen]);
   const choose = React.useCallback(
     (step: CaptureStep, patch: Partial<Omit<CaptureChoice, 'messageId'>>) => {
       const current = state.request?.choices ?? [];
@@ -138,7 +153,6 @@ export function DiscussionPatternCapturePanel(
     capture.close();
   }, [capture, name, props.discussionTitle]);
 
-  if (!open) return null;
   const draft = state.draft;
   const footer = (
     <RoundButtonSizeScope size="small" presentation="uniform">

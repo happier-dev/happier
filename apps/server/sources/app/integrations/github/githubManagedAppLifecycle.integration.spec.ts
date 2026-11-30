@@ -14,6 +14,15 @@ vi.mock("octokit", () => ({
     }),
 }));
 
+import Fastify from "fastify";
+import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
+import type { Fastify as AppFastify } from "@/app/api/types";
+import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import { auth } from "@/app/auth/auth";
+import { ManagedGitHubAppsListOutputV1Schema } from "@happier-dev/protocol/identity/githubApps";
+import { registerManagedGitHubAppRoutes } from "./githubManagedAppRoutes";
+import * as githubAppCrypto from "./githubManagedApp";
+
 import { resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -77,11 +86,69 @@ async function createAccount(homeRole: "owner" | "admin" | "member" = "owner"): 
 beforeAll(async () => {
     harness = await createLightSqliteHarness({
         tempDirPrefix: "happier-managed-github-app-",
-        initAuth: false,
+        initAuth: true,
         initEncrypt: true,
         initFiles: false,
     });
 });
+it("reads and decrypts only the selected registration through the authenticated App list route", async () => {
+    const actorAccountId = await createAccount();
+    const memberId = await createAccount("member");
+    const owner = { kind: "home" as const };
+    const registrations = await Promise.all([441, 442, 443].map(async githubAppId => {
+        const result = await createGitHubAppRegistration({ actorAccountId, owner, input: {
+            githubHost: "https://github.com", githubAppId: BigInt(githubAppId), githubClientId: `client-${githubAppId}`,
+            secrets: { v: 1, privateKey: "fixture-private-key" },
+        } });
+        if (result.status !== "created") throw new Error(result.status);
+        return result.registration;
+    }));
+    const installations = await Promise.all([0, 0, 1, 2].map((index, sequence) => db.gitHubAppInstallation.create({
+        data: { registrationId: registrations[index]!.id, githubInstallationId: BigInt(440 + sequence),
+            githubOrganizationId: BigInt(450 + sequence), githubOrganizationLogin: `test-${sequence}`,
+            repositorySelection: "all", state: "verified", verifiedPermissions: {}, verifiedEvents: [] },
+    })));
+    const selectedId = registrations[0]!.id;
+    const app = Fastify();
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    const typed = app as unknown as AppFastify;
+    enableAuthentication(typed);
+    registerManagedGitHubAppRoutes(typed);
+    const decrypt = vi.spyOn(githubAppCrypto, "decryptGitHubAppRegistrationSecretsV1");
+    try {
+        const list = async (accountId: string, selection = "") => {
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user" });
+            return await app.inject({ method: "POST", url: `/v1/identity/github-apps/list${selection}`,
+                payload: { owner }, headers: { authorization: `Bearer ${token}` } });
+        };
+        const complete = await list(actorAccountId);
+        expect(complete.statusCode, complete.body).toBe(200);
+        expect(ManagedGitHubAppsListOutputV1Schema.parse(complete.json())).toMatchObject({
+            registrations: expect.any(Array), installations: expect.any(Array),
+        });
+        expect(complete.json().registrations).toHaveLength(3);
+        expect(complete.json().installations).toHaveLength(4);
+        expect(decrypt).toHaveBeenCalledTimes(3);
+        decrypt.mockClear();
+        const exact = await list(actorAccountId, `?registrationId=${selectedId}`);
+        expect(exact.statusCode).toBe(200);
+        const projected = ManagedGitHubAppsListOutputV1Schema.parse(exact.json());
+        expect(projected.registrations.map(row => row.id)).toEqual([selectedId]);
+        expect(projected.installations.map(row => row.id).sort()).toEqual(installations.slice(0, 2).map(row => row.id).sort());
+        expect(decrypt.mock.calls.map(([row]) => row.registrationId)).toEqual([selectedId]);
+        decrypt.mockClear();
+        const refused = await list(memberId, `?registrationId=${selectedId}`);
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toMatchObject({ error: "github_app_forbidden" });
+        expect(decrypt).not.toHaveBeenCalled();
+    } finally {
+        decrypt.mockRestore();
+        await app.close();
+    }
+});
+
 beforeEach(() => {
     githubMocks.app.mockImplementation(() => ({ octokit: { request: githubMocks.appRequest } }));
     githubMocks.installationOctokit.mockImplementation(() => ({ request: githubMocks.installationRequest }));

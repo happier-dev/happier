@@ -25,6 +25,13 @@ function retainedState(data: ManagedGitHubAppsListOutputV1 | undefined): Managed
     );
 }
 
+function selectRegistration(data: ManagedGitHubAppsListOutputV1, id: string): ManagedGitHubAppsListOutputV1 {
+    return {
+        registrations: data.registrations.filter(registration => registration.id === id),
+        installations: data.installations.filter(installation => installation.registrationId === id),
+    };
+}
+
 /**
  * The registrations one owner may administer on one Home.
  *
@@ -43,49 +50,61 @@ export function useManagedGitHubApps(
     const client = useManagedGitHubAppsClient(scope);
     const ownerTeamId = owner.kind === 'team' ? owner.teamId : null;
     const { queryKey, binding, resolving } = useManagedIdentityObservationTarget(scope, ownerTeamId);
+    const readRetained = React.useCallback(() => {
+        const observation = managedGitHubAppsObservations.get(queryKey);
+        if (!observation || requiredRegistrationId === undefined) return observation?.complete;
+        return observation.exact?.get(requiredRegistrationId)
+            ?? (observation.complete?.registrations.some(registration => registration.id === requiredRegistrationId)
+                ? selectRegistration(observation.complete, requiredRegistrationId) : undefined);
+    }, [queryKey, requiredRegistrationId]);
     const [observation, setObservation] = React.useState(() => ({
-        queryKey, binding,
-        state: retainedState(binding ? managedGitHubAppsObservations.get(queryKey) : undefined),
+        readRetained, binding,
+        state: retainedState(binding ? readRetained() : undefined),
     }));
     const [generation, setGeneration] = React.useState(0);
-    const hasMountedObservation = !resolving && observation.queryKey === queryKey && observation.binding === binding;
-    const retained = !hasMountedObservation && (binding || resolving) ? managedGitHubAppsObservations.get(queryKey) : undefined;
-    const seed = React.useMemo(() => retainedState(retained), [retained]);
-    const projected = hasMountedObservation ? observation.state : seed;
-    const state = React.useMemo<ManagedGitHubAppsState>(() => {
-        if (!requiredRegistrationId || projected.kind !== 'ready'
-            || projected.registrations.some(registration => registration.id === requiredRegistrationId)) return projected;
-        if (projected.refreshing) return INITIAL_MANAGED_GITHUB_APPS_STATE;
-        return projected.failure ? { kind: 'unavailable', failure: projected.failure } : projected;
-    }, [projected, requiredRegistrationId]);
+    const hasMountedObservation = !resolving && observation.readRetained === readRetained && observation.binding === binding;
+    const seed = React.useMemo(() => retainedState(binding || resolving ? readRetained() : undefined),
+        [binding, readRetained, resolving]);
+    const state = hasMountedObservation ? observation.state : seed;
 
     React.useEffect(() => {
         if (resolving) return;
         const controller = new AbortController();
-        const stored = binding ? managedGitHubAppsObservations.get(queryKey) : undefined;
+        const stored = binding ? readRetained() : undefined;
         setObservation(current => ({
-            queryKey, binding,
-            state: current.queryKey === queryKey && current.binding === binding
+            readRetained, binding,
+            state: current.readRetained === readRetained && current.binding === binding
                 ? beginManagedGitHubAppsRefresh(current.state) : retainedState(stored),
         }));
         const exactOwner: ManagedGitHubAppOwnerV1 = ownerTeamId === null
             ? HOME_GITHUB_APP_OWNER
             : { kind: 'team', teamId: ownerTeamId };
-        void client.execute('identity.githubApps.list', { owner: exactOwner }, { signal: controller.signal })
+        void client.execute('identity.githubApps.list', { owner: exactOwner, registrationId: requiredRegistrationId }, { signal: controller.signal })
             .then(result => {
                 if (controller.signal.aborted || (binding && !binding.isCurrent())) return;
-                if (binding && result.kind === 'succeeded') managedGitHubAppsObservations.apply(queryKey, binding, result.value);
-                if (binding && result.kind === 'failed' && result.failure.withdrawsObservation) {
+                // An older Home can return the complete owner projection on this same request.
+                const settled = result.kind === 'succeeded' && requiredRegistrationId !== undefined
+                    ? { ...result, value: selectRegistration(result.value, requiredRegistrationId) } : result;
+                if (binding && settled.kind === 'succeeded') {
+                    const previous = managedGitHubAppsObservations.get(queryKey);
+                    if (requiredRegistrationId === undefined) {
+                        managedGitHubAppsObservations.apply(queryKey, binding, { ...previous, complete: settled.value });
+                    } else {
+                        const exact = new Map(previous?.exact).set(requiredRegistrationId, settled.value);
+                        managedGitHubAppsObservations.apply(queryKey, binding, { ...previous, exact });
+                    }
+                }
+                if (binding && settled.kind === 'failed' && settled.failure.withdrawsObservation) {
                     managedGitHubAppsObservations.apply(queryKey, binding, null);
                 }
                 setObservation(current => ({
-                    queryKey, binding, state: settleManagedGitHubAppsRefresh(current.state, result),
+                    readRetained, binding, state: settleManagedGitHubAppsRefresh(current.state, settled),
                 }));
             }, error => {
                 if (!controller.signal.aborted) throw error;
             });
         return () => controller.abort();
-    }, [binding, client, generation, ownerTeamId, queryKey, resolving]);
+    }, [binding, client, generation, ownerTeamId, queryKey, readRetained, requiredRegistrationId, resolving]);
     const refresh = React.useCallback(() => setGeneration((value) => value + 1), []);
     useManagedIdentityWake(scope.serverId, ownerTeamId, refresh);
     return React.useMemo(() => ({ state, refresh }), [refresh, state]);

@@ -5,6 +5,8 @@ import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/hom
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { HomeSettingsRefreshReason } from '@/sync/engine/home/governance/homeSettingsEngine';
 
+import type { HomeSettingsWriteReceipt } from '@/sync/store/home/governance/homeSettingsSnapshots';
+
 import { useHomeSettingsWithCompanion } from './useHomeSettingsWithCompanion';
 
 export type HomeSettingsRead = Readonly<{
@@ -15,7 +17,7 @@ export type HomeSettingsRead = Readonly<{
     failure: HomeDomainFailure | null;
     reload: (reason?: HomeSettingsRefreshReason) => Promise<void>;
     /** Adopts the projection a settings write answered with. */
-    adoptSettings: (settings: HomeSettingsProjectionV1) => void;
+    adoptSettings: (settings: HomeSettingsProjectionV1, receipt?: HomeSettingsWriteReceipt) => void;
 }>;
 
 /**

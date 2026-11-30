@@ -98,6 +98,20 @@ async function renderDetail(content: React.ReactElement) {
 }
 
 describe('managed GitHub App installation operations', () => {
+    it('opens an exact App in one POST and accepts the same authorized legacy list response', async () => {
+        const exactPath = '/v1/identity/github-apps/list?registrationId=registration-1';
+        projection = { registrations: [...projection.registrations, { ...projection.registrations[0]!, id: 'registration-2' }],
+            installations: [...projection.installations, { ...projection.installations[0]!,
+                id: 'installation-2', registrationId: 'registration-2' }] };
+        // A legacy Home ignores the query and answers with all registrations.
+        const screen = await renderDetail(<ManagedGitHubAppDetailContent surface={surface} registrationId="registration-1" />);
+        expect(harness.requestsFor(exactPath).map(request => request.input)).toEqual([{ owner: { kind: 'home' } }]);
+        expect(harness.requestsFor(new URL(exactPath, 'https://home.invalid').pathname)).toHaveLength(0);
+        expect(screen.findByTestId('github-app-installation:installation-1')).not.toBeNull();
+        expect(screen.findByTestId('github-app-installation:installation-2')).toBeNull();
+        await screen.unmount();
+    });
+
     it('says a failed read as a read, and a missing App as missing, never as a change that did not go through', async () => {
         harness.answer(surface.scope.serverId, '/v1/identity/github-apps/list', { status: 503, body: { error: 'unavailable' } });
         const failed = await renderScreen(<ManagedGitHubAppDetailContent surface={surface} registrationId="registration-1" />);

@@ -21,6 +21,8 @@ import {
 } from '../identity/providers.js';
 import {
   MANAGED_GITHUB_APP_ACTION_IDS_V1,
+  MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1,
+  ManagedGitHubAppsListInputV1Schema,
   type ManagedGitHubAppActionIdV1,
 } from '../identity/githubApps.js';
 import { getActionSpec } from './actionSpecs.js';
@@ -226,6 +228,13 @@ export function bindHomeDomainActionHttpRequestV1(
     return includeContentArtifact
       ? { ...request, path: `${request.path}?${REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1}=true`, body }
       : request;
+  }
+  if (actionId === 'identity.githubApps.list') {
+    const { registrationId, ...body } = ManagedGitHubAppsListInputV1Schema.parse(request.body);
+    // Older Homes ignore the selector and use the same closed POST body.
+    if (registrationId !== undefined) {
+      return { ...request, path: `${request.path}?${MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1}=${encodeURIComponent(registrationId)}`, body };
+    }
   }
   // Both closed input shapes belong to the same admitted Action. Finite Team
   // probes keep their route; known catalog sets use the existing discovery route.

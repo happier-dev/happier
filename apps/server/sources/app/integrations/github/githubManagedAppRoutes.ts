@@ -1,6 +1,6 @@
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { managedGitHubAppUserAuthorizationCallbackUrl } from "./githubManagedAppManifest";
-import { ManagedGitHubAppCreateInputV1Schema, ManagedGitHubAppCreateOutputV1Schema, ManagedGitHubAppManifestSetupStartInputV1Schema, ManagedGitHubAppManifestSetupStartOutputV1Schema, ManagedGitHubAppUpdateInputV1Schema, ManagedGitHubAppUpdateOutputV1Schema, ManagedGitHubAppInstallationV1Schema, ManagedGitHubAppErrorV1Schema, ManagedGitHubAppRemoveInputV1Schema, ManagedGitHubAppRemoveOutputV1Schema, ManagedGitHubAppsListInputV1Schema, ManagedGitHubAppsListOutputV1Schema, ManagedGitHubAppVerifyInstallationInputV1Schema, ManagedGitHubAppVerifyInstallationOutputV1Schema, type ManagedGitHubAppErrorCodeV1 } from '@happier-dev/protocol/identity/githubApps';
+import { ManagedGitHubAppCreateInputV1Schema, ManagedGitHubAppCreateOutputV1Schema, ManagedGitHubAppManifestSetupStartInputV1Schema, ManagedGitHubAppManifestSetupStartOutputV1Schema, ManagedGitHubAppUpdateInputV1Schema, ManagedGitHubAppUpdateOutputV1Schema, ManagedGitHubAppInstallationV1Schema, ManagedGitHubAppErrorV1Schema, ManagedGitHubAppRemoveInputV1Schema, ManagedGitHubAppRemoveOutputV1Schema, ManagedGitHubAppsListHttpBodyV1Schema, ManagedGitHubAppsListQueryV1Schema, ManagedGitHubAppsListOutputV1Schema, ManagedGitHubAppVerifyInstallationInputV1Schema, ManagedGitHubAppVerifyInstallationOutputV1Schema, type ManagedGitHubAppErrorCodeV1 } from '@happier-dev/protocol/identity/githubApps';
 import { TeamIdentityErrorV1Schema, type TeamIdentityErrorCodeV1 } from '@happier-dev/protocol/teams';
 import { randomBytes } from "node:crypto";
 import { z } from "zod/mini";
@@ -156,7 +156,7 @@ export function registerManagedGitHubAppRoutes(app: Fastify): void {
         homeDomainActionPathForMethod("identity.githubApps.list", "POST"),
         {
             preHandler: [app.authenticate],
-            schema: { body: ManagedGitHubAppsListInputV1Schema, response: { 200: ManagedGitHubAppsListOutputV1Schema, ...ERROR_RESPONSES } },
+            schema: { body: ManagedGitHubAppsListHttpBodyV1Schema, querystring: ManagedGitHubAppsListQueryV1Schema, response: { 200: ManagedGitHubAppsListOutputV1Schema, ...ERROR_RESPONSES } },
         },
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
@@ -164,6 +164,7 @@ export function registerManagedGitHubAppRoutes(app: Fastify): void {
                 ...readTeamOperationAuthenticationFromRequest(request),
                 actorAccountId: request.userId,
                 owner: request.body.owner,
+                registrationId: request.query.registrationId,
             });
             if (result.status !== "ready") {
                 const error = managedGitHubAppRefusalCode(result.status);

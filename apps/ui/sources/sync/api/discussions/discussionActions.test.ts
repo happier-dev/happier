@@ -208,6 +208,39 @@ describe('Discussion attention transport', () => {
         expect(outcome).toEqual({ kind: 'succeeded', value: { v: 1, serverId: scope.serverId,
             discussions: [], nextCursor: null, incomplete: false } });
     });
+
+    it.each([true, false])('resolves each Task-wrapped attention key once with crypto available=%s', async canOpen => {
+        const transport = http('e2ee');
+        const owner = await adapter('e2ee', transport);
+        await owner({ actionId: 'discussion.create', input, context });
+        const stored = transport.readStored()!;
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const discussionKey = await encryption.decryptEncryptionKey(stored.discussion.dataEncryptionKey!);
+        const taskDataKey = new Uint8Array(32).fill(9);
+        const taskKey = {
+            wrappedDiscussionKey: await createUiTaskResourceCrypto(encryption).seal(encodeBase64(discussionKey!), taskDataKey),
+            encryptedTaskKey: encodeBase64((await encryption.encryptEncryptionKey(taskDataKey))!),
+        };
+        const discussion = { ...stored.discussion, dataEncryptionKey: null, taskKey,
+            anchor: { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('todo-1', scope.accountId) } } };
+        const resolveEncryption = vi.fn(async () => canOpen ? encryption : null);
+        const unwrap = vi.spyOn(encryption, 'decryptEncryptionKey');
+        try {
+            const entries = ['discussion-a', 'discussion-b'].map(id => ({
+                discussion: { ...discussion, id },
+                occurrences: [{ type: 'decision', message: { ...stored.firstMessage, discussionId: id } }],
+            }));
+            const request = async () => json({ discussions: entries, nextCursor: null, incomplete: false });
+            const options = { scope, encryption: null, resolveEncryption, availability: 'available' as const, request };
+            expect(await readDiscussionAttentionPage(options)).toMatchObject({ kind: 'succeeded',
+                value: { incomplete: !canOpen, discussions: entries.map(() => ({
+                    discussion: { title: canOpen ? input.title : null },
+                    occurrences: [{ message: { content: canOpen ? content : null } }],
+                })) } });
+            expect(resolveEncryption).toHaveBeenCalledTimes(2);
+            expect(unwrap).toHaveBeenCalledTimes(canOpen ? 2 : 0);
+        } finally { unwrap.mockRestore(); }
+    });
 });
 
 describe('Discussion attachment byte transport', () => {

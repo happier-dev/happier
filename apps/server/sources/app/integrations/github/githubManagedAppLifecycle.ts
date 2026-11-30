@@ -462,7 +462,7 @@ export type ListGitHubAppRegistrationsResult =
     | Readonly<{ status: GitHubAppManagementRefusal }>;
 
 export async function listGitHubAppRegistrations(
-    params: GitHubAppManagementAuthorizationInput,
+    params: GitHubAppManagementAuthorizationInput & Readonly<{ registrationId?: string }>,
 ): Promise<ListGitHubAppRegistrationsResult> {
     return await inTx(async (tx) => {
         const authority = await authorizeGitHubAppManagementInTx(tx, params);
@@ -470,7 +470,7 @@ export async function listGitHubAppRegistrations(
             return { status: authority.status };
         }
         const rows = await tx.gitHubAppRegistration.findMany({
-            where: { ownerTeamId: ownerTeamId(params.owner) },
+            where: { ownerTeamId: ownerTeamId(params.owner), id: params.registrationId },
             orderBy: [{ createdAt: "asc" }, { id: "asc" }],
             select: registrationSelect,
         });

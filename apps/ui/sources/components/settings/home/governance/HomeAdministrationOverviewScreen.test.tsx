@@ -409,6 +409,10 @@ describe('Home console Overview (A)', () => {
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-overview-name.rename'));
         const header = () => screen.tree.root.findAllByProps({ testID: 'home-admin-header' }).find((node) => typeof node.props.title === 'string');
         expect(header()?.props.title).toBe('Acme');
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(MAIL_PATH)).toHaveLength(1);
+            expect(harness.requestsFor(REACH_PATH)).toHaveLength(1);
+        });
         await act(async () => screen.pressByTestId('home-overview-name.rename'));
         expect(harness.requestsFor(SETTINGS_SET_PATH)).toHaveLength(0);
         await act(async () => screen.changeTextByTestId('home-overview-name.input', 'Studio'));
@@ -422,6 +426,8 @@ describe('Home console Overview (A)', () => {
         });
         await screen.pressByTestIdAsync('home-overview-name.rename');
         expect(screen.findByTestId('home-overview-name.input')?.props.value).toBe('Studio');
+        expect(harness.requestsFor(MAIL_PATH)).toHaveLength(1);
+        expect(harness.requestsFor(REACH_PATH)).toHaveLength(1);
     });
 
     it('keeps a refused rename in the inline draft rather than opening an error dialog', async () => {

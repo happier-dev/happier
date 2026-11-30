@@ -428,6 +428,8 @@ export function createDiscussionRepository(options: Readonly<{
     let homeMountReferences = 0;
     let attentionMountReferences = 0;
     let attentionInFlight: Promise<void> | null = null;
+    let attentionFrontierInFlight: Promise<void> | null = null;
+    const exactAttentionInFlight = new Map<string, Promise<void>>();
     let attentionPages: DiscussionAttentionResultV1[] = [];
     let accessLossEpoch = 0;
     const resourceEpochs = new Map<string, number>();
@@ -731,14 +733,14 @@ export function createDiscussionRepository(options: Readonly<{
             discussions: outcome.value.discussions.map(row => snapshot.threads[row.id]?.summary ?? row) } };
     };
 
-    const loadListPage = async (state: 'active' | 'archived', cursor: string | null, signal?: AbortSignal, anchorSessionId?: ListAnchor) => {
+    const loadListPage = async (state: 'active' | 'archived', cursor: string | null,
+        previous: ReadonlyMap<string, DiscussionOpenedSummaryV1>, anchorSessionId?: ListAnchor) => {
         const operationEpoch = accessLossEpoch;
         const epochs = new Map(resourceEpochs);
-        const previous = new Map(getListSnapshot(anchorSessionId).lists[state].items.map(row => [row.id, row]));
         const input = { state, ...(cursor ? { cursor } : {}), ...listAnchorInput(anchorSessionId) };
         const docScoped = isDocListAnchor(anchorSessionId);
-        const outcome = await (docScoped ? readList(input, signal) : client.list(input, signal));
-        if (signal?.aborted) return { kind: 'failed' as const, errorCode: 'canceled' };
+        // The accepted page belongs to all joined readers, even when search demand ends.
+        const outcome = await (docScoped ? readList(input, undefined) : client.list(input, undefined));
         if (operationEpoch !== accessLossEpoch) return { kind: 'failed' as const, errorCode: 'discussion_read_denied' };
         if (outcome.kind !== 'succeeded') return outcome;
         // A genuine full-query refresh can return unchanged facts. Reconcile
@@ -747,11 +749,14 @@ export function createDiscussionRepository(options: Readonly<{
             const retained = previous.get(row.id);
             return retained && JSON.stringify(retained) === JSON.stringify(row) ? retained : row;
         });
+        // Ids in every loaded projection, gathered once per page instead of rescanned per arriving row.
+        let loadedIds: Set<string> | undefined;
+        const isLoaded = (id: string) => (loadedIds ??= new Set([listPages, ...[...anchorPages.values()].map(entry => entry.pages)]
+            .flatMap(pages => [...pages.active, ...pages.archived]).flatMap(page => page.rows.map(item => item.id)))).has(id);
         for (const row of rows) {
             // Query pages own membership/cursors, while a resource observed in
             // another loaded projection must not retain a divergent summary.
-            if (snapshot.threads[row.id]?.summary || [listPages, ...[...anchorPages.values()].map(entry => entry.pages)].some(pages =>
-                [...pages.active, ...pages.archived].some(page => page.rows.some(item => item.id === row.id)))) applySummary(row);
+            if (snapshot.threads[row.id]?.summary || isLoaded(row.id)) applySummary(row);
         }
         return { kind: 'succeeded' as const, value: {
             requestCursor: cursor,
@@ -782,7 +787,8 @@ export function createDiscussionRepository(options: Readonly<{
         let cursor = append ? queryPages[state].at(-1)?.nextCursor ?? null : null;
         if (append && !cursor) return Promise.resolve();
         const pageCount = append ? 1 : Math.max(1, queryPages[state].length);
-        const firstPage = loadListPage(state, cursor, undefined, anchorSessionId);
+        const previous = new Map(retained.items.map(row => [row.id, row]));
+        const firstPage = loadListPage(state, cursor, previous, anchorSessionId);
         const pending = Promise.resolve().then(async () => {
             if (operationEpoch !== accessLossEpoch) return;
             let replacement: ListPage[] = append ? [...queryPages[state]] : [];
@@ -795,7 +801,7 @@ export function createDiscussionRepository(options: Readonly<{
                 visited.add(cursor);
                 // The accepted page belongs to every joined reader. Canceling
                 // search demand stops further traversal, not shared page custody.
-                const outcome = await (index === 0 ? firstPage : loadListPage(state, cursor, undefined, anchorSessionId));
+                const outcome = await (index === 0 ? firstPage : loadListPage(state, cursor, previous, anchorSessionId));
                 if (operationEpoch !== accessLossEpoch) return;
                 if (outcome.kind === 'failed' && outcome.errorCode === 'canceled') {
                     const current = getListSnapshot(anchorSessionId).lists[state];
@@ -1510,12 +1516,16 @@ export function createDiscussionRepository(options: Readonly<{
         publishAttention({ discussions, nextCursor: cursor,
             incomplete: pages.some(page => page.incomplete), status: 'ready', errorCode: null });
     };
-    const refreshAttention = (signal?: AbortSignal): Promise<void> => {
-        if (attentionInFlight) return attentionInFlight;
-        const pending = readAttentionPages(false, signal).finally(() => { if (attentionInFlight === pending) attentionInFlight = null; });
-        attentionInFlight = pending;
+    const startAttentionWindowRead = (append: boolean, signal?: AbortSignal): Promise<void> => {
+        const pending = readAttentionPages(append, signal).finally(() => {
+            if (attentionInFlight === pending) attentionInFlight = null;
+            if (attentionFrontierInFlight === pending) attentionFrontierInFlight = null;
+        });
+        attentionFrontierInFlight = attentionInFlight = pending;
         return pending;
     };
+    const refreshAttention = (signal?: AbortSignal): Promise<void> =>
+        attentionInFlight ?? startAttentionWindowRead(false, signal);
     // A change may commit after a pending HTTP read took its snapshot. Share
     // demanded reads, but reread after that snapshot before settling a change.
     const refreshAttentionAfterChange = async (signal?: AbortSignal): Promise<void> => {
@@ -1554,9 +1564,11 @@ export function createDiscussionRepository(options: Readonly<{
     // of Discussions. Refresh one id inside that window without moving its edge.
     const refreshAttentionDiscussion = (discussionId: string, signal?: AbortSignal): Promise<void> => {
         const preceding = attentionInFlight;
+        const frontier = attentionFrontierInFlight;
+        const precedingExact = exactAttentionInFlight.get(discussionId);
         const operation = captureOperation(discussionId);
-        const pending = (async () => {
-            if (preceding) await preceding;
+        const read = (async () => {
+            if (frontier || precedingExact) await Promise.all([frontier, precedingExact]);
             if (!isCurrentOperation(operation) || signal?.aborted) return;
             const afterCursor = snapshot.attention.nextCursor;
             const entries: DiscussionAttentionResultV1['discussions'][number][] = [];
@@ -1568,10 +1580,11 @@ export function createDiscussionRepository(options: Readonly<{
                 if (outcome.kind !== 'succeeded' || outcome.value.serverId !== options.scope.serverId
                     || outcome.value.discussions.some(entry => entry.discussion.id !== discussionId)) {
                     const code = outcome.kind === 'failed' ? outcome.errorCode : 'discussion_invalid_content';
-                    if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code);
-                    else if (code !== 'canceled') publish({ ...snapshot, attention: {
-                        ...snapshot.attention, status: statusForFailure(code), errorCode: code } });
-                    return;
+                    if (isExplicitAccessLoss(code)) {
+                        purgeDiscussion(discussionId, code);
+                        return;
+                    }
+                    return { kind: 'failed' as const, code };
                 }
                 entries.push(...outcome.value.discussions);
                 incomplete ||= outcome.value.incomplete;
@@ -1580,8 +1593,20 @@ export function createDiscussionRepository(options: Readonly<{
             const occurrences = entries.flatMap(entry => entry.occurrences);
             const first = entries[0];
             const replacement = first && occurrences.length > 0 ? { ...first, occurrences } : null;
-            replaceAttentionDiscussion(discussionId, replacement, incomplete);
-        })().finally(() => { if (attentionInFlight === pending) attentionInFlight = null; });
+            return { kind: 'succeeded' as const, replacement, incomplete };
+        })();
+        // Reads for different ids share the frontier. Settle in admission order
+        // so failure publication and the next older page keep their existing custody.
+        const pending = Promise.all([preceding, read]).then(([, result]) => {
+            if (!result || !isCurrentOperation(operation) || signal?.aborted) return;
+            if (result.kind === 'succeeded') replaceAttentionDiscussion(discussionId, result.replacement, result.incomplete);
+            else if (result.code !== 'canceled') publish({ ...snapshot, attention: {
+                ...snapshot.attention, status: statusForFailure(result.code), errorCode: result.code } });
+        }).finally(() => {
+            if (attentionInFlight === pending) attentionInFlight = null;
+            if (exactAttentionInFlight.get(discussionId) === pending) exactAttentionInFlight.delete(discussionId);
+        });
+        exactAttentionInFlight.set(discussionId, pending);
         attentionInFlight = pending;
         return pending;
     };
@@ -1663,9 +1688,7 @@ export function createDiscussionRepository(options: Readonly<{
         async loadMoreAttention(signal?: AbortSignal) {
             while (attentionInFlight) await attentionInFlight;
             if (!snapshot.attention.nextCursor) return;
-            const pending = readAttentionPages(true, signal).finally(() => { if (attentionInFlight === pending) attentionInFlight = null; });
-            attentionInFlight = pending;
-            return pending;
+            return startAttentionWindowRead(true, signal);
         },
         loadMoreList,
         loadCompleteList,
@@ -1759,8 +1782,16 @@ export function createDiscussionRepository(options: Readonly<{
                 return { kind: 'stopped', errorCode: 'discussion_read_denied' };
             }
             if (outcome.kind === 'succeeded') {
-                if (attentionMountReferences > 0) await refreshAttentionDiscussion(discussionId, signal);
-                return { kind: 'succeeded', lastReadSeq: outcome.value.cursor.lastReadSeq };
+                const confirmedCursor = outcome.value.cursor.lastReadSeq;
+                const attention = snapshot.attention;
+                const retained = attentionMountReferences > 0 && outcome.value.cursor.didChange === false
+                    && attention.status === 'ready' && !attention.incomplete && !attentionFrontierInFlight
+                    && !exactAttentionInFlight.has(discussionId)
+                    ? attention.discussions.find(entry => entry.discussion.id === discussionId) : undefined;
+                const alreadyCurrent = retained?.discussion.lastReadSeq === confirmedCursor
+                    && retained.occurrences.every(occurrence => occurrence.type === 'decision' || occurrence.message.seq > confirmedCursor);
+                if (attentionMountReferences > 0 && !alreadyCurrent) await refreshAttentionDiscussion(discussionId, signal);
+                return { kind: 'succeeded', lastReadSeq: confirmedCursor };
             }
             if (outcome.kind === 'approval_request_created') {
                 return { kind: 'stopped', errorCode: 'approval_request_created' };
@@ -1833,6 +1864,8 @@ export function createDiscussionRepository(options: Readonly<{
             attentionMountReferences = 0;
             attentionPages = [];
             attentionInFlight = null;
+            attentionFrontierInFlight = null;
+            exactAttentionInFlight.clear();
             listInFlight.clear();
             summaryInFlight.clear();
             mountedAnchors.clear();

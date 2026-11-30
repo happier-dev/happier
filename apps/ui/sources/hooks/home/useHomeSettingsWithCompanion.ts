@@ -5,7 +5,7 @@ import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/hom
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { HomeAdministrationRead } from '@/sync/engine/home/governance/homeAdministrationReads';
 import { observeHomeSettings, refreshHomeSettings, type HomeSettingsRefreshReason } from '@/sync/engine/home/governance/homeSettingsEngine';
-import { adoptHomeSettingsProjection, getHomeSettingsSnapshot, subscribeHomeSettingsSnapshots } from '@/sync/store/home/governance/homeSettingsSnapshots';
+import { adoptHomeSettingsProjection, getHomeSettingsSnapshot, subscribeHomeSettingsSnapshots, type HomeSettingsWriteReceipt } from '@/sync/store/home/governance/homeSettingsSnapshots';
 import { useHomeAdministrationRead } from './useHomeAdministrationRead';
 
 export type HomeSettingsWithCompanion<TCompanion, TSettings = HomeSettingsProjectionV1> = Readonly<{
@@ -21,8 +21,8 @@ export type HomeSettingsWithCompanion<TCompanion, TSettings = HomeSettingsProjec
     companionFailure: HomeDomainFailure | null;
     /** Completes after the settings answer has been adopted (or its failure recorded). */
     reload: (reason?: HomeSettingsRefreshReason) => Promise<void>;
-    /** Adopts the projection a settings write answered with and re-reads the companion. */
-    adoptSettings: (settings: HomeSettingsProjectionV1) => void;
+    /** Adopts the accepted settings projection and invalidates affected companion data. */
+    adoptSettings: (settings: HomeSettingsProjectionV1, receipt?: HomeSettingsWriteReceipt) => void;
     /** Adopts a companion answer a mutation returned (for example the new reachability). */
     adoptCompanion: (companion: TCompanion) => void;
 }>;
@@ -30,8 +30,8 @@ export type HomeSettingsWithCompanion<TCompanion, TSettings = HomeSettingsProjec
 /**
  * The two reads of a Home console page that edits registry settings: the effective settings (values,
  * sources, locks, pending restart state) and one companion read only its server owner can answer —
- * mail readiness for Email, reachability for Reach. The companion is re-read after every settings
- * write, because only its owner can say what the write changed. Answers for a superseded Home or a
+ * mail readiness for Email, reachability for Reach. Adoption tells the settings owner which inputs
+ * the write touched. Answers for a superseded Home or a
  * superseded read are dropped.
  */
 export function useHomeSettingsWithCompanion<TCompanion>(
@@ -98,9 +98,9 @@ function useHomeSettingsReads<TCompanion, TSettings>(
         if (enabled && capturedScope) return observeHomeSettings(capturedScope);
     }, [enabled, capturedScope]);
 
-    const adoptSettings = React.useCallback((settings: HomeSettingsProjectionV1) => {
+    const adoptSettings = React.useCallback((settings: HomeSettingsProjectionV1, receipt?: HomeSettingsWriteReceipt) => {
         if (!capturedScope) return;
-        adoptHomeSettingsProjection(capturedScope, settings);
+        adoptHomeSettingsProjection(capturedScope, settings, receipt);
     }, [capturedScope]);
 
     return React.useMemo(() => Object.freeze({

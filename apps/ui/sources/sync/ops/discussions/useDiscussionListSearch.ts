@@ -11,6 +11,8 @@ const RETIRED_LIST: DiscussionRepositoryListSnapshot = Object.freeze({
     items: [], status: 'revoked', errorCode: 'discussion_read_denied', nextCursor: null, incomplete: true,
 });
 
+const EMPTY_SOURCE_DISPLAY = { labels: new Map<string, readonly string[]>(), unavailable: false };
+
 export type DiscussionListSearchSnapshot = DiscussionRepositoryListSnapshot & Readonly<{
     /** Active-query availability only, not pending work or corpus incompleteness; false when not searching. */
     sourceLabelsUnavailable: boolean;
@@ -69,6 +71,7 @@ export function useDiscussionListSearch(input: Readonly<{
         : [], [searching, visible.items]);
     const { resolve: resolveTask, settled: tasksSettled } = useDiscussionTaskSources(scope, taskEntries, searching);
     const sourceDisplay = React.useMemo(() => {
+        if (!searching) return EMPTY_SOURCE_DISPLAY;
         const sessions = new Map(addresses.map((address, index) => [address.sessionId, sessionTitles[index]]));
         const docs = new Map(docIds.map((id, index) => [id, docTitles[index]]));
         let unavailable = false;
@@ -87,7 +90,7 @@ export function useDiscussionListSearch(input: Readonly<{
             }
             return [row.id, values.filter((label): label is string => typeof label === 'string' && label.length > 0)] as const;
         }));
-        return { labels, unavailable: searching && unavailable };
+        return { labels, unavailable };
     }, [searching, visible.items, addresses, sessionTitles, docIds, docTitles, resolveTask, scope.serverId, tasksSettled]);
     const previous = React.useRef<DiscussionListSearchSnapshot | undefined>(undefined);
     return React.useMemo(() => {

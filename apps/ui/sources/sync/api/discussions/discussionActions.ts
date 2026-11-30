@@ -535,9 +535,12 @@ export async function readDiscussionAttentionPage(options: AdapterOptions, input
             if (entry.occurrences.some(occurrence => occurrence.message.discussionId !== entry.discussion.id)) throw refusal('discussion_invalid_content');
             const workClass = input.discussionId ? 'interactive' : 'bulk';
             const key = await resourceKey(options, entry.discussion, workClass);
-            return { discussion: await openSummary(options, entry.discussion, { surface: 'ui', serverId: options.scope.serverId }, workClass),
-                occurrences: await Promise.all(entry.occurrences.map(async occurrence => ({ type: occurrence.type,
-                    message: await openMessage(options, key, occurrence.message) }))) };
+            const [discussion, occurrences] = await Promise.all([
+                openSummary(options, entry.discussion, { surface: 'ui', serverId: options.scope.serverId }, workClass, key),
+                Promise.all(entry.occurrences.map(async occurrence => ({ type: occurrence.type,
+                    message: await openMessage(options, key, occurrence.message) }))),
+            ]);
+            return { discussion, occurrences };
         }));
         signal?.throwIfAborted();
         return { kind: 'succeeded', value: DiscussionAttentionResultV1Schema.parse({ v: 1, serverId: options.scope.serverId,

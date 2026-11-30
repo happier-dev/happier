@@ -222,6 +222,76 @@ it('refreshes cursor facts without list or attention queries for readState-only 
     } finally { leaveAttention(); leaveHome(); repository.clear(); }
 });
 
+it('starts distinct exact reads together at the retained frontier and orders a repeat for the same Discussion', async () => {
+    const first = createDeferred<Awaited<ReturnType<DiscussionRepositoryClient['attention']>>>();
+    const older = createDeferred<Awaited<ReturnType<DiscussionRepositoryClient['attention']>>>();
+    const empty = { kind: 'succeeded' as const, value: { v: 1 as const, serverId: scope.serverId,
+        discussions: [], nextCursor: null, incomplete: false } };
+    const attention = vi.fn<DiscussionRepositoryClient['attention']>()
+        .mockResolvedValueOnce({ ...empty, value: { ...empty.value, nextCursor: 'frontier' } })
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce(empty)
+        .mockResolvedValueOnce(empty)
+        .mockReturnValueOnce(older.promise);
+    const repository = createDiscussionRepository({ scope, address, client: attentionClient(attention) });
+    await repository.refreshAttention();
+    const leave = repository.mount({ attention: true });
+    const wake = (ids: string[], cursor: number) => publishMountedDiscussionChanges({ ...scope,
+        changes: ids.map((entityId, index) => ({ kind: 'discussion', cursor: cursor + index, entityId, changedAt: cursor })),
+    });
+    try {
+        wake(['discussion-a', 'discussion-b'], 1);
+        await flushHookEffects();
+        wake(['discussion-a'], 3);
+        const more = repository.loadMoreAttention();
+        await flushHookEffects();
+        expect(attention.mock.calls.slice(1).map(([input]) => input)).toEqual([
+            { discussionId: 'discussion-a', afterCursor: 'frontier' },
+            { discussionId: 'discussion-b', afterCursor: 'frontier' },
+        ]);
+        first.resolve(empty);
+        await vi.waitFor(() => expect(attention).toHaveBeenCalledTimes(5));
+        expect(attention.mock.calls.slice(3).map(([input]) => input)).toEqual([
+            { discussionId: 'discussion-a', afterCursor: 'frontier' },
+            { cursor: 'frontier' },
+        ]);
+        older.resolve(empty);
+        await more;
+    } finally {
+        first.resolve(empty);
+        older.resolve(empty);
+        leave();
+        repository.clear();
+    }
+});
+
+it('skips the blocking attention request only for a confirmed no-op on a current retained window', async () => {
+    const decision = { type: 'decision' as const, message: message(1) };
+    const discussion = { ...summary('discussion-a', null, 1), lastReadSeq: 1 };
+    const attention = vi.fn<DiscussionRepositoryClient['attention']>().mockResolvedValue({
+        kind: 'succeeded', value: { v: 1, serverId: scope.serverId,
+            discussions: [{ discussion, occurrences: [decision] }], nextCursor: null, incomplete: false },
+    });
+    const readState = vi.fn<DiscussionRepositoryClient['readState']>().mockResolvedValue({
+        kind: 'succeeded', value: { v: 1, serverId: scope.serverId,
+            cursor: { discussionId: discussion.id, lastReadSeq: 1, didChange: false } },
+    });
+    const repository = createDiscussionRepository({ scope, address, client: client({ attention, readState }) });
+    await repository.refreshAttention();
+    const leave = repository.mount({ attention: true });
+    try {
+        await expect(repository.setReadState(discussion.id, 1)).resolves.toEqual({ kind: 'succeeded', lastReadSeq: 1 });
+        expect(readState).toHaveBeenCalledTimes(1);
+        expect(attention).toHaveBeenCalledTimes(1);
+        expect(repository.getSnapshot().attention.discussions[0]?.occurrences).toEqual([decision]);
+
+        readState.mockResolvedValueOnce({ kind: 'succeeded', value: { v: 1, serverId: scope.serverId,
+            cursor: { discussionId: discussion.id, lastReadSeq: 2, didChange: false } } });
+        await repository.setReadState(discussion.id, 1);
+        expect(attention).toHaveBeenCalledTimes(2);
+    } finally { leave(); repository.clear(); }
+});
+
 it('waits for an exact attention disposition refresh before extending its retained older-page frontier', async () => {
     const first = createDeferred<Awaited<ReturnType<DiscussionRepositoryClient['attention']>>>();
     const refreshed = createDeferred<Awaited<ReturnType<DiscussionRepositoryClient['attention']>>>();

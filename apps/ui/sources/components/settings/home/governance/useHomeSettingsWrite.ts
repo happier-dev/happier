@@ -103,7 +103,12 @@ export function useHomeSettingsWrite(
             : {}),
         });
         if (outcome.kind === 'succeeded') {
-          home.adoptSettings(outcome.value);
+          home.adoptSettings(outcome.value, {
+            expectedRevision: current.revision,
+            ...(!request.discardPendingRestart && {
+              changedKeys: [...Object.keys(request.values), ...Object.keys(request.secrets ?? {})],
+            }),
+          });
           if (request.key) onFieldError(request.key, null);
           return true;
         }

@@ -121,8 +121,17 @@ export const ManagedGitHubAppInstallationV1Schema = lazyZodSchema(() => z.strict
 }));
 export type ManagedGitHubAppInstallationV1 = z.infer<typeof ManagedGitHubAppInstallationV1Schema>;
 
+export const MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1 = 'registrationId';
+const managedGitHubAppsListOwnerShape = { owner: ManagedGitHubAppOwnerV1Schema };
+const managedGitHubAppsListSelectionShape = {
+  [MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1]: lazyZodSchema(() => z.optional(z.string().check(z.minLength(1)))),
+};
+
+export const ManagedGitHubAppsListHttpBodyV1Schema = lazyZodSchema(() => z.strictObject(managedGitHubAppsListOwnerShape));
+export const ManagedGitHubAppsListQueryV1Schema = lazyZodSchema(() => z.object(managedGitHubAppsListSelectionShape));
 export const ManagedGitHubAppsListInputV1Schema = lazyZodSchema(() => z.strictObject({
-  owner: ManagedGitHubAppOwnerV1Schema,
+  ...managedGitHubAppsListOwnerShape,
+  ...managedGitHubAppsListSelectionShape,
 }));
 export const ManagedGitHubAppsListOutputV1Schema = lazyZodSchema(() => z.strictObject({
   registrations: z.array(ManagedGitHubAppRegistrationV1Schema),
