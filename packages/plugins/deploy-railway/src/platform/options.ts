@@ -22,10 +22,12 @@ type OptionsInput = Readonly<{ fieldPath: typeof paths[number]; providerAccountI
 async function options(input: OptionsInput, context: PluginAccountActionContext) {
   const matches = (option: InputOption) => !input.query || option.label.toLowerCase().includes(input.query.toLowerCase());
   const after = input.cursor ?? null;
-  const projectPage = (page: { choices: { id: string; name: string }[]; nextCursor: string | null },
+  const projectPage = (page: { choices: { id: string; name: string; deployedAt?: string }[]; nextCursor: string | null },
     source?: InputOption['source'],
     toValue: (id: string) => InputOption['value'] = id => id) => ({
-    options: page.choices.map(choice => ({ value: toValue(choice.id), label: choice.name, ...(source ? { source } : {}) })).filter(matches),
+    options: page.choices.map(choice => ({ value: toValue(choice.id), label: choice.name,
+      ...(choice.deployedAt ? { description: `Last deploy ${choice.deployedAt}` } : {}),
+      ...(source ? { source } : {}) })).filter(matches),
     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
   });
   const choices = () => createRailwayProjectOperations(railwayRequest(context), context.signal);
@@ -55,7 +57,7 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
         environmentId => ({ kind: 'native', selection: { projectId, environmentId } }));
     }
     const environmentId = input.railwayEnvironmentId ?? missing(paths[1]);
-    return projectPage(await choices().readEnvironmentServicesPage(projectId, environmentId, after), undefined,
+    return projectPage(await choices().readEnvironmentServicesPage(projectId, environmentId, after, undefined, false, true), undefined,
       serviceId => ({ kind: 'native', selection: { projectId, environmentId, serviceId } }));
   } catch (error) {
     return projectRailwayFailure(error, context, 'options');
@@ -69,7 +71,7 @@ export const optionsAction: PluginActionDefinition<Extract<PluginActionDeclarati
     providerAccountId: id, railwayEnvironmentId: id, creating: { type: 'boolean', const: true }, query: { type: 'string' }, cursor: id },
   required: ['credentialRef', 'credentialPrincipal', 'fieldPath'] },
   resultSchema: { type: 'object', additionalProperties: false, properties: { options: { type: 'array', items: {
-    type: 'object', properties: { value: { oneOf: [id, base.providerEnvironment!] }, label: id,
+    type: 'object', properties: { value: { oneOf: [id, base.providerEnvironment!] }, label: id, description: id,
       source: { type: 'object', additionalProperties: false, properties: { kind: id, locator: id }, required: ['kind', 'locator'] },
     },
     required: ['value', 'label'], additionalProperties: false,

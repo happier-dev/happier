@@ -59,7 +59,7 @@ function withOptions(respond: (query: string, variables: Record<string, unknown>
 it('uses the selected Connected Account scope and reveals one provider page per demanded field', () => withOptions(query => {
   if (query.includes('serviceInstances')) return { environment: { id: environmentId, projectId,
     serviceInstances: { pageInfo: { endCursor: null, hasNextPage: false }, edges: [
-      { node: { serviceId, serviceName: 'Backend', deletedAt: null } },
+      { node: { serviceId, serviceName: 'Backend', deletedAt: null, latestDeployment: { createdAt: '2026-11-29T23:00:00.000Z' } } },
       { node: { serviceId: 'removed', serviceName: 'Removed', deletedAt: '2026-11-19T23:00:00Z' } },
     ] } } };
   return { project: { environments: { pageInfo: { endCursor: 'more', hasNextPage: true }, edges: [
@@ -72,11 +72,12 @@ it('uses the selected Connected Account scope and reveals one provider page per 
   await expect(read('railwayEnvironmentId', project)).resolves.toEqual({ options: [{ value: environmentId, label: 'Production' }], nextCursor: 'more' });
   expect(requests).toHaveLength(1);
   await expect(read('providerEnvironment', { ...project, railwayEnvironmentId: environmentId })).resolves.toEqual({
-    options: [{ value: providerEnvironment, label: 'Backend' }],
+    options: [{ value: providerEnvironment, label: 'Backend', description: 'Last deploy 2026-11-29T23:00:00.000Z' }],
   });
   expect(requests.map(({ variables }) => variables)).toEqual([
     { projectId, after: null }, { projectId, environmentId, after: null },
   ]);
+  expect(requests[1]?.query).toContain('latestDeployment { createdAt }');
 }));
 
 it('returns a terminal empty service page for a newly created Railway environment', () => withOptions(query => {

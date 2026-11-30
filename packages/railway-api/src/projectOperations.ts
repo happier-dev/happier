@@ -38,6 +38,7 @@ const accountProjectsCursor = defineProtocolObject({
 }, { policy: 'closed' });
 const serviceInstance = defineProtocolObject({
   serviceId: text, serviceName: text, deletedAt: optionalText,
+  latestDeployment: defineProtocolUnion([defineProtocolObject({ createdAt: text }, open), defineProtocolLiteral(null)]).optional(),
   service: defineProtocolObject({ templateId: optionalText }, open).optional(),
 }, open);
 const exactServiceInstance = defineProtocolObject({
@@ -237,14 +238,14 @@ export function createRailwayProjectOperations(request: typeof fetch, signal?: A
   }
 
   async function readEnvironmentServicesPage(projectId: string, environmentId: string, after: string | null, templateCode?: string,
-    includeServiceTemplate = false): Promise<Page<ServiceChoice>> {
+    includeServiceTemplate = false, includeLatestDeployment = false): Promise<Page<ServiceChoice & { deployedAt?: string }>> {
     const templateInput = templateCode === undefined ? '' : ', $templateCode: String!';
     const templateQuery = templateCode === undefined ? '' : 'template(code: $templateCode) { id }';
     const provenance = templateCode !== undefined || includeServiceTemplate ? 'service { templateId }' : '';
     const data = await graphql(`query($projectId: String!, $environmentId: String!, $after: String${templateInput}) {
       ${templateQuery}
       environment(id: $environmentId, projectId: $projectId) { id projectId serviceInstances(after: $after) {
-        edges { node { serviceId serviceName deletedAt ${provenance} } } pageInfo { hasNextPage endCursor }
+        edges { node { serviceId serviceName deletedAt ${provenance} ${includeLatestDeployment ? 'latestDeployment { createdAt }' : ''} } } pageInfo { hasNextPage endCursor }
       } }
     }`, { projectId, environmentId, after, templateCode });
     const parsed = environmentServices.safeParse(data.environment);
@@ -255,7 +256,9 @@ export function createRailwayProjectOperations(request: typeof fetch, signal?: A
     const { edges, pageInfo } = parsed.data.serviceInstances;
     const choices = edges.flatMap(({ node }) => {
       if (node.deletedAt !== null || template && node.service?.templateId !== template.id) return [];
-      return [{ id: node.serviceId, name: node.serviceName, ...(includeServiceTemplate && node.service ? { templateId: node.service.templateId } : {}) }];
+      return [{ id: node.serviceId, name: node.serviceName,
+        ...(includeServiceTemplate && node.service ? { templateId: node.service.templateId } : {}),
+        ...(node.latestDeployment ? { deployedAt: node.latestDeployment.createdAt } : {}) }];
     });
     return { choices, nextCursor: readNextCursor(pageInfo, after) };
   }
