@@ -23,7 +23,8 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
   const read = await resolveTeamCredentialBrokerSourceCatalogObservation({
     machineId: input.machineId, teamId: input.authority.teamId, resourceId: input.authority.resourceId,
     expectedResourceRevision: observation.resourceRevision, source: observation.source,
-    application: input.authority.application, readSourceModelCatalogs: input.readSourceModelCatalogs, signal: input.signal,
+    application: input.authority.application, refreshPolicy: 'current_only',
+    readSourceModelCatalogs: input.readSourceModelCatalogs, signal: input.signal,
   }).catch(preserveBrokerSourceHealthFailure);
   if (!read) return null;
   const { resolver: catalog, sourceCatalog } = read;

@@ -1857,6 +1857,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     let issuedJobFingerprint = activeJobFingerprint;
     let catalogRevision = authority.payload.sourceRevision;
     let catalogReads = 0;
+    let requestPolicyRefreshes = 0;
     let sourceProjectionReads = 0;
     let homeAdmissions = 0;
     let catalogAuthorizations = 0;
@@ -2043,7 +2044,11 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         machineId: 'broker-machine', authority: signed, signal: request.signal ?? new AbortController().signal,
         ...(authorizedResource ? { authorizedResource } : {}),
         readResource: async () => { resourceReads++; return { ...brokerResource, revision: resourceRevision }; },
-        readSourceModelCatalogs: async () => { catalogReads++; return readRawCatalog(); },
+        readSourceModelCatalogs: async ({ refreshPolicy }) => {
+          catalogReads++;
+          if (refreshPolicy !== 'current_only') requestPolicyRefreshes++;
+          return readRawCatalog();
+        },
       }),
       admitRequest: async (request: Parameters<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['admitRequest']>[0]) => {
         homeAdmissions++;
@@ -2164,6 +2169,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         resourceRevision = revision; activeJobFingerprint = fingerprint; issuedJobFingerprint = fingerprint;
       },
       catalogReads: () => catalogReads,
+      requestPolicyRefreshes: () => requestPolicyRefreshes,
       sourceProjectionReads: () => sourceProjectionReads,
       homeAdmissions: () => homeAdmissions,
       catalogAuthorizations: () => catalogAuthorizations,
@@ -2271,6 +2277,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         expect(response).not.toContain('denied-model');
       }
       expect(target.catalogReads()).toBe(1);
+      expect(target.requestPolicyRefreshes()).toBe(0);
       expect(target.catalogAuthorizations()).toBe(2);
     });
 
