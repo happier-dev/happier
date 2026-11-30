@@ -105,7 +105,6 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
     const surfaceRef = React.useRef<MarkdownEditorSurfaceRef | null>(null);
-    const [surface, setSurface] = React.useState<MarkdownEditorSurfaceRef | null>(null);
     const publishEditorHandle = usePublishCodeEditorHandle(props.editorRef, props.onEditorHandleChange);
 
     // Split the leading YAML frontmatter off the document. The editor only ever
@@ -152,7 +151,6 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     // file-edit machine reads it for save (else save would DROP the frontmatter).
     const setSurfaceRef = React.useCallback((instance: MarkdownEditorSurfaceRef | null) => {
         surfaceRef.current = instance;
-        setSurface(instance);
         if (!instance) {
             publishEditorHandle(null);
             return;
@@ -240,8 +238,8 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
         };
     }, [controller, onControllerChange]);
 
-    const slashMenu = useMarkdownSlashMenu(props.readOnly ? null : surface);
-    const linkBubble = useMarkdownLinkBubble(surface);
+    const slashMenu = useMarkdownSlashMenu(props.readOnly ? null : controller);
+    const linkBubble = useMarkdownLinkBubble(controller);
 
     return (
         <View style={props.presentation === 'canvas' ? CANVAS_PANEL_STYLE : FRAMED_PANEL_STYLE}>
