@@ -2,7 +2,6 @@ import { storage } from '@/sync/domains/state/storage';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 
 import {
-    mergeVoiceConversationBindings,
     isVoiceSessionBindingAvailableInState as isBindingAvailableInState,
     pickNewerVoiceBinding,
     voiceSessionBindingStore,
@@ -34,15 +33,12 @@ export function createVoiceConversationBindingResolver(params?: Readonly<{
 
     const readAvailableBindings = (state: ResolverState) => {
         const snapshot = getVoiceSessionSnapshot();
-        return Object.values(mergeVoiceConversationBindings(
-            Object.fromEntries(Object.entries(store.getState().runtimeBindingsByConversationSessionId)
-                .filter(([, binding]) => isBindingAvailableInState(binding, state))),
-            Object.fromEntries([
-                ...Object.values(store.getState().persistedBindingsByConversationSessionId),
-                ...store.getState().readPersistedBindings(state),
-            ].filter(binding => isBindingAvailableInState(binding, state) && !isSyncedBindingForLiveControl(binding, snapshot))
-                .map(binding => [binding.conversationSessionId, binding])),
-        ));
+        const bindingState = store.getState();
+        return Object.values(bindingState.bindingsByConversationSessionId).filter(binding =>
+            isBindingAvailableInState(binding, state)
+            && (bindingState.runtimeBindingsByConversationSessionId[binding.conversationSessionId] === binding
+                || !isSyncedBindingForLiveControl(binding, snapshot)),
+        );
     };
 
     const resolveByConversationSessionId = (input: Readonly<{

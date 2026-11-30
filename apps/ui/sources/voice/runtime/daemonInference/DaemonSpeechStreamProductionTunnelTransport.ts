@@ -473,6 +473,14 @@ function createSelection(input: Readonly<{
   };
 }
 
+// Only a failed network open withdraws this endpoint. Auth/protocol refusals remain
+// per-attempt results; a new advertised endpoint or explicit retry restores direct.
+const failedDirectEndpointByMachine = new Map<string, string>();
+
+export function resetProductionVoiceMediaDirectRouteFailures(): void {
+  failedDirectEndpointByMachine.clear();
+}
+
 async function tryOpenDirectTunnel(
   params: TunnelAttemptParams & Readonly<{
     direct: PreparedDirectTunnelRoute;
@@ -501,11 +509,20 @@ async function tryOpenDirectTunnel(
     directPeerDecision: directDecision,
     serverRoutedDecision: null,
     resolveLoopback: async () => params.direct.availability,
-    postOpen: async ({ open: selectedOpen }) => await postTcpTunnelOpen({
-      endpoint: params.direct.endpoint,
-      open: selectedOpen,
-      signal: params.input.signal,
-    }),
+    postOpen: async ({ open: selectedOpen }) => {
+      try {
+        return await postTcpTunnelOpen({ endpoint: params.direct.endpoint,
+          open: selectedOpen, signal: params.input.signal });
+      } catch (error) {
+        if (error instanceof TypeError && !params.input.signal?.aborted) {
+          failedDirectEndpointByMachine.set(
+            JSON.stringify([params.server.serverId, params.input.machineTarget.machineId]),
+            params.direct.endpoint.url,
+          );
+        }
+        throw error;
+      }
+    },
     loopbackEndpointUrl: params.direct.endpoint.url,
     signal: params.input.signal,
   }).catch((error: unknown) => {
@@ -768,7 +785,11 @@ export async function openProductionVoiceMediaTunnel(
         serverId: server.serverId,
         machineId: input.machineTarget.machineId,
       });
-      const direct = endpoint
+      const failureKey = JSON.stringify([server.serverId, input.machineTarget.machineId]);
+      if (failedDirectEndpointByMachine.get(failureKey) !== endpoint?.url) {
+        failedDirectEndpointByMachine.delete(failureKey);
+      }
+      const direct = endpoint && failedDirectEndpointByMachine.get(failureKey) !== endpoint.url
         ? await prepareDirectTunnelRouteV2({
           input,
           server,

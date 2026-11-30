@@ -1316,6 +1316,38 @@ describe('initializeVoiceAgentHandle', () => {
         expect(start).not.toHaveBeenCalled();
     });
 
+    it('does not begin optional installables while run start is pending', async () => {
+        const installables = await import('./ensureVoiceAgentInstallablesBackground');
+        const observed = vi.spyOn(installables, 'ensureVoiceAgentInstallablesBackground');
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        start.mockImplementationOnce(async () => {
+            entered.resolve();
+            await release.promise;
+            return { ok: true as const, runId: 'voice-agent-1', created: true };
+        });
+        const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
+        const pending = initializeVoiceAgentHandle({ sessionId: 's1',
+            getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope), setDeferredTargetSessionContext: vi.fn() });
+        await entered.promise;
+        const duringStart = observed.mock.calls.length;
+        release.resolve();
+        await pending;
+        const afterStart = observed.mock.calls.length;
+        observed.mockRestore();
+        expect(duringStart).toBe(0);
+        expect(afterStart).toBe(1);
+    });
+
+    it('starts a cold prewarmed agent without a discarded bootstrap turn', async () => {
+        state.settings.voice.providers.local_conversation.config.agent.prewarmOnConnect = true;
+        const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
+        await initializeVoiceAgentHandle({ sessionId: 's1',
+            getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
+            setDeferredTargetSessionContext: vi.fn() });
+        expect(admittedStart().bootstrapMode).toBe('none');
+    });
+
     it('routes migrated OpenAI-compatible Chat through the daemon with exact Provider selections', async () => {
         omitIncidentalProfile();
         const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');

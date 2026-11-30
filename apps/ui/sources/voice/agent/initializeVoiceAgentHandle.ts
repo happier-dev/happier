@@ -106,31 +106,12 @@ type VoiceAgentBootstrapConfig = Readonly<{
     initialContext: string;
 }>;
 
-function shouldUseImmediateVoiceWelcome(settings: any, agentCfg: any): boolean {
-    const localConversation = readLocalConversationSettingsFromAccountSettings(settings);
-    const welcome = voiceSettingsParse(settings?.voice).welcome;
-    const canAutoSpeakLocalVoiceReplies =
-        localConversation.tts.autoSpeakReplies !== false;
-    return (
-        canAutoSpeakLocalVoiceReplies
-        && welcome.enabled === true
-        && welcome.mode !== 'on_first_turn'
-    );
-}
-
 function resolveVoiceAgentBootstrapConfig(args: Readonly<{
-    settings: any;
-    agentCfg: any;
-    backend: 'daemon';
     initialContext: string;
 }>): VoiceAgentBootstrapConfig {
     return {
-        bootstrapMode:
-            args.backend === 'daemon'
-            && args.agentCfg?.prewarmOnConnect === true
-            && !shouldUseImmediateVoiceWelcome(args.settings, args.agentCfg)
-                ? 'ready_handshake'
-                : 'none',
+        // The first real turn seeds instructions; a discarded handshake delays Start.
+        bootstrapMode: 'none',
         disabledActionIds: resolveDisabledVoiceActionIdsFromState(storage.getState() as any),
         initialContext: args.initialContext,
     };
@@ -654,11 +635,7 @@ export async function initializeVoiceAgentHandle({
             signal,
         }), { tag: 'initializeVoiceAgentHandle.installables', logError: false });
     };
-    ensureInstallablesForCurrentStartState();
     const bootstrap = resolveVoiceAgentBootstrapConfig({
-        settings,
-        agentCfg,
-        backend,
         initialContext: effectiveInitialContext,
     });
 
@@ -908,7 +885,6 @@ export async function initializeVoiceAgentHandle({
                     daemonConversationSessionId = await ensureVoiceConversationSessionId(signal);
                     await refreshStartState('daemon', daemonConversationSessionId ?? sessionId);
                     assertAccountCurrent();
-                    ensureInstallablesForCurrentStartState();
                     await ensureExistingGlobalDaemonRunHasPersistentTranscript();
                     await reconcileExistingDaemonRuns();
                     return await startDaemonForCurrentSession();
@@ -917,6 +893,8 @@ export async function initializeVoiceAgentHandle({
             throw error;
         }
     })();
+
+    ensureInstallablesForCurrentStartState();
 
     if (runMetadataSessionId && resolvedBackendTarget) {
         // A policy snapshot is needed even if persisting the optional resume

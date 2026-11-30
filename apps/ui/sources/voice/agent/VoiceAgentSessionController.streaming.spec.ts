@@ -976,7 +976,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
     expect(daemonWelcome).toHaveBeenCalledTimes(1);
   });
 
-  it('uses ready_handshake bootstrap when prewarm is enabled but auto-speak is disabled (even if welcome immediate is enabled)', async () => {
+  it('starts without a discarded handshake when prewarm is enabled and auto-speak is disabled', async () => {
     await setControllerState(() => ({
       settings: {
         voice: {
@@ -1015,11 +1015,11 @@ describe('VoiceExecutionTransport (streaming)', () => {
     const controller = createVoiceExecutionTransport();
     await controller.ensureRunning('s1');
 
-    expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({ bootstrapMode: 'ready_handshake' }));
+    expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({ bootstrapMode: 'none' }));
     expect(daemonStart.mock.calls.at(-1)?.[0]).not.toHaveProperty('bootstrapTimeoutMs');
   });
 
-  it('prefetches relevant agent installables before starting a daemon voice agent session', async () => {
+  it('prepares relevant agent installables after starting a daemon voice agent session', async () => {
     await setControllerState(() => ({
       settings: {
         codexBackendMode: 'acp',
@@ -1086,8 +1086,8 @@ describe('VoiceExecutionTransport (streaming)', () => {
     const controller = createVoiceExecutionTransport();
     await controller.ensureRunning('s1');
 
-    expect(installed).toBe(true);
-    expect(daemonEffects).toEqual(['install', 'admit']);
+    await vi.waitFor(() => expect(installed).toBe(true));
+    expect(daemonEffects).toEqual(['admit', 'install']);
     expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1',
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } }));
   });

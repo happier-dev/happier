@@ -104,7 +104,7 @@ const VOICE_CONVERSATION_RETIREMENT_FAILED =
  * local diagnosis; public failure projections expose only the typed code/reason.
  */
 export type VoiceConversationSessionMetadataCommitReason =
-    /** `sync.refreshSessions()` rejected before the spawned session could be observed. */
+    /** Exact Session hydration rejected before the spawned session could be observed. */
     | 'session_refresh_failed'
     /** The spawned session never published owner metadata within the wait budget. */
     | 'session_metadata_wait_timed_out'
@@ -807,11 +807,8 @@ async function finalizeSpawnedVoiceConversationSession(params: Readonly<{
     const address = { serverId: params.accountLifetime.scope.serverId, sessionId: params.sessionId };
     try {
         try {
-            await sync.refreshSessions();
             assertVoiceConversationAccountCurrent(params.accountLifetime);
-            // A list refresh can publish a layout-1 shell without its private
-            // owner view. Demand that exact Session through Sync's by-ID owner
-            // before waiting for the metadata the finalization write needs.
+            // Demand only this carrier's owner metadata through Sync's by-ID owner.
             if (!readVoiceSessionOwnerMetadataFromState(storage.getState(), address)) {
                 await sync.ensureSessionVisibleForMessageRoute(params.sessionId, {
                     serverId: address.serverId,

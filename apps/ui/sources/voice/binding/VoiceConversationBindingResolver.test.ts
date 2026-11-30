@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -11,7 +11,13 @@ import { writeVoiceConversationBindingMetadata } from './voiceConversationBindin
 // Cold source-graph transformation is setup, not part of a binding lookup's
 // operation budget. Warm the real owners once without substituting their logic.
 await import('./voiceConversationBindingStore');
-await import('./VoiceConversationBindingResolver');
+const { createVoiceConversationBindingResolver: createResolver } = await import('./VoiceConversationBindingResolver');
+const { syncPersistedVoiceConversationBindings } = await import('./voiceConversationBindingStore');
+// Explicitly publish the fixture's storage snapshot, as the production storage subscription does.
+function createVoiceConversationBindingResolver(params: NonNullable<Parameters<typeof createResolver>[0]>) {
+    syncPersistedVoiceConversationBindings({ store: params.store, state: params.getState?.() });
+    return createResolver(params);
+}
 
 // The unconfigured test build seeds no Home: select the same one before collection and each test.
 await selectActiveTestHomeForTests();
@@ -61,9 +67,35 @@ function createTestSession(id: string, metadata: Record<string, unknown> | null)
 }
 
 describe('VoiceConversationBindingResolver', () => {
+    it('keeps repeated lookup work proportional to one unrelated session mutation', async () => {
+        const { createVoiceSessionBindingStore, syncPersistedVoiceConversationBindings } = await import('./voiceConversationBindingStore');
+
+        const store = createVoiceSessionBindingStore();
+        let reads = 0;
+        const sessions = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => {
+            const session = createTestSession(`s-${index}`, null);
+            const metadata = session.metadata;
+            Object.defineProperty(session, 'metadata', { get: () => { reads++; return metadata; }, enumerable: true });
+            return [session.id, session];
+        }));
+        const before = { sessions, sessionListRenderableDelta: { revision: 1, changedSessionIds: [], removedSessionIds: [] } };
+        syncPersistedVoiceConversationBindings({ store, state: before });
+        const next = { ...before, sessions: { ...sessions, unrelated: createTestSession('unrelated', null) },
+            sessionListRenderableDelta: { revision: 2, changedSessionIds: ['unrelated'], removedSessionIds: [] } };
+        reads = 0;
+        syncPersistedVoiceConversationBindings({ store, state: next, previousState: before });
+        const bindingOwner = await import('./voiceConversationBindingStore');
+        const merges = vi.spyOn(bindingOwner, 'mergeVoiceConversationBindings');
+        const resolver = createVoiceConversationBindingResolver({ store, getState: () => next });
+        for (let n = 0; n < 10; n++) resolver.resolveByControlSessionId({ controlSessionId: 'voice-global' });
+        const mergeCount = merges.mock.calls.length;
+        merges.mockRestore();
+        expect(reads).toBeLessThanOrEqual(1);
+        expect(mergeCount).toBe(0);
+    });
+
     it('preserves a locally admitted binding when another device publishes a newer target', async () => {
         const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
-        const { createVoiceConversationBindingResolver } = await import('./VoiceConversationBindingResolver');
 
         const store = createVoiceSessionBindingStore();
         store.getState().bind({
@@ -115,7 +147,6 @@ describe('VoiceConversationBindingResolver', () => {
 
     it('resolves the latest binding for requested control sessions only', async () => {
         const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
-        const { createVoiceConversationBindingResolver } = await import('./VoiceConversationBindingResolver');
 
         const store = createVoiceSessionBindingStore();
         store.getState().bind({
@@ -165,7 +196,6 @@ describe('VoiceConversationBindingResolver', () => {
 
     it('derives a conversation route from the canonical binding resolver', async () => {
         const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
-        const { createVoiceConversationBindingResolver } = await import('./VoiceConversationBindingResolver');
 
         const store = createVoiceSessionBindingStore();
         store.getState().bind({
@@ -207,7 +237,6 @@ describe('VoiceConversationBindingResolver', () => {
 
     it('falls back to direct session metadata when preferred lookup metadata does not carry the voice binding', async () => {
         const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
-        const { createVoiceConversationBindingResolver } = await import('./VoiceConversationBindingResolver');
 
         const store = createVoiceSessionBindingStore();
         const resolver = createVoiceConversationBindingResolver({
@@ -262,9 +291,8 @@ describe('VoiceConversationBindingResolver', () => {
         });
     });
 
-    it('recovers a binding by control session id from persisted metadata without mutating the store', async () => {
+    it('reads a binding by control session id from ingested persisted metadata', async () => {
         const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
-        const { createVoiceConversationBindingResolver } = await import('./VoiceConversationBindingResolver');
 
         const store = createVoiceSessionBindingStore();
         const resolver = createVoiceConversationBindingResolver({
@@ -299,12 +327,11 @@ describe('VoiceConversationBindingResolver', () => {
             targetSessionAddress: address(activeServerId, 's1'),
             updatedAt: 123,
         });
-        expect(store.getState().getByConversationSessionId('carrier_s1')).toBeNull();
+        expect(store.getState().getByConversationSessionId('carrier_s1')?.controlSessionId).toBe('__voice_agent__');
     });
 
     it('prefers visible lookup binding metadata over stale raw session metadata for the same control session', async () => {
         const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
-        const { createVoiceConversationBindingResolver } = await import('./VoiceConversationBindingResolver');
 
         const store = createVoiceSessionBindingStore();
         const lookupMetadata = createTestSession(
@@ -371,7 +398,6 @@ describe('VoiceConversationBindingResolver', () => {
 
     it('returns the latest matching binding across recovered and in-memory entries', async () => {
         const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
-        const { createVoiceConversationBindingResolver } = await import('./VoiceConversationBindingResolver');
 
         const store = createVoiceSessionBindingStore();
         store.getState().bind({
@@ -419,12 +445,12 @@ describe('VoiceConversationBindingResolver', () => {
         });
 
         expect(binding?.conversationSessionId).toBe('carrier_new');
-        expect(store.getState().getByControlSessionId('session_a')?.conversationSessionId).toBe('carrier_old');
+        expect(store.getState().getByControlSessionId('session_a')?.conversationSessionId).toBe('carrier_new');
+        expect(store.getState().runtimeBindingsByConversationSessionId.carrier_old?.conversationSessionId).toBe('carrier_old');
     });
 
     it('rejects a newer runtime binding from replaced storage and resolves the current persisted binding', async () => {
         const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
-        const { createVoiceConversationBindingResolver } = await import('./VoiceConversationBindingResolver');
 
         const store = createVoiceSessionBindingStore();
         store.getState().bind({
@@ -473,7 +499,6 @@ describe('VoiceConversationBindingResolver', () => {
 
     it('keeps an exact runtime-attempt binding resolvable without a persisted conversation session', async () => {
         const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
-        const { createVoiceConversationBindingResolver } = await import('./VoiceConversationBindingResolver');
 
         const store = createVoiceSessionBindingStore();
         const runtimeAttemptBinding = {

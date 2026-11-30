@@ -47,7 +47,7 @@ const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRu
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { DaemonVoiceInferenceClient } = await import('./DaemonVoiceInferenceClient');
-const { openProductionVoiceMediaTunnel, createProductionDaemonSpeechStreamingSttTransport } = await import('./DaemonSpeechStreamProductionTunnelTransport');
+const { openProductionVoiceMediaTunnel, createProductionDaemonSpeechStreamingSttTransport, resetProductionVoiceMediaDirectRouteFailures } = await import('./DaemonSpeechStreamProductionTunnelTransport');
 const { daemonSpeechStreamDiagnostics } = await import('./daemonSpeechStreamDiagnostics');
 const { installDaemonSpeechStreamQaRouteRequirement } = await import('./daemonSpeechStreamQaRouteRequirement');
 
@@ -210,6 +210,7 @@ async function sender() {
 function receipt() { return daemonSpeechStreamDiagnostics.snapshot().lastBinaryTunnelReceipt; }
 describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
   beforeEach(async ({ task }) => {
+    resetProductionVoiceMediaDirectRouteFailures();
     network.resetRequests();
     const home = await network.addHome(HOME, 'artifact-account');
     const e2eeKind = task.name.includes('secret credentials') ? 'secret'
@@ -703,6 +704,35 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     await tunnel?.close();
     expect(opens[0]).toMatchObject({ v: 2, routeKind: 'loopback_direct', proof: { kind: 'ephemeral_ed25519' } });
     expect(grants).toHaveLength(1);
+  });
+  it('remembers a failed loopback open and admits only the relay on the next start', async () => {
+    holdOpenResponse = async () => { throw new TypeError('Failed to fetch'); };
+    const first = await sender();
+    expect(first.transportKind).toBe('binary_tunnel');
+    expect(receipt()?.routeKind).toBe('server_relay');
+    const beforeGrants = grants.length;
+    const beforeOpens = opens.length;
+    const second = await sender();
+    expect(second.transportKind).toBe('binary_tunnel');
+    expect(receipt()?.routeKind).toBe('server_relay');
+    expect(grants.length - beforeGrants).toBe(1);
+    expect(opens.length - beforeOpens).toBe(0);
+    // Withdrawal of the advertised endpoint invalidates the remembered failure.
+    selectMachine(false);
+    await sender();
+    selectMachine();
+    holdOpenResponse = null;
+    await sender();
+    expect(receipt()?.routeKind).toBe('loopback_direct');
+    expect(opens.length - beforeOpens).toBe(1);
+    holdOpenResponse = async () => { throw new TypeError('Failed to fetch'); };
+    await sender();
+    expect(receipt()?.routeKind).toBe('server_relay');
+    resetProductionVoiceMediaDirectRouteFailures();
+    holdOpenResponse = null;
+    await sender();
+    expect(receipt()?.routeKind).toBe('loopback_direct');
+    expect(opens.length - beforeOpens).toBe(3);
   });
   it('returns compatibility without native admission when the machine has no daemon endpoint port', async () => {
     selectMachine(true, null);

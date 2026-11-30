@@ -1,3 +1,6 @@
+import { storage } from '@/sync/domains/state/storage';
+import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+import { isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
 import type { StoreApi } from 'zustand/vanilla';
 
@@ -235,6 +238,12 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
                 params.targetSessionAddress.sessionId,
             )
             : null;
+        if (targetSessionAddress && (
+            areSessionAddressesEqual(previous.conversationSessionAddress, targetSessionAddress)
+            || isVoiceConversationSystemSessionMetadata(
+                readVoiceSessionOwnerMetadataFromState(storage.getState(), targetSessionAddress),
+            )
+        )) return previous;
         if (haveSameTargetAddress(previous.targetSessionAddress, targetSessionAddress)) return previous;
 
         const nextBinding: VoiceSessionBinding = {

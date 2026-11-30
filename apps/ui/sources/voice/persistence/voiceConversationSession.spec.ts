@@ -1657,18 +1657,16 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     expect(JSON.stringify(failedEnsure)).not.toContain(retirementFailure.message);
   });
 
-  it.each(['session_refresh_failed', 'metadata_write_rejected'] as const)('preserves %s behind the typed metadata commit error', async reason => {
+  it('preserves metadata_write_rejected behind the typed metadata commit error', async () => {
     const failure = new Error('private session metadata transport detail');
-    if (reason === 'session_refresh_failed') {
-      listResponse.mockImplementation(async () => state.sessions['voice-home-session']
-        ? Response.json({ error: failure.message }, { status: 422 }) : undefined);
-    } else rejectMetadataCommitsForSession('voice-home-session', failure);
+    // The old list-refresh failure vector disappears with the unconditional refresh.
+    rejectMetadataCommitsForSession('voice-home-session', failure);
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
     const rejection = await ensureVoiceConversationSessionForVoiceHome().then(
       () => null,
       (error: unknown) => error,
     );
-    expect(rejection).toMatchObject({ code: 'VOICE_CONVERSATION_METADATA_COMMIT_FAILED', sessionId: 'voice-home-session', reason });
+    expect(rejection).toMatchObject({ code: 'VOICE_CONVERSATION_METADATA_COMMIT_FAILED', sessionId: 'voice-home-session', reason: 'metadata_write_rejected' });
     expect(rejection).toHaveProperty('cause', expect.any(Error));
     expect(JSON.stringify(rejection)).not.toContain(failure.message);
   });
@@ -1684,7 +1682,9 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     sessionListWireOverride = { sessions: [], hasNext: false, nextCursor: null };
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
+    const refreshCount = listResponse.mock.calls.length;
     const result = await ensureVoiceConversationSessionForVoiceHome().catch((error: unknown) => error);
+    expect(listResponse.mock.calls.length - refreshCount).toBe(0);
     expect(spawnResponse).toHaveBeenCalled();
     expect(result).toBe('voice-home-session');
 

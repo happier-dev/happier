@@ -860,7 +860,8 @@ describe('local voice engine agent behavior', () => {
 
         expect(ensureAgentRpc).toHaveBeenCalledTimes(1);
         const acquisition = ExecutionRunEnsureOrStartRequestSchema.parse(ensureAgentRpc.mock.calls[0]?.[0].payload);
-        expect(acquisition.start?.bootstrapMode).toBe(prewarmOnConnect && mode !== 'immediate' ? 'ready_handshake' : 'none');
+        // Wave 3: prewarm no longer adds a discarded LLM turn before Start.
+        expect(acquisition.start?.bootstrapMode).toBe('none');
         expect(startTurnRpc).not.toHaveBeenCalled();
         expect(welcomeActionRpc).toHaveBeenCalledTimes(mode === 'immediate' ? 1 : 0);
         expect(expoSpeechSpeak).toHaveBeenCalledTimes(mode === 'immediate' ? 1 : 0);
