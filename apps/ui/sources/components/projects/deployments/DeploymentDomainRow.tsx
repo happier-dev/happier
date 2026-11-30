@@ -3,6 +3,7 @@ import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Status, useHappierCollection, type CollectionAnatomy, type HappierCollectionGrouping } from '@happier-dev/plugin-ui';
 import {
+  hasSettledDeploymentDomainObservationV1,
   isDeploymentReadDemandActiveV1,
   projectDeploymentDomainDnsReadinessV1,
   projectDeploymentDomainFactsV1,
@@ -194,12 +195,13 @@ export function DeploymentDomainsList<Item extends DomainRowItem>(props: Readonl
 }
 
 /**
- * One exact cold read per presented address, then the pushed operation store; no native-target guess or polling.
+ * One exact cold read per presented address still awaiting an observation, then the pushed operation store.
  * Only a typed not_found is kept here: it is what makes an unresolved removal retryable.
  */
 function useDomainOperationReads(items: readonly DomainItem[], accountId: string, demand: DeploymentReadDemandV1) {
   const presented = isDeploymentReadDemandActiveV1(demand);
   const addresses = JSON.stringify(items.flatMap(item => {
+    if (hasSettledDeploymentDomainObservationV1(item.domain)) return [];
     const address = item.domain.operationAddress;
     return address ? [[resolveServerProfileScopeIdForIdentifier(address.serverId), address.machineId, address.operationId]] : [];
   }));

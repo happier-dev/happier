@@ -39,6 +39,11 @@ export function isDeploymentDomainAttachedV1(domain: Pick<DeploymentDomainHeader
     return domain.targetLinkId === environment.runtimeTargetLinkId;
 }
 
+/** An observation of a serving Domain supersedes its retained Add operation. Removal records move to removing. */
+export function hasSettledDeploymentDomainObservationV1(domain: DeploymentDomainHeaderV1): boolean {
+    return domain.observedAtMs !== undefined && (domain.state === 'active' || domain.state === 'warning');
+}
+
 /** Desired placements remain persisted until native absence is observed. Only an
  * exact controller read's typed not_found establishes a lost operation; a pending
  * or unavailable read supplies no observation and cannot unlock removal. */
@@ -52,8 +57,7 @@ export function projectDeploymentDomainFactsV1(domain: DeploymentDomainHeaderV1,
     const operation = address && found?.operationId === address.operationId && found.scope.accountId === accountId
         && found.scope.machineId === address.machineId ? found : null;
     // Placement custody retains Add's operation after a later signed observation settles the Domain.
-    if (domain.observedAtMs !== undefined && (domain.state === 'active' || domain.state === 'warning')
-        && operation && isDeploymentDomainAddActionIdV1(operation.actionId)) {
+    if (hasSettledDeploymentDomainObservationV1(domain) && operation && isDeploymentDomainAddActionIdV1(operation.actionId)) {
         return { state: domain.state, retryRemoval: false, failure: null };
     }
     const retryRemoval = domain.state === 'removing' && (operation?.state === 'failed' || operation?.state === 'cancelled');

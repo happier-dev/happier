@@ -84,6 +84,10 @@ it('skips terminal cached operations on refocus and subscribes once per row inst
     makeDomainRow('dom-1', 'one.example.test', 'op-terminal'),
     makeDomainRow('dom-2', 'two.example.test', 'op-running'),
     makeDomainRow('dom-3', 'three.example.test', 'op-missing'),
+    ...Array.from({ length: 10 }, (_, index) => {
+      const item = makeDomainRow(`settled-${index}`, `settled-${index}.example.test`, `op-settled-${index}`);
+      return { ...item, domain: { ...item.domain, observedAtMs: 2, state: index % 2 === 0 ? 'active' as const : 'warning' as const } };
+    }),
   ];
 
   let setFocused!: (focused: boolean) => void;
@@ -110,7 +114,7 @@ it('skips terminal cached operations on refocus and subscribes once per row inst
     const fetchedIds = mockedGetActionOperation.mock.calls.map(c => c[0].operationId).sort();
     expect(fetchedIds).toEqual(['op-missing', 'op-running']);
 
-    // 1N store subscriptions (3 rows -> 3 subscriptions), not 5N (15 subscriptions).
+    // At most one store subscription per row.
     expect(subscribeSpy.mock.calls.length).toBeLessThanOrEqual(items.length);
 
     // Refocusing should STILL skip the terminal cached op.
