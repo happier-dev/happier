@@ -220,10 +220,10 @@ it.each(['empty', 'unavailable', 'other-target-deployed'] as const)(
     });
 
 // The canonical executable Docker fixture uses a POSIX shebang.
-it.skipIf(process.platform === 'win32').each(['local-remove-environment', 'local-remove-with-promotion', 'local-image-in-use', 'local-native', 'local-telemetry-relay', 'remote-already-absent', 'remote-fleet-absent', 'remote-native', 'remote-retry', 'remote-reconcile', 'remote-unknown', 'remote-caddy', 'remote-caddy-primary', 'remote-caddy-primary-reconcile', 'remote-caddy-after-tunnel-retirement', 'remote-caddy-other-endpoint', 'remote-observation-denied', 'never-deployed', 'other-link', 'missing-tool', 'engine-unreachable', 'observation-denied', 'removal-denied'] as const)(
-    'settles native teardown truthfully: %s', async (scenario, context) => {
+it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'local-remove-with-promotion', 'local-image-in-use', 'local-native', 'local-telemetry-relay', 'remote-already-absent', 'remote-fleet-absent', 'remote-native', 'remote-retry', 'remote-reconcile', 'remote-unknown', 'remote-caddy', 'remote-caddy-primary', 'remote-caddy-primary-reconcile', 'remote-caddy-after-tunnel-retirement', 'remote-caddy-other-endpoint', 'remote-observation-denied', 'never-deployed', 'other-link', 'missing-tool', 'engine-unreachable', 'observation-denied', 'removal-denied'] as const
+).filter(scenario => scenario !== 'local-telemetry-relay' || process.platform === 'linux'))(
+    'settles native teardown truthfully: %s', async scenario => {
         const telemetryRelay = scenario === 'local-telemetry-relay';
-        if (telemetryRelay && process.platform !== 'linux') return context.skip();
         const root = await mkdtemp(join(tmpdir(), 'happier-teardown-cause-'));
         const originalHome = configuration.happyHomeDir;
         const environment = createDeploymentEnvironmentDetailV1();

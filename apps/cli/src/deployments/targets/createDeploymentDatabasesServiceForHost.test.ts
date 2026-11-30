@@ -18,7 +18,9 @@ import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
-import type { ActionExecutorContext, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionExecutorContext, ActionExecuteFailure } from '@happier-dev/protocol/actions';
+import { createDeferred } from '@/testkit/async/deferred';
+import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -157,7 +159,7 @@ describe('managed database attachment at the deployment owner', () => {
         selected.targetLink.targetKind = definition.targetKind;
         const readReceipt = stored.host.readReceipt;
         let receiptBarrier: Promise<void> | undefined;
-        const receiptStarted = Promise.withResolvers<void>();
+        const receiptStarted = createDeferred<void>();
         let providerStarts = 0;
         const service = createDeploymentDatabasesServiceForHost({ seed: {
             plugin: { id: 'happier.database.workbench', version: '0.0.0' }, contribution: { id: 'targets-list', qualifiedId: 'happier.database.workbench/actions/targets-list' },
@@ -192,7 +194,7 @@ describe('managed database attachment at the deployment owner', () => {
             await expect(service.admit(native, 'write')).rejects.toMatchObject({ code: 'database_editing_off' });
             stored.state.environment.environment.controllerMachineId = stored.host.machineId;
             stored.state.environment.targetLinks = [...stored.state.environment.targetLinks, selected];
-            const releaseReceipt = Promise.withResolvers<void>();
+            const releaseReceipt = createDeferred<void>();
             receiptBarrier = releaseReceipt.promise;
             const listing = service.listTargets({ scope: { kind: 'environment', environment } }).catch((error: unknown) => error);
             await Promise.race([receiptStarted.promise, listing]);
@@ -264,8 +266,8 @@ describe('managed database attachment at the deployment owner', () => {
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             if (request.url === 'https://home.test/v1/account/saved-secrets/resources') {
                 expect(request.method).toBe('POST');
-                expect(request.data.resourceId).toEqual(expect.any(String));
-                savedReaderId = request.data.resourceId;
+                savedReaderId = SharedSavedSecretCreateInputV1Schema.parse(request.data).resourceId;
+                expect(savedReaderId).toEqual(expect.any(String));
                 return { status: 200, data: { resourceId: savedReaderId, revision: 1 } };
             }
             return { status: 200, data: { ok: true, grants: [

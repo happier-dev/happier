@@ -76,6 +76,7 @@ import { DeploymentActionInputSchemasV1, DeploymentEnvironmentCreateIntentInputV
 import { buildApprovalExecutionOriginV1, createActionExecutor, createHostReviewedChildPortV1, type ActionExecuteResult, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema, resolveApprovalExecutor } from '@happier-dev/protocol';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { ActionsSettingsV1Schema, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
@@ -2607,7 +2608,7 @@ describe('installed deployment storage and target composition', () => {
                     const previousHttp = vi.mocked(axios.request).getMockImplementation()!;
                     vi.mocked(axios.request).mockImplementation(async request => {
                         if (!new URL(request.url!).pathname.endsWith('/bindings')) return previousHttp(request);
-                        const write = request.data;
+                        const write = DeploymentBindingsSetStorageInputV1Schema.parse(request.data);
                         if (write.expectedRevision === environment.environment.revision + 1) {
                             expect(write).toMatchObject({ expectedRevision: environment.environment.revision + 1,
                                 targetLinkContent: { targetLinkId: row.targetLink.id, expectedTargetLinkRevision: row.targetLink.revision + 1 },
@@ -2624,7 +2625,9 @@ describe('installed deployment storage and target composition', () => {
                                 telemetryTokenHash: createHash('sha256').update(collectorBearer).digest('hex') } });
                         expect(JSON.stringify(write)).not.toContain(collectorBearer);
                         expect(write).not.toHaveProperty('completeProviderVariables');
-                        const candidate = documents.get(write.targetLinkContent.contentArtifactId);
+                        const contentReference = write.targetLinkContent;
+                        if (!contentReference) throw new Error('Expected the telemetry link content reference');
+                        const candidate = documents.get(contentReference.contentArtifactId);
                         const content = decodePlainArtifactStoredContent(String(candidate?.body));
                         expect(content).toMatchObject({ body: expect.stringContaining(
                             '"ownedTelemetryDestinations":[{"type":"traces","slug":"provider-assigned-traces"},{"type":"logs","slug":"provider-assigned-logs"}]') });

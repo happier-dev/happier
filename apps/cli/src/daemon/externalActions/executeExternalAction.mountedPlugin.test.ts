@@ -1,5 +1,7 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createDeferred } from '@/testkit/async/deferred';
 import { projectDeploymentReadAdmissionV1, projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { definePlugin, selectCurrentTargetedContribution, type TargetedContributionAdmittedEntry } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -315,7 +317,13 @@ describe('external Action mounted plugin admission', () => {
             machineId: target.machineId, installationId: 'installation-1', installationPrivateKey: key.secretKey,
             serverId: 'srv_home-1', serverIdentityId: 'srv_home-1', serverHttpBaseUrl: channel.serverUrl, ownCredentials: credentials,
             isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
-            createExecutor: () => execution });
+            createExecutor: () => ({
+              ...execution,
+              execute: (actionId, input, actionContext) => {
+                if (actionId !== ACTION_INVOKE_ACTION_ID_V1) throw new Error(`Unexpected requester Action ${actionId}`);
+                return execution.execute(actionId, input, actionContext);
+              },
+            }) });
           const opened = openExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
             machineId: target.machineId, installationId: 'installation-1', serverIdentityId: 'srv_home-1',
             installationPrivateKey: key.secretKey, includeInvocation: true });
@@ -338,8 +346,8 @@ describe('external Action mounted plugin admission', () => {
     expect(executor.execute.mock.calls[0]?.[1]).toEqual(outerInput);
     expect(JSON.stringify(envelope)).not.toContain('retained-record');
     const watch = new AbortController();
-    const opened = Promise.withResolvers<unknown>();
-    const changed = Promise.withResolvers<unknown>();
+    const opened = createDeferred<unknown>();
+    const changed = createDeferred<unknown>();
     let frameCount = 0;
     const watchRequest = { ...envelope, resourceContinuation: { method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
       params: { machineId: target.machineId, subscriptionId: 'selected-source', resource: {
@@ -365,7 +373,7 @@ describe('external Action mounted plugin admission', () => {
     if (deniedFinite.kind !== 'response' || deniedFinite.response.v !== 1) throw new Error('Expected typed database admission refusal');
     const admissionRefusal = deniedFinite.response.execution;
     const deniedWatch = new AbortController();
-    const wrongOpen = Promise.withResolvers<unknown>();
+    const wrongOpen = createDeferred<unknown>();
     const deniedStream = run(carrier, watchRequest, watchRequest, { signal: deniedWatch.signal,
       onFrame: () => wrongOpen.resolve({ watchOpenedWithoutDatabaseAdmission: true }) }, admittedDatabaseExecutor);
     try {
@@ -414,8 +422,8 @@ describe('external Action mounted plugin admission', () => {
       return next.registry;
     };
     const retiringWatch = new AbortController();
-    const retiringOpened = Promise.withResolvers<unknown>();
-    const retired = Promise.withResolvers<unknown>();
+    const retiringOpened = createDeferred<unknown>();
+    const retired = createDeferred<unknown>();
     let retiringFrames = 0;
     const retiringStream = run(carrier, watchRequest, watchRequest, { signal: retiringWatch.signal,
       onFrame: frame => (++retiringFrames === 1 ? retiringOpened : retired).resolve(frame) });

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -572,14 +573,14 @@ describe('retained Environment service recovery on first use', () => {
 
     it('awaits the restored reference cleanup and leaves observation retirement to the teardown proof', async () => {
         const fixture = await createRestartedEnvironmentFixture();
-        const started = Promise.withResolvers<void>();
-        const complete = Promise.withResolvers<void>();
+        const started = createDeferred<void>();
+        const complete = createDeferred<void>();
         const close = vi.fn(async () => { started.resolve(); await complete.promise; });
         let retired: Promise<void> | undefined;
         try {
             expect(await fixture.recoverWithReferences(async () => ({ close }))).toEqual([]);
             const handle = fixture.readHandle();
-            if (!handle) throw new Error('Expected a recovered native service observation');
+            if (!handle?.readNativeEffectKeys) throw new Error('Expected a recovered native service observation with effect keys');
             const keys = await handle.readNativeEffectKeys();
             retired = releaseRemovedServiceReferenceForwards(new Set([handle.retirementSignal]), keys);
             const winner = await Promise.race([started.promise.then(() => 'started'), retired.then(() => 'finished')]);

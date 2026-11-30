@@ -11,7 +11,7 @@ import { DeploymentTargetPreparationBaseV1ProtocolSchema, DeploymentTargetRoleIn
 
 it('indexes managed data resource backing Actions and mutations through the same target role owner', () => {
     const pluginId = 'com.example.data';
-    const closed = { type: 'object', properties: {}, additionalProperties: false };
+    const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
     const manifest = normalizePluginManifestV2({ schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Data target',
         entrypoints: { daemon: './daemon.mjs' }, contributes: {
             deploymentTargets: [{ id: 'data', role: 'data', targetKind: 'database', title: 'Data', icon: 'server-outline',
@@ -44,7 +44,7 @@ it('indexes managed data resource backing Actions and mutations through the same
 
 it('projects an admitted external runtime target and withdraws it with its supplying occurrence', () => {
     const pluginId = 'com.example.deploy';
-    const closed = { type: 'object', properties: {}, additionalProperties: false };
+    const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
     const definition = { id: 'runtime', role: 'runtime', targetKind: 'example', title: 'Example runtime', icon: 'server-outline',
         targetSchema: closed, linkSchema: closed, nativeSelectorSchema: closed,
         actions: { inspect: 'inspect', link: 'link', deploy: 'deploy', observe: 'observe' } };

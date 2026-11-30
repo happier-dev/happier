@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import type { ExecutionRunHostActionApprovalRequestV1 } from '@happier-dev/protocol';
 
@@ -30,7 +31,7 @@ describe('createExecutionRunHostActionCurrentIntentAdapter', () => {
   it('separates durable Artifact observation from the matching authenticated live decision', async () => {
     const stored: { request: ExecutionRunHostActionApprovalRequestV1 | null } = { request: null };
     let onChange = () => {};
-    const subscribed = Promise.withResolvers<string>();
+    const subscribed = createDeferred<string>();
     const dispose = vi.fn();
     const requestIntent = createExecutionRunHostActionCurrentIntentAdapter({
       now: () => 10,

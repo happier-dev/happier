@@ -14,6 +14,7 @@ import type { PtyExitEvent, PtyProcess } from '@/terminal/pty/provider';
 import { executeProjectFiniteProcess } from '@/workspaces/projectSetup/projectSetupExecution';
 import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 
+import { createDeferred } from '@/testkit/async/deferred';
 import { createHostActionOperationRuntime } from './createHostActionOperationRuntime';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -984,10 +985,10 @@ describe('finite host operation custody', () => {
     const operationId = 'database-operation';
     const runtime = createHostActionOperationRuntime({ machineId: 'machine',
       resolveAccountId: async () => 'account', generateOperationId: () => operationId });
-    const entered = Promise.withResolvers<AbortSignal>();
-    const released = Promise.withResolvers<void>();
+    const entered = createDeferred<AbortSignal>();
+    const released = createDeferred<void>();
     const pending = runtime.observePluginExecution({ actionId: 'external.database/read', title: 'Database read',
-      operation: { version: 1, visibility: 'activity', progress: 'indeterminate', cancellation }, input: {},
+      operation: { version: 1, visibility: 'activity', progress: 'indeterminate', cancellation, presentation: { onStart: 'activity' } }, input: {},
       execute: async ({ signal }) => {
         entered.resolve(signal);
         await released.promise;

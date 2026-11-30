@@ -87,11 +87,12 @@ it('keeps an admitted Workflow requester on the installed Machine for its nested
     };
     machineRpc.mockResolvedValue({ ok: true, result: { key: 'host-origin', machine: true } });
     const callerManifest = normalizePluginManifestV2(admittedSourceManifest);
+    const callerSourceCustody = { kind: 'account_release', pluginId: callerManifest.id, version: callerManifest.version,
+        archiveDigestSha256: `sha256:${'a'.repeat(64)}` } as const;
     expect(await invokeAccountMachineSourceAction({
         credentials: { token: 'installed-account', encryption: null, credentialProvenance: 'stored_session' },
         serverUrl: 'http://unused-home.test', machineId, callerManifest,
-        callerSourceCustody: { kind: 'account_release', pluginId: callerManifest.id, version: callerManifest.version,
-            archiveDigestSha256: `sha256:${'a'.repeat(64)}` },
+        callerSourceCustody,
         source: {
             manifest: normalizePluginManifestV2(provider.manifest), occurrenceId: 'provider-machine-occurrence',
             sourceCustody: { kind: 'managed', immutableGenerationId: 'provider-machine-generation', installSource: 'archive' },
@@ -99,7 +100,7 @@ it('keeps an admitted Workflow requester on the installed Machine for its nested
         request: {
             action: { pluginId: provider.manifest.id, localId: 'read' }, input: { key: 'provider' },
             surface: 'plugin', originSurface: 'agent', signal: new AbortController().signal, approvalContext,
-            caller: { kind: 'plugin', pluginId: callerManifest.id, occurrenceId: 'caller-occurrence',
+            caller: { kind: 'plugin', pluginId: callerManifest.id, occurrenceId: 'caller-occurrence', sourceCustody: callerSourceCustody,
                 contribution: { id: 'source', qualifiedId: `${callerManifest.id}/actions/source` } },
         },
     })).toEqual({ status: 'executed', value: providerResult.result });

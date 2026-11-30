@@ -3,6 +3,7 @@ import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { ApprovalExecutionOriginV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createTargetActionCurrentIntentAdapter } from './targetActionCurrentIntent';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
@@ -229,7 +230,7 @@ describe('target action current-intent adapter', () => {
   it('keeps the Artifact observation separate from authenticated decision delivery', async () => {
     const stored: { request: TargetActionApprovalRequestV1 | null } = { request: null };
     let onChange = () => {};
-    const subscribed = Promise.withResolvers<string>();
+    const subscribed = createDeferred<string>();
     const dispose = vi.fn();
     const adapter = createTargetActionCurrentIntentAdapter({
       now: () => 1,

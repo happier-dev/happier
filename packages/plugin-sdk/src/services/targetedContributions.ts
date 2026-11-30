@@ -113,7 +113,7 @@ export async function selectCurrentTargetedContribution<
     service: TargetedContributionsService;
     point: TargetedContributionPointRef<TContribution>;
     selection: PluginTargetedContributionSelectionV1;
-    operationRole?: TContribution extends Readonly<{ operations: infer Operations }>
+    operationRole?: TContribution extends Readonly<{ operations?: infer Operations }>
         ? Extract<keyof Operations, string>
         : never;
     signal?: AbortSignal;

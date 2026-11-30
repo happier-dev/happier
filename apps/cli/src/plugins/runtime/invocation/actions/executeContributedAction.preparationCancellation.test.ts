@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { ActionsSettingsV1Schema, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
@@ -42,7 +42,7 @@ it('presents a live-only Ask to the signed CLI and withdraws it when the caller 
         input: {}, approvalContext: { ...approvalContext, operationOwnerUpdate }, requestCurrentIntent,
         daemonHoldsApprovalWaiter: true,
         context: { ...approvalContext, signal, approvalInputCustody: 'live_only', observePluginExecution: host.observePluginExecution },
-        actionsSettings: { v: 1, actions: { 'acme.cli-approval/actions/inspect': { approvalRequiredSurfaces: ['cli'] } } },
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'acme.cli-approval/actions/inspect': { approvalRequiredSurfaces: ['cli'] } } }),
       });
       if (!attempt.matched) throw new Error('Expected the contributed Action to be available');
       return attempt.result;
