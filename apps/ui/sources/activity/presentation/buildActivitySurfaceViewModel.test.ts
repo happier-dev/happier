@@ -31,9 +31,9 @@ describe('buildActivitySurfaceViewModel', () => {
         expect(buildActivitySurfaceViewModel({ candidate: running, privacyMode: 'status_only' })).not.toHaveProperty('progressLabel');
     });
 
-    it('carries a held step as the ask only where previews show', () => {
+    it('uses the legacy invocation review reason and shares the ask only in previews', () => {
         const held = buildWorkflowActivityItem({ id: 'run-b', updatedAt: 2, metadata: null,
-            summary: createWorkflowRunSummaryFixture({ id: 'run-b', state: 'waiting_for_review', attentionRequired: true,
+            summary: createWorkflowRunSummaryFixture({ id: 'run-b', state: 'running', attentionRequired: true,
                 invocationAttentionRequired: true,
                 heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'Approve the production deploy' } }) }, SCOPE)!;
 

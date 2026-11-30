@@ -34,9 +34,9 @@ export function readWorkflowRunWorkStatusFacts(
     // interrupted Runs keep the outcome word, even when there is still a decision.
     const needsYou = state === 'waiting_for_review' || (inAttentionWindow === true && !isTerminalWorkflowRunState(state)
         && state !== 'interrupted' && state !== 'paused' && state !== 'pause_requested');
-    const holdWord = summary.heldStep?.kind === 'child_session_permission' ? t('status.permissionRequired')
-        : state === 'waiting_for_review' || summary.heldStep?.kind === 'waiting_for_review'
-            ? t('workflows.runState.waiting_for_review') : t('workStatus.buckets.needs_you');
+    const attentionWord = needsYou ? (summary.heldStep?.kind === 'child_session_permission' ? t('status.permissionRequired')
+        : state === 'waiting_for_review' || summary.heldStep
+            ? t('workflows.runState.waiting_for_review') : t('workStatus.buckets.needs_you')) : undefined;
     return {
         workflowCustodyState: summary.workflowCustodyState,
         ...context,
@@ -44,9 +44,9 @@ export function readWorkflowRunWorkStatusFacts(
         failureUnseen: summary.failureUnseen,
         invocationAttentionRequired: summary.invocationAttentionRequired,
         inAttentionWindow,
-        word: context.word ?? (needsYou ? holdWord
-            : presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
+        word: context.word ?? attentionWord
+            ?? presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
                 namePending: context.machineNamePending }, summary.startWaitReason)
-                ?? t(`workflows.runState.${state}`)),
+            ?? t(`workflows.runState.${state}`),
     };
 }

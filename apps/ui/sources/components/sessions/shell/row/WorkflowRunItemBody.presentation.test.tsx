@@ -63,13 +63,13 @@ it('renders distinct machine lines for Run-derived headers sharing the same proj
     for (const name of names) expect(screen.getTextContent()).toContain(name);
 });
 
-it('uses the shared attention word for a held Run before its attention window catches up', async () => {
+it('shows the review hold reason before the Run attention window catches up', async () => {
     const run = createWorkflowRunSummaryFixture({ id: 'held-run', state: 'waiting_for_review', attentionRequired: false });
     storage.setState({ profileScope: RUN_SCOPE });
     storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run,
         { kind: 'available', value: { title: 'Prepare the 0.3 release' } })], RUN_SCOPE);
     const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" />);
-    expect(screen.getTextContent()).toContain(t('workStatus.buckets.needs_you'));
+    expect(screen.getTextContent()).toContain(t('workflows.runState.waiting_for_review'));
     expect(screen.getTextContent()).toContain('Prepare the 0.3 release');
     expect(storage.getState().workflowRunsById[workflowRunStoreKey(run.id, RUN_SCOPE)]?.detail).toBeUndefined();
 });
