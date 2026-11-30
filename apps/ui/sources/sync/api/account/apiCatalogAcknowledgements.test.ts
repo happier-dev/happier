@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -49,7 +49,7 @@ describe('catalog mutation acknowledgement', () => {
     });
 
     it.each(['mcp', 'providers', 'acp', 'configurations', 'purposes', 'notifications', 'acknowledgements', 'saved-secrets', 'remote-hosts'] as const)(
-        'settles %s and publishes its acknowledged row while revalidation is pending', async domain => {
+        'settles %s and publishes its acknowledged row independently of revalidation', async domain => {
             const route = domain === 'configurations' || domain === 'purposes'
                 ? `/v1/account/entity-rows/connected-accounts/${domain}` : domain === 'providers'
                     ? PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 : domain === 'notifications' ? NOTIFICATION_CHANNELS_ROUTE_V1
@@ -68,6 +68,8 @@ describe('catalog mutation acknowledgement', () => {
                     : { key: domain, value: { v: 1, bindings: [] } };
             let committed = false;
             let refreshStarted = false;
+            let providerReadCount = 0;
+            let providerRevision = 5;
             let releaseRead!: () => void;
             const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
             const account = await restoreServerAccountForTest({ serverUrl: `https://ack-${domain}.example.test`,
@@ -91,6 +93,10 @@ describe('catalog mutation acknowledgement', () => {
                         if (init?.method === 'POST') {
                             committed = true;
                             return Response.json({ status: 'updated', revision: 5, cursor: 5 });
+                        }
+                        if (domain === 'providers') {
+                            providerReadCount += 1;
+                            return Response.json({ status: 'present', revision: providerRevision, content: { t: 'plain', v: record } });
                         }
                         if (committed) { refreshStarted = true; await heldRead; }
                         if (domain === 'saved-secrets') return Response.json({ resources: [] });
@@ -140,7 +146,20 @@ describe('catalog mutation acknowledgement', () => {
                         ? { key: 'configurations', value: { v: 1, entries: [] } } : { key: 'purposes', value: { v: 1, bindings: [] } }, expectedRevision: 4 });
                 }
                 void writing.then(value => { result = value; });
-                await expect.poll(() => refreshStarted).toBe(true);
+                if (domain === 'providers') {
+                    await writing;
+                    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                    const { readProviderCatalogForAction } = await import('@/sync/engine/settings/providerCatalogEngine');
+                    await expect(readProviderCatalogForAction(scope)).resolves.toMatchObject({ status: 'ready', revision: 5 });
+                    expect(providerReadCount).toBe(0);
+                    expect(getProviderCatalogSnapshot(scope)?.catalog).toMatchObject({ status: 'ready', revision: 5 });
+                    providerRevision = 6;
+                    publishHomeAccountChange(scope.serverId, [PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1]);
+                    await expect(readProviderCatalogForAction(scope)).resolves.toMatchObject({ status: 'ready', revision: 6 });
+                    expect(providerReadCount).toBe(1);
+                } else {
+                    await expect.poll(() => refreshStarted).toBe(true);
+                }
                 expect(result).toMatchObject({ status: 'updated', revision: 5 });
                 const projectedRevision = domain === 'mcp' ? getMcpServerCatalogSnapshot(scope).revision
                     : domain === 'providers' ? getProviderCatalogSnapshot(scope)?.revision
@@ -151,7 +170,7 @@ describe('catalog mutation acknowledgement', () => {
                 else if (domain === 'acknowledgements') expect(Object.values(getConnectedMetadataCatalog(scope).acknowledgementsByKey)).toContain(true);
                 else if (domain === 'saved-secrets') expect(getSavedSecretCatalogSnapshot(scope)?.data).toEqual([]);
                 else if (domain === 'remote-hosts') expect(getRemoteHostCatalogSnapshot(scope)?.data).toEqual([host]);
-                else expect(projectedRevision).toBe(5);
+                else expect(projectedRevision).toBe(domain === 'providers' ? 6 : 5);
             } finally {
                 releaseRead();
                 await writing;

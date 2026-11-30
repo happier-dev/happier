@@ -656,6 +656,12 @@ describe('ProviderConnectionAuthoringScreen', () => {
             )!.props.onChangeText('https://rejected.example.test/v1');
             await flushHookEffects();
         });
+        await React.act(async () => {
+            screen.findAllByType(FieldTextInput)
+                .find((field) => field.props.testID === 'settings-provider-authoring-endpoint-chat')
+                ?.props.onBlur?.();
+            await flushHookEffects();
+        });
         await waitForHomeGovernance(() => expect(screen.findAll(node => node.props.testID === 'provider-error:provider_connection_invalid').length).toBeGreaterThan(0));
         expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(true);
         expect(run).not.toHaveBeenCalled();
@@ -801,6 +807,12 @@ describe('ProviderConnectionAuthoringScreen', () => {
                 .find((field) => field.props.testID === 'settings-provider-authoring-endpoint-chat')
                 ?.props.onChangeText('https://account-a.example/v1');
             await flushHookEffects({ cycles: 1, turns: 2 });
+        });
+        await React.act(async () => {
+            screen.findAllByType(FieldTextInput)
+                .find((field) => field.props.testID === 'settings-provider-authoring-endpoint-chat')
+                ?.props.onBlur?.();
+            await flushHookEffects();
         });
         await waitForHomeGovernance(() => expect(describeProviderConnections).toHaveBeenLastCalledWith(expect.objectContaining({
             authoringPreview: expect.objectContaining({
@@ -1173,7 +1185,20 @@ describe('ProviderConnectionAuthoringScreen', () => {
         await React.act(async () => {
             screen.findAllByType(FieldTextInput).find(field =>
                 field.props.testID === 'settings-provider-authoring-endpoint-anthropic')
+                ?.props.onChangeText('https://messages.example');
+            await flushHookEffects();
+        });
+        await React.act(async () => {
+            screen.findAllByType(FieldTextInput).find(field =>
+                field.props.testID === 'settings-provider-authoring-endpoint-anthropic')
                 ?.props.onChangeText('https://messages.example.test');
+            await flushHookEffects();
+        });
+        expect(describeProviderConnections).not.toHaveBeenCalled();
+        await React.act(async () => {
+            screen.findAllByType(FieldTextInput).find(field =>
+                field.props.testID === 'settings-provider-authoring-endpoint-anthropic')
+                ?.props.onBlur?.();
             await flushHookEffects();
         });
 
@@ -1277,6 +1302,13 @@ describe('ProviderConnectionAuthoringScreen', () => {
             chat?.props.onChangeText('https://remote.gateway.example/v1');
             anthropic?.props.onChangeText('https://remote.gateway.example');
             await flushHookEffects({ cycles: 2, turns: 2 });
+        });
+        await React.act(async () => {
+            const endpointIds = [responses?.props.testID, chat?.props.testID, anthropic?.props.testID];
+            for (const field of screen.findAllByType(FieldTextInput)) {
+                if (field.props.testID && endpointIds.includes(field.props.testID)) field.props.onBlur?.();
+            }
+            await flushHookEffects();
         });
 
         const endpointOverrides = [

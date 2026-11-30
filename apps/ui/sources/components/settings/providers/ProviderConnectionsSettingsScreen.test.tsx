@@ -21,6 +21,8 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { answerTeamCredentialDiscoveryForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { expectHomePageReadCosts } from '@/dev/testkit/harness/expectHomePageReadCosts';
 import { teamCapabilitiesFixture, teamCredentialCatalogEntryFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -329,33 +331,41 @@ describe('ProviderConnectionsSettingsScreen', () => {
             .toContain('Boundary connection');
     });
 
-    it('replaces the retained daemon projection each time the index regains focus', async () => {
+    it('retains the daemon projection on warm focus and observes a fresh one on the next index open', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const pushPresentMachine = createMachineFixture({ ...machine, presenceProtocolVersion: 1 });
+        const machines = [pushPresentMachine, ...Array.from({ length: 599 }, (_, index) =>
+            createMachineFixture({ ...pushPresentMachine, id: `census-machine-${index}` }))];
+        await account.publishMachines(account.serverId, machines);
+        storage.getState().applySessions(Array.from({ length: 1_000 }, (_, index) => createSessionFixture({
+            id: `census-session-${index}`, serverId: account.serverId,
+            metadata: { path: '/repo', host: 'tester.local', machineId: machines[index % machines.length]!.id, flavor: 'codex' },
+        })));
         const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
-        const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
-        await waitForHomeGovernance(() => expect(findConnectionRow(screen, 'pc_a')).not.toBeNull());
-        expect(screen.findAllByType(Item).map((item) => item.props.title)).toContain('Acme');
-
-        const query = state.describeReply as {
-            data: ReturnType<typeof createProviderConnectionsDescribeFixture>;
-        };
-        query.data = createProviderConnectionsDescribeFixture({ connections: [] });
-        await screen.update(<ProviderConnectionsSettingsScreen active={false} />);
-        await screen.update(<ProviderConnectionsSettingsScreen active />);
-
-        await waitForHomeGovernance(() => expect(screen.findAllByType(Item).map((item) => item.props.title)).not.toContain('Acme'));
-
-        query.data = createProviderConnectionsDescribeFixture({
-            connections: [createProviderConnectionViewFixture({
-                connectionId: 'pc_returned',
-                displayName: 'Returned connection',
-                providerName: 'Returned connection',
-            })],
+        const describePath = RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE;
+        const rpc = { get requests() { return providerHarness.state.requests.map(request => ({ path: request.method })); } };
+        const query = state.describeReply as { data: ReturnType<typeof createProviderConnectionsDescribeFixture> };
+        const screen = await expectHomePageReadCosts({
+            home: rpc,
+            mount: () => renderScreen(<ProviderConnectionsSettingsScreen />),
+            leave: async mounted => {
+                query.data = createProviderConnectionsDescribeFixture({ connections: [createProviderConnectionViewFixture({
+                    connectionId: 'pc_returned', displayName: 'Returned connection', providerName: 'Returned connection',
+                })] });
+                await mounted.update(<ProviderConnectionsSettingsScreen active={false} />);
+            },
+            returnTo: <ProviderConnectionsSettingsScreen active />,
+            settled: mounted => expect(
+                findConnectionRow(mounted, 'pc_a') ?? findConnectionRow(mounted, 'pc_returned'),
+            ).not.toBeNull(),
+            cold: { [describePath]: 1 },
+            returning: { [describePath]: 0 },
         });
-        await screen.update(<ProviderConnectionsSettingsScreen active={false} />);
-        await screen.update(<ProviderConnectionsSettingsScreen active />);
-
-        await waitForHomeGovernance(() => expect(screen.findAllByType(Item).map((item) => item.props.title))
-            .toContain('Returned connection'));
+        expect(findConnectionRow(screen, 'pc_a')).not.toBeNull();
+        await screen.unmount();
+        const reopened = await renderScreen(<ProviderConnectionsSettingsScreen />);
+        await waitForHomeGovernance(() => expect(findConnectionRow(reopened, 'pc_returned')).not.toBeNull());
+        expect(providerConnectionReads()).toHaveLength(2);
     });
 
     it('pauses the collection focus return until Back reaches the collection route', async () => {

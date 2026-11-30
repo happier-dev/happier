@@ -78,9 +78,8 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 const GROUP_ADD_VERTICAL_REACH = { top: 8, bottom: 8 } as const;
 
 /** One mounted line of the rail; only the recycler's window renders its element (300 accounts mount a viewport). */
-type RailRow = Readonly<{ key: string; render: () => React.ReactElement }>;
+type RailRow = Readonly<{ key: string; render: (selection: ConnectedServicesSelection) => React.ReactElement }>;
 const railRowKey = (row: RailRow) => row.key;
-const renderRailRow = ({ item }: Readonly<{ item: RailRow }>) => item.render();
 const RAIL_LIST_STYLE = { flex: 1, minHeight: 0 } as const;
 const RAIL_LIST_CONTENT_STYLE = { paddingBottom: 16 } as const;
 
@@ -146,6 +145,11 @@ function isSignedOut(account: ConnectedServicesIndexAccount): boolean {
 export const ConnectedServicesRailView = React.memo(function ConnectedServicesRailView(props: ConnectedServicesRailViewProps) {
     const { theme } = useUnistyles();
     const { model, selection, present, labelsByKey } = props;
+    const expandedAccountServiceKey = selection.kind === 'account' ? selection.serviceKey : null;
+    const draftAccountServiceKey = selection.kind === 'accountDraft' ? selection.serviceKey : null;
+    const draftPoolServiceKey = selection.kind === 'poolDraft' ? selection.serviceKey : null;
+    const gatewayDraft = selection.kind === 'gatewayDraft';
+    const secretDraft = selection.kind === 'secretDraft';
     // Only declared Agent usage places a service under Agent sign-in; unknown accounts stay visible with tools.
     const accountCount = model.sheets.reduce((total, sheet) => total + sheet.accounts.length, 0);
 
@@ -188,12 +192,11 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     const rows = React.useMemo(() => {
         const agentSheets = model.sheets.filter((sheet) => sheet.section === 'agents');
         const pooled = agentSheets.flatMap((sheet) => sheet.pools.map((pool) => ({ sheet, pool })));
-        const selectedServiceKey = 'serviceKey' in selection ? selection.serviceKey : null;
-        const draftServiceKey = selection.kind === 'accountDraft' || selection.kind === 'poolDraft' ? selection.serviceKey : null;
+        const draftServiceKey = draftAccountServiceKey ?? draftPoolServiceKey;
         const isExpanded = (sheet: ConnectedServicesIndexSheet) => {
             if (sheet.serviceKey === draftServiceKey) return true;
             if (narrowed) return true;
-            if (sheet.serviceKey === selectedServiceKey && selection.kind === 'account') return true;
+            if (sheet.serviceKey === expandedAccountServiceKey) return true;
             return !toggled.has(sheet.serviceKey);
         };
         const toggle = (serviceKey: string) => setToggled((current) => {
@@ -205,14 +208,14 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
 
         // A draft for a service with nothing added yet (its first API key): the service is not a sheet, so it is
         // listed here only while drafting, open on its draft row, in the group it belongs to (lab `s2svc:key`).
-        const draftOnlyService = selection.kind === 'accountDraft' && !model.sheets.some((sheet) => sheet.serviceKey === draftServiceKey)
-            ? model.connectable.find((service) => service.serviceKey === draftServiceKey) ?? null
+        const draftOnlyService = draftAccountServiceKey && !model.sheets.some((sheet) => sheet.serviceKey === draftAccountServiceKey)
+            ? model.connectable.find((service) => service.serviceKey === draftAccountServiceKey) ?? null
             : null;
         // Same grouping as the sheets: only a service known to be an agent's sits under Agent sign-in.
         const draftOnlySection = draftOnlyService ? (draftOnlyService.section === 'agents' ? 'agents' : 'tools') : null;
         // Every line of the rail is one recycled row, so a long account list mounts only what the column shows.
         const rows: RailRow[] = [];
-        const add = (key: string, render: () => React.ReactElement) => rows.push({ key, render });
+        const add = (key: string, render: RailRow['render']) => rows.push({ key, render });
         const addDraftOnlyService = (section: 'agents' | 'tools') => {
             if (!draftOnlyService || draftOnlySection !== section) return;
             add(`service:${draftOnlyService.serviceKey}`, () => (
@@ -265,12 +268,12 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                 .filter(({ presentation }) => connectedServicesAccountMatchesSearch(sheet, presentation, needle))
                 .filter(({ account }) => matchesFilter(`${sheet.serviceKey}:${account.accountId}`)),
         })).filter(({ sheet, rows }) => !narrowed || rows.length > 0
-            || (sheet.serviceKey === draftServiceKey && selection.kind === 'accountDraft'));
+            || sheet.serviceKey === draftAccountServiceKey);
         const visibleAgentServices = visibleServices.filter(({ sheet }) => sheet.section === 'agents');
         const visibleToolServices = visibleServices.filter(({ sheet }) => sheet.section !== 'agents');
 
         const addService = ({ sheet, rows: accountRows }: typeof visibleServices[number], expandable: boolean, withContext: boolean) => {
-            const drafting = sheet.serviceKey === draftServiceKey && selection.kind === 'accountDraft';
+            const drafting = sheet.serviceKey === draftAccountServiceKey;
             const open = (expandable || drafting) && isExpanded(sheet);
             // A folded service speaks for its accounts once: the strongest state they hold (P8 rollup).
             const signedOut = sheet.accounts.filter(isSignedOut).length;
@@ -283,8 +286,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                     testID={`connected-services-rail:service-rollup:${sheet.serviceKey}`}
                 />
             ) : null;
-            const serviceSelected = selection.kind === 'service' && selection.serviceKey === sheet.serviceKey;
-            add(`service:${sheet.serviceKey}`, () => (
+            add(`service:${sheet.serviceKey}`, selection => (
                 <CollectionNavigationRow
                     rowRole="item"
                     testID={`connected-services-rail:service:${sheet.serviceKey}`}
@@ -294,7 +296,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                     disclosure={expandable || drafting ? { expanded: open } : null}
                     status={rollup}
                     count={sheet.accounts.length > 0 ? sheet.accounts.length : null}
-                    selected={serviceSelected}
+                    selected={selection.kind === 'service' && selection.serviceKey === sheet.serviceKey}
                     // Another account of this service, from where its accounts are listed (owner 10-30: always shown;
                     // its draft says what it needs when no machine can run the sign-in yet).
                     rightElement={onAddAccount ? groupAdd(
@@ -318,16 +320,13 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
             }
             if (open) {
                 for (const { account, presentation } of accountRows) {
-                    const selected = selection.kind === 'account'
-                        && selection.serviceKey === sheet.serviceKey
-                        && selection.accountId === account.accountId;
                     // Every account reads the same way (owner 10-31): its email, then its name and plan. A tool
                     // with no email keeps its own identity beside its name.
                     const context = presentation.listName
                         ?? (withContext && presentation.identityLabel && presentation.identityLabel !== presentation.title
                             ? presentation.identityLabel
                             : null);
-                    add(`account:${sheet.serviceKey}:${account.accountId}`, () => (
+                    add(`account:${sheet.serviceKey}:${account.accountId}`, selection => (
                         <RailAccountRow
                             testID={`connected-services-rail:account:${sheet.serviceKey}:${account.accountId}`}
                             sheet={sheet}
@@ -336,8 +335,9 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                             context={context}
                             accessibilityLabel={t('connectedServicesCollection.railAccountLabel', { service: sheet.label, account: presentation.listTitle })}
                             meta={renderAccountMeta ? renderAccountMeta(sheet, account) : undefined}
-                            selected={selected}
-                            onPress={() => onOpenAccount(sheet, account.accountId)}
+                            selected={selection.kind === 'account' && selection.serviceKey === sheet.serviceKey
+                                && selection.accountId === account.accountId}
+                            onOpenAccount={onOpenAccount}
                         />
                     ));
                 }
@@ -353,12 +353,12 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
             || presentConnectedServicesIndexPool(sheet, pool, labelsByKey).toLowerCase().includes(needle)
             || sheet.label.toLowerCase().includes(needle))
             && (!filterActive || sheet.accounts.some((account) => matchesFilter(`${sheet.serviceKey}:${account.accountId}`))));
-        const poolDraftSheet = selection.kind === 'poolDraft'
-            ? agentSheets.find((sheet) => sheet.serviceKey === selection.serviceKey) ?? null
+        const poolDraftSheet = draftPoolServiceKey
+            ? agentSheets.find((sheet) => sheet.serviceKey === draftPoolServiceKey) ?? null
             : null;
 
         // Beside a detail, the way back to the overview leads the column (lab `cr` aRail), as on Providers.
-        add('overview', () => (
+        add('overview', selection => (
             <CollectionIndexRow
                 testID="connected-services-rail:overview-row"
                 selected={selection.kind === 'index'}
@@ -399,7 +399,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                     ? sheet.accounts.find((account) => account.accountId === pool.activeConnectedAccountId) ?? null
                     : null;
                 const activeTitle = active ? presentConnectedServicesIndexAccount(sheet, active, labelsByKey, present).title : null;
-                add(`pool:${sheet.serviceKey}:${pool.ref.groupId}`, () => (
+                add(`pool:${sheet.serviceKey}:${pool.ref.groupId}`, selection => (
                     <CollectionNavigationRow
                         testID={`connected-services-rail:pool:${sheet.serviceKey}:${pool.ref.groupId}`}
                         surface="page"
@@ -415,7 +415,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                 ));
             }
         }
-        if (!filterActive && (visibleGateways.length > 0 || selection.kind === 'gatewayDraft'
+        if (!filterActive && (visibleGateways.length > 0 || gatewayDraft
             || (!needle && (onAddGateway || renderAddGateway || gatewaysLoading || gatewaysUnavailable)))) {
             add('group:gateways', () => (
                 <CollectionListGroupLabel
@@ -427,7 +427,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                             : undefined}
                 />
             ));
-            if (selection.kind === 'gatewayDraft') {
+            if (gatewayDraft) {
                 add('gateway-draft', () => (
                     <CollectionDraftRow
                         rowRole="item"
@@ -448,7 +448,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                 ));
             }
             for (const gateway of visibleGateways) {
-                add(`gateway:${gateway.connectionId}`, () => (
+                add(`gateway:${gateway.connectionId}`, selection => (
                     <CollectionNavigationRow
                         testID={`connected-services-rail:gateway:${gateway.connectionId}`}
                         surface="page"
@@ -479,14 +479,14 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                 ));
             }
         }
-        if (secrets && !filterActive && (!needle || visibleSecrets.length > 0 || selection.kind === 'secretDraft')) {
+        if (secrets && !filterActive && (!needle || visibleSecrets.length > 0 || secretDraft)) {
             add('group:secrets', () => (
                 <CollectionListGroupLabel
                     title={t('connectedServicesCollection.secretsGroup')}
                     trailing={renderNewSecret ? renderNewSecret((onPress) => groupAdd('connected-services-rail:new-secret', t('connectedServicesCollection.newSecret'), onPress)) : undefined}
                 />
             ));
-            if (selection.kind === 'secretDraft') {
+            if (secretDraft) {
                 add('secret-draft', () => (
                     <CollectionDraftRow
                         rowRole="item"
@@ -513,7 +513,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                 ));
             }
             for (const entry of visibleSecrets) {
-                add(`secret:${entry.ref}`, () => (
+                add(`secret:${entry.ref}`, selection => (
                     <CollectionNavigationRow
                         testID={`connected-services-rail:secret:${entry.ref}`}
                         surface="page"
@@ -529,11 +529,13 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
         }
         return rows;
     }, [
-        draftTitles, filterActive, gateways, gatewaysLoading, gatewaysUnavailable, labelsByKey, matchesFilter,
+        draftAccountServiceKey, draftPoolServiceKey, draftTitles, expandedAccountServiceKey, filterActive,
+        gatewayDraft, gateways, gatewaysLoading, gatewaysUnavailable, labelsByKey, matchesFilter,
         model, narrowed, needle, npmProfilesVisible, onAddAccount, onAddGateway, onOpenAccount, onOpenGateway,
         onOpenIndex, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, present, renderAccountMeta,
-        renderAddGateway, renderNewPool, renderNewSecret, secrets, selection, settled, theme, toggled,
+        renderAddGateway, renderNewPool, renderNewSecret, secretDraft, secrets, settled, theme, toggled,
     ]);
+    const renderRailRow = React.useCallback(({ item }: Readonly<{ item: RailRow }>) => item.render(selection), [selection]);
 
     // "+" opens the add menu (or connects a service when no menu is supplied).
     const { renderConnect, onConnect, identitiesHidden, onSetIdentitiesHidden } = props;
@@ -624,7 +626,7 @@ const RailAccountRow = React.memo(function RailAccountRow(props: Readonly<{
     /** A fixture's end slot; live rows read their own. */
     meta?: React.ReactNode;
     selected: boolean;
-    onPress: () => void;
+    onOpenAccount: ConnectedServicesRailViewProps['onOpenAccount'];
 }>) {
     const recordedMode = props.account.kind === 'qualified' ? resolveConnectedAccountAccessMode(props.account.profile) : null;
     const live = props.meta === undefined && !isSignedOut(props.account) && props.account.kind === 'qualified' && recordedMode?.kind !== 'apiKey';
@@ -661,7 +663,8 @@ function RailAccountRowView(props: Readonly<{
     accessibilityLabel: string;
     status: React.ReactNode;
     selected: boolean;
-    onPress: () => void;
+    onOpenAccount: ConnectedServicesRailViewProps['onOpenAccount'];
+    account: ConnectedServicesIndexAccount;
 }>) {
     const subtitle = [props.context, props.plan].filter(Boolean).join(' · ');
     return (
@@ -675,7 +678,7 @@ function RailAccountRowView(props: Readonly<{
             accessibilityLabel={props.accessibilityLabel}
             status={props.status}
             selected={props.selected}
-            onPress={props.onPress}
+            onPress={() => props.onOpenAccount(props.sheet, props.account.accountId)}
         />
     );
 }

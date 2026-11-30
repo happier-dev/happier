@@ -918,6 +918,79 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(materialReads).toBe(0);
     });
 
+    it('does not repeat service facts on a same-service account switch', async () => {
+        const [first, second] = ['account-1', 'account-2'].map(accountId => QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
+            revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null,
+        }));
+        const serviceMode = { ...configuredMode, configuration: { ...configuredMode.configuration!, scope: 'service' as const } };
+        installDescription({ ...described, accounts: [first!, second!], descriptor: { ...described.descriptor,
+            authentication: { ...authentication, modes: [...authentication.modes, serviceMode] } } });
+        const configurationPath = `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`;
+        const previousHttp = handleHttp;
+        handleHttp = async (url, init) => new URL(String(url)).pathname === configurationPath
+            ? Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { key: 'configurations', value: {
+                v: 1, entries: [{ service, modeId: serviceMode.id, revision: 'config-1', values: { endpoint: 'https://service.example' }, secretRefs: {} }],
+            } } } })
+            : previousHttp(url, init);
+        const configurationReads = () => httpRequests.filter(url => url.pathname === configurationPath);
+        const element = () => <InjectedAuthProvider credentials={account.credentials}><ConnectedAccountServiceView /></InjectedAuthProvider>;
+        const descriptions = () => controlCommands.filter(command => command.operation === 'describeService');
+        platform.params = { ...service, accountId: first!.ref.accountId };
+        const screen = await renderScreen(element());
+        try {
+            await vi.waitFor(() => expect(descriptions()).toHaveLength(1));
+            await vi.waitFor(() => expect(configurationReads()).toHaveLength(1));
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
+            platform.params = { ...service, accountId: second!.ref.accountId };
+            await screen.update(element());
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
+            expect(descriptions()).toHaveLength(1);
+            expect(configurationReads()).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
+
+    it('retires the first account’s reconnect presentation on a same-service switch', async () => {
+        const first = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'first' },
+            status: 'needs_reauth', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
+            configurationReady: true, configurationRevision: null });
+        const second = QualifiedConnectedAccountProfileV4Schema.parse({ ...first, ref: { service, accountId: 'second' },
+            status: 'connected' });
+        installDescription({ ...described, accounts: [first, second], descriptor: { ...described.descriptor,
+            authentication: { defaultModeId: 'oauth', modes: [configuredMode] } } });
+        storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [first, second] });
+        let pending = true;
+        handleControl = command => command.operation === 'listPendingAttempts'
+            ? { status: 'pendingAttempts', attempts: pending ? [{ attemptId: 'first-reconnect', kind: 'oauth', modeId: 'oauth',
+                intent: 'reconnect', phase: 'awaitingOAuth', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] : [] }
+            : description;
+        handleAuthentication = () => ({ status: 'awaitingOAuth', attemptId: 'first-reconnect',
+            authorizationUrl: 'https://provider.example/authorize', callbackUrl: 'http://127.0.0.1:4000/auth/callback' });
+        await installNativeConfigurationAttemptBoundary();
+        const accountScreen = () => <InjectedAuthProvider credentials={account.credentials}><ConnectedAccountServiceView /></InjectedAuthProvider>;
+        platform.params = { ...service, accountId: first.ref.accountId };
+        const screen = await renderScreen(accountScreen());
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:sign-in-pending')).not.toBeNull());
+            await screen.pressByTestIdAsync('qualified-account-detail:sign-in-pending:continue');
+            expect(screen.findHostByTestId('connected-account-oauth:open')).not.toBeNull();
+            pending = false;
+            const reads = controlCommands.filter(command => command.operation === 'listPendingAttempts').length;
+            platform.params = { ...service, accountId: second.ref.accountId };
+            await screen.update(accountScreen());
+            await vi.waitFor(() => expect(controlCommands.filter(command => command.operation === 'listPendingAttempts')).toHaveLength(reads + 1));
+            expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
+            expect(screen.findHostByTestId('connected-account-oauth:open')).toBeNull();
+            expect(screen.findHostByTestId('qualified-account-detail:sign-in-pending')).toBeNull();
+            expect(authenticationCommands.filter(command => command.operation === 'read')).toEqual([
+                { operation: 'read', attemptId: 'first-reconnect' },
+            ]);
+        } finally { await screen.unmount(); }
+    });
+
     it('does not rerender Account detail for an unrelated Profile publication', async () => {
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({
             ref: { service, accountId: 'account-1' }, status: 'connected', authenticationModeId: 'manual',

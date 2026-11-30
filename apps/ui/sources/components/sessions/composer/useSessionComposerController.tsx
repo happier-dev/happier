@@ -965,7 +965,7 @@ export function useSessionComposerController({
     const providerModelProjection = useProviderModelProjection({
         enabled: providersFeatureEnabled && providerAgentTargetKey !== null,
         // Demand is the open picker; a hidden surface's picker closes, so focus adds nothing here.
-        active: providerModelPickerDemanded,
+        open: providerModelPickerDemanded,
         machineId: typeof machineId === 'string' ? machineId : null,
         serverId: sessionRouteServerId,
         agentTargetKey: providerAgentTargetKey,

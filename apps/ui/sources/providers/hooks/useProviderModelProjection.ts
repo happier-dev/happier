@@ -1,6 +1,7 @@
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connected-account-purposes';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import * as React from 'react';
+import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
@@ -52,6 +53,8 @@ type ProjectionState = Readonly<{
 export function useProviderModelProjection(input: Readonly<{
     enabled: boolean;
     active?: boolean;
+    /** When a retained panel closes, its next logical open reads again. */
+    open?: boolean;
     machineId: string | null;
     serverId: string | null;
     agentTargetKey: string | null;
@@ -83,8 +86,9 @@ export function useProviderModelProjection(input: Readonly<{
     });
     const generation = React.useRef(0);
     const pendingRead = React.useRef<AbortController | null>(null);
-    const activeRef = React.useRef(input.active !== false);
-    activeRef.current = input.active !== false;
+    const active = input.active !== false && input.open !== false;
+    const activeRef = React.useRef(active);
+    activeRef.current = active;
     const selectionKey = providerSelection ? sessionModelSelectionKey(providerSelection) : '';
     const favoriteKeys = input.favoriteSelections?.map(sessionModelSelectionKey) ?? [];
     const accountScopeKey = resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : input.serverId;
@@ -109,13 +113,13 @@ export function useProviderModelProjection(input: Readonly<{
         && (accountLifetime?.isCurrent() ?? true)
         ? getProviderModelProjectionSnapshot(binding.scope, binding.credentialKey, scopeKey) : null,
     [accountLifetime, binding, scopeEnabled, scopeKey]);
-    const subscribeSnapshot = React.useCallback((listener: () => void) => scopeEnabled && input.active !== false && binding?.credentialKey && binding.isCurrent()
+    const subscribeSnapshot = React.useCallback((listener: () => void) => scopeEnabled && active && binding?.credentialKey && binding.isCurrent()
         ? subscribeProviderModelProjectionSnapshot(binding.scope, binding.credentialKey, scopeKey, listener) : () => {},
-    [binding, input.active, scopeEnabled, scopeKey]);
+    [binding, active, scopeEnabled, scopeKey]);
     const data = React.useSyncExternalStore(subscribeSnapshot, readSnapshot, readSnapshot);
     useProviderModelQueryRetention(scopeEnabled ? binding?.scope ?? null : null, binding?.credentialKey ?? null, scopeKey);
     const error = stateMatchesScope ? state.error : null;
-    const loading = input.active !== false && scopeEnabled
+    const loading = active && scopeEnabled
         && (resolution.kind === 'resolving' || resolution.kind === 'bound')
         && (!ready || !stateMatchesScope || state.loading);
     const status: ProviderModelProjectionStatus = !scopeEnabled
@@ -241,24 +245,25 @@ export function useProviderModelProjection(input: Readonly<{
         await refreshWithResult();
     }, [refreshWithResult]);
 
-    React.useEffect(() => {
-        void refreshWithResult(false);
-        return () => {
-            generation.current += 1;
-            pendingRead.current?.abort();
-            pendingRead.current = null;
-        };
-    }, [accountLifetime, input.active, refreshWithResult, scopeKey]);
+    const readOnOpen = React.useCallback(async () => (await refreshWithResult(false))?.status === 'success', [refreshWithResult]);
+    const cancelRead = React.useCallback(() => {
+        generation.current += 1;
+        const interrupted = pendingRead.current !== null;
+        pendingRead.current?.abort();
+        pendingRead.current = null;
+        return interrupted;
+    }, []);
+    useProviderReadOnOpen(scopeEnabled && input.open !== false, active, readOnOpen, cancelRead);
 
     // Cold reads can reach a Home before its Machine transport reconnects.
     // Retry the same scoped read when that transport reports recovery.
     React.useEffect(() => {
-        if (!scopeEnabled || input.active === false || !input.machineId || !binding
+        if (!scopeEnabled || !active || !input.machineId || !binding
             || error?.code !== 'provider_machine_unavailable') return;
         return subscribeMachineRpcRecovery({
             machineId: input.machineId, serverId: binding.scope.serverId, expectedAccountId: binding.scope.accountId,
         }, () => { if (!pendingRead.current) void refreshWithResult(false); });
-    }, [binding, error?.code, input.active, input.machineId, refreshWithResult, scopeEnabled]);
+    }, [binding, error?.code, active, input.machineId, refreshWithResult, scopeEnabled]);
 
     return {
         data, error,

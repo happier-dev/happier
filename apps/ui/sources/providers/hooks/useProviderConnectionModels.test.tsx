@@ -128,7 +128,7 @@ describe('useProviderConnectionModels', () => {
             });
         });
         const hook = await renderHook((props: { active: boolean }) => useProviderConnectionModels({
-            enabled: true, active: props.active, machineId: 'machine-a', serverId, connectionId: 'pc_a',
+            enabled: true, open: props.active, machineId: 'machine-a', serverId, connectionId: 'pc_a',
         }), { initialProps: { active: true } });
         await flushHookEffects();
         expect(hook.getCurrent().loading).toBe(true);
@@ -175,6 +175,21 @@ describe('useProviderConnectionModels', () => {
         expect(rendered.getCurrent().models).toBe(rows);
         expect(rendered.getCurrent().refresh).toBe(refresh);
         expect(rendered.getCurrent().refreshWithResult).toBe(refreshWithResult);
+        await rendered.rerender({ active: true });
+        await flushHookEffects();
+        expect(describeProviderConnectionModels).toHaveBeenCalledTimes(1);
+
+        describeProviderConnectionModels.mockImplementationOnce((_request: unknown, signal?: AbortSignal) =>
+            new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })));
+        let pending: Promise<void> | undefined;
+        await act(async () => { pending = refresh(); });
+        expect(rendered.getCurrent().loading).toBe(true);
+        await rendered.rerender({ active: false });
+        await pending;
+        await rendered.rerender({ active: true });
+        await flushHookEffects();
+        expect(rendered.getCurrent().loading).toBe(false);
+        expect(describeProviderConnectionModels).toHaveBeenCalledTimes(3);
     });
 
     beforeEach(async () => {

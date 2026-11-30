@@ -207,6 +207,49 @@ function createLinkedAbortController(parentSignal: AbortSignal): Readonly<{
     };
 }
 
+function useConnectedAccountControllerLifetime(operationAbortControllerRef?: React.RefObject<AbortController | null>) {
+    const activeControllerRef = React.useRef(true);
+    const accountLifetime = React.useMemo(
+        () => captureActiveServerAccountScopeCurrentness(),
+        [],
+    );
+    const accountAbortLifetime = React.useMemo(() => ({ controller: new AbortController() }), []);
+    const getAccountSignal = React.useCallback(() => accountAbortLifetime.controller.signal, [accountAbortLifetime]);
+    const isAccountControllerCurrent = React.useCallback(() => (
+        'scope' in accountLifetime
+        && activeControllerRef.current
+        && !getAccountSignal().aborted
+        && accountLifetime.isCurrent()
+    ), [accountLifetime, getAccountSignal]);
+    const assertCapturedAccountCurrent = React.useCallback(() => {
+        if (!accountLifetime.isCurrent()) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+    }, [accountLifetime]);
+    React.useEffect(() => {
+        // A replay renews this mounted view's interest, never a retired Account.
+        if (accountAbortLifetime.controller.signal.aborted) accountAbortLifetime.controller = new AbortController();
+        const controller = accountAbortLifetime.controller;
+        activeControllerRef.current = true;
+        const registration = accountLifetime.onRetire(() => {
+            activeControllerRef.current = false;
+            controller.abort();
+            operationAbortControllerRef?.current?.abort();
+        });
+        return () => {
+            activeControllerRef.current = false;
+            registration.dispose();
+            controller.abort();
+            operationAbortControllerRef?.current?.abort();
+        };
+    }, [accountAbortLifetime, accountLifetime, operationAbortControllerRef]);
+    return { accountLifetime, getAccountSignal, isAccountControllerCurrent, assertCapturedAccountCurrent };
+}
+
+type ServiceConfigurationObservation = Readonly<{
+    description: ServiceDescription;
+    statuses: ServiceConfigurationStatusByModeId;
+}>;
+const emptyServiceConfigurationStatuses: ServiceConfigurationStatusByModeId = Object.freeze({});
+
 type ConnectedAccountServiceControllerProps = Readonly<{
     params: ReturnType<typeof useLocalSearchParams>;
     connectedServicesRegistry:
@@ -222,6 +265,11 @@ type ConnectedAccountServiceControllerProps = Readonly<{
      * and reports the connected account. Device codes require explicit intent.
      */
     panel?: ConnectedAccountSetupPanelIntent;
+    serviceFacts?: Readonly<{
+        description: ReturnType<typeof useConnectedAccountServiceDescription>;
+        configuration: ServiceConfigurationObservation | null;
+        setConfiguration: React.Dispatch<React.SetStateAction<ServiceConfigurationObservation | null>>;
+    }>;
 }>;
 
 /** What a setup panel asks the controller for, and how it hears back. */
@@ -333,10 +381,7 @@ const ConnectedAccountServiceController = React.memo(
     const [describedOperation, setDescribedOperation] = React.useState<Readonly<{
         description: ServiceDescription; signal: AbortSignal;
     }> | null>(null);
-    const [
-        serviceConfigurationStatusByModeId,
-        setServiceConfigurationStatusByModeId,
-    ] = React.useState<ServiceConfigurationStatusByModeId>({});
+    const [localServiceConfiguration, setLocalServiceConfiguration] = React.useState<ServiceConfigurationObservation | null>(null);
     const [attempt, setAttempt] = React.useState<ConnectedAccountAttemptResponse | null>(null);
     // Pending replies omit the already issued code. Keep only that display projection for the
     // same attempt; the daemon response remains the lifecycle authority.
@@ -416,40 +461,9 @@ const ConnectedAccountServiceController = React.memo(
     const setupAttemptEpochRef = React.useRef(0);
     const flowGenerationRef = React.useRef(0);
     const discoveredScopeRef = React.useRef<string | null>(null);
-    const activeControllerRef = React.useRef(true);
-    const accountLifetime = React.useMemo(
-        () => captureActiveServerAccountScopeCurrentness(),
-        [],
-    );
-    const accountAbortLifetime = React.useMemo(() => ({ controller: new AbortController() }), []);
-    const getAccountSignal = React.useCallback(() => accountAbortLifetime.controller.signal, [accountAbortLifetime]);
     const operationAbortControllerRef = React.useRef<AbortController | null>(null);
-    const isAccountControllerCurrent = React.useCallback(() => (
-        'scope' in accountLifetime
-        && activeControllerRef.current
-        && !getAccountSignal().aborted
-        && accountLifetime.isCurrent()
-    ), [accountLifetime, getAccountSignal]);
-    const assertCapturedAccountCurrent = React.useCallback(() => {
-        if (!accountLifetime.isCurrent()) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
-    }, [accountLifetime]);
-    React.useEffect(() => {
-        // A replay renews this mounted view's interest, never a retired Account.
-        if (accountAbortLifetime.controller.signal.aborted) accountAbortLifetime.controller = new AbortController();
-        const controller = accountAbortLifetime.controller;
-        activeControllerRef.current = true;
-        const registration = accountLifetime.onRetire(() => {
-            activeControllerRef.current = false;
-            controller.abort();
-            operationAbortControllerRef.current?.abort();
-        });
-        return () => {
-            activeControllerRef.current = false;
-            registration.dispose();
-            controller.abort();
-            operationAbortControllerRef.current?.abort();
-        };
-    }, [accountAbortLifetime, accountLifetime]);
+    const { accountLifetime, getAccountSignal, isAccountControllerCurrent, assertCapturedAccountCurrent } =
+        useConnectedAccountControllerLifetime(operationAbortControllerRef);
     const onDescriptionError = React.useCallback((error: unknown) => {
         setErrorCode(readConnectedServiceSettingsErrorCode(error) ?? 'connected_account_service_description_unavailable', 'load',
             readConnectedServiceSettingsErrorRequestId(error));
@@ -462,15 +476,15 @@ const ConnectedAccountServiceController = React.memo(
     const selectedDescriptionMachineId = hasExplicitAuthenticationIntent
         && targetSelection.selectedTargetServerMatchesActiveAccount
         ? targetSelection.selectedTarget?.machineId : undefined;
-    const accountServiceDescription = useConnectedAccountServiceDescription({
+    const localServiceDescription = useConnectedAccountServiceDescription({
         serverId, expectedAccountId: 'scope' in accountLifetime ? accountLifetime.scope.accountId : null,
         service, selectedMachineId: selectedDescriptionMachineId,
-        modeId: activeModeId ?? (preparesInitialClientConfiguration ? selectedSetupMode.id : null),
         ...(expectedActiveServer ? { expectedActiveServer } : {}),
         getSignal: getAccountSignal, assertCurrent: assertCapturedAccountCurrent,
         isCurrent: isAccountControllerCurrent, onError: onDescriptionError,
-        enabled: exactRoute && accountDirectMode === null,
+        enabled: !controllerProps.serviceFacts && exactRoute && accountDirectMode === null,
     });
+    const accountServiceDescription = controllerProps.serviceFacts?.description ?? localServiceDescription;
     const accountDescriptionResponse = accountServiceDescription.current?.result.description;
     const accountDescription = accountDescriptionResponse?.status === 'described' ? accountDescriptionResponse : null;
     const accountAuthenticationModes = accountServiceDescription.current?.result.accountAuthenticationModes;
@@ -560,6 +574,9 @@ const ConnectedAccountServiceController = React.memo(
             setErrorCode(null);
         }
     }, [accountAuthenticationModes, accountDescriptionResponse, accountDirectMode, accountServiceDescription.current, setErrorCode]);
+    React.useEffect(() => {
+        if (accountServiceDescription.loadError) onDescriptionError(accountServiceDescription.loadError.cause);
+    }, [accountServiceDescription.loadError, onDescriptionError]);
     const isControllerCurrent = React.useCallback(() => (
         isAccountControllerCurrent() && !getLifecycleSignal().aborted
     ), [isAccountControllerCurrent, getLifecycleSignal]);
@@ -662,7 +679,7 @@ const ConnectedAccountServiceController = React.memo(
         // Service settings and their draft belong to the Account, including an in-flight save.
         if (configuration?.target.kind !== 'service') {
             setConfiguration(null);
-            setServiceConfigurationStatusByModeId({});
+            setLocalServiceConfiguration(null);
             setBusy(false);
             setErrorCode(null);
         }
@@ -839,50 +856,59 @@ const ConnectedAccountServiceController = React.memo(
         return () => request.dispose();
     }, [accountServiceDescription.current, description, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, onDescriptionError, panelIntent?.kind, refreshDescription, selectedDescriptionMachineId]);
 
+    // Only the settled read for this shared description survives the flow. Dispatch,
+    // refusal presentation and in-flight cancellation stay with the invoking flow.
+    const sharedServiceFacts = description === accountDescription ? controllerProps.serviceFacts : undefined;
+    const serviceConfiguration = sharedServiceFacts ? sharedServiceFacts.configuration : localServiceConfiguration;
+    const setServiceConfiguration = sharedServiceFacts?.setConfiguration ?? setLocalServiceConfiguration;
+    const hasSharedServiceConfiguration = sharedServiceFacts?.configuration?.description === description;
+    const serviceConfigurationStatusByModeId = serviceConfiguration && serviceConfiguration.description === description
+        ? serviceConfiguration.statuses : emptyServiceConfigurationStatuses;
     React.useEffect(() => {
-        if (!description) return;
+        if (!description || hasSharedServiceConfiguration) return;
         const result = description;
+        const modes = result.descriptor.authentication.modes.filter(mode => mode.configuration?.scope === 'service');
+        if (modes.length === 0) return;
         const request = createLinkedAbortController(getLifecycleSignal());
         const signal = request.signal;
         void Promise.all(
-            result.descriptor.authentication.modes
-                .filter((mode) => mode.configuration?.scope === 'service')
-                .map(async (mode) => {
-                    try {
-                        const execution = await executeAction('connectedServices.configuration.get',
-                            { service: result.service, modeId: mode.id }, { signal });
-                        if (!execution.ok) throw Object.assign(new Error(execution.error), { code: execution.errorCode });
-                        const configurationResult = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.get'].parse(execution.result);
-                        const current =
-                            configurationResult.target.kind === 'service'
-                            && configurationResult.target.service.pluginId
-                                === result.service.pluginId
-                            && configurationResult.target.service.localId
-                                === result.service.localId
-                            && configurationResult.target.modeId === mode.id
-                            && configurationResult.mode.id === mode.id;
-                        return [
-                            mode.id,
-                            current
-                                ? configurationResult.configuration.status
-                                : 'configurationRequired',
-                        ] as const;
-                    } catch (error) {
-                        if (signal.aborted) throw error;
-                        return [
-                            mode.id,
-                            'configurationRequired',
-                        ] as const;
-                    }
-                }),
+            modes.map(async (mode) => {
+                try {
+                    const execution = await executeAction('connectedServices.configuration.get',
+                        { service: result.service, modeId: mode.id }, { signal });
+                    if (!execution.ok) throw Object.assign(new Error(execution.error), { code: execution.errorCode });
+                    const configurationResult = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.get'].parse(execution.result);
+                    const current =
+                        configurationResult.target.kind === 'service'
+                        && configurationResult.target.service.pluginId
+                            === result.service.pluginId
+                        && configurationResult.target.service.localId
+                            === result.service.localId
+                        && configurationResult.target.modeId === mode.id
+                        && configurationResult.mode.id === mode.id;
+                    return [
+                        mode.id,
+                        current
+                            ? configurationResult.configuration.status
+                            : 'configurationRequired',
+                    ] as const;
+                } catch (error) {
+                    if (signal.aborted) throw error;
+                    return [
+                        mode.id,
+                        'configurationRequired',
+                    ] as const;
+                }
+            }),
         ).then(entries => {
             if (!isControllerCurrent() || signal.aborted) return;
-            setServiceConfigurationStatusByModeId(Object.freeze(Object.fromEntries(entries)));
+            setServiceConfiguration({ description: result, statuses: Object.freeze(Object.fromEntries(entries)) });
         }).catch(error => {
             if (isControllerCurrent() && !signal.aborted) onDescriptionError(error);
         });
         return () => request.dispose();
-    }, [description, executeAction, isControllerCurrent, getLifecycleSignal, onDescriptionError]);
+    }, [description, executeAction, hasSharedServiceConfiguration, isControllerCurrent, getLifecycleSignal,
+        onDescriptionError, setServiceConfiguration]);
 
 
     /** Cancels an abandoned attempt without showing its reply: its setup flow is gone. */
@@ -2209,6 +2235,42 @@ const ConnectedAccountServiceController = React.memo(
     );
 });
 
+function ConnectedAccountDetailServiceShell(
+    props: Omit<ConnectedAccountServiceControllerProps, 'panel' | 'serviceFacts'> & Readonly<{
+        service: NonNullable<ReturnType<typeof resolveQualifiedConnectedAccountSettingsRoute>>['service'];
+        flowKey: string;
+    }>,
+) {
+    const { service, flowKey, ...flowProps } = props;
+    const { activeServer, targetSelection } = flowProps;
+    const { accountLifetime, getAccountSignal, isAccountControllerCurrent, assertCapturedAccountCurrent } =
+        useConnectedAccountControllerLifetime();
+    const serverId = asStringParam(activeServer.serverId);
+    const expectedActiveServer = React.useMemo(
+        () => ({ serverId, generation: activeServer.generation }),
+        [activeServer.generation, serverId],
+    );
+    const serviceRef = React.useMemo(
+        () => ({ pluginId: service.pluginId, localId: service.localId }),
+        [service.localId, service.pluginId],
+    );
+    const description = useConnectedAccountServiceDescription({
+        serverId,
+        expectedAccountId: 'scope' in accountLifetime ? accountLifetime.scope.accountId : null,
+        service: serviceRef,
+        selectedMachineId: targetSelection.selectedTargetServerMatchesActiveAccount
+            ? targetSelection.selectedTarget?.machineId : undefined,
+        expectedActiveServer,
+        getSignal: getAccountSignal,
+        assertCurrent: assertCapturedAccountCurrent,
+        isCurrent: isAccountControllerCurrent,
+        enabled: true,
+    });
+    const [configuration, setConfiguration] = React.useState<ServiceConfigurationObservation | null>(null);
+    return <ConnectedAccountServiceController key={flowKey} {...flowProps}
+        serviceFacts={{ description, configuration, setConfiguration }} />;
+}
+
 export function ConnectedAccountServiceView() {
     const params = useLocalSearchParams();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
@@ -2238,6 +2300,8 @@ export function ConnectedAccountServiceView() {
         asStringParam(params.pluginId),
         asStringParam(params.localId),
         asStringParam(params.serviceId),
+    ].join('\u0000');
+    const flowKey = [
         asStringParam(params.accountId),
         asStringParam(params.groupId),
         asStringParam(params.configure),
@@ -2263,18 +2327,12 @@ export function ConnectedAccountServiceView() {
         return <Redirect href={CONNECTED_ACCOUNTS_SETTINGS_ROUTE} />;
     }
 
-    return (
-        <ConnectedAccountServiceController
-            key={controllerKey}
-            params={params}
-            connectedServicesRegistry={connectedServicesRegistry}
-            activeServer={activeServer}
-            targetSelection={targetSelection}
-            onMachineRequirementChange={onMachineRequirementChange}
-            localizePluginText={localizePluginText}
-            navigation={navigation}
-        />
-    );
+    const flowProps = {
+        params, connectedServicesRegistry, activeServer, targetSelection, onMachineRequirementChange, localizePluginText, navigation,
+    };
+    return focusedRoute?.focus?.kind === 'account'
+        ? <ConnectedAccountDetailServiceShell key={controllerKey} {...flowProps} service={focusedRoute.service} flowKey={flowKey} />
+        : <ConnectedAccountServiceController key={`${controllerKey}\u0000${flowKey}`} {...flowProps} />;
 }
 
 /**

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import type { DaemonProviderConnectionsDescribeResponseV1 } from '@happier-dev/protocol/rpc';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { describeAccountProviderConnectionsV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
@@ -317,13 +318,17 @@ export function useProviderConnections(input: Readonly<{
                 accountData: current.accountScopeKey === accountScopeKey && current.accountLifetime === accountLifetime ? current.accountData ?? null : null,
                 data: current.accountScopeKey === accountScopeKey && current.accountLifetime === accountLifetime ? current.accountData ?? null : null,
                 error: null, loading: false });
-        void read();
-        return () => {
-            generation.current += 1;
-            pendingRead.current?.abort();
-            pendingRead.current = null;
-        };
-    }, [accountLifetime, accountScopeKey, active, input.enabled, input.machineId, input.serverId, read, scopeKey]);
+    }, [accountLifetime, accountScopeKey, scopeKey]);
+
+    const readOnOpen = React.useCallback(async () => (await read()) != null, [read]);
+    const cancelRead = React.useCallback(() => {
+        generation.current += 1;
+        const interrupted = pendingRead.current !== null;
+        pendingRead.current?.abort();
+        pendingRead.current = null;
+        return interrupted;
+    }, []);
+    useProviderReadOnOpen(scopeEnabled, active, readOnOpen, cancelRead);
 
     const refresh = React.useCallback(async (refreshScope: ProviderConnectionRefreshScope = 'account') => {
         if (activeRef.current && input.enabled && currentAccountLifetimeRef.current === accountLifetime

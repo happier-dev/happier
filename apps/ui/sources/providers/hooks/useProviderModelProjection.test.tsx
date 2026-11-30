@@ -558,6 +558,9 @@ describe('useProviderModelProjection', () => {
         expect(rendered.getCurrent().data).toBe(data);
         expect(rendered.getCurrent().refresh).toBe(refresh);
         expect(rendered.getCurrent().refreshWithResult).toBe(refreshWithResult);
+        await rendered.rerender({ active: true });
+        await flushHookEffects();
+        expect(describeProviderModels).toHaveBeenCalledTimes(1);
     });
 
     it('projects an API-token creation machine with an omitted Home through the applied Account and retires its old read', async () => {

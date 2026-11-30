@@ -302,7 +302,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const models = useProviderConnectionModels({
         connectionId: props.connectionId,
         enabled: enabled && accountAddressAvailable,
-        active: focused && connection !== null && helperModelsOpen,
+        active: focused, open: connection !== null && helperModelsOpen,
         machineId,
         serverId,
     });
@@ -817,7 +817,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const advancedShown = advancedAvailable && (advancedOpen || (advancedNeedsAttention && !availabilityRepair));
     const machineViews = useProviderConnectionMachineViews({
         enabled,
-        active: focused && advancedShown && machineSectionVisible,
+        active: focused, open: advancedShown && machineSectionVisible,
         connectionId: props.connectionId,
         targets: readableMachineRows,
         detailTarget: machineId && selectedTargetServerMatchesActiveAccount ? targetSelection.selectedTarget : null,

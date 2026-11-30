@@ -296,6 +296,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const contributionEndpointValues = endpointDraft.values;
     const contributionEndpointPublicHeaders = endpointDraft.publicHeaders;
     const contributionEndpointOverrides = endpointDraft.overrides;
+    const endpointEditPending = endpointDraft.unsettledBaseUrls.size > 0;
     const contributionEndpointOverridesKey = JSON.stringify(contributionEndpointOverrides);
     const draftRequiresApiKey = draft.advanced
         ? draft.endpoints.some((endpoint) => endpoint.enabled && endpoint.requiresApiKey)
@@ -516,7 +517,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     }, [accountStillCurrent, mutation.clearError]);
 
     const executeSave = React.useCallback(async (signal: AbortSignal): Promise<boolean> => {
-        if (!accountStillCurrent() || signal.aborted) return false;
+        if (!accountStillCurrent() || signal.aborted || endpointEditPending) return false;
         probeGenerationRef.current += 1;
         pendingProbe.current?.abort();
         pendingProbe.current = null;
@@ -629,7 +630,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
             if (accountStillCurrent() && !signal.aborted) setLocalError('provider_connection_invalid');
         }
         return false;
-    }, [accountStillCurrent, authoringPreview, connectionId, contribution?.credential, contribution?.name, contributionDisplayName, contributionEndpointOverrides, draft, draftRequiresApiKey, effectiveSecretId, enableAfterSaving, machineId, managed, managedChoice, managedDeployment, managedReady, mutation, props.contributionKey, props.edit, props.onCreated, providerTarget.selection.selectedTarget, router]);
+    }, [accountStillCurrent, authoringPreview, connectionId, contribution?.credential, contribution?.name, contributionDisplayName, contributionEndpointOverrides, draft, draftRequiresApiKey, effectiveSecretId, enableAfterSaving, endpointEditPending, machineId, managed, managedChoice, managedDeployment, managedReady, mutation, props.contributionKey, props.edit, props.onCreated, providerTarget.selection.selectedTarget, router]);
     const save = React.useCallback((): Promise<boolean> => {
         if (!accountStillCurrent()) return Promise.resolve(false);
         if (saveOperation.current?.promise) return saveOperation.current.promise;
@@ -856,7 +857,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 secretSelected={selectedSecretObservation?.status === 'present'}
                 selectedSecretName={selectedSecretObservation?.status === 'present' ? selectedSecretObservation.name : null}
                 savedSecretSelectionEnabled={selectedTargetServerMatchesActiveAccount}
-                preview={authoringPreview}
+                preview={endpointEditPending ? null : authoringPreview}
                 previewLoading={authoringPreviewLoading}
                 savePending={saveInProgress}
                 pendingApproval={pendingApproval}
@@ -868,8 +869,12 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 onChooseCandidate={(candidateId) => { void chooseAuthoringCandidate(candidateId); }}
                 onEndpointChange={(endpointTemplateId, baseUrl) => {
                     if (!accountStillCurrent()) return;
-                    setSelectedCandidateId(null);
                     endpointDraft.setBaseUrl(endpointTemplateId, baseUrl);
+                }}
+                onEndpointBlur={endpointTemplateId => {
+                    if (!accountStillCurrent() || !endpointDraft.unsettledBaseUrls.has(endpointTemplateId)) return;
+                    setSelectedCandidateId(null);
+                    endpointDraft.settleBaseUrl(endpointTemplateId);
                 }}
                 localizeText={(value) => localizePluginText(contributionPluginId, value)}
                 onEndpointPublicHeadersChange={(endpointTemplateId, publicHeaders) => {

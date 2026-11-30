@@ -307,8 +307,8 @@ export function applyAcknowledgedProviderCatalog(scope: ServerAccountScope, data
     const previous = getProviderCatalogSnapshot(scope);
     if (!canPublishCatalogReceipt({ current, revision, retainedRevision: previous?.revision })) return;
     data = reconcileProviderCatalog(previous?.data, data)!;
-    const next: ProviderCatalogSnapshot = { scope, status: 'loading', catalog: { status: 'loading' },
-        data, revision, acknowledgedRevision: revision, stale: true, cryptoAdmission };
+    const next: ProviderCatalogSnapshot = { scope, status: 'ready', catalog: { status: 'ready', revision, catalog: data },
+        data, revision, acknowledgedRevision: revision, stale: false, cryptoAdmission };
     if (previous && sameStrictJsonValue(previous, next)) return;
     if (data !== previous?.data) references.apply(serverAccountScopeKeySuffix(scope), data);
     snapshots.set(serverAccountScopeKeySuffix(scope), next);
@@ -321,6 +321,8 @@ export function applyProviderCatalogSnapshot(scope: ServerAccountScope, catalog:
     if (!current || (catalog.status === 'unavailable' && catalog.reason === 'scope-retired')) return;
     const key = serverAccountScopeKeySuffix(scope);
     const old = snapshots.get(key);
+    if ((catalog.status === 'ready' || catalog.status === 'partial')
+        && !canPublishCatalogReceipt({ current, revision: catalog.revision, retainedRevision: old?.revision })) return;
     const withdraw = catalog.status === 'unavailable' && ['account-mode-mismatch', 'encryption-material-unavailable',
         'unauthorized', 'forbidden', 'unsupported', 'account-not-found', 'account-inconsistent', 'invalid-stored-content'].includes(catalog.reason);
     if (withdraw) {

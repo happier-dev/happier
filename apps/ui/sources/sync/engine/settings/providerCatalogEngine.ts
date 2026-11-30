@@ -48,6 +48,10 @@ const loader = createScopedSnapshotLoader<Target>({
     },
 });
 export function observeProviderCatalog(scope: ServerAccountScope): () => void { return loader.observe(targetFor(scope)); }
+export function retainAcknowledgedProviderCatalog(scope: ServerAccountScope): void {
+    // The successful write supplies the row. Keep its change subscription without creating a reader.
+    loader.retain(targetFor(scope)).release();
+}
 export function refreshProviderCatalog(scope: ServerAccountScope): Promise<void> { return loader.refresh(targetFor(scope)); }
 export async function readProviderCatalogForAction(scope: ServerAccountScope, signal?: AbortSignal) {
     await loader.readIfNeeded(targetFor(scope), signal);

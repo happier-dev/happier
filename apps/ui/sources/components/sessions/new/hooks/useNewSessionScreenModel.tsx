@@ -1775,7 +1775,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const providerModelProjection = useProviderModelProjection({
         enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded,
         // A selected source also supplies the visible model chip and its recovery state.
-        active: modelPickerDemanded || (modelSurfacePresented && selectedProviderModel),
+        active: modelPickerDemanded || modelSurfacePresented,
+        open: modelPickerDemanded || selectedProviderModel,
         machineId: selectedMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
@@ -1792,7 +1793,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const selectedAccountProjection = useProviderModelProjection({
         // The selected Account's model chip consumes its exact source, even with the picker closed.
         enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded && selectedAccountCatalogBindings !== null,
-        active: modelSurfacePresented && selectedConnectedAccount,
+        active: modelSurfacePresented,
+        open: selectedConnectedAccount,
         machineId: selectedMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,

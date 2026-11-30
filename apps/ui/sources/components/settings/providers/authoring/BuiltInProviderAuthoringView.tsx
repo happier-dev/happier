@@ -69,6 +69,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
     onPickSecret: (event?: unknown) => void;
     onChooseCandidate: (candidateId: string) => void;
     onEndpointChange: (endpointTemplateId: string, baseUrl: string) => void;
+    onEndpointBlur?: (endpointTemplateId: string) => void;
     onEndpointPublicHeadersChange?: (endpointTemplateId: string, publicHeaders: Record<string, string> | null) => void;
     /** Resolves the contributing plugin's localized text (header hints, key labels and authority). */
     localizeText?: (value: unknown) => string;
@@ -219,6 +220,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
                                 keyboardType="url"
                                 monospace
                                 onChangeText={(baseUrl) => props.onEndpointChange(endpoint.id, baseUrl)}
+                                onBlur={() => props.onEndpointBlur?.(endpoint.id)}
                             />,
                             props.onEndpointPublicHeadersChange ? (
                                 <EndpointHeadersEditor

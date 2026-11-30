@@ -20,7 +20,6 @@ import { captureSavedSecretReferenceRevisionsInContext } from './apiSavedSecretC
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { applyAcknowledgedProviderCatalog } from '@/sync/store/settings/providerCatalogSnapshot';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 export type ProviderCatalogMutationResponse = ReturnType<typeof ProviderConnectionsRowMutationResponseV1Schema.parse>;
@@ -234,9 +233,10 @@ export async function writeProviderCatalogAndPublishInContext(context: LazyActio
     signal?: AbortSignal): Promise<ProviderCatalogMutationResponse> {
     const result = await writeProviderCatalogInContext(context, input, signal);
     if (result.status === 'updated') {
-        const { invalidateProviderCatalogAfterAcknowledgedMutation } = await import('@/sync/engine/settings/providerCatalogEngine');
-        try { fireAndForget(invalidateProviderCatalogAfterAcknowledgedMutation(context.accountLifetime.scope, context.assertAccountCurrent),
-            { tag: 'providerCatalog.afterAcknowledgedMutation' }); }
+        try {
+            const { retainAcknowledgedProviderCatalog } = await import('@/sync/engine/settings/providerCatalogEngine');
+            if (context.accountLifetime.isCurrent()) retainAcknowledgedProviderCatalog(context.accountLifetime.scope);
+        }
         catch { /* A projection failure cannot erase the durable row receipt. */ }
     }
     return result;

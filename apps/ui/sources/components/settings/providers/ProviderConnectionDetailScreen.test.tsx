@@ -787,8 +787,14 @@ describe('ProviderConnectionDetailScreen', () => {
             await screen.update(detail());
             state.focused = true;
             await screen.update(detail());
+            await flushHookEffects();
+            const warmMeta = findComposite(screen, 'provider-connection-header', 'meta')?.props.meta as Array<{ key: string; text: string }>;
+            expect(warmMeta.find(row => row.key === 'gateway-status')?.text)
+                .toBe('settingsProvidersCollection.gateway.statusRunningOn(machine=Linux box)');
+            await screen.unmount();
+            const reopened = await renderReadyProviderDetail(detail());
             await waitForHomeGovernance(() => {
-                const refreshedMeta = findComposite(screen, 'provider-connection-header', 'meta')?.props.meta as Array<{ key: string; text: string }>;
+                const refreshedMeta = findComposite(reopened, 'provider-connection-header', 'meta')?.props.meta as Array<{ key: string; text: string }>;
                 expect(refreshedMeta.find(row => row.key === 'gateway-status')?.text).toBe('settingsProvidersCollection.gateway.statusIdle');
             });
         }
@@ -1863,9 +1869,14 @@ describe('ProviderConnectionDetailScreen', () => {
         await screen.update(detail());
         state.focused = true;
         await screen.update(detail());
-        await waitForHomeGovernance(() => expect(findTestRow(screen)?.props.subtitle)
+        await flushHookEffects();
+        expect(findTestRow(screen)?.props.subtitle).toContain('connectedServicesCollection.checkedAt');
+        expect(findTestRow(screen)?.props.subtitle).not.toContain('settingsProviders.errors.unauthorizedDescription');
+        await screen.unmount();
+        const reopened = await renderScreen(detail());
+        await waitForHomeGovernance(() => expect(findTestRow(reopened)?.props.subtitle)
             .toContain('settingsProviders.errors.unauthorizedDescription'));
-        const meta = findComposite(screen, 'provider-connection-header', 'meta')?.props.meta as
+        const meta = findComposite(reopened, 'provider-connection-header', 'meta')?.props.meta as
             Array<{ key: string; text: string }> | undefined;
         expect(meta?.find(fact => fact.key === 'status')?.text).toBe('settingsProviders.status.needsAttention');
     });

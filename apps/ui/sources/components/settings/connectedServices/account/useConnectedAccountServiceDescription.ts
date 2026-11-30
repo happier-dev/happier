@@ -11,20 +11,19 @@ export function useConnectedAccountServiceDescription(input: Readonly<{
     expectedAccountId: string | null;
     service: DescriptionInput['service'] | null;
     selectedMachineId?: string;
-    modeId: string | null;
     expectedActiveServer?: DescriptionInput['expectedActiveServer'];
     getSignal: () => AbortSignal;
     assertCurrent: () => void;
     isCurrent: () => boolean;
-    onError: (error: unknown) => void;
+    onError?: (error: unknown) => void;
     enabled: boolean;
 }>) {
     const { serverId, expectedAccountId, service, selectedMachineId, expectedActiveServer, getSignal,
         assertCurrent, isCurrent, onError, enabled } = input;
-    const [current, setCurrent] = React.useState<Readonly<{
-        result: DescriptionResult;
-        machineId: string | undefined;
-    }> | null>(null);
+    const [{ current, loadError }, setDescription] = React.useState<Readonly<{
+        current: Readonly<{ result: DescriptionResult; machineId: string | undefined }> | null;
+        loadError?: Readonly<{ cause: unknown }>;
+    }>>({ current: null });
     const refresh = React.useCallback(async () => {
         if (!enabled || !service || !serverId || !expectedAccountId || !isCurrent()) return;
         const machineId = selectedMachineId;
@@ -34,13 +33,17 @@ export function useConnectedAccountServiceDescription(input: Readonly<{
             ...(expectedActiveServer ? { expectedActiveServer } : {}), signal, assertCurrent,
         });
         if (!isCurrent() || signal.aborted) return;
-        setCurrent({ result, machineId });
+        setDescription({ current: { result, machineId } });
         return result.accountAuthenticationModes.status === 'available' && result.description?.status === 'described'
             ? result.description : undefined;
     }, [assertCurrent, enabled, expectedAccountId, expectedActiveServer, isCurrent, selectedMachineId, serverId, service, getSignal]);
     React.useEffect(() => {
         const signal = getSignal();
-        void refresh().catch(error => { if (isCurrent() && !signal.aborted) onError(error); });
+        void refresh().catch(cause => {
+            if (!isCurrent() || signal.aborted) return;
+            if (onError) onError(cause);
+            else setDescription(previous => ({ ...previous, loadError: { cause } }));
+        });
     }, [getSignal, isCurrent, onError, refresh]);
-    return { current, refresh };
+    return { current, loadError, refresh };
 }

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { DaemonProviderModelRowV1 } from '@happier-dev/protocol/rpc';
 import { beginProviderConnectionModelsRead, getProviderConnectionModelsSnapshot, subscribeProviderModelProjectionSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
@@ -17,6 +18,8 @@ const EMPTY_MODELS: readonly DaemonProviderModelRowV1[] = Object.freeze([]);
 export function useProviderConnectionModels(input: Readonly<{
     enabled: boolean;
     active?: boolean;
+    /** When a retained panel closes, its next logical open reads again. */
+    open?: boolean;
     machineId: string | null;
     serverId: string | null;
     connectionId: string;
@@ -31,8 +34,9 @@ export function useProviderConnectionModels(input: Readonly<{
     >(null);
     const generation = React.useRef(0);
     const pendingRead = React.useRef<AbortController | null>(null);
-    const activeRef = React.useRef(input.active !== false);
-    activeRef.current = input.active !== false;
+    const active = input.active !== false && input.open !== false;
+    const activeRef = React.useRef(active);
+    activeRef.current = active;
     const currentAccountLifetimeRef = React.useRef(accountLifetime);
     currentAccountLifetimeRef.current = accountLifetime;
     const stateAccountLifetimeRef = React.useRef(stateAccountLifetime);
@@ -48,10 +52,10 @@ export function useProviderConnectionModels(input: Readonly<{
         && (accountLifetime?.isCurrent() ?? true)
         ? getProviderConnectionModelsSnapshot(binding.scope, binding.credentialKey, queryKey) : null,
     [accountLifetime, binding, scopeEnabled, queryKey]);
-    const subscribeSnapshot = React.useCallback((listener: () => void) => scopeEnabled && input.active !== false
+    const subscribeSnapshot = React.useCallback((listener: () => void) => scopeEnabled && active
         && binding?.credentialKey && binding.isCurrent()
         ? subscribeProviderModelProjectionSnapshot(binding.scope, binding.credentialKey, queryKey, listener) : () => {},
-    [binding, input.active, scopeEnabled, queryKey]);
+    [binding, active, scopeEnabled, queryKey]);
     const data = React.useSyncExternalStore(subscribeSnapshot, readSnapshot, readSnapshot);
     useProviderModelQueryRetention(scopeEnabled ? binding?.scope ?? null : null, binding?.credentialKey ?? null, queryKey);
 
@@ -159,13 +163,17 @@ export function useProviderConnectionModels(input: Readonly<{
             setStateAccountLifetime(accountLifetime);
             setError(null);
         }
-        void refreshWithResult();
-        return () => {
-            generation.current += 1;
-            pendingRead.current?.abort();
-            pendingRead.current = null;
-        };
-    }, [accountLifetime, input.active, refreshWithResult, scopeKey]);
+    }, [accountLifetime, scopeKey]);
+
+    const readOnOpen = React.useCallback(async () => (await refreshWithResult())?.status === 'success', [refreshWithResult]);
+    const cancelRead = React.useCallback(() => {
+        generation.current += 1;
+        const interrupted = pendingRead.current !== null;
+        pendingRead.current?.abort();
+        pendingRead.current = null;
+        return interrupted;
+    }, []);
+    useProviderReadOnOpen(scopeEnabled && input.open !== false, active, readOnOpen, cancelRead);
 
     const stateMatchesScope = stateScopeKey === scopeKey
         && stateAccountLifetime === accountLifetime;
@@ -182,7 +190,7 @@ export function useProviderConnectionModels(input: Readonly<{
         manualModelPolicy: data?.manualModelPolicy ?? null,
         modelLoadAction: data?.modelLoadAction ?? null,
         error: stateMatchesScope ? error : null,
-        loading: input.active !== false && scopeEnabled
+        loading: active && scopeEnabled
             && (resolution.kind === 'resolving' || resolution.kind === 'bound')
             && (!ready || !stateMatchesScope || loading),
         refresh,

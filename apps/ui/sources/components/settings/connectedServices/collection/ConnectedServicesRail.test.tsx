@@ -81,7 +81,7 @@ function render(overrides: Partial<ConnectedServicesRailViewProps> = {}, wrap: (
 const CLAUDE_KEY = 'happier.agent.claude/claude-subscription';
 
 describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
-    it('preserves all recycler row identities when only the privacy control rerenders', async () => {
+    it('preserves recycler rows when toggling privacy or switching accounts in one service', async () => {
         const props: ConnectedServicesRailViewProps = {
             model: MODEL,
             labelsByKey: {},
@@ -104,8 +104,16 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
         expect(initial.length).toBeGreaterThan(0);
         await screen.update(<ConnectedServicesRailView {...props} identitiesHidden />);
         expect(rows().filter((row, index) => row !== initial[index])).toHaveLength(0);
+        const accountSelection = (accountId: string) => ({ kind: 'account' as const, serviceKey: CLAUDE_KEY, accountId });
+        await screen.update(<ConnectedServicesRailView {...props} selection={accountSelection('work')} />);
+        const selected = rows();
+        await screen.update(<ConnectedServicesRailView {...props} selection={accountSelection('personal')} />);
+        expect(rows().filter((row, index) => row !== selected[index])).toHaveLength(0);
+        // Return to the index so the selected account no longer keeps its service open.
+        await screen.update(<ConnectedServicesRailView {...props} />);
+        const beforeCollapse = rows();
         await screen.pressByTestIdAsync(`connected-services-rail:service:${CLAUDE_KEY}`);
-        expect(rows()).not.toBe(initial);
+        expect(rows()).not.toBe(beforeCollapse);
         expect(screen.findByTestId(`connected-services-rail:account:${CLAUDE_KEY}:work`)).toBeNull();
         await screen.unmount();
     });

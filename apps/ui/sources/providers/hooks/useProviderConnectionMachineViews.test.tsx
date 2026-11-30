@@ -453,7 +453,7 @@ describe('useProviderConnectionMachineViews', () => {
         const targets = [row('srv_a', 'machine-a', serverId), row('srv_b', 'machine-b', otherServerId)];
         const rendered = await renderHook((props: { focused: boolean; hasMachineSection: boolean }) => useProviderConnectionMachineViews({
             enabled: true,
-            active: props.focused && props.hasMachineSection,
+            active: props.focused, open: props.hasMachineSection,
             connectionId: 'pc_a', targets,
         }), { initialProps: { focused: false, hasMachineSection: true } });
         const requests = () => providerHarness.state.requests.filter((request) => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE);
@@ -472,6 +472,9 @@ describe('useProviderConnectionMachineViews', () => {
         expect(requests()).toHaveLength(2);
         expect(rendered.getCurrent().byTargetKey).toBe(rows);
         expect(rendered.getCurrent().refresh).toBe(refresh);
+        await rendered.rerender({ focused: true, hasMachineSection: true });
+        await flushHookEffects();
+        expect(requests()).toHaveLength(2);
     });
 
     it.each(['active', 'peer'] as const)('clears %s Home Account A rows, rejects its late read, and starts one Account B read when routing ids stay equal', async (home) => {

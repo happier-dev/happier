@@ -502,7 +502,7 @@ describe('useProviderConnections', () => {
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
     });
 
-    it('shows the ACK in same-Home peers with zero describes and reads hidden Machine facts only when revealed', async () => {
+    it('shows the ACK in same-Home peers without another describe and refreshes on explicit demand', async () => {
         let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_a', source: { kind: 'custom', template: buildCustomProviderTemplate({
                 ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://models.example.test/v1', requiresApiKey: false,
@@ -559,6 +559,11 @@ describe('useProviderConnections', () => {
         expect(machineRpcWithServerScope).toHaveBeenCalledOnce();
         expect(hook.getCurrent().list.data?.connections).toHaveLength(0);
         await hook.rerender({ visible: true });
+        await flushHookEffects();
+        expect(hook.getCurrent().list.data?.connections).toHaveLength(0);
+        expect(machineRpcWithServerScope).toHaveBeenCalledOnce();
+
+        await act(async () => { await hook.getCurrent().list.refresh('machine'); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().list.data?.connections).toHaveLength(1));
         expect(machineRpcWithServerScope).toHaveBeenCalledTimes(2);
     });

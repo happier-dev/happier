@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
 
@@ -49,6 +50,8 @@ const sameAccountScope = (left: ServerAccountScope | undefined, right: ServerAcc
 export function useProviderConnectionMachineViews(input: Readonly<{
     enabled: boolean;
     active?: boolean;
+    /** When a retained panel closes, its next logical open reads again. */
+    open?: boolean;
     connectionId: string;
     targets: readonly ProviderSettingsMachineRowV1[];
     detailTarget?: ProviderSettingsMachineRowV1['target'] | null;
@@ -63,8 +66,9 @@ export function useProviderConnectionMachineViews(input: Readonly<{
     });
     const generation = React.useRef(0);
     const latestReadByTarget = React.useRef(new Map<string, AbortController>());
-    const activeRef = React.useRef(input.active !== false);
-    activeRef.current = input.active !== false;
+    const active = input.active !== false && input.open !== false;
+    const activeRef = React.useRef(active);
+    activeRef.current = active;
     const targetsRef = React.useRef(input.targets);
     targetsRef.current = input.targets;
     const detailTargetKey = input.detailTarget ? providerSettingsMachineRowKey(input.detailTarget) : null;
@@ -112,7 +116,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
         return cachedSnapshots.current;
     }, [accountLifetime, credentialStates, input.connectionId, scopeEnabled, targetsKey]);
     const subscribeSnapshots = React.useCallback((listener: () => void) => {
-        if (input.active === false || !scopeEnabled) return () => {};
+        if (!active || !scopeEnabled) return () => {};
         const releases = targetsRef.current.flatMap(row => {
             const binding = credentialStates.get(resolveServerProfileScopeIdForIdentifier(row.serverId))?.binding;
             return binding?.credentialKey && binding.isCurrent() ? [subscribeProviderModelProjectionSnapshot(
@@ -120,7 +124,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
             )] : [];
         });
         return () => { for (const release of releases) release(); };
-    }, [credentialStates, input.active, input.connectionId, scopeEnabled, targetsKey]);
+    }, [credentialStates, active, input.connectionId, scopeEnabled, targetsKey]);
     const snapshots = React.useSyncExternalStore(subscribeSnapshots, readSnapshots, readSnapshots);
     const byTargetKey = React.useMemo(() => {
         let projected: Record<string, ProviderConnectionMachineViewState> | null = null;
@@ -205,6 +209,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
         });
         const settle = (key: string, entry: ProviderConnectionMachineViewState) => {
             if (!requestStillCurrent() || latestReadByTarget.current.get(key) !== requestControllers.get(key)) return;
+            latestReadByTarget.current.delete(key);
             setState(current => {
                 if (current.scopeKey !== scopeKey || current.accountLifetime !== accountLifetime) return current;
                 const byTargetKey = { ...current.byTargetKey, [key]: entry };
@@ -246,10 +251,11 @@ export function useProviderConnectionMachineViews(input: Readonly<{
                 }) });
             }
         }));
+        return requestStillCurrent();
     }, [accountLifetime, accountScopesByTargetKey, credentialStates, describeProviderConnections, detailTargetKey, input.connectionId, input.enabled, ready, scopeKey, targetsKey]);
 
     React.useEffect(() => {
-        if (input.active === false || !scopeEnabled) return;
+        if (!active || !scopeEnabled) return;
         const requestedTargetKeys = new Set(targetsRef.current.flatMap(row => {
             const binding = credentialStates.get(resolveServerProfileScopeIdForIdentifier(row.serverId))?.binding;
             return binding?.isCurrent() && binding.credentialKey && isProviderConnectionCheckReadRequired(binding.scope,
@@ -257,16 +263,17 @@ export function useProviderConnectionMachineViews(input: Readonly<{
                 ? [providerSettingsMachineRowKey(row.target)] : [];
         }));
         if (requestedTargetKeys.size > 0) void read(requestedTargetKeys);
-    }, [credentialStates, input.active, input.connectionId, read, scopeEnabled, snapshots]);
+    }, [credentialStates, active, input.connectionId, read, scopeEnabled, snapshots]);
 
-    React.useEffect(() => {
-        void read(undefined, true);
-        return () => {
-            generation.current += 1;
-            for (const controller of latestReadByTarget.current.values()) controller.abort();
-            latestReadByTarget.current.clear();
-        };
-    }, [accountLifetime, input.active, read, scopeEnabled, scopeKey]);
+    const readOnOpen = React.useCallback(async () => (await read(undefined, true)) === true, [read]);
+    const cancelRead = React.useCallback(() => {
+        generation.current += 1;
+        const interrupted = latestReadByTarget.current.size > 0;
+        for (const controller of latestReadByTarget.current.values()) controller.abort();
+        latestReadByTarget.current.clear();
+        return interrupted;
+    }, []);
+    useProviderReadOnOpen(scopeEnabled && input.open !== false, active, readOnOpen, cancelRead);
 
     const refresh = React.useCallback(async (target?: ProviderSettingsMachineRowV1['target']) => {
         await read(target ? new Set([providerSettingsMachineRowKey(target)]) : undefined);
@@ -274,7 +281,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
 
     return {
         byTargetKey,
-        loading: input.active !== false && scopeEnabled && (!stateMatchesScope || !stateMatchesPeerAccounts || state.loading),
+        loading: active && scopeEnabled && (!stateMatchesScope || !stateMatchesPeerAccounts || state.loading),
         refresh,
         pendingApproval,
     };
