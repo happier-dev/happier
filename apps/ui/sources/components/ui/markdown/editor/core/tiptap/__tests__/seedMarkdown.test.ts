@@ -20,6 +20,16 @@ function createEditorFixture() {
 }
 
 describe('seedMarkdown', () => {
+    it('keeps a caret in an editable paragraph when reseeded with empty Markdown', () => {
+        const { editor, scrollElement } = createEditorFixture();
+        try {
+            seedMarkdown(editor, '');
+            expect(editor.state.selection.$from.parent.inlineContent).toBe(true);
+            editor.commands.insertContent('/');
+            expect(editor.state.doc.textContent).toBe('/');
+        } finally { editor.destroy(); scrollElement.remove(); }
+    });
+
     it('preserves a real selection and scroll across content replacement and soft-break normalization', () => {
         const { editor, scrollElement } = createEditorFixture();
         try {

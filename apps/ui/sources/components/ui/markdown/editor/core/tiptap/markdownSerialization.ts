@@ -51,7 +51,9 @@ function getManager(): MarkdownManager {
  * would corrupt the output.
  */
 export function markdownToDoc(markdown: string): JSONContent {
-    return getManager().parse(encodeRiskyMarkdown(markdown));
+    const document = getManager().parse(encodeRiskyMarkdown(markdown));
+    // A blank document still needs an editable textblock for the caret and slash commands.
+    return document.content?.length ? document : { type: 'doc', content: [{ type: 'paragraph' }] };
 }
 
 /**

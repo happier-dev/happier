@@ -52,6 +52,38 @@ vi.mock('@tiptap/react', async (importOriginal) => {
 });
 
 describe('rich markdown ready-panel boundary (web)', () => {
+    it.each(['framed', 'canvas'] as const)('opens the slash menu in the %s rich editor after reseeding', async (presentation) => {
+        engine.ready = true;
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const editorRef = { current: null as TextEditorHandle | null };
+        const onChange = vi.fn();
+        const render = (resetKey: string) => <RichMarkdownEditorPanel
+            resetKey={resetKey} value="" editorRef={editorRef} onChange={onChange}
+            presentation={presentation} hideFooterToolbar
+        />;
+        try {
+            await act(async () => root.render(render('initial')));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            const previous = engine.current;
+            await act(async () => root.render(render('new-draft')));
+            const editor = engine.current!;
+            expect(editor).not.toBe(previous);
+            // jsdom lacks caret geometry. The real engine still detects the slash and routes its keys.
+            vi.spyOn(editor.view, 'coordsAtPos').mockReturnValue({ left: 20, right: 20, top: 50, bottom: 70 });
+            await act(async () => { editor.commands.insertContentAt(1, '/'); });
+            expect(document.querySelector('[data-testid="markdown-slash-menu:surface"]')).not.toBeNull();
+            await act(async () => {
+                editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            });
+            expect(document.querySelector('[data-testid="markdown-slash-menu:surface"]')).toBeNull();
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
     it('uses the full-document history for a raw frontmatter edit and subsequent rich body edits', async () => {
         engine.ready = true;
         const container = document.createElement('div');
