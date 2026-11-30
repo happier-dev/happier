@@ -226,7 +226,7 @@ export async function withSessionHandoffRequesterBootstrap(params: Readonly<{
             else custody.admitted.savedSecretOperationContext.withdrawCatalog();
         } else if (!readOnly) {
             const prepared = SessionHandoffPrepareTargetResponseSchema.safeParse(result);
-            if (!prepared.success) {
+            if (!prepared.success || prepared.data.status.status === 'aborted') {
                 await custody.cleanupOnFailure();
             } else {
                 // Later signed phases recover the protected Session credentials.

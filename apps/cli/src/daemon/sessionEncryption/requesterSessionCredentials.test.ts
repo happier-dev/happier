@@ -1976,7 +1976,7 @@ describe('requester Session lifecycle custody', () => {
           throw new Error('Fixture transfer closed');
         } },
     });
-    const phase = (actionId: 'session.handoff.prepare_target' | 'session.handoff.status.get') => ({
+    const phase = (actionId: 'session.handoff.prepare_target' | 'session.handoff.status.get' | 'session.handoff.abort') => ({
       admissionResult: { ok: true as const },
       rpcContext: {
         callerAuthority: 'account_automation' as const, machineAdmission, verifyMachineAdmissionCurrent: current,
@@ -2002,22 +2002,33 @@ describe('requester Session lifecycle custody', () => {
           ] } } },
       requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(credentials) },
     }, phase('session.handoff.prepare_target'));
+    const custodyPath = requesterCredentialOwner.requesterSessionCredentialPath({
+      happyHomeDir: directory!, sessionId: 'session', attribution,
+    });
     try {
       await expect(prepare('/outside-member-root')).resolves.toMatchObject({
         ok: false, errorCode: 'workspace_private_checkout_review_required',
       });
+      await expect(access(custodyPath)).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(prepare(member.workspaceRoot)).resolves.toMatchObject({ handoffId, status: { status: 'pending' } });
+      await expect(access(custodyPath)).resolves.toBeUndefined();
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3, { handoffId },
         phase('session.handoff.status.get'))).resolves.toMatchObject({ handoffId, status: { status: 'pending' } });
       transfer.resolve();
       await expect.poll(() => prepareBootstrap?.isCurrent()).toBe(false);
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3, { handoffId },
         phase('session.handoff.status.get'))).resolves.toMatchObject({ handoffId, status: { status: 'awaiting_recovery' } });
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3, { handoffId, reason: 'cancelled' },
+        phase('session.handoff.abort'))).resolves.toMatchObject({ handoffId, status: { status: 'aborted' } });
+      await expect(access(custodyPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(prepare(member.workspaceRoot)).resolves.toMatchObject({ handoffId, status: { status: 'aborted' } });
+      await expect(access(custodyPath)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       transfer.resolve();
       try {
         if (await jobs.findByHandoffId(handoffId)) {
-          await expect.poll(async () => (await jobs.findByHandoffId(handoffId))?.status.status).toBe('awaiting_recovery');
+          await expect.poll(async () => (await jobs.findByHandoffId(handoffId))?.status.status)
+            .toMatch(/^(awaiting_recovery|aborted)$/);
         }
       } finally {
         if (await prepareBootstrap?.isCurrent()) await prepareBootstrap?.dispose();
