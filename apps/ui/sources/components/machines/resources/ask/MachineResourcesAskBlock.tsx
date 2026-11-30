@@ -13,6 +13,7 @@ import { useNewSessionEmbeddedHostState } from '@/components/sessions/new/naviga
 import { useNewSessionShellHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readHappierStorageBytes } from '@/components/machines/storage/storageViewModel';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -165,8 +166,7 @@ const AskComposer = React.memo(function AskComposer(
   );
 });
 
-/** Only the prompt tiles consume resource reports; launch commands consume placement. */
-function AskSuggestions(props: Readonly<{
+type AskSuggestionsProps = Readonly<{
   serverId: string;
   machineId: string;
   machineName: string;
@@ -174,7 +174,15 @@ function AskSuggestions(props: Readonly<{
   subject?: MachineResourceSuggestionSubject;
   online: boolean;
   onFill: (suggestion: HomeComposerSuggestionFill) => void;
-}>) {
+}>;
+
+function AskSuggestions(props: AskSuggestionsProps) {
+    // The retained composer owns its draft and launch. Only the passive suggestions stop observing.
+    return useLayoutPresentationActive() ? <PresentedAskSuggestions {...props} /> : null;
+}
+
+/** Only the prompt tiles consume resource reports; launch commands consume placement. */
+function PresentedAskSuggestions(props: AskSuggestionsProps) {
     const language = usePreferredLanguage();
     const { online, directory } = props;
     const summary = useMachineResourceSummary({

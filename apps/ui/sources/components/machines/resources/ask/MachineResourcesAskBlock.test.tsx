@@ -7,6 +7,7 @@ import { createMachineFixture, renderHook, renderScreen, standardCleanup } from 
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { t } from '@/text';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import type { NewSessionEmbeddedHost } from '@/components/sessions/new/navigation/newSessionHost';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
@@ -81,11 +82,18 @@ it('does not seed an offline machine alert prompt into another Home’s active A
 // resource store, passive summary hook and suggestion projection remain mounted.
 installDisconnectedServerSocketBoundary();
 const rpc = vi.hoisted(() => vi.fn());
+const sessionIntent = vi.hoisted(() => vi.fn((signal: AbortSignal) => new Promise<{ ok: true }>(resolve => {
+    signal.addEventListener('abort', () => resolve({ ok: true }), { once: true });
+})));
 const routePush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     router: { push: routePush },
 }).module);
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: rpc }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    return { machineRpcWithServerScope: (request: { method: string; signal: AbortSignal }) =>
+        request.method === RPC_METHODS.DAEMON_SESSION_CREATION_INTENT ? sessionIntent(request.signal) : rpc(request) };
+});
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -157,7 +165,15 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     const modelModule = await import('@/components/sessions/new/hooks/useNewSessionScreenModel');
     const model = vi.spyOn(modelModule, 'useNewSessionScreenModel'); // Calls through the real model.
     onTestFinished(() => model.mockRestore());
-    const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" />);
+    let askCommits = 0;
+    const askSurface = (presented: boolean) => (
+        <RetainedPanelSurface mode="content" isActive={presented}>
+            <React.Profiler id="machine-ask" onRender={() => { askCommits += 1; }}>
+                <MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" />
+            </React.Profiler>
+        </RetainedPanelSurface>
+    );
+    const screen = await renderScreen(askSurface(true));
     const list = () => screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
     const suggestions = list().props.suggestions;
     const host = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
@@ -236,6 +252,25 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
         .toBe(t('machineResources.askSuggestions.reasons.disk', { amount: '8 GB' }));
     expect(model.mock.calls.length).toBe(0);
     expect(screen.root.findByType(NewSessionEmbeddedHostProvider).props.host).toBe(host);
+    await act(async () => list().props.onFill({ prompt: 'Check the disk', placement: { serverId, machineId: machine.id } }));
+    const draftHost: NewSessionEmbeddedHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
+    expect(draftHost.params.prompt).toBe('Check the disk');
+    expect(sessionIntent).toHaveBeenCalledTimes(1);
+    const [intentSignal] = sessionIntent.mock.calls[0]!;
+    await screen.update(askSurface(false));
+    askCommits = 0;
+    for (const size of [7, 6, 5]) {
+        diskAvailableBytes = size * 1_000_000_000;
+        at += 2_000;
+        await act(async () => { await machineResourceStore.read(key); });
+    }
+    expect(askCommits).toBe(0);
+    expect(intentSignal.aborted).toBe(false);
+    await screen.update(askSurface(true));
+    expect(sessionIntent).toHaveBeenCalledTimes(1);
+    expect(screen.root.findByType(NewSessionEmbeddedHostProvider).props.host.params).toEqual(draftHost.params);
+    expect(list().props.suggestions.find((entry: { kind: string }) => entry.kind === 'disk').reason)
+        .toBe(t('machineResources.askSuggestions.reasons.disk', { amount: '5 GB' }));
     await screen.unmount();
 });
 
@@ -321,6 +356,7 @@ afterEach(() => {
     machineProcessesStore.reset();
     storage.setState({ sessions: {}, machines: {}, machineListByServerId: {}, machineListStatusByServerId: {} });
     rpc.mockReset();
+    sessionIntent.mockClear();
     routePush.mockReset();
 });
 
