@@ -127,7 +127,7 @@ export function createHostWorkbenchClient(
     }
     const unsubscribe = selected.subscribe(changed, true);
     const value = { ready, subscriptionId: () => subscriptionId, dispose() {
-      rejectReady(new DOMException('The database connection demand was released', 'AbortError'));
+      rejectReady(Object.assign(new Error('The database connection demand was released'), { name: 'AbortError' }));
       unsubscribe();
       store.dispose();
     } };

@@ -76,6 +76,27 @@ it('preserves demand admission refusal without reconnecting through an ordinary 
   }
 });
 
+it('releases a pending connection demand on runtimes without DOMException', async () => {
+  const fixture = await createHostFixture('released-demand');
+  const disposeWatch = vi.fn(async () => {});
+  const client = createHostWorkbenchClient({
+    ...fixture.context.hostApi,
+    async watchResource() { return { subscriptionId: 'pending', dispose: disposeWatch }; },
+  }, { pageLocation: false });
+  const target = createDatabaseDescriptorV1Fixture().target;
+  const pending = client.describe(target, new AbortController().signal);
+  const outcome = pending.catch((error: unknown) => error);
+  vi.stubGlobal('DOMException', undefined);
+  try {
+    client.releaseReadDemand(target);
+    await expect(outcome).resolves.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(disposeWatch).toHaveBeenCalledOnce());
+  } finally {
+    vi.unstubAllGlobals();
+    await fixture.dispose();
+  }
+});
+
 it('relays the exact Environment describe and read without a subscription when the watch transport is absent', async () => {
   const descriptor = { ...createDatabaseDescriptorV1Fixture(), target: {
     kind: 'deployment_service', environment: { serverId: 'home', projectSourceId: 'project', environmentId: 'environment' },
