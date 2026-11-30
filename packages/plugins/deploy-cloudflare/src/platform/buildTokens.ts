@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
 import { PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { encodeBase64, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isObject } from '../connectedAccounts/probe.js';
 import { cloudflareHasNextPage, CloudflareProviderRefusal } from './cloudflareRoutes.js';
 import { request, type DeploymentContext } from './deploymentHttp.js';
@@ -22,7 +21,7 @@ async function readPage(context: DeploymentContext, accountId: string, page: num
     if (error instanceof CloudflareProviderRefusal) throw new PluginError({ code: 'provider_response_invalid' });
     throw error;
   }
-  const rows = reply.value.flatMap(row => {
+  const rows = await Promise.all(reply.value.flatMap(row => {
     if (!isObject(row) || typeof row.build_token_uuid !== 'string' || !uuidPattern.test(row.build_token_uuid)) return [];
     const uuid = row.build_token_uuid;
     const name = typeof row.build_token_name === 'string' ? row.build_token_name.trim() : '';
@@ -30,9 +29,10 @@ async function readPage(context: DeploymentContext, accountId: string, page: num
       || (typeof row.cloudflare_token_id === 'string' && row.cloudflare_token_id !== '' && name.includes(row.cloudflare_token_id));
     const label = name && !includesProviderId ? name : 'Build token';
     // A picker value works only against the current Account's provider list. It never carries the native UUID.
-    const value = createHash('sha256').update(JSON.stringify(['cloudflare-worker-build', accountId, uuid.toLowerCase()])).digest('base64url');
-    return [{ uuid, value, label }];
-  });
+    const bytes = new TextEncoder().encode(JSON.stringify(['cloudflare-worker-build', accountId, uuid.toLowerCase()]));
+    const digest = globalThis.crypto.subtle.digest('SHA-256', bytes);
+    return [digest.then(result => ({ uuid, value: encodeBase64(new Uint8Array(result), 'base64url'), label }))];
+  }));
   return { rows, hasNext };
 }
 
