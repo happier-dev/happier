@@ -343,10 +343,26 @@ describe('sendSessionMessage', () => {
             expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
             expect(fetchEncryptedTranscriptPageAfterSeq.mock.calls.filter(([request]) => request.afterSeq === 10 && request.limit === 100)).toHaveLength(3);
             expect(infoFile).toHaveBeenCalledOnce();
-            expect(infoFile).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ source: 'observed_prompt_scan', code: 'ECONNRESET' }));
+            expect(infoFile).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ source: 'observed_prompt_scan', errorCode: 'ECONNRESET' }));
             const logged = JSON.stringify(infoFile.mock.calls);
             expect(logged).not.toContain('hello');
             expect(logged).not.toContain('world');
+        });
+
+        it('logs only the classification of a read failure, never its message', async () => {
+            const readError = Object.assign(new Error('failed for "hello world" with Authorization tok_sk-live-9f8e7d6c5b'), { code: 'ECONNRESET' });
+            const { result, infoFile } = await send({ scanErrors: [readError] });
+            expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
+            expect(infoFile).toHaveBeenCalledOnce();
+            expect(infoFile).toHaveBeenCalledWith(expect.any(String), {
+                sessionId,
+                source: 'observed_prompt_scan',
+                errorName: 'Error',
+                errorCode: 'ECONNRESET',
+            });
+            const logged = JSON.stringify(infoFile.mock.calls);
+            expect(logged).not.toContain('hello');
+            expect(logged).not.toContain('tok_sk-live-9f8e7d6c5b');
         });
 
         it('logs each distinct unhealthy or malformed exact lookup once and keeps retrying', async () => {
@@ -362,7 +378,7 @@ describe('sendSessionMessage', () => {
             expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
             expect(findTranscriptEncryptedMessageByLocalIdV2).toHaveBeenCalledTimes(4);
             expect(infoFile).toHaveBeenCalledTimes(2);
-            expect(infoFile).toHaveBeenNthCalledWith(1, expect.any(String), expect.objectContaining({ source: 'exact_lookup', outcome: 'unhealthy:timeout', code: 'ECONNABORTED' }));
+            expect(infoFile).toHaveBeenNthCalledWith(1, expect.any(String), expect.objectContaining({ source: 'exact_lookup', outcome: 'unhealthy:timeout', errorCode: 'ECONNABORTED' }));
             expect(infoFile).toHaveBeenNthCalledWith(2, expect.any(String), expect.objectContaining({ source: 'exact_lookup', outcome: 'protocol_error' }));
             const logged = JSON.stringify(infoFile.mock.calls);
             expect(logged).not.toContain('hello');

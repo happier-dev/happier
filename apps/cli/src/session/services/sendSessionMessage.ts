@@ -297,19 +297,29 @@ async function readCurrentPromptPendingProjection(params: Readonly<{
 type WaitReadFailureSource = 'observed_prompt_scan' | 'exact_lookup' | 'turns_projection' | 'outcome_read';
 type ReportWaitReadFailure = (source: WaitReadFailureSource, error: unknown, outcome?: string) => void;
 
-/** Logs each distinct retried read failure once per wait. Never logs prompt text or decrypted content. */
+/**
+ * Logs each distinct retried read failure once per wait.
+ * Only classification fields are logged: error messages and URLs can carry prompt text or tokens.
+ */
 function createWaitReadFailureReporter(sessionId: string): ReportWaitReadFailure {
   const reported = new Set<string>();
   return (source, error, outcome) => {
     const serialized = serializeAxiosErrorForLog(error);
-    const key = [source, outcome, serialized.status ?? serialized.code ?? serialized.name].join(':');
+    const fields: Record<string, unknown> = {
+      errorName: serialized.name,
+      errorCode: serialized.code,
+      httpStatus: serialized.status,
+      responseError: serialized.responseError,
+      responseReason: serialized.responseReason,
+    };
+    const key = [source, outcome, fields.httpStatus ?? fields.errorCode ?? fields.errorName].join(':');
     if (reported.has(key)) return;
     reported.add(key);
     logger.infoFile('[SESSION SEND WAIT] Read failed; retrying until the deadline', {
       sessionId,
       source,
       ...(outcome ? { outcome } : {}),
-      ...serialized,
+      ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)),
     });
   };
 }
