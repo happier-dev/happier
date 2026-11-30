@@ -451,10 +451,7 @@ describe("authRoutes (API-token management) (integration)", () => {
         try {
             let inventoryReads = 0;
             const stopObserving = observeSqliteRequests({ before: query => {
-                if (query.model !== 'AccountApiToken' || query.action !== 'findMany') return;
-                const args = query.args;
-                const where = args && typeof args === 'object' && 'where' in args ? args.where : null;
-                if (!where || typeof where !== 'object' || !('id' in where) || where.id !== token.tokenId) inventoryReads++;
+                if (query.model === 'AccountApiToken' && query.action === 'findMany') inventoryReads++;
             } });
             try {
                 const edited = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,

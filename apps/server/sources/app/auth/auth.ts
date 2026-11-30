@@ -2,6 +2,7 @@ import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readS
 import * as privacyKit from "privacy-kit";
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
+import type { Prisma } from "@prisma/client";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import type { LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
@@ -423,6 +424,43 @@ function projectApiTokenLabelForAccount(params: Readonly<{
     if (projected.kind === "available") return projected.label;
     if (projected.kind === "mode_mismatch") throw new ApiTokenOperationError("api_token_label_mode_mismatch");
     throw new ApiTokenOperationError("api_token_label_invalid");
+}
+
+function selectApiTokenSummary(now: Date) {
+    return {
+        id: true,
+        label: true,
+        createdAt: true,
+        lastUsedAt: true,
+        expiresAt: true,
+        encryptionAccess: true,
+        authenticationEvidence: true,
+        accessGrant: true,
+        embedConfig: true,
+        parentTokenId: true,
+        _count: { select: { children: { where: { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] } } } },
+    } satisfies Prisma.AccountApiTokenSelect;
+}
+
+function projectApiTokenSummary(
+    row: Prisma.AccountApiTokenGetPayload<{ select: ReturnType<typeof selectApiTokenSummary> }>,
+    accountId: string,
+    mode: "plain" | "e2ee",
+): ApiTokenSummary {
+    return {
+        tokenId: row.id,
+        label: projectApiTokenLabelForAccount({ serialized: row.label, mode, accountId }),
+        displayPrefix: createApiTokenDisplayPrefix(row.id),
+        createdAt: row.createdAt,
+        lastUsedAt: row.lastUsedAt,
+        expiresAt: row.expiresAt,
+        hasEncryptionAccess: row.encryptionAccess != null,
+        hasUnattendedTeamAccess: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence) !== null,
+        grant: readApiTokenGrant(row.accessGrant),
+        parentTokenId: row.parentTokenId,
+        activeChildCount: row._count.children,
+        embedConfig: readApiTokenEmbedConfig(row.embedConfig),
+    };
 }
 
 type CreateApiTokenParams = Readonly<{
@@ -1564,47 +1602,18 @@ class AuthModule {
     /** Summaries deliberately omit the bearer secret and its stored digest. */
     async listApiTokens(accountId: string, options: Readonly<{ includeChildren?: boolean; tokenId?: string }> = {}): Promise<readonly ApiTokenSummary[]> {
         const ownerAccountId = accountId.trim();
-        const owner = await db.account.findUnique({
-            where: { id: ownerAccountId },
-            select: { encryptionMode: true },
-        });
-        if (!owner) return [];
-        const rows = await db.accountApiToken.findMany({
-            where: { accountId: ownerAccountId, ...(options.includeChildren === true ? {} : { parentTokenId: null }),
-                ...(options.tokenId === undefined ? {} : { id: options.tokenId }) },
-            orderBy: { createdAt: "desc" },
-            select: {
-                id: true,
-                label: true,
-                displayPrefix: true,
-                createdAt: true,
-                lastUsedAt: true,
-                expiresAt: true,
-                encryptionAccess: true,
-                authenticationEvidence: true,
-                accessGrant: true, embedConfig: true, parentTokenId: true,
-                _count: { select: { children: { where: { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] } } } },
-            },
-        });
-        const mode = requireApiTokenLabelMode(owner);
-        return rows.map((row) => ({
-            tokenId: row.id,
-            label: projectApiTokenLabelForAccount({
-                serialized: row.label,
-                mode,
-                accountId: ownerAccountId,
+        const [owner, rows] = await Promise.all([
+            db.account.findUnique({ where: { id: ownerAccountId }, select: { encryptionMode: true } }),
+            db.accountApiToken.findMany({
+                where: { accountId: ownerAccountId, ...(options.includeChildren === true ? {} : { parentTokenId: null }),
+                    ...(options.tokenId === undefined ? {} : { id: options.tokenId }) },
+                orderBy: { createdAt: "desc" },
+                select: selectApiTokenSummary(new Date()),
             }),
-            displayPrefix: createApiTokenDisplayPrefix(row.id),
-            createdAt: row.createdAt,
-            lastUsedAt: row.lastUsedAt,
-            expiresAt: row.expiresAt,
-            hasEncryptionAccess: row.encryptionAccess != null,
-            hasUnattendedTeamAccess: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence) !== null,
-            grant: readApiTokenGrant(row.accessGrant),
-            parentTokenId: row.parentTokenId,
-            activeChildCount: row._count.children,
-            embedConfig: readApiTokenEmbedConfig(row.embedConfig),
-        }));
+        ]);
+        if (!owner) return [];
+        const mode = requireApiTokenLabelMode(owner);
+        return rows.map(row => projectApiTokenSummary(row, ownerAccountId, mode));
     }
 
     async updateApiToken(params: Readonly<{
@@ -1617,7 +1626,7 @@ class AuthModule {
             throw new ApiTokenOperationError("credential_authentication_evidence_limit");
         }
         const serverIdentityId = params.deployment !== undefined ? await getOrCreateServerIdentityId() : '';
-        const result = await inTx(async (tx) => {
+        return await inTx(async (tx) => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.accountId, "exclusive");
             // A person may renew a child's own evidence without editing its attenuated grant or configuration.
             const evidenceOnly = params.authenticationEvidence !== undefined && params.label === undefined
@@ -1659,7 +1668,7 @@ class AuthModule {
             const embedConfigChanged = embedConfig !== undefined && !isDeepStrictEqual(embedConfig, readApiTokenEmbedConfig(row.embedConfig));
             const children = grantChanged ? await tx.accountApiToken.findMany({ where: { parentTokenId: params.tokenId }, select: { id: true } }) : [];
             if (grantChanged) await tx.accountApiToken.deleteMany({ where: { parentTokenId: params.tokenId } });
-            await tx.accountApiToken.update({ where: { id: params.tokenId }, data: {
+            const updated = await tx.accountApiToken.update({ where: { id: params.tokenId }, data: {
                 ...(authenticationEvidenceSnapshot === undefined ? {} : {
                     authenticationEvidence: authenticationEvidenceSnapshot,
                 }),
@@ -1667,14 +1676,10 @@ class AuthModule {
                 ...(grant !== undefined ? { accessGrant: grant } : {}),
                 ...(embedConfig !== undefined ? { embedConfig: embedConfig === null
                     ? getActivePrismaRuntime().DbNull : embedConfig } : {}),
-            } });
-            return { grantChanged, embedConfigChanged, authenticationEvidenceChanged, revokedTokenIds: children.map((child) => child.id) };
+            }, select: selectApiTokenSummary(new Date()) });
+            return { grantChanged, embedConfigChanged, authenticationEvidenceChanged, revokedTokenIds: children.map((child) => child.id),
+                apiToken: projectApiTokenSummary(updated, params.accountId, mode) };
         });
-        const apiToken = (await this.listApiTokens(params.accountId, { includeChildren: params.authenticationEvidence !== undefined,
-            tokenId: params.tokenId }))
-            .find((token) => token.tokenId === params.tokenId);
-        if (!apiToken) throw new ApiTokenOperationError("invalid_token");
-        return { ...result, apiToken };
     }
 
     /** Selects only the credential authenticated by the request; never admits or repairs keys. */
