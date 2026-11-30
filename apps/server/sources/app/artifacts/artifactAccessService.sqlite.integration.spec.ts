@@ -631,7 +631,7 @@ describe("Artifact document grants (real SQLite)", () => {
             const recipients = await Promise.all(Array.from({ length: recipientCount }, () => plainAccount()));
             await db.artifactGrant.createMany({ data: recipients.map(recipient => ({ principalKind: 'account', artifactId: artifact.id,
                 accountId: recipient.id, accessLevel: 'view' as const, createdByAccountId: owner.id })) });
-            const reads = { operations: 0, bodies: 0 };
+            const reads = { operations: 0, artifacts: 0, bodies: 0 };
             const result = await inTx(tx => {
                 const observed = new Proxy(tx, { get(target, property, receiver) {
                     const value: unknown = Reflect.get(target, property, receiver);
@@ -642,6 +642,7 @@ describe("Artifact document grants (real SQLite)", () => {
                         if (typeof query !== 'function' || typeof operation !== 'string' || !operation.startsWith('find')) return query;
                         return async (...args: unknown[]) => {
                             reads.operations++;
+                            if (property === 'artifact') reads.artifacts++;
                             const selection = args[0];
                             if (property === 'artifact' && selection && typeof selection === 'object' && 'select' in selection
                                 && selection.select && typeof selection.select === 'object'
@@ -662,6 +663,7 @@ describe("Artifact document grants (real SQLite)", () => {
         const large = await update(8);
         // Only the writer's own current row carries a body; recipient custody adds no per-recipient reads.
         expect(large).toEqual(small);
+        expect(small.artifacts).toBe(3);
         expect(small.bodies).toBe(1);
     });
 

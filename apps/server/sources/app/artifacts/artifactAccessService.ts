@@ -480,25 +480,29 @@ async function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
 /**
  * Recipient custody of a committed update's publication: one bodyless read of the row
  * with its whole audience's grants and envelopes, admitted per recipient by the same
- * access, header and revision-metadata projections as a read. Recipients the access
- * owner does not admit are absent.
+ * access, header and revision-metadata projections as a read. A member of the
+ * audience without readable content gets a change hint but no socket payload.
  */
 export async function readArtifactRecipientPublicationsInTx(tx: Tx, input: Readonly<{
-    artifactId: string; accountIds: readonly string[];
-}>): Promise<ReadonlyMap<string, Pick<ArtifactListItemForCaller, 'provenance' | 'provenanceDataEncryptionKey'>>> {
+    artifactId: string;
+}>): Promise<Readonly<{
+    accountIds: readonly string[];
+    publications: ReadonlyMap<string, Pick<ArtifactListItemForCaller, 'provenance' | 'provenanceDataEncryptionKey'>>;
+}>> {
     const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId), select: {
         ...artifactReadAdmissionSelect(), bodyVersion: true, provenance: true,
     } });
     const publications = new Map<string, Pick<ArtifactListItemForCaller, 'provenance' | 'provenanceDataEncryptionKey'>>();
-    if (!row) return publications;
+    if (!row) return { accountIds: [], publications };
     const admitted = (await withArtifactSourceReadersInTx(tx, [row]))[0]!;
-    for (const accountId of input.accountIds) {
+    const accountIds = resolveResourceGrantAudienceFromFacts(artifactGrantFacts(admitted));
+    for (const accountId of accountIds) {
         const header = projectArtifactAdmittedHeader(admitted, accountId);
         const read = header.ok ? projectArtifactRevisionMetadata(header.artifact, row) : header;
         if (read.ok) publications.set(accountId, { provenance: read.artifact.provenance,
             provenanceDataEncryptionKey: read.artifact.provenanceDataEncryptionKey });
     }
-    return publications;
+    return { accountIds, publications };
 }
 
 /** Batched quote admission uses exact ids and the same body, mode and recipient-key projections as an opened Artifact. */

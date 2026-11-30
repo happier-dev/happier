@@ -1699,7 +1699,12 @@ export async function updateArtifactTx(
         await markApprovalSessionsChangedInTx(tx, ownerAccountId, [current.approvalSessionId, nextKind?.approvalSessionId ?? null]);
         return { ok: true, didWrite: true, legacySocketPublication, recipientUpdates: [] };
     }
-    const recipients = await resolveArtifactAudienceInTx(tx, params.artifactId);
+    // After applying grants, the legacy socket audience and its envelopes can
+    // come from the same current row without selecting its body.
+    const recipientPublication = legacySocketPublication
+        ? await readArtifactRecipientPublicationsInTx(tx, { artifactId: params.artifactId })
+        : undefined;
+    const recipients = recipientPublication?.accountIds ?? await resolveArtifactAudienceInTx(tx, params.artifactId);
     const recipientCursors = await markAccountsChanged(tx, { accountIds: recipients, kind: "artifact", entityId: params.artifactId,
         // A type-changing header leaves its old inventory as well as entering the new one.
         ...(nextKind !== undefined && nextKind.kind !== current.kind
@@ -1719,9 +1724,7 @@ export async function updateArtifactTx(
     if (params.transcriptVisualPublication && ownerAccountId === params.actorUserId) await settleSessionTranscriptApprovalVisualPublicationInTx(tx, {
         accountId: ownerAccountId, artifactId: params.artifactId, publication: params.transcriptVisualPublication,
     });
-    // The access owner projects current recipient custody, never the writer's wrap.
-    const publications = legacySocketPublication ? await readArtifactRecipientPublicationsInTx(tx, { artifactId: params.artifactId,
-        accountIds: recipientCursors.map(cursor => cursor.accountId) }) : undefined;
+    const publications = recipientPublication?.publications;
     if (publications && !publications.has(ownerAccountId)) throw new Error("Artifact owner cannot read its committed update");
     const recipientUpdates = publications ? recipientCursors.flatMap(cursor => {
         const publication = publications.get(cursor.accountId);
