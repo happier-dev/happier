@@ -75,12 +75,25 @@ PageUp/PageDown targets come from the virtualizer's actual viewport: measured
 page geometry for page-owned lists, and visible rows for native list scrollers.
 Raw core row adapters without viewport geometry do not supply page targets.
 
-`CollectionConditionTokens` has one neutral presentation owner,
-`HappierCollectionConditionTokens` in Plugin UI. Core supplies localized labels,
-its existing filter-chip adapter and typography; the public component supplies
-plugin theme and glyphs. Both chips use `HappierFilterChip` for their shell.
-The shared row owns wrapping and the held width/count at which Save becomes an
-icon; callers retain condition removal and saving.
+**One filter for every collection (owner 2026-11-30, polish lab `filters:menu|tokens|operator`).** The
+one owner is `presentation/collection/CollectionConditionEditor.tsx` over the shared condition model: it
+projects a list's `CollectionConditionSource` into the filter menu (`buildCollectionConditionMenu`:
+"Add filter…" search that also finds values, each property with the glyph its binding declares
+(`CollectionConditionBindings.fields[id].icon`) and its values as a submenu with its own search, checked
+values pinned first, value counts as the row's quiet fact, a quiet loading row under last-known values,
+"No … yet" when empty), into tokens (`buildCollectionConditionTokens`: `[Property][operator][Value][×]`, an
+unknown value kept as "Unknown …"), and every press into one `CollectionConditionEdit`
+(`resolveCollectionConditionMenuSelection`, `resolveCollectionConditionOperatorEdit`; operators offered are
+is / is not only). The one host adapter, `components/CollectionConditionEditor.tsx`, draws the menu through
+the shared `SheetMenu`/`Menu` (the app host's `DropdownMenu`: submenus beside on a wide page, pushed into the
+same sheet on a phone with the list's "Show N" footer) as `CollectionFilterMenu`, opened by the funnel that
+ends the search field, the + that ends the token line, or F; its saved Views (`CollectionFilter.views`,
+`useCollectionSavedViewsControl().menu`) end it. `CollectionConditionTokens` draws the one token line; each
+segment is a menu trigger (`Popover` `triggerAppearance="segment"`). A list whose conditions the model cannot
+hold yet (Database Workbench's typed comparisons) passes plain `tokens` and gets the same line without menus.
+The closed menu builds no rows and asks for no values; a property's values are demanded only by its submenu's
+open signal. Filter words come from `buildCollectionConditionEditorLabels` (`happier.plugin-ui.collection.filter.*`,
+localized by the host).
 
 Collection's moving needs-you treatments follow physical row visibility. Web uses the platform's
 intersection observation, including ancestor clipping. Native consumes the existing physical scroll
@@ -303,7 +316,7 @@ On the 0.3 development line, a Collection search field stays mounted while the
 input method is composing text, including when the header folds to its search
 button. The query settles when composition ends.
 
-**Filters in the search field.** No chips stand under a list at rest (owner 2026-11-06, lab `system-patterns` `spfield` B). The funnel ends the search field and opens the page's filter form: plugin-ui `CollectionToolbar` places its `refine.sheet` behind one `SheetMenu` funnel inside the Collection's search field at every width (anchored on a wide page, the shared sheet on a phone), through the internal `ListCollectionSearchActionContext`; `refine.render()` keeps the wide row's other controls (Order), and `refine.inline` marks a `render()` that is the whole filter (GitHub Actions' scope switch), so the funnel then appears only folded. A page without a search keeps `render()` on the wide row and the round counted button folded. `scope` is a short segmented choice over what the lens shows (Triage's Mine, Agents and Everyone): it leads the lens on the wide row, and folded it takes the line under the lens when the lens line does not also hold it and the arrangement switch, so the switch is never alone on a line. On the host, `CollectionFilterButton` ends `CompactSearchField` (`trailing`) on Sessions' Find, Settings columns and the Store, and stands in header actions where a list has no field. What is on is said once: the Collection draws `search.tokens` on one line under its header (`<testID>:tokens`), the host draws `CollectionConditionTokens` under the field or strip, each only while something is on, and the funnel draws no count. A saved-space list's common values (`facets` on `useCollectionSpaceHeader` / `useCollectionConditionHeader`, Sessions' `buildSessionListFacets`) are one-press checks in `CollectionSpaceTitle`'s menu, which stays open; a value turned on there is a token like any other, toggled through `toggleCollectionConditionValue` and the entity's registry, so it adds no filter state.
+**Filters in the search field.** No chips stand under a list at rest (owner 2026-11-06; one menu since 2026-11-30). The funnel ends the search field and opens the list's one filter menu: plugin-ui `CollectionToolbar` places `refine.conditions` (a `CollectionFilter`) behind `CollectionFilterMenu` inside the Collection's search field at every width (anchored on a wide page, the shared sheet on a phone), through the internal `ListCollectionSearchActionContext`, and registers it as F's target (`ListCollectionFilterOpenerContext`, keyed by `useListCollectionSearch` beside `/`). `refine.sheet` remains only for a short scope form that is the whole filter (`refine.inline`, GitHub Actions' scope switch). `refine.render()` keeps the wide row's other controls (Order). A page without a search keeps `render()` on the wide row and the round counted button folded. `scope` is a short segmented choice over what the lens shows (Triage's Mine, Agents and Everyone): it leads the lens on the wide row, and folded it takes the line under the lens when the lens line does not also hold it and the arrangement switch. On the host, `useCollectionConditionHeader` returns the same `CollectionFilterMenu` as `filterButton` (ending `CompactSearchField` as `trailing` on Sessions' Find, Settings columns and the Store, or in header actions where a list has no field) and the same token line as `tokenRow`, inside `CorePluginUiPresentationScope`. What is on is said once: the Collection draws `search.conditions` as the token line under its header (`<testID>:tokens-chips`), only while something is on, and the funnel draws no count. A saved-space list's common values (`facets` on `useCollectionSpaceHeader` / `useCollectionConditionHeader`, Sessions' `buildSessionListFacets`) are one-press checks in `CollectionSpaceTitle`'s menu, whose Filter… opens the one filter menu; a value turned on there is a token like any other, toggled through `toggleCollectionConditionValue` and the entity's registry, so it adds no filter state.
 
 The same public `CollectionFilter` surface exports `conditionModelFromFilter`
 and `applyCollectionConditionEdit`. The pure model projects registry selections
@@ -335,10 +348,10 @@ choices count each entity once. `CollectionConditionBindings.valueCounts` binds
 registry's selection vectors. Missing local evidence omits a count rather than
 inventing zero or fetching facts.
 
-The shared editor's optional `onValuePickerChange` reports
-`{ fieldId, options: [{ value, values? }] }` only while that value list is open;
-Back, dismissal and unmount release it with `null`. Merely opening Add filter,
-rebinding labels or receiving counts does not renew demand. Sessions routes this
+The shared filter's optional `onValuePickerChange` reports
+`{ fieldId, options: [{ value, values? }] }` when a property's values are presented
+(its submenu's or token's open signal); closing the menu releases it with `null`.
+Merely opening the menu, rebinding labels or receiving counts does not renew demand. Sessions routes this
 demand to its existing retained pane projection, which admits one count-fact
 object per changed ordinary Session/Run while demanded, updates retained keyed
 contributions, and preserves equal count-result references. Mirrors, attention
@@ -396,7 +409,8 @@ require matching unpublished 0.3 producers and strict readers. Old result shapes
 remain readable; no released-client update floor or migration is introduced.
 
 `useCollectionSavedViewsControl` in the same public components surface owns the
-controlled picker and temporary naming presentation used by Triage. Its caller
+saved views as the filter menu's last section (`menu`) and the temporary naming
+presentation (`details`) used by Triage. Its caller
 supplies admitted display items, mutation callbacks, acceptance outcomes and a
 stable captured-authority `scope`. Changing that scope retires a private naming
 draft; a late accepted callback cannot change the next authority's presentation.

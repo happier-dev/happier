@@ -96,7 +96,7 @@ import {
   projectTriageSourceWorkflowSubjectV1,
 } from '../detail/sourceSurface.js';
 import {
-  readTriageFilterDoneLabelV1, readTriageOrderChoicesV1, readTriageOrderOptionsV1, TriageFilterRail, TriageFilterSheet,
+  readTriageFilterDoneLabelV1, readTriageOrderChoicesV1, readTriageOrderOptionsV1, TriageFilterRail, useTriageFilterV1,
   TriageOrderPlacement, readTriageOrderSelectionV1, readTriageOrderColumnsV1,
 } from '../filters/rail.js';
 import { planTriageFilterFacetsV1, readTriageRefineCountV1 } from '../filters/plan.js';
@@ -1291,19 +1291,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   );
 
   /**
-   * The narrowings in force, said as tokens on the quiet line under the toolbar: one place names what the list is
-   * narrowed to, in either toolbar arm, and each token removes exactly its own facet value.
-   */
-  const searchTokens = React.useMemo(() => facets.flatMap((facet) => facet.options
-    .filter((option) => option.selected)
-    .map((option) => ({
-      key: option.key,
-      qualifier: facet.label,
-      label: option.label,
-      onRemove: () => { toggleFilterValue(option.selection); },
-    }))), [facets, toggleFilterValue]);
-
-  /**
    * The one aggregate action target, read once for this render.
    *
    * The published surface context already reads it through the same owner
@@ -2307,6 +2294,18 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     onUpdateView: updateView,
     onDeleteView: deleteView,
   });
+  /**
+   * The one filter (polish lab `filters:menu`): the facets as conditions, the saved views as the menu's last section,
+   * what is on said once as tokens under the toolbar, each token removing or editing exactly its own facet values.
+   */
+  const filter = useTriageFilterV1({
+    facets,
+    onToggleFilterValue: toggleFilterValue,
+    onClearFacet: clearFilterFacet,
+    onClearFilters: clearFilters,
+    views: views.menu,
+    doneLabel: readTriageFilterDoneLabelV1({ text, resultCount: rowCount, windowState: state }),
+  });
 
   /**
    * One notice for one cause. Pins and saved views are both Account state, so
@@ -2426,9 +2425,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     setCreatingTask(true);
   };
   const renderListToolbar = (slots?: CollectionHeaderSlots, orderedByTable = false) => {
-    // Coverage is the window owner's fact: a loaded subset is never said as an authoritative total.
-    const filterResult = { matchedCount: rowCount, coverage: state.kind !== 'window' ? 'unavailable' as const
-      : state.body.coverage === 'complete' ? 'complete' as const : 'partial' as const };
     // A first run with nothing listed (lab `merged-connect`): filters, an order and List | Board could change nothing,
     // so the toolbar keeps only the page switch, the saved views and More.
     const tasksFirstRun = empty?.kind === 'taskFirstRun';
@@ -2452,7 +2448,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       {...(slots === undefined ? {} : { slots })}
       sectionSwitch={pageViewSwitch}
       statusPlacement="footer"
-      lens={views.control}
       {...(scope === undefined ? {} : { scope })}
       // New task is the Tasks page's one primary action; on the first run it is the personal list's own button.
       {...(taskAudience === undefined || tasksFirstRun ? {} : { primary: { label: text('plugins.triage.tasks.new', 'New task'),
@@ -2472,23 +2467,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             onChangeSmartPolicy={changeSmartPolicy}
           />
         ),
-        // The funnel at the search field's end opens this at every width: anchored under the field on a wide page,
-        // the shared sheet on a phone. Folded, Order joins ⋯.
-        sheet: {
-          header: 'none',
-          render: (controls) => (
-            <TriageFilterSheet
-              controls={controls}
-              facets={facets}
-              text={text}
-              onToggleFilterValue={toggleFilterValue}
-              onClearFacet={clearFilterFacet}
-              onClearFilters={clearFilters}
-              result={filterResult}
-              doneLabel={readTriageFilterDoneLabelV1({ text, resultCount: rowCount, windowState: state })}
-            />
-          ),
-        },
+        // The funnel at the search field's end (or F) opens the one filter menu at every width: anchored under the
+        // field on a wide page, the shared sheet on a phone, the saved views as its last section. Folded, Order joins ⋯.
+        conditions: filter,
         ...(orderedByTable ? {} : { foldedChoices: readTriageOrderChoicesV1({
           order: surface.order,
           sort: surface.sort, sortFields, onChangeSort: changeSort,
@@ -3179,7 +3160,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
                   value: surface.search.query,
                   onValueChange: changeSearch,
                   onComposingValueChange: changeComposingSearch,
-                  tokens: searchTokens,
+                  conditions: filter,
                 },
               })}
           footer={(

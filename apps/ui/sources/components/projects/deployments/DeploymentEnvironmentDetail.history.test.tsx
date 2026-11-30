@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import {
   createDeploymentReadControllerV1,
   type DeploymentHistoryQueryV1,
@@ -323,22 +324,15 @@ describe('Environment → History', () => {
       expect(
         await settle('project-deployments.receipt.row.receipt-two'),
       ).not.toBeNull();
-      await act(async () =>
-        screen.pressByTestId('project-deployments.history-filter-open'),
-      );
       const editor = () =>
-        screen.findAll(
-          (node) =>
-            node.props.testID === 'project-deployments.history-editor' &&
-            node.props.model !== undefined,
-        )[0]!;
+        readMountedCollectionFilter(screen.root, 'project-deployments.history-filter-open');
       expect(
-        (editor().props.model.availableFields as readonly { id: string }[]).map(
+        (editor().model.availableFields as readonly { id: string }[]).map(
           (field) => field.id,
         ),
       ).toEqual(['state', 'actorAccountId', 'operation']);
       await act(async () => {
-        editor().props.onChange({
+        editor().onChange({
           type: 'add',
           condition: { fieldId: 'state', operator: 'is', values: ['failed'] },
         });
@@ -362,7 +356,7 @@ describe('Environment → History', () => {
 
       // Failed and started by you match nothing: one inline line with Clear, never the unfiltered empty state.
       await act(async () => {
-        editor().props.onChange({
+        editor().onChange({
           type: 'add',
           condition: {
             fieldId: 'actorAccountId',

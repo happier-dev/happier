@@ -79,17 +79,26 @@ export {
   type CollectionSavedViewsSelectionProps,
 } from './CollectionSavedViews.js';
 export * from './CollectionFilter.js';
-export { CollectionConditionEditor, type CollectionConditionEditorProps } from './CollectionConditionEditor.js';
-export { CollectionConditionTokens, type CollectionConditionTokensProps } from './CollectionConditionTokens.js';
-export type { CollectionConditionToken } from '../presentation/collection/CollectionConditionTokens.js';
 export {
-  HAPPIER_COLLECTION_CONDITION_EDITOR_METRICS,
-  HappierCollectionConditionEditor,
-  type HappierCollectionConditionEditorHost,
+  buildCollectionConditionEditorLabels,
+  CollectionFilterMenu,
+  useCollectionConditionEditorLabels,
+  type CollectionFilter,
+  type CollectionFilterMenuProps,
+  type CollectionFilterViews,
+} from './CollectionConditionEditor.js';
+export { CollectionConditionTokens, type CollectionConditionTokensProps } from './CollectionConditionTokens.js';
+export {
+  buildCollectionConditionMenu,
+  buildCollectionConditionTokens,
+  collectionConditionOperatorChoices,
+  isCollectionConditionMenuId,
+  resolveCollectionConditionMenuSelection,
+  resolveCollectionConditionOperatorEdit,
+  type CollectionConditionMenuItem,
+  type CollectionConditionSource,
+  type CollectionConditionToken,
   type HappierCollectionConditionEditorLabels,
-  type HappierCollectionConditionEditorProps,
-  type HappierCollectionConditionIcon,
-  type HappierCollectionConditionTextRole,
   type HappierCollectionConditionValuePicker,
 } from '../presentation/collection/CollectionConditionEditor.js';
 export { CollectionToolbar, type CollectionToolbarFreshness, type CollectionToolbarProps } from './CollectionToolbar.js';

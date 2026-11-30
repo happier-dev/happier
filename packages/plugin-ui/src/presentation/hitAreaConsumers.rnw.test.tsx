@@ -1,5 +1,5 @@
 import { act, type ReactNode } from 'react';
-import { Text, TextInput, View, Pressable } from 'react-native';
+import { Text, View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PluginUiPlatform } from '@happier-dev/plugin-sdk/ui';
 
@@ -8,9 +8,6 @@ import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { HappierUiPlatformProvider } from '../environment/context.js';
 import { HappierListItem } from './collection/List.js';
 import { resolveHappierCollectionRowHeight } from './collection/CollectionRowContent.js';
-import { HappierCollectionConditionEditor, type HappierCollectionConditionEditorHost } from './collection/CollectionConditionEditor.js';
-import { conditionModelFromFilter } from './collection/conditionModel.js';
-import { normalizeSessionListFilterV1, sessionWorkFilterFields } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { HappierFieldStepper } from './form/FieldStepper.js';
 import { HappierDragGrip, HappierDragGripTrigger, HAPPIER_DRAG_GRIP_METRICS } from './interaction/DragGrip.js';
 import { HappierComposerStatusBadge } from './status/ComposerStatusBadge.js';
@@ -31,10 +28,6 @@ function mountIn(platform: PluginUiPlatform, children: ReactNode) {
   return mountThroughReactNativeWeb(
     <HappierUiPlatformProvider platform={{ platform, colorScheme: 'light' }}>{children}</HappierUiPlatformProvider>,
   );
-}
-
-function emulateCoarsePointer() {
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
 }
 
 afterEach(() => {
@@ -136,47 +129,6 @@ describe('form controls stay designed under a finger', () => {
       const option = byTestId(mount.container, 'opt-a');
       // Content-sized: its hit area is measured on layout and reaches half the gap between options.
       expect(px(getComputedStyle(option).minHeight)).toBeLessThan(48);
-    } finally { mount.unmount(); }
-  });
-});
-
-describe('collection filter rows stay designed under a finger', () => {
-  const host: HappierCollectionConditionEditorHost = {
-    Text: (props) => <Text testID={props.testID}>{props.children}</Text>,
-    Icon: () => <View />,
-    SearchField: (props) => <TextInput testID={props.testID ?? 'search'} value={props.value} />,
-    Button: (props) => <Pressable testID={props.testID} onPress={props.onPress}><Text>{props.label}</Text></Pressable>,
-    useColors: () => ({ fill: '#eee', fillHover: '#ddd', divider: '#ccc', focus: '#00f' }),
-    touchTargetPx: 44,
-  };
-  const labels = {
-    title: 'Filter', clear: 'Clear', add: 'Add filter', addSearch: 'Filter by…', or: 'or',
-    operators: { is: 'is', is_not: "isn't", before: 'before', after: 'after', between: 'between', unavailable: 'unavailable' },
-    remove: (field: string) => `Remove ${field}`, count: (count: number) => `${count} items`, countPartial: (count: number) => `${count} loaded`,
-    saveAsSpace: 'Save as space…', done: 'Done', noFields: 'No fields', noValues: 'No values',
-  };
-  it('keeps condition rows, remove and the fields to add at their design size and reaches only into the gaps', () => {
-    emulateCoarsePointer();
-    const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
-    const mount = mountThroughReactNativeWeb(<HappierCollectionConditionEditor host={host} labels={labels}
-      model={conditionModelFromFilter(sessionWorkFilterFields, filter, {})} onChange={() => {}} />);
-    try {
-      // A field the filter can add is a list row at the option's height, in the same view as the conditions.
-      const field = mount.container.querySelector<HTMLElement>('[data-testid^="collection-filter-field:"]')!;
-      expect(px(getComputedStyle(field).minHeight)).toBe(34);
-      const remove = mount.container.querySelector<HTMLElement>('[data-testid$=":remove"]')!;
-      expect(px(getComputedStyle(remove).width)).toBe(22);
-      expect(px(getComputedStyle(remove).height)).toBe(22);
-      const frame = hitFrame(remove)!;
-      // Row 34 tall, controls 6 apart: the remove reaches the row's edges and half the gap to the value.
-      expect(frame).toMatchObject({ top: 6, bottom: 6, left: 3 });
-      const row = remove.closest<HTMLElement>('[data-testid^="collection-filter-condition:"]:not([data-testid$=":remove"])')!;
-      expect(px(getComputedStyle(row).minHeight)).toBe(34);
-      // The value chip (26 tall) reaches the row's edges; clipping its long value must not clip that reach.
-      const value = mount.container.querySelector<HTMLElement>('[data-testid$=":value"]')!;
-      expect(hitFrame(value)).toMatchObject({ top: 4, bottom: 4 });
-      // Within its row (the editor's scrolling body is the one clipping edge, well clear of the row).
-      expect(hitAreaClippingAncestors(value, row.parentElement!)).toEqual([]);
     } finally { mount.unmount(); }
   });
 });

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
+import { presentCollectionFilterValues, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol';
 
@@ -148,23 +149,22 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
         expect(screen.getTextContent()).not.toContain(t('secretsSettings.staleTitle'));
     });
 
-    it('counts matching accounts once in the filter footer and held status choices', async () => {
+    it('counts matching accounts once in the filter sheet and held status choices', async () => {
         // Popover placement reads the browser window, a platform boundary.
         vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
         try {
             const screen = await render();
-            await screen.pressByTestIdAsync('connected-services-rail-filter-open');
-            const editor = () => screen.findAll(node => node.props.testID === 'connected-services-rail-editor'
-                && node.props.model !== undefined)[0]!;
-            expect(editor().props.result.matchedCount).toBe(4);
-            await act(async () => { editor().props.onChange({ type: 'add', condition: {
+            const editor = () => readMountedCollectionFilter(screen.root, 'connected-services-rail-filter-open');
+            // The phone sheet's way back says what the list shows.
+            expect(editor().doneLabel).toBe(t('sessionsList.filterShowCount', { count: 4 }));
+            await act(async () => { editor().onChange({ type: 'add', condition: {
                 fieldId: 'status', operator: 'is', values: ['needs_reauth'],
             } }); });
             expect(screen.findByTestId(`connected-services-rail:account:${CLAUDE_KEY}:personal`)).not.toBeNull();
             expect(screen.findByTestId(`connected-services-rail:account:${CLAUDE_KEY}:work`)).toBeNull();
-            expect(editor().props.result.matchedCount).toBe(1);
-            await screen.pressByTestIdAsync('collection-filter-condition:status:is:value');
-            expect(editor().props.model.availableFields.find((field: { id: string }) => field.id === 'status').valueOptions)
+            expect(editor().doneLabel).toBe(t('sessionsList.filterShowCount', { count: 1 }));
+            await presentCollectionFilterValues(screen.root, 'connected-services-rail-filter-open', 'status');
+            expect(editor().model.availableFields.find((field: { id: string }) => field.id === 'status').valueOptions)
                 .toEqual(expect.arrayContaining([expect.objectContaining({ value: 'connected', count: 3 }),
                     expect.objectContaining({ value: 'needs_reauth', count: 1 })]));
         } finally { vi.unstubAllGlobals(); }

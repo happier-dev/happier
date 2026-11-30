@@ -15730,7 +15730,7 @@ const sessionListFilterTranslations = { pl: translated({
         conditionOpBefore: "przed", conditionOpAfter: "po", conditionOpBetween: "między",
     conditionTimeFrom: "Od", conditionTimeTo: "Do", conditionUnavailable: "niedostępne", conditionNoFields: "Wszystkie filtry są w użyciu", conditionUnder: "Pod", conditionBot: "Bot", conditionUpdated: "Zaktualizowano", conditionMachine: "Maszyna", conditionAgent: "Agent", conditionOwner: "Właściciel", conditionSection: "Sekcja", conditionBranch: "Gałąź", conditionInactiveShown: "Widoczne",
         spacesSessionListSettings: "Ustawienia listy sesji", conditionTitle: "Filtr", conditionClear: "Wyczyść", conditionAdd: "Dodaj filtr",
-        conditionAddSearch: "Filtruj według…", conditionRemove: ({ field }: { field: string }) => `Usuń ${field}`, conditionOr: "lub",
+        conditionAddSearch: "Filtruj według…", filterMenuSearch: "Dodaj filtr…", filterValueSearch: ({ field }: { field: string }) => `${field}…`, filterNoValues: ({ field }: { field: string }) => `Brak wartości: ${field}`, filterUnknownValue: ({ field }: { field: string }) => `Nieznane: ${field}`, filterViews: "Widoki", filterSaveView: "Zapisz bieżące filtry jako widok…", filterSaveAsView: "Zapisz jako widok", conditionRemove: ({ field }: { field: string }) => `Usuń ${field}`, conditionOr: "lub",
         conditionOpAre: "są", conditionOpIs: "to", conditionOpIsNot: "to nie", conditionOpHasAny: "ma dowolny", conditionWhose: "Czyje",
         conditionWaitingOnYou: "Czeka na ciebie", conditionSessionsAndRuns: "Sesje i uruchomienia",
         conditionCoordinators: "Koordynatorzy", conditionHideInactive: "Ukryj nieaktywne", conditionInactiveHidden: "Ukryte", conditionHome: "Home",

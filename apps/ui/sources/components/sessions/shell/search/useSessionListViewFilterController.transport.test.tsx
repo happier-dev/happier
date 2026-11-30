@@ -36,7 +36,14 @@ import { resolveSessionListViewEmptyState } from '../sessionListViewEmptyStateMo
 import { useSessionListRowsByServerId, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
 import { useSessionListSpaceChrome } from './useSessionListSpaceChrome';
 import type { SessionSpaceDrop } from './SessionSpaceTabDropZone';
-import { SessionListFilterEditor } from './SessionListFilterEditor';
+import { useSessionListFilter, type SessionListFilterEditorProps } from './SessionListFilterEditor';
+import {
+    buildCollectionConditionEditorLabels,
+    buildCollectionConditionMenu,
+    buildCollectionConditionTokens,
+    resolveCollectionConditionMenuSelection,
+    type CollectionFilter,
+} from '@happier-dev/plugin-ui/components';
 import { buildSessionListFilterEditorLabels } from './SessionListFilterControl';
 import { useSessionListFilterEditorOptions } from './useSessionListFilterEditorOptions';
 import { useSessionListFilterLocalOptions } from './useSessionListFilterLocalOptions';
@@ -114,7 +121,7 @@ describe('saved Session spaces through the mounted query transport', () => {
                 const organization = useSessionOrganizationProjections(homes);
                 const chrome = useSessionListSpaceChrome({ controller, organizationProjectionsByServerId: organization, spaceDropRef: drop });
                 return <SessionListSearchChrome
-                    filterControl={<SessionListFilterControl controller={controller} spaceChrome={chrome} organizationProjectionsByServerId={organization} />}
+                    filterControl={<SessionListFilterControl controller={controller} spaceChrome={chrome} />}
                     spaceNotice={controller.activeSpace && controller.savedSpaceHasUnavailableHomes
                         ? <SessionListMissingHomesNotice onEdit={chrome.openEdit} /> : null}
                     searchQuery=""
@@ -484,7 +491,7 @@ describe('saved Session spaces through the mounted query transport', () => {
                 querySource = source.query;
                 const homeIds = React.useMemo(() => controller!.homeOptions.map(option => option.serverId), [controller.homeOptions]);
                 const options = useSessionListFilterEditorOptions(homeIds, controller.filters.homeServerIds);
-                return <SessionListFilterEditor {...options} {...controller} homes={controller.homeOptions}
+                return <SessionListFilterProbe {...options} {...controller} homes={controller.homeOptions}
                     labels={buildSessionListFilterEditorLabels()} disableTransitions />;
             }
             const screen = await renderScreen(<MountedPicker />);
@@ -495,10 +502,9 @@ describe('saved Session spaces through the mounted query transport', () => {
                 const queryReadsBeforeDemand = boundary.http.requests.filter(request => request.path === '/v2/sessions/query').length;
                 const targetKeys = targets.map(buildBackendTargetKeyV2);
                 if (demandVia === 'picker' || demandVia === 'persisted warm picker') {
-                    await screen.pressByTestIdAsync('collection-filter-field:agents');
-                    for (const key of targetKeys) await vi.waitFor(() =>
-                        expect(screen.findByTestId(`collection-filter-value:agents:${key}`)).not.toBeNull());
-                    await screen.pressByTestIdAsync(`collection-filter-value:agents:${targetKeys[0]}`);
+                    await presentValues('agents');
+                    for (const key of targetKeys) await vi.waitFor(() => expect(valueRow('agents', key)).toBeDefined());
+                    await checkValue('agents', targetKeys[0]!);
                 } else {
                     // A local condition can be enabled after the compact corpus is already loaded.
                     await act(async () => controller!.updateFilters(previous => ({ ...previous,
@@ -572,8 +578,8 @@ describe('saved Session spaces through the mounted query transport', () => {
                 const chrome = useSessionListSpaceChrome({ controller, organizationProjectionsByServerId: organization, spaceDropRef });
                 const options = useSessionListFilterEditorOptions(ids, controller.filters.homeServerIds);
                 return <>
-                    <SessionListFilterControl controller={controller} spaceChrome={chrome} organizationProjectionsByServerId={organization} />
-                    <SessionListFilterEditor {...options} {...controller} homes={controller.homeOptions}
+                    <SessionListFilterControl controller={controller} spaceChrome={chrome} />
+                    <SessionListFilterProbe {...options} {...controller} homes={controller.homeOptions}
                         labels={buildSessionListFilterEditorLabels()} disableTransitions />
                 </>;
             }
@@ -614,13 +620,12 @@ describe('saved Session spaces through the mounted query transport', () => {
             const project = { serverId: home, projectKey: 'project-a' };
             const section = { serverId: home, sectionId: 'section-a' };
             for (const [fieldId, value] of [['projects', project], ['agents', agent], ['sections', section]] as const) {
-                await screen.pressByTestIdAsync(`collection-filter-field:${fieldId}`);
-                const valueId = `collection-filter-value:${fieldId}:${typeof value === 'string' ? value : JSON.stringify(value)}`;
-                await vi.waitFor(() => expect(screen.findByTestId(valueId)).not.toBeNull());
-                await screen.pressByTestIdAsync(valueId);
-                await screen.pressByTestIdAsync(`collection-filter-condition:${fieldId}:is:value`);
+                await presentValues(fieldId);
+                await vi.waitFor(() => expect(valueRow(fieldId, value)).toBeDefined());
+                await checkValue(fieldId, value);
+                await act(async () => probedFilter!.onValuePickerChange?.(null));
             }
-            expect(screen.getTextContent()).toContain('Release');
+            expect(tokenWords()).toContain('Release');
             const composed = { projects: { include: [project], exclude: [] }, agents: { include: [agent], exclude: [] },
                 sections: { include: [section], exclude: [] } };
             expect(current?.filters).toMatchObject(composed);
@@ -632,7 +637,7 @@ describe('saved Session spaces through the mounted query transport', () => {
                 expect(currentPane?.filterResult?.matchedCount).toBe(1);
             });
             await expectMatchingRow();
-            for (const id of ['projects', 'agents', 'sections']) expect(screen.findByTestId(`collection-filter-condition:${id}:is`)).not.toBeNull();
+            for (const id of ['projects', 'agents', 'sections']) expect(tokenFields()).toContain(id);
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             const executor = createDefaultActionExecutor();
             const actionContext = { surface: 'agent' as const, serverId: home };
@@ -642,7 +647,7 @@ describe('saved Session spaces through the mounted query transport', () => {
             await act(async () => { expect(await executor.execute('session.list.view.set', { filters: composed }, actionContext)).toEqual({ ok: true, result: { ok: true } }); });
             expect(current?.filters).toMatchObject(composed);
             await expectMatchingRow();
-            for (const id of ['projects', 'agents', 'sections']) expect(screen.findByTestId(`collection-filter-condition:${id}:is`)).not.toBeNull();
+            for (const id of ['projects', 'agents', 'sections']) expect(tokenFields()).toContain(id);
             await screen.unmount();
         } finally { standardCleanup(); await boundary.dispose(); }
     });
@@ -746,3 +751,34 @@ describe('saved Session spaces through the mounted query transport', () => {
         } finally { standardCleanup(); await boundary.dispose(); }
     });
 });
+
+const PROBE_LABELS = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+let probedFilter: CollectionFilter | null = null;
+afterEach(() => { probedFilter = null; });
+
+/** The Sessions filter with its menu open, as the funnel's menu reads it. */
+function SessionListFilterProbe(props: SessionListFilterEditorProps) {
+    probedFilter = useSessionListFilter(props, true).build(PROBE_LABELS);
+    return null;
+}
+function menuProperty(fieldId: string) {
+    const menu = buildCollectionConditionMenu(probedFilter!, { query: '' });
+    return [...menu.items, ...menu.groups.flatMap((group) => group.items)]
+        .find((item) => item.id === `collection-filter:${JSON.stringify(['field', fieldId])}`);
+}
+/** A property's submenu presented: it demands its own values. */
+async function presentValues(fieldId: string): Promise<void> {
+    await vi.waitFor(() => expect(menuProperty(fieldId)?.submenu?.onOpen).toBeDefined());
+    await act(async () => menuProperty(fieldId)!.submenu!.onOpen!());
+}
+function valueRow(fieldId: string, value: unknown) {
+    const id = `collection-filter:${JSON.stringify(['value', fieldId, JSON.stringify(value), null])}`;
+    return menuProperty(fieldId)?.submenu?.items.find((item) => item.id === id);
+}
+async function checkValue(fieldId: string, value: unknown): Promise<void> {
+    const edit = resolveCollectionConditionMenuSelection(probedFilter!, valueRow(fieldId, value)!.id);
+    expect(edit).not.toBeNull();
+    await act(async () => probedFilter!.onChange(edit!));
+}
+const tokenFields = () => buildCollectionConditionTokens(probedFilter!).map((token) => token.fieldId);
+const tokenWords = () => buildCollectionConditionTokens(probedFilter!).map((token) => token.value).join(' ');

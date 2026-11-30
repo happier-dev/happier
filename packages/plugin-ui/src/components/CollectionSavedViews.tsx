@@ -3,8 +3,8 @@ import * as React from 'react';
 import { Button } from './Button.js';
 import { TextField } from './Form.js';
 import { Row, Stack } from './Layout.js';
-import { Dropdown, type MenuItem, type MenuRadioGroup } from './Overlay.js';
-import { Status } from './Status.js';
+import type { MenuItem, MenuRadioGroup } from './Overlay.js';
+import type { CollectionFilterViews } from './CollectionConditionEditor.js';
 
 /** Admitted display identity; the caller retains the saved filter and its storage. */
 export type CollectionSavedViewItem = Readonly<{ id: string; label: string }>;
@@ -13,12 +13,9 @@ export type CollectionSavedViewsLabels = Readonly<{
   title: string;
   /** Omit when the collection always selects a saved/default item. */
   unselected?: string;
-  actions: string;
-  create: string;
   rename: string;
   update: string;
   delete: string;
-  modified: string;
   name: string;
   confirm: string;
   cancel: string;
@@ -59,7 +56,6 @@ type ControlState = Readonly<{
 
 const VIEW_ITEM_PREFIX = 'view:';
 const VIEWS_RADIO_GROUP = 'views';
-const OPERATION_CREATE = 'operation:create';
 const OPERATION_RENAME = 'operation:rename';
 const OPERATION_UPDATE = 'operation:update';
 const OPERATION_DELETE = 'operation:delete';
@@ -112,15 +108,14 @@ export function useCollectionSavedViewsSelection<T extends CollectionSavedViewIt
 }
 
 /**
- * Controlled saved-view picker and naming presentation for CollectionToolbar.lens.
- * The caller owns selection, filter comparison, mutation acceptance and notices;
- * Dropdown retains menu focus/dismissal. Only the temporary name draft lives here.
- * The captured scope keys local presentation state, withdrawing private drafts
- * and an open menu before another Account's items or callbacks can be displayed.
+ * Controlled saved views as the filter menu's last section (`CollectionFilter.views`, polish lab `filters:menu`) and
+ * their naming presentation. The caller owns selection, filter comparison, mutation acceptance and notices; the
+ * shared menu retains focus and dismissal. Only the temporary name draft lives here. The captured scope keys local
+ * presentation state, withdrawing private drafts before another Account's items or callbacks can be displayed.
  */
 export function useCollectionSavedViewsControl<T extends CollectionSavedViewItem>(
   props: CollectionSavedViewsControlProps<T>,
-): Readonly<{ control: React.ReactElement; details: React.ReactElement | null }> {
+): Readonly<{ menu: CollectionFilterViews; details: React.ReactElement | null }> {
   const { scope, items, selectedId, modified, labels, disabled, busy, notices,
     onSelect, onCreate, onRename, onUpdate, onDelete } = props;
   const [state, setState] = React.useState<ControlState>(() => ({ scope, draft: null }));
@@ -151,41 +146,29 @@ export function useCollectionSavedViewsControl<T extends CollectionSavedViewItem
     if (applied) setDraft((current) => current === draft ? null : current);
   }, [busy, draft, items, onCreate, onRename, setDraft]);
 
-  const operations = React.useMemo((): MenuItem[] => [
-    { id: OPERATION_CREATE, label: labels.create, disabled: !writable || draft !== null },
-    ...(selected === null ? [] : [
-      { id: OPERATION_RENAME, label: labels.rename, disabled: !writable || draft !== null },
-      { id: OPERATION_UPDATE, label: labels.update, disabled: !writable || !modified },
-      { id: OPERATION_DELETE, label: labels.delete, disabled: !writable },
-    ]),
+  // The applied view's own operations follow the views; "Save current filters as a view…" (the menu's) creates one.
+  const operations = React.useMemo((): MenuItem[] => selected === null ? [] : [
+    { id: OPERATION_UPDATE, label: labels.update, disabled: !writable || !modified },
+    { id: OPERATION_RENAME, label: labels.rename, disabled: !writable || draft !== null },
+    { id: OPERATION_DELETE, label: labels.delete, disabled: !writable },
   ], [draft, labels, modified, selected, writable]);
-  const onSelectItem = React.useCallback((id: string) => {
+  const selectItem = React.useCallback((id: string) => {
     if (selection.selectItem(id)) {
       setDraft(null);
-    } else if (id === OPERATION_CREATE) {
-      setDraft({ kind: 'create', label: '' });
-    } else if (selected !== null) {
-      if (id === OPERATION_RENAME) setDraft({ kind: 'rename', id: selected.id, label: selected.label });
-      else if (id === OPERATION_UPDATE) onUpdate(selected);
-      else if (id === OPERATION_DELETE) onDelete(selected);
+      return true;
     }
+    if (selected === null) return false;
+    if (id === OPERATION_RENAME) setDraft({ kind: 'rename', id: selected.id, label: selected.label });
+    else if (id === OPERATION_UPDATE) onUpdate(selected);
+    else if (id === OPERATION_DELETE) onDelete(selected);
+    else return false;
+    return true;
   }, [onDelete, onUpdate, selected, selection.selectItem, setDraft]);
-  const currentLabel = selected?.label ?? labels.unselected ?? labels.title;
-  const control = <>
-    <Dropdown
-      open={selection.open}
-      onOpenChange={selection.onOpenChange}
-      trigger={selected?.label ?? labels.title}
-      triggerAppearance="text"
-      triggerDisclosure
-      triggerAccessibilityLabel={`${labels.title}: ${currentLabel}`}
-      radioGroups={selection.radioGroups}
-      items={selection.items}
-      groups={[{ id: 'operations', accessibilityLabel: labels.actions, items: operations }]}
-      onSelect={onSelectItem}
-    />
-    {!modified ? null : <Status tone="muted" label={labels.modified} />}
-  </>;
+  const menuItems = React.useMemo(() => [...selection.items, ...operations], [operations, selection.items]);
+  const save = React.useCallback(() => { if (writable && draft === null) setDraft({ kind: 'create', label: '' }); }, [draft, setDraft, writable]);
+  const menu = React.useMemo((): CollectionFilterViews => ({
+    items: menuItems, radioGroups: selection.radioGroups, selectItem, onSave: save, modified,
+  }), [menuItems, modified, save, selectItem, selection.radioGroups]);
   const details = draft === null && notices == null ? null : <Stack gap="small">
     {draft === null ? null : <Row gap="small" wrap align="center">
       <TextField label={labels.name} value={draft.label} onChange={changeDraft} />
@@ -194,5 +177,5 @@ export function useCollectionSavedViewsControl<T extends CollectionSavedViewItem
     </Row>}
     {notices}
   </Stack>;
-  return { control, details };
+  return { menu, details };
 }

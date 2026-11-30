@@ -312,7 +312,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
         }));
         if (invalidDefinitions.length > 0) statusLabels.set('failed', t('agentInstallJob.failed'));
         return {
-            status: { label: t('sessionsList.filtersStatus'), icon: 'circle-half' as const, valueLabel: (value: string) => statusLabels.get(value) ?? t('common.unavailable') },
+            status: { label: t('sessionsList.filtersStatus'), icon: 'neutral' as const, valueLabel: (value: string) => statusLabels.get(value) ?? t('common.unavailable') },
             machine: { label: t('sessionsList.filtersMachine'), icon: 'desktop' as const, valueLabel: (value: string) => value === projectionMachineId && machineLabel ? machineLabel : t('common.unavailable') },
         };
     }, [allCollection, invalidDefinitions, machineLabel, projectionMachineId]);
@@ -502,7 +502,6 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
         onChangeText: setQuery,
         placeholder: t('settingsAgents.collection.searchPlaceholder'),
         trailing: columnFilter.filterButton,
-        anchorRef: columnFilter.searchAnchorRef,
     } : null;
     // The column's rows, one list for the rail and for a phone's page.
     const rows = (
@@ -524,7 +523,6 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             ) : null}
             {visibleCustomBackends.map(renderCustomRow)}
             {visibleInvalidDefinitions.map(renderInvalidRow)}
-            {columnFilter.editorOverlay}
         </>
     );
     if (rail) {
@@ -600,7 +598,6 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                     {visibleInvalidDefinitions.map(renderInvalidRow)}
                 </ItemGroup>
             ) : null}
-            {columnFilter.editorOverlay}
         </>
     );
     return (

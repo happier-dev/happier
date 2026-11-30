@@ -2,15 +2,13 @@ import * as React from 'react';
 import { normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { WorkBoardIntentV1, WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
-import {
-    buildSessionListFilterEditorLabels,
-    readSessionListScopeLabel,
-} from '@/components/sessions/shell/search/SessionListFilterControl';
-import { SessionListFilterEditorControl } from '@/components/sessions/shell/search/SessionListFilterEditorControl';
+import { buildSessionListFilterEditorLabels } from '@/components/sessions/shell/search/SessionListFilterControl';
+import { SessionListFilterEditor } from '@/components/sessions/shell/search/SessionListFilterEditor';
 import {
     removeUnavailableSessionListFilterSelections,
     type SessionListViewFilters,
 } from '@/components/sessions/shell/search/sessionListViewFilters';
+import { usePreferredLanguage } from '@/text';
 import { useSessionListFilterEditorOptions } from '@/components/sessions/shell/search/useSessionListFilterEditorOptions';
 
 import { fromStoredSessionListFilter, toStoredSessionListFilter } from '@/components/sessions/shell/search/storedSessionListFilter';
@@ -19,9 +17,9 @@ import type { BoardHomes } from '../model/useBoardContent';
 const NO_OP = () => {};
 
 /**
- * The board's inline Sessions filter, edited with the Sessions list's own editor and options owners
- * (one `SessionListFilterV1` model). Only the selection is the board's; inactive Sessions stay out,
- * as on an active board.
+ * The board's inline Sessions filter: the Sessions list's own filter menu and token line over its options owners
+ * (one `SessionListFilterV1` model). Only the selection is the board's; inactive Sessions stay out, as on an
+ * active board.
  */
 export const BoardSessionFilterControl = React.memo(function BoardSessionFilterControl(props: Readonly<{
     board: WorkBoardV1;
@@ -47,26 +45,25 @@ export const BoardSessionFilterControl = React.memo(function BoardSessionFilterC
     const latestFilters = React.useRef(filters);
     latestFilters.current = filters;
 
+    const language = usePreferredLanguage();
+    const labels = React.useMemo(() => buildSessionListFilterEditorLabels(), [language]);
+
     return (
-        <SessionListFilterEditorControl
-            label={readSessionListScopeLabel(filters.scope)}
-            active={filters.attention !== 'any' || filters.audiences.include.length + filters.audiences.exclude.length > 0 || filters.tagIds.include.length + filters.tagIds.exclude.length > 0 || filters.source !== 'all'
-                || selected.length !== mounted.length}
-            editor={{
-                filters,
-                ...options,
-                includeInactive: false,
-                inactiveVisibilityAvailable: false,
-                labels: buildSessionListFilterEditorLabels(),
-                updateFilters: save,
-                removeAuthoritativelyDeletedSelections: (deleted) => {
-                    const next = removeUnavailableSessionListFilterSelections(latestFilters.current, deleted);
-                    if (next !== latestFilters.current) save(next);
-                },
-                setIncludeInactive: NO_OP,
-                setSource: (source) => save({ ...latestFilters.current, source }),
-                resetFilters: () => save(fromStoredSessionListFilter(normalizeSessionListFilterV1(), mounted)),
+        <SessionListFilterEditor
+            testIDPrefix="board-session"
+            filters={filters}
+            {...options}
+            includeInactive={false}
+            inactiveVisibilityAvailable={false}
+            labels={labels}
+            updateFilters={save}
+            removeAuthoritativelyDeletedSelections={(deleted) => {
+                const next = removeUnavailableSessionListFilterSelections(latestFilters.current, deleted);
+                if (next !== latestFilters.current) save(next);
             }}
+            setIncludeInactive={NO_OP}
+            setSource={(source) => save({ ...latestFilters.current, source })}
+            resetFilters={() => save(fromStoredSessionListFilter(normalizeSessionListFilterV1(), mounted))}
         />
     );
 });

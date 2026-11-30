@@ -1194,26 +1194,26 @@ export function useSessionListViewStateFromPaneState(
     // `legacy_owner_or_direct` label already names a corpus with no semantic query.
     // The strip's space tabs reach the list's drag owner (created below) only while a Session is carried.
     const spaceDropRef = React.useRef<SessionSpaceDrop | null>(null);
-    const spaceChrome = useSessionListSpaceChrome({ controller: filterController, organizationProjectionsByServerId, spaceDropRef });
+    const spaceChrome = useSessionListSpaceChrome({
+        controller: filterController,
+        organizationProjectionsByServerId,
+        spaceDropRef,
+        filterResult,
+        conditionValueCounts: sessionListPaneState.conditionValueCounts,
+        onConditionValueCountRequest: sessionListPaneState.onConditionValueCountRequest,
+        onOpenArchived: filterController.corpusStorage === 'active' ? handleOpenArchivedSessions : undefined,
+    });
     const filterControl = React.useMemo(() => (
         <SessionListFilterControl
             spaceChrome={spaceChrome}
             controller={filterController}
             keyboardEnabled={surfaceOwnership.interactive}
-            organizationProjectionsByServerId={organizationProjectionsByServerId}
-            onOpenArchived={filterController.corpusStorage === 'active' ? handleOpenArchivedSessions : undefined}
             filterResult={filterResult}
-            conditionValueCounts={sessionListPaneState.conditionValueCounts}
-            onConditionValueCountRequest={sessionListPaneState.onConditionValueCountRequest}
         />
     ), [
         spaceChrome,
         filterController,
         filterResult,
-        sessionListPaneState.conditionValueCounts,
-        sessionListPaneState.onConditionValueCountRequest,
-        handleOpenArchivedSessions,
-        organizationProjectionsByServerId,
         surfaceOwnership.interactive,
     ]);
     const showMissingHomesNotice = filterController.fixedShow !== 'runs'
@@ -1227,10 +1227,10 @@ export function useSessionListViewStateFromPaneState(
         filterTokens: spaceChrome.filterTokens,
         overlays: spaceChrome.overlays,
         anchorRef: spaceChrome.anchorRef,
-        filterButton: filterController.fixedShow === 'runs' ? undefined : {
-            activeCount: spaceChrome.activeCount,
+        filterButton: {
             open: spaceChrome.filterOpen,
-            onPress: () => spaceChrome.setFilterOpen(!spaceChrome.filterOpen),
+            onOpen: () => spaceChrome.setFilterOpen(true),
+            menu: spaceChrome.filterMenu,
         },
         searchQuery,
         searchScopeLabel: transcriptSearchHomeLabel,

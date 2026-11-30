@@ -82,9 +82,10 @@ export type PopoverProps = Readonly<{
    * object on their row. `status` is a quiet status line that opens its own explanation (a pull request's
    * merge readiness beside Merge): optional `triggerMarks`, the words, a quieter `triggerDetail` clause and a
    * caret, on the plain button's hover fill. `composerStatus` reuses the composer's status badge
-   * inside this same owned trigger.
+   * inside this same owned trigger. `segment` is one part of a composed control (a filter token's property, operator
+   * or value): its words, after `triggerIcon` when given, with no caret; the hover and open fill mark it as a trigger.
    */
-  triggerAppearance?: 'text' | 'control' | 'primary' | 'well' | 'status' | 'composerStatus';
+  triggerAppearance?: 'text' | 'control' | 'primary' | 'well' | 'status' | 'composerStatus' | 'segment';
   /** A primary trigger's button size, and an icon-only trigger's glyph size; the default is the page's. */
   triggerSize?: 'normal' | 'small';
   /** The side a primary trigger shares with its Button in a split button (Fix | ⌄). */
@@ -186,6 +187,10 @@ const statusTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 6,
 const statusMarksStyle = { flexDirection: 'row', alignItems: 'center', gap: 2 } as const;
 const statusMarkStyle = { width: 4, height: 12, borderRadius: 2 } as const;
 const statusWordsStyle = { flexShrink: 1 } as const;
+/** A composed control's part: as tall as a quiet token, its words and glyph on one line. */
+const segmentTriggerStyle = {
+  flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 26, paddingHorizontal: 8, minWidth: 0, flexShrink: 1,
+} as const;
 
 /** Met reads as quiet ink and still-waiting as a faint slot; only trouble takes a colour. */
 function resolveStatusMarkColor(tone: HappierTone, colors: ReturnType<typeof usePluginTheme>['colors']): string {
@@ -271,6 +276,7 @@ function PopoverPresentation({
   const controlFace = useButtonFace('secondary', 'small', disabled === true, triggerJoinedEdge);
   const statusFace = useButtonFace('plain', 'small', disabled === true);
   const statusTrigger = !fieldTrigger && !iconOnly && triggerAppearance === 'status';
+  const segmentTrigger = !fieldTrigger && triggerAppearance === 'segment';
   const buttonFace = fieldTrigger ? null
     : triggerAppearance === 'primary' ? primaryFace
       : triggerAppearance === 'control' ? controlFace
@@ -344,7 +350,11 @@ function PopoverPresentation({
         accessibilityRole="button"
         tabIndex={triggerTabIndex}
         testID={testID}
-        style={(state) => buttonFace ? buttonFace.style(state) : ({
+        style={(state) => buttonFace ? buttonFace.style(state) : segmentTrigger ? ({
+          ...segmentTriggerStyle,
+          backgroundColor: state.hovered || state.pressed || open ? theme.colors.control : 'transparent',
+          ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.focus, placement: 'inset' }),
+        }) : ({
           alignItems: textDisclosure ? 'flex-start' : 'center',
           justifyContent: 'center',
           // Like Happier's page field trigger: it hugs its choice beside a label, and under a label
@@ -356,7 +366,14 @@ function PopoverPresentation({
           ...happierPressTransitionStyle(state.pressed, ['opacity']),
         })}
       >
-        {fieldTrigger ? (state) => {
+        {segmentTrigger ? (
+          <>
+            {triggerIcon === undefined ? null : <Icon name={triggerIcon} size="small" tone={triggerTextTone} />}
+            <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1} style={statusWordsStyle}>
+              {trigger}
+            </HappierText>
+          </>
+        ) : fieldTrigger ? (state) => {
           // The field box shows the choice; the row title names the field.
           const label = resolveHappierFieldBoxLabel({
             value: fieldTrigger.value,
@@ -503,7 +520,7 @@ export type MenuItem = MenuItemBase & (
       checked?: never;
       radioGroupId?: never;
       /** Nested choices use the host's shared submenu: hover/Right on desktop, an in-sheet push on phones. */
-      submenu?: Readonly<{ items: readonly MenuItem[]; title?: string }>;
+      submenu?: MenuSubmenu;
     }>
   | Readonly<{
       kind: 'checkbox';
@@ -520,6 +537,20 @@ export type MenuItem = MenuItemBase & (
       submenu?: never;
     }>
 );
+
+/**
+ * A row's nested menu. `search` gives it its own field ("Status…"); `emptyLabel` says what an empty list means
+ * ("No labels yet"); `onOpen` is the intent signal that it is being presented (load what its rows need, keep the
+ * last-known rows meanwhile). `content` draws a form in the submenu's surface instead of rows (an absolute date).
+ */
+export type MenuSubmenu = Readonly<{
+  items: readonly MenuItem[];
+  title?: string;
+  search?: Readonly<{ placeholder: string }>;
+  emptyLabel?: string;
+  onOpen?: () => void;
+  content?: (controls: Readonly<{ close: () => void; maxHeight: number }>) => ReactNode;
+}>;
 
 /** The one controlled selected id for a public radio-menu group. */
 export type MenuRadioGroup = Readonly<{
@@ -586,7 +617,7 @@ export type MenuProps = Omit<PopoverProps, 'children' | 'floatingRole'> & MenuCo
    * A controlled query that finds rows by label and supporting text; absent menus have no search field. `when: 'long'`
    * shows the field only once the menu's rows no longer fit at a glance (the shared add-menu threshold).
    */
-  search?: Readonly<{ value: string; onValueChange(value: string): void; when?: 'always' | 'long' }>;
+  search?: Readonly<{ value: string; onValueChange(value: string): void; when?: 'always' | 'long'; placeholder?: string }>;
   onSelect(id: string, selection?: Pick<PluginUiPopoverContentControls, 'anchorRef'>): void;
 }>;
 
@@ -829,7 +860,7 @@ function MenuRows({
     </View>
   );
   if (search === undefined) return menu;
-  const searchLabel = translate('happier.plugin-ui.select.search', 'Search');
+  const searchLabel = search.placeholder ?? translate('happier.plugin-ui.select.search', 'Search');
   return (
     <HappierStack gap={theme.spacing.small}>
       <View style={menuTextEdgeStyle}><HappierTextField

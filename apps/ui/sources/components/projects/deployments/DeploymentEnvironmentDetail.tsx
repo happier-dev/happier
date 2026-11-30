@@ -178,6 +178,7 @@ import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { deploymentOverviewArrival } from './deploymentOverviewArrival';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
 import { Collection, ListSelectionActionBar, useHappierCollection, useListMultiSelectionController, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
 import { MachineServiceStateWord, machineServiceColumnFields, machineServiceStateField } from '@/components/machines/services/machineServiceColumns';
 import { machineServiceIcon, machineServiceStateLabel } from '@/components/machines/services/machineServicesPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
@@ -2245,13 +2246,11 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
 
 /**
  * History (lab d1 `history`, P2): every receipt, newest first, narrowed at the read owner by state, who started it
- * and operation. The filter button opens the shared condition editor; what is on reads as tokens beneath it. The
+ * and operation. The funnel opens the shared filter menu; what is on reads as tokens beneath it. The
  * tab names the list, so it carries no section title.
  */
 type HistoryOutcome = 'all' | 'succeeded' | 'failed';
 const HISTORY_STATED_FIELDS: readonly string[] = Object.freeze(['state']);
-/** The History registry's field marks in the filter editor. */
-const HISTORY_FILTER_FIELD_ICONS = Object.freeze({ state: 'circle-half', actorAccountId: 'user-circle', operation: 'lightning' } as const);
 
 /** Read nothing without a lifetime: the actor hook is disabled then, so this scope is never queried. */
 const NO_ACTOR_SCOPE: ServerAccountScope = Object.freeze({ serverId: '', accountId: '' });
@@ -2273,19 +2272,18 @@ function DeploymentHistoryPage(
   const [filters, setFilters] = React.useState<DeploymentHistoryFilter>(EMPTY_DEPLOYMENT_HISTORY_FILTER);
   const history = useDeploymentHistory(props.controller, props.environmentId, props.demand, filters);
   const registry = React.useMemo(() => createDeploymentHistoryFilterRegistry(props.accountId), [props.accountId]);
-  const bindings = React.useMemo(() => ({ fields: {
-    state: { label: t('projects.deployments.receipt.state'), valueOptions: registry[0]!.conditions!.valueOptions
+  const bindings = React.useMemo((): CollectionConditionBindings => ({ fields: {
+    state: { label: t('projects.deployments.receipt.state'), icon: 'neutral', valueOptions: registry[0]!.conditions!.valueOptions
       .map(value => ({ value, label: deploymentStateLabel(value as DeploymentReceiptHeaderV1['state']) })) },
-    actorAccountId: { label: t('projects.deployments.receipt.actor'),
+    actorAccountId: { label: t('projects.deployments.receipt.actor'), icon: 'assigned',
       valueOptions: [{ value: props.accountId, label: t('projects.deployments.receipt.you') }] },
-    operation: { label: t('projects.deployments.receipt.operation'), valueOptions: registry[2]!.conditions!.valueOptions
+    operation: { label: t('projects.deployments.receipt.operation'), icon: 'action', valueOptions: registry[2]!.conditions!.valueOptions
       .map(value => ({ value, label: deploymentOperationLabel(value as DeploymentReceiptHeaderV1['operation']) })) },
   } }), [registry, props.accountId]);
   const header = useCollectionConditionHeader({
     testIDPrefix: 'project-deployments.history',
     registry,
     bindings,
-    fieldIcons: HISTORY_FILTER_FIELD_ICONS,
     filters,
     setFilters,
     baseFilter: EMPTY_DEPLOYMENT_HISTORY_FILTER,
@@ -2333,7 +2331,6 @@ function DeploymentHistoryPage(
       </View>
       {header.tokenRow ? <View style={styles.historyTokenRow}>{header.tokenRow}</View> : null}
       </ItemGroup>
-      {header.editorOverlay}
       {days.map((day) => (
         <ItemGroup key={day.dateKey} testID={`project-deployments.environment.history.day.${day.dateKey}`} title={day.title}>
           {day.items.map((receipt) => (

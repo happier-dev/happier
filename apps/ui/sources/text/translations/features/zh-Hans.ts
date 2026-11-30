@@ -15583,7 +15583,7 @@ const sessionListFilterTranslations = { zhHans: translated({
         filterShowCount: ({ count }: { count: number }) => `显示 ${count} 项`,
         conditionOpBefore: "早于", conditionOpAfter: "晚于", conditionOpBetween: "介于",
     conditionTimeFrom: "从", conditionTimeTo: "至", conditionUnavailable: "不可用", conditionNoFields: "所有筛选均已使用", conditionUnder: "下属", conditionBot: "机器人", conditionUpdated: "更新时间", conditionMachine: "机器", conditionAgent: "智能体", conditionOwner: "所有者", conditionSection: "分区", conditionBranch: "分支", conditionInactiveShown: "显示",
-        spacesSessionListSettings: "会话列表设置", conditionTitle: "筛选", conditionClear: "清除", conditionAdd: "添加筛选", conditionAddSearch: "筛选条件…",
+        spacesSessionListSettings: "会话列表设置", conditionTitle: "筛选", conditionClear: "清除", conditionAdd: "添加筛选", conditionAddSearch: "筛选条件…", filterMenuSearch: "添加筛选…", filterValueSearch: ({ field }: { field: string }) => `${field}…`, filterNoValues: ({ field }: { field: string }) => `暂无${field}`, filterUnknownValue: ({ field }: { field: string }) => `未知${field}`, filterViews: "视图", filterSaveView: "将当前筛选保存为视图…", filterSaveAsView: "保存为视图",
         conditionRemove: ({ field }: { field: string }) => `移除${field}`, conditionOr: "或", conditionOpAre: "是", conditionOpIs: "是",
         conditionOpIsNot: "不是", conditionOpHasAny: "包含任一", conditionWhose: "归属", conditionWaitingOnYou: "等待你",
         conditionSessionsAndRuns: "会话和运行", conditionCoordinators: "协调者", conditionHideInactive: "隐藏非活动", conditionInactiveHidden: "已隐藏",

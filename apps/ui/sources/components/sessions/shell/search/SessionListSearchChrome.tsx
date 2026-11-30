@@ -16,7 +16,6 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import { SessionListLayoutSegment, SessionListViewOptionsButton, stopPressEventPropagation } from '../sessionListChrome';
 import { SESSION_LIST_COLUMN_METRICS, sessionListStyles } from '../sessionListStyles';
 import { SESSION_LIST_HEADER_CONTROL } from '../sessionListColumnMetrics';
-import { CollectionFilterButton } from '@/components/ui/lists/collection/CollectionFilterButton';
 import { CollectionTitleNaturalWidthContext } from '@/components/ui/lists/collection/CollectionTitleButton';
 import { CollectionSpaceSwipeTitle, CollectionSpaceSwipeZone, useCollectionSpaceSwipeTrack } from '@/components/ui/lists/collection/CollectionSpaceSwipeZone';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -38,10 +37,14 @@ export type SessionListSearchChromeProps = Readonly<{
     filterTokens?: React.ReactNode;
     /** Floating surfaces the space chrome hangs from this header (the save form). */
     overlays?: React.ReactNode;
-    /** The header's bottom edge, where the filter and the save form hang. */
+    /** The header's bottom edge, where the save form hangs. */
     anchorRef?: React.RefObject<View | null>;
-    /** The funnel that ends Find's field and opens the filters; what is on is said by the token line. */
-    filterButton?: Readonly<{ activeCount: number; open: boolean; onPress(): void }>;
+    /**
+     * The funnel that ends Find's field: the list's one filter menu (`menu`), which opens beneath itself. Opening it
+     * from elsewhere (`onOpen`: ⌥F, View options, the title menu) opens the field it ends; what is on is said by the
+     * token line.
+     */
+    filterButton?: Readonly<{ open: boolean; onOpen(): void; menu: React.ReactNode }>;
     /** Phone paging between spaces on the title and strip (lab `clspaces:swipe`). */
     spaceSwipe?: Readonly<{ canPrevious: boolean; canNext: boolean; previousLabel: string | null; nextLabel: string | null; onCommit(direction: -1 | 1): void }>;
     filterSummary?: Readonly<{ label: string; onReset(): void }>;
@@ -108,7 +111,8 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
     const trimmedQuery = searchQuery.trim();
     const [searchOpened, setSearchOpened] = React.useState(false);
     const [searchFocused, setSearchFocused] = React.useState(false);
-    const searchIsOpen = searchOpened || trimmedQuery.length > 0;
+    // The filters open from the field they end, so opening them shows it.
+    const searchIsOpen = searchOpened || trimmedQuery.length > 0 || props.filterButton?.open === true;
     const fieldOpacity = React.useRef(new Animated.Value(searchIsOpen ? 1 : 0)).current;
     const toggleRef = React.useRef<Focusable | null>(null);
     // The header's icon buttons keep the lab's compact squares under every pointer; a finger reaches
@@ -238,7 +242,7 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
                 onPress={handleToggleSearch}
             />
             {props.presentation === 'runs' ? resetControl : <SessionListViewOptionsButton
-                onOpenFilter={props.filterButton ? props.filterButton.onPress : undefined}
+                onOpenFilter={props.filterButton?.onOpen}
                 placement="bottom"
                 serverId={props.organizationServerId}
             />}
@@ -324,20 +328,13 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
                                     onPress={handleCloseSearch}
                                 />
                                 {/* The funnel ends the field (lab `spfield` B): the filters open from what they narrow. */}
-                                {props.filterButton ? (
-                                    <CollectionFilterButton
-                                        testID="session-list-filter-open"
-                                        activeCount={props.filterButton.activeCount}
-                                        open={props.filterButton.open}
-                                        onPress={props.filterButton.onPress}
-                                    />
-                                ) : null}
+                                {props.filterButton?.menu ?? null}
                             </>
                         )}
                     />
                 </Animated.View>
             ) : null}
-            {spaceChrome ? props.filterTokens : null}
+            {spaceChrome || props.presentation === 'runs' ? props.filterTokens : null}
             {searchScopeLabel && trimmedQuery.length > 0 ? (
                 <View
                     testID="session-list-search-scope"

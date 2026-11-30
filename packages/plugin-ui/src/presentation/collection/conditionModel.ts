@@ -2,6 +2,8 @@ import type {
     EntityFilterEvaluatorV1, EntityFilterFieldKindV1, EntityFilterRegistryV1, EntityFilterConditionOperatorV1,
 } from '@happier-dev/plugin-sdk/ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { HappierIconName } from '../content/Icon.js';
+import type { HappierMarkColor } from '../semantics.js';
 
 export type CollectionConditionValueOption = Readonly<{
     /** Choice identity. For a group, apply `values`, never this presentation key. */
@@ -12,6 +14,10 @@ export type CollectionConditionValueOption = Readonly<{
     disabled?: boolean;
     /** Frequency in the list's already-held ordinary corpus; absent when local facts are unavailable. */
     count?: number;
+    /** The value's own mark in the filter menu: a glyph, a colour (a label), or a person's face. */
+    icon?: HappierIconName;
+    swatch?: HappierMarkColor;
+    person?: string;
 }>;
 /** A presented value list's demand. Labels, checked state and counts do not change that demand. */
 export type CollectionConditionValueCountRequest = Readonly<{
@@ -25,15 +31,26 @@ export type CollectionConditionValueCounts = Readonly<{
 }>;
 export type CollectionConditionBindings = Readonly<{
     evaluator?: EntityFilterEvaluatorV1;
-    fields?: Readonly<Record<string, Readonly<{ label?: string; valueOptions?: readonly CollectionConditionValueOption[] }>>>;
+    /** Each field's declaration in this list: its words, its glyph in the filter menu, and its choices. */
+    fields?: Readonly<Record<string, Readonly<{
+        label?: string;
+        icon?: HappierIconName;
+        valueOptions?: readonly CollectionConditionValueOption[];
+        /** Its choices are still arriving: the menu keeps the last-known ones and says so in one quiet row. */
+        valuesLoading?: boolean;
+    }>>>;
     valueCounts?: CollectionConditionValueCounts;
 }>;
 export type CollectionConditionField = Readonly<{
     id: string;
     label: string;
+    /** The field's glyph, from its declaration: the menu draws it beside the property and its token. */
+    icon?: HappierIconName;
     kind: EntityFilterFieldKindV1;
     operators: readonly EntityFilterConditionOperatorV1[];
     valueOptions: readonly CollectionConditionValueOption[];
+    /** Choices still arriving (see {@link CollectionConditionBindings}). */
+    valuesLoading?: boolean;
 }>;
 export type CollectionCondition = Readonly<{
     fieldId: string;
@@ -205,6 +222,8 @@ export function conditionModelFromFilter<Filter, Facts>(
         const counts = bindings.valueCounts?.fieldId === descriptor.id ? bindings.valueCounts.options : undefined;
         const field: CollectionConditionField = {
             id: descriptor.id, label: presentation?.label ?? descriptor.id, kind: descriptor.kind,
+            ...(presentation?.icon === undefined ? {} : { icon: presentation.icon }),
+            ...(presentation?.valuesLoading === true ? { valuesLoading: true } : {}),
             operators: descriptor.conditions?.operators ?? [],
             valueOptions: counts ? canonicalOptions.map(option => {
                 const count = counts.find(candidate => sameJsonValue(candidate.value, option.value))?.count;

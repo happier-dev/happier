@@ -25,7 +25,6 @@ import { useSessionListSpaceKeyboardCommands } from '@/keyboard/sessionListSpace
 import { useCollectionFilterSettingsCommand } from '@/components/settings/session/useCollectionFilterSettingsCommand';
 import { collectionSpaceSettingRefs } from '@/components/settings/session/collectionSpaceSettings';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
-import type { IconName } from '@/components/ui/icons/Icon';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
@@ -86,8 +85,6 @@ export function useCollectionSpaceHeader<
     /** What people filter this list by most, one press each in the title menu (`useCollectionConditionHeader`). */
     facets?: readonly Readonly<{ fieldId: string; value: JsonValue; label: string }>[];
     bindings: CollectionConditionBindings;
-    /** Each registry field's mark in the filter editor (`useCollectionConditionHeader`). */
-    fieldIcons?: Readonly<Record<string, IconName>>;
     result?: EntityListFilterResultV1;
     readHeldFacts?: () => Iterable<Facts>;
     defaultIcon: CollectionSpaceIconV1;
@@ -114,7 +111,6 @@ export function useCollectionSpaceHeader<
     baseFilter: savedFilter,
     ...(input.result ? { result: input.result } : {}),
     ...(input.readHeldFacts ? { readHeldFacts: input.readHeldFacts } : {}),
-    ...(input.fieldIcons ? { fieldIcons: input.fieldIcons } : {}),
     onSaveAsSpace: () => openSaveAsRef.current(),
     ...(input.facets ? { facets: input.facets } : {}),
   });
@@ -251,8 +247,6 @@ export function useCollectionSpaceHeader<
       onSelectSpace={select}
       facets={conditions.facetToggles}
       onOpenFilter={conditions.openEditor}
-      // The title menu's Filter row opens the editor as its submenu; the filter button keeps the popover.
-      filter={conditions.filterSubmenu}
       onSaveAs={openSaveAs}
       onSaveChanges={saveChanges}
       onEdit={openEdit}
@@ -287,12 +281,7 @@ export function useCollectionSpaceHeader<
         />
         </CollectionSpaceSwipeZone>
       ) : null;
-  const overlays = (
-    <>
-      {conditions.editorOverlay}
-      {formOverlay}
-    </>
-  );
+  const overlays = formOverlay;
   return {
     titleControl,
     strip,

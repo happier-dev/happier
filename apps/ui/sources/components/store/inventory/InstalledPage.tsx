@@ -130,14 +130,14 @@ export function InstalledPage(props: Readonly<{ projectKey?: string | null }>): 
     return {
       kind: {
         label: t('storeInstalled.groupKind'),
-        icon: 'squares-four' as const,
+        icon: 'board' as const,
         valueLabel: (value) => {
           if (KINDS.has(value)) return inventoryKindWord(value as ManagedInventoryRow['kind']);
           const contribution = contributedKinds.find(kind => kind.key === value);
           return contribution ? localize(contribution.pluginId, contribution.definition.title) : value;
         },
       },
-      status: { label: t('storeInstalled.status'), icon: 'circle-half' as const, valueLabel: statusWords },
+      status: { label: t('storeInstalled.status'), icon: 'neutral' as const, valueLabel: statusWords },
       machine: {
         label: t('storeInstalled.groupMachine'),
         icon: 'desktop' as const,
@@ -146,7 +146,7 @@ export function InstalledPage(props: Readonly<{ projectKey?: string | null }>): 
       },
       project: {
         label: t('storeInstalled.groupProject'),
-        icon: 'folder' as const,
+        icon: 'board' as const,
         valueLabel: (value) => value,
       },
     };
@@ -226,9 +226,7 @@ type BodyState = ManagedInventorySectionsState &
     filter: Readonly<{
       active: boolean;
       filterButton: React.ReactNode;
-      searchAnchorRef: unknown;
       tokenRow: React.ReactNode;
-      editorOverlay: React.ReactNode;
       clearFilters: () => void;
       conditionWords: string;
     }>;
@@ -350,10 +348,7 @@ function InstalledBody(
               phone ? styles.controlsPhone : null,
             ]}
           >
-            <View
-              style={styles.search}
-              ref={state.filter.searchAnchorRef as never}
-            >
+            <View style={styles.search}>
               <CompactSearchField
                 testID="store.installed.search"
                 value={draft.query}
@@ -417,7 +412,6 @@ function InstalledBody(
           testIDPrefix="store.installed"
         />
       )}
-      {state.filter.editorOverlay}
     </>
   );
 }

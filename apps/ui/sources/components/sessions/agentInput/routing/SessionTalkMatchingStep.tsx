@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { type LayoutChangeEvent, View } from 'react-native';
+import { View } from 'react-native';
 
 import {
   normalizeSessionListFilterV1,
@@ -39,21 +39,13 @@ export function SessionTalkMatchingStep(
     onUse: () => void;
     /** Absent when a phone sheet pushed the step: its header's Back returns to To. */
     onBack?: () => void;
-    /** The picker's frame; the editor scrolls inside it so the picker keeps its size. */
-    frameHeight?: number;
   }>,
 ) {
   const { onFilterChange, serverId } = props;
-  const [backHeight, setBackHeight] = React.useState(0);
-  const onBackLayout = React.useCallback((event: LayoutChangeEvent) => {
-    setBackHeight(Math.ceil(event.nativeEvent.layout.height));
-  }, []);
 
   return (
     <View testID="session-talk-matching">
-      <View onLayout={onBackLayout}>
-        {props.onBack ? <SessionTalkStepBack testID="session-talk-matching-back" onBack={props.onBack} /> : null}
-      </View>
+      {props.onBack ? <SessionTalkStepBack testID="session-talk-matching-back" onBack={props.onBack} /> : null}
       <SessionListStoredFilterEditor
         serverId={serverId}
         filter={props.filter}
@@ -63,11 +55,6 @@ export function SessionTalkMatchingStep(
         doneLabel={t('session.participants.talk.useThese')}
         canDone={props.canUse}
         onDone={props.onUse}
-        maxHeight={
-          props.frameHeight
-            ? Math.max(0, props.frameHeight - backHeight)
-            : undefined
-        }
       />
     </View>
   );

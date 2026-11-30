@@ -122,7 +122,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
             if (status && status.kind !== 'ready') labels.set(status.kind, capabilityStatusLabels.status(status.kind, status.machineName));
         }
         return {
-            status: { label: t('sessionsList.filtersStatus'), icon: 'circle-half' as const, valueLabel: (kind: string) => labels.get(kind) ?? kind },
+            status: { label: t('sessionsList.filtersStatus'), icon: 'neutral' as const, valueLabel: (kind: string) => labels.get(kind) ?? kind },
             runsOn: { label: t('sessionsList.filtersRunsOn'), icon: 'desktop' as const, valueLabel: names.machineName },
         };
     }, [names, rows, statusOf]);
@@ -278,7 +278,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
                 headerAction: total > 0 && !searchable ? <>{filter.filterButton}{addMenu}</> : addMenu,
             } : {})}
             strip={filter.tokenRow}
-            search={searchable ? { ...search, trailing: filter.filterButton, anchorRef: filter.searchAnchorRef } : null}
+            search={searchable ? { ...search, trailing: filter.filterButton } : null}
             // Two views of one column (P8): the servers you added, and what other agents already run.
             filters={rail || total > 0 ? {
                 targetCount: Math.max(total, 1),
@@ -297,8 +297,8 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
                 <CollectionIndexRow testID="settings.mcpServers.rail.overview"
                     selected={pathname === MCP_COLLECTION_ROUTE}
                     onPress={() => navigate(MCP_COLLECTION_ROUTE)} />
-                {groups}{filter.editorOverlay}
-            </> } : { scrollContent: <>{groups}{filter.editorOverlay}</> })}
+                {groups}
+            </> } : { scrollContent: groups })}
         />
     );
 

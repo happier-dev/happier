@@ -1,0 +1,216 @@
+import * as React from 'react';
+import { act } from 'react';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  createPluginUiTestkit,
+  createSurfaceContextFixture,
+  type PluginUiTestkit,
+} from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import {
+  Collection,
+  CollectionToolbar,
+  useCollectionConditionEditorLabels,
+  useCollectionSavedViewsSelection,
+  type CollectionFilter,
+} from '@happier-dev/plugin-ui/components';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+
+import { useHappierCollection } from '../presentation/collection/useCollection.js';
+import type {
+  CollectionConditionEdit,
+  CollectionConditionModel,
+} from '../presentation/collection/conditionModel.js';
+
+const mounted: PluginUiTestkit[] = [];
+afterEach(async () => {
+  for (const fixture of mounted.splice(0)) await fixture.dispose();
+});
+
+type Row = Readonly<{ id: string; title: string }>;
+const ROWS: readonly Row[] = [
+  { id: 'a', title: 'Approval sheet loses the wrapped command' },
+];
+
+const STATUS = {
+  id: 'status',
+  label: 'Status',
+  icon: 'neutral' as const,
+  kind: 'set' as const,
+  operators: ['is' as const],
+  valueOptions: [
+    { value: 'todo', label: 'To do' },
+    { value: 'doing', label: 'In progress' },
+  ],
+};
+
+/** A model whose fields count their reads: the closed menu must never look at what it could offer. */
+function countedModel(
+  rows: CollectionConditionModel['rows'],
+  reads: { fields: number },
+): CollectionConditionModel {
+  return {
+    rows,
+    get availableFields() {
+      reads.fields += 1;
+      return [STATUS];
+    },
+  };
+}
+
+function List(
+  props: Readonly<{
+    reads: { fields: number };
+    edits: CollectionConditionEdit[];
+    applied: string[];
+  }>,
+) {
+  const labels = useCollectionConditionEditorLabels();
+  const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const selection = useCollectionSavedViewsSelection({
+    scope: 'account-a',
+    selectedId,
+    labels: { title: 'Views' },
+    items: [
+      { id: 'mine', label: 'My open work' },
+      { id: 'blocked', label: 'Blocked on me' },
+    ],
+    onSelect: (id) => {
+      setSelectedId(id);
+      if (id !== null) props.applied.push(id);
+    },
+  });
+  const [rows, setRows] = React.useState<CollectionConditionModel['rows']>([]);
+  const filter = React.useMemo(
+    (): CollectionFilter => ({
+      model: countedModel(rows, props.reads),
+      labels,
+      onChange: (edit) => {
+        props.edits.push(edit);
+        if (edit.type === 'add')
+          setRows([
+            {
+              id: 'status:is',
+              fieldId: 'status',
+              field: STATUS,
+              operator: 'is',
+              values: edit.condition.values,
+              available: true,
+            },
+          ]);
+      },
+      views: {
+        items: selection.items,
+        radioGroups: selection.radioGroups,
+        selectItem: selection.selectItem,
+        modified: rows.length > 0,
+      },
+    }),
+    [
+      labels,
+      props.edits,
+      props.reads,
+      rows,
+      selection.items,
+      selection.radioGroups,
+      selection.selectItem,
+    ],
+  );
+  const model = useHappierCollection<Row>({
+    items: ROWS,
+    keyOf: (row) => row.id,
+  });
+  return (
+    <Collection<Row>
+      model={model}
+      accessibilityLabel="Tasks"
+      presentation="list"
+      detail="none"
+      testID="tasks"
+      search={{
+        label: 'Search tasks',
+        value: '',
+        onValueChange: () => undefined,
+        conditions: filter,
+        testID: 'search',
+      }}
+      header={(slots) => (
+        <CollectionToolbar
+          slots={slots}
+          refine={{ label: 'Filter', conditions: filter }}
+        />
+      )}
+      anatomy={{
+        glyph: () => null,
+        title: (row) => row.title,
+        accessibilityLabel: (row) => row.title, columnTitles: { title: 'Task' },
+      }}
+    />
+  );
+}
+
+async function mount(props: React.ComponentProps<typeof List>) {
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'filter-menu', mountNonce: 'filter-menu' },
+      authorPlugin: { id: 'happier.example', version: '0.0.0' },
+      surface: defineUiSurface(() => <List {...props} />),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    });
+  });
+  mounted.push(fixture);
+  return fixture;
+}
+
+describe('the one filter menu (polish lab filters:menu)', () => {
+  it('holds nothing while closed: no property is read until the funnel opens it', async () => {
+    const reads = { fields: 0 };
+    const fixture = await mount({ reads, edits: [], applied: [] });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(reads.fields).toBe(0);
+    await act(async () => {
+      await fixture.press(
+        await fixture.getByRole('button', { name: 'Filter' }),
+      );
+    });
+    await expect(fixture.getByRole('menu')).resolves.toBeDefined();
+    expect(reads.fields).toBeGreaterThan(0);
+  });
+
+  it('applies a saved view from its last section and closes', async () => {
+    const applied: string[] = [];
+    const fixture = await mount({ reads: { fields: 0 }, edits: [], applied });
+    await act(async () => {
+      await fixture.press(
+        await fixture.getByRole('button', { name: 'Filter' }),
+      );
+    });
+    await act(async () => {
+      await fixture.press(
+        await fixture.getByRole('menuitemradio', { name: 'Blocked on me' }),
+      );
+    });
+    expect(applied).toEqual(['blocked']);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('opens on F from inside the list with its search, and never from a text field', async () => {
+    await mount({ reads: { fields: 0 }, edits: [], applied: [] });
+    const list = document.querySelector<HTMLElement>('[data-testid="tasks"]')!;
+    const press = (target: Element) => act(async () => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, composed: true }));
+    });
+    // Typing an f into the list's own search field is text, never the shortcut.
+    const field = list.querySelector('input');
+    expect(field).not.toBeNull();
+    await press(field!);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    await press(list);
+    // Open, with its "Add filter…" search ready (the host's popover moves focus into its first field on open).
+    const menu = document.querySelector('[role="menu"]');
+    expect(menu).not.toBeNull();
+    expect(document.querySelector('input[placeholder="Add filter…"], input[aria-label="Add filter…"]')).not.toBeNull();
+  });
+});

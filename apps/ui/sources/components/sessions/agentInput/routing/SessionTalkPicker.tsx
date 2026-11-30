@@ -279,7 +279,6 @@ export function SessionTalkPicker(props: SessionTalkPickerProps) {
           canUse={targets.matching.coverage === 'complete' && targets.matching.addresses.length > 0}
           onUse={() => chooseTarget({ selector: 'matching', filter: draftFilter })}
           onBack={stepBack}
-          frameHeight={stepFrame}
         />
       ) : step === 'discussion' && props.serverId ? (
         <SessionTalkDiscussionChoices

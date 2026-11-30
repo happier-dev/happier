@@ -554,20 +554,35 @@ describe('SessionListSearchChrome', () => {
 
     it('ends Find with the funnel that opens the filters, inside the field', async () => {
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
-        const onPress = vi.fn();
+        const funnel = <Text testID="session-list-filter-open">Filter</Text>;
         const screen = await renderScreen(
             <SessionListSearchChrome
                 filterControl={<Text testID="filter-control">My work</Text>}
-                filterButton={{ activeCount: 1, open: false, onPress }}
+                filterButton={{ open: false, onOpen: vi.fn(), menu: funnel }}
                 searchQuery=""
                 onSearchQueryChange={vi.fn()}
             />,
         );
+        // At rest the field is closed, and so is the funnel that ends it.
+        expect(screen.root.findAllByProps({ testID: 'session-list-filter-open' })).toHaveLength(0);
         await screen.pressByTestIdAsync('session-list-search-trigger');
         const field = firstByTestId(screen.root, 'session-list-search-input.field');
         expect(field.findAllByProps({ testID: 'session-list-filter-open' }).length).toBeGreaterThan(0);
-        await screen.pressByTestIdAsync('session-list-filter-open');
-        expect(onPress).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the field its funnel ends when the filters open from elsewhere', async () => {
+        const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
+        const funnel = <Text testID="session-list-filter-open">Filter</Text>;
+        const screen = await renderScreen(
+            <SessionListSearchChrome
+                filterControl={<Text testID="filter-control">My work</Text>}
+                filterButton={{ open: true, onOpen: vi.fn(), menu: funnel }}
+                searchQuery=""
+                onSearchQueryChange={vi.fn()}
+            />,
+        );
+        const field = firstByTestId(screen.root, 'session-list-search-input.field');
+        expect(field.findAllByProps({ testID: 'session-list-filter-open' }).length).toBeGreaterThan(0);
     });
 
     it('keeps the title beside its controls when no shell row is folded in', async () => {

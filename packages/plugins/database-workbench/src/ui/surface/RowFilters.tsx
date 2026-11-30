@@ -123,11 +123,12 @@ function valueInput(column: GridColumn, text: string): ConsoleParameterInput {
   }
 }
 
-function leafLabel(leaf: DatabaseFilterV1, translate: PluginTranslate): string {
+/** A condition's three parts on its token: the column, the typed operator's words and the value (none for a NULL test). */
+function leafParts(leaf: DatabaseFilterV1, translate: PluginTranslate): Readonly<{ column: string; operator: string; value: string }> {
   if (leaf.kind === 'null')
-    return `${leaf.column} ${leaf.isNull ? translate('plugins.database.filter.empty', 'is empty') : translate('plugins.database.filter.notEmpty', 'is not empty')}`;
+    return { column: leaf.column, value: '', operator: leaf.isNull ? translate('plugins.database.filter.empty', 'is empty') : translate('plugins.database.filter.notEmpty', 'is not empty') };
   if (leaf.kind !== 'comparison')
-    return translate('plugins.database.filter.custom', 'Custom condition');
+    return { column: translate('plugins.database.filter.custom', 'Custom condition'), operator: '', value: '' };
   const words: Readonly<
     Record<Extract<DatabaseFilterV1, { kind: 'comparison' }>['operator'], string>
   > = {
@@ -139,8 +140,7 @@ function leafLabel(leaf: DatabaseFilterV1, translate: PluginTranslate): string {
     gte: '≥',
     contains: translate('plugins.database.filter.contains', 'contains'),
   };
-  const value = leaf.value.type === 'null' ? 'NULL' : String(leaf.value.value);
-  return `${leaf.column} ${words[leaf.operator]} ${value}`;
+  return { column: leaf.column, operator: words[leaf.operator], value: leaf.value.type === 'null' ? 'NULL' : String(leaf.value.value) };
 }
 
 /** Conditions in force as removable tokens, then Filter to add one. Every change reads from the first row again. */
@@ -155,12 +155,13 @@ export function RowFilters(
   const leaves = React.useMemo(() => filterLeaves(props.conditions), [props.conditions]);
   const tokens = React.useMemo(
     () =>
-      leaves.map((leaf, index) => ({
-        id: String(index),
-        label:
-          leaf.kind === 'comparison' || leaf.kind === 'null' ? leaf.column : '',
-        valueLabel: leafLabel(leaf, translate),
-      })),
+      leaves.map((leaf, index) => {
+        const parts = leafParts(leaf, translate);
+        return {
+          rowId: String(index), fieldId: parts.column, field: parts.column, whole: false,
+          operator: parts.operator, operatorChoices: [], value: parts.value, unknown: false, removable: true,
+        };
+      }),
     [leaves, translate],
   );
   return (
@@ -174,15 +175,8 @@ export function RowFilters(
               combine(leaves.filter((_leaf, index) => String(index) !== id)),
             )
           }
-          labels={{
-            remove: (field) =>
-              translate(
-                'plugins.database.filter.remove',
-                'Remove {field} filter',
-                { field },
-              ),
-            save: '',
-          }}
+          removeLabel={(field) =>
+            translate('plugins.database.filter.remove', 'Remove {field} filter', { field })}
         />
       ) : null}
       <FilterAdder

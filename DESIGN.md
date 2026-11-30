@@ -696,14 +696,18 @@ live in the page-presentation owners in code.
 - **Overflow is "…".** Every overflow trigger is the glyph alone, with "More" as its accessible name, on
   tabs, toolbars, rows and plugin pages. Words stay only where every neighbour has words: a phone's labelled
   tab bar, which follows the person's labels setting.
-- **One filter pattern.** Filters live with the search they narrow: a funnel ends the search field and opens
-  the shared filter form (anchored under the field, a sheet on a phone). No chips stand under a list at rest.
-  What is on is said once, as removable tokens on one quiet line under the field, drawn only while something
-  is on. A saved-space list's title menu offers its common filters in place, one press each. A short either-or
-  that is the whole filter (a scope) may stay a segmented control in the row. A filter only offers values that
-  exist as filter facts; it never counts or filters by anything its list cannot back. Chips that navigate (a
-  Store's Installed, Updates and kinds on a phone) are destinations, not filters, so they may stand under the
-  header at rest.
+- **One filter pattern.** Filters live with the search they narrow, in one menu for every collection (owner
+  2026-11-30): a funnel ends the search field (or F) and opens it, anchored under the field, a sheet on a phone.
+  The menu leads with "Add filter…" (it finds properties and values), then the properties with their glyphs, each
+  opening its values beside it (pushed into the same sheet on a phone) with its own search and the checked ones
+  first; a check applies at once, so the list behind the menu is the result. Saved views are its last section.
+  No chips stand under a list at rest. What is on is said once, as tokens on one quiet line under the toolbar,
+  drawn only while something is on: `[Property][is][Value][×]`, each part opening its choices in place (operators
+  are is / is not), then +, then "Save as view" while the filters differ from the applied view. A saved-space
+  list's title menu offers its common filters in place, one press each. A short either-or that is the whole filter
+  (a scope) may stay a segmented control in the row. A filter only offers values that exist as filter facts; it
+  never counts or filters by anything its list cannot back. Chips that navigate (a Store's Installed, Updates and
+  kinds on a phone) are destinations, not filters, so they may stand under the header at rest.
 - **Sections read before their controls.** A sentence-case section title with its explanation above
   the rows, then one card sheet. Row dividers use the divider ink and run from the rows' text edge
   (past the leading column when the section reserves one) to the sheet's trailing edge; the last row

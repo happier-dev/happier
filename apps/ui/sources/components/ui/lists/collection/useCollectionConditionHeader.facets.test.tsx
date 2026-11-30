@@ -30,7 +30,10 @@ describe('useCollectionConditionHeader common filters', () => {
         await act(async () => { facets()[0]!.onToggle!(); });
         expect(seen).toHaveLength(1);
         expect(facets()[0]!.selected).toBe(true);
-        expect(rendered.getCurrent().tokens.map((token) => token.valueLabel)).toEqual(['Needs you']);
+        // Once on, it is a condition like any other: one, said on the token line.
+        expect(rendered.getCurrent().activeCount).toBe(1);
+        expect(rendered.getCurrent().model.rows.map((row) => row.fieldId)).toEqual(['attention']);
+        expect(rendered.getCurrent().tokenRow).not.toBeNull();
         await rendered.unmount();
     });
 });

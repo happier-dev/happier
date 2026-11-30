@@ -33,7 +33,7 @@ import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuratio
 import { TriageListShell } from './root.js';
 import { refreshTriageListWindow } from '../window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
-import { pressToolbarMenuItem, toolbarMenuItem } from './toolbarMenus.test-support.js';
+import { filterMenuItem, pressToolbarMenuItem, toolbarMenuItem } from './toolbarMenus.test-support.js';
 
 /**
  * A reader who has nothing configured, and whether this page can do anything
@@ -337,7 +337,7 @@ describe('the unconfigured PRs & Issues screen', () => {
 
         await expect(shell.getByText('Pinned after the final source was removed'))
             .resolves.toBeDefined();
-        await expect(toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Save as new view' }))
+        await expect(filterMenuItem(shell, 'menuitem', { name: 'Save current filters as a view…' }))
             .resolves.toBeDefined();
         await expect(shell.getByRole('button', { name: 'Connect Example Forge' }))
             .resolves.toBeDefined();
@@ -434,11 +434,11 @@ describe('the unconfigured PRs & Issues screen', () => {
         // choice over zero rows are controls that cannot change anything.
         const shell = await mountShell({ settingsPageId: 'triage-sources' });
         await expect(shell.getByText('Connect a source')).resolves.toBeDefined();
-        await expect(shell.queryByRole('button', { name: 'Filters' })).resolves.toBeUndefined();
+        await expect(shell.queryByRole('button', { name: 'Filter' })).resolves.toBeUndefined();
         await expect(shell.queryByRole('radio', { name: 'Board' })).resolves.toBeUndefined();
 
         const configured = await mountShell({ settingsPageId: 'triage-sources', configured: true });
-        await expect(configured.getByRole('button', { name: 'Filters' })).resolves.toBeDefined();
+        await expect(configured.getByRole('button', { name: 'Filter' })).resolves.toBeDefined();
         await expect(configured.getByRole('radio', { name: 'Board' })).resolves.toBeDefined();
     });
 
@@ -519,7 +519,7 @@ describe('the first run of Tasks', () => {
         await expect(shell.queryByRole('button', { name: 'Connect Example Forge' })).resolves.toBeUndefined();
         const tracker = await shell.getByRole('button', { name: 'Connect Example Tracker' });
         await expect(shell.queryByText('No tasks yet')).resolves.toBeUndefined();
-        await expect(shell.queryByRole('button', { name: 'Filters' })).resolves.toBeUndefined();
+        await expect(shell.queryByRole('button', { name: 'Filter' })).resolves.toBeUndefined();
         await expect(shell.queryByRole('textbox', { name: 'Search tasks' })).resolves.toBeUndefined();
         await act(async () => { await shell.press(tracker); });
         await act(async () => { await Promise.resolve(); });

@@ -5,7 +5,6 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { Icon } from '@/components/ui/icons/Icon';
-import { CollectionFilterButton } from '@/components/ui/lists/collection/CollectionFilterButton';
 import {
   CollectionSpaceSwipeTitle,
   CollectionSpaceSwipeZone,
@@ -65,14 +64,7 @@ export const SessionListMainScreenHead = React.memo(
             </View>
           ) : null}
           {/* The funnel ends the field (lab `spfield` B): the filters open from what they narrow. */}
-          {filterButton ? (
-            <CollectionFilterButton
-              testID="session-list-filter-open"
-              activeCount={filterButton.activeCount}
-              open={filterButton.open}
-              onPress={filterButton.onPress}
-            />
-          ) : null}
+          {filterButton?.menu ?? null}
         </>
       ) : undefined;
     const search = React.useMemo(
@@ -243,7 +235,7 @@ export const SessionListMainScreenHead = React.memo(
             // column's segment yields to View options when the row is too narrow for both.
             actions={
               <SessionListViewOptionsButton
-                onOpenFilter={filterButton ? filterButton.onPress : undefined}
+                onOpenFilter={filterButton?.onOpen}
                 placement="bottom"
                 serverId={props.organizationServerId}
               />

@@ -3,17 +3,29 @@ import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { Button, Dropdown, useCollectionSavedViewsControl, useCollectionSavedViewsSelection } from '@happier-dev/plugin-ui/components';
+import {
+  Button, CollectionFilterMenu, Dropdown, useCollectionConditionEditorLabels, useCollectionSavedViewsControl,
+  useCollectionSavedViewsSelection, type CollectionFilterViews,
+} from '@happier-dev/plugin-ui/components';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 
 const mounted: PluginUiTestkit[] = [];
 afterEach(async () => { for (const fixture of mounted.splice(0)) await fixture.dispose(); });
 
 const labels = {
-  title: 'Spaces', unselected: 'No space', actions: 'Space actions', create: 'New space',
-  rename: 'Rename', update: 'Update', delete: 'Delete', modified: 'Filtered',
+  title: 'Spaces', unselected: 'No space',
+  rename: 'Rename', update: 'Update', delete: 'Delete',
   name: 'Space name', confirm: 'Save space', cancel: 'Cancel',
 };
+const NO_CONDITIONS = { rows: [], availableFields: [] };
+
+/** The saved views as the filter menu's last section, opened from its funnel. */
+function ViewsMenu(props: Readonly<{ views: CollectionFilterViews }>) {
+  const words = useCollectionConditionEditorLabels();
+  return <CollectionFilterMenu trigger="funnel"
+    filter={{ model: NO_CONDITIONS, labels: words, onChange: () => undefined, views: props.views }} />;
+}
+const SAVE_VIEW = 'Save current filters as a view…';
 
 async function press(fixture: PluginUiTestkit, role: 'button' | 'menuitem' | 'menuitemradio', name: string) {
   await act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
@@ -91,7 +103,7 @@ describe('the public controlled collection saved-view presentation', () => {
     function Surface() {
       const [items, setItems] = React.useState([{ id: 'review', label: 'Review', filter: 'open' }]);
       const [selectedId, setSelectedId] = React.useState<string | null>(null);
-      const { control, details } = useCollectionSavedViewsControl({
+      const { menu, details } = useCollectionSavedViewsControl({
         scope: 'account-a',
         items, selectedId, modified: false, labels,
         onSelect: setSelectedId,
@@ -110,7 +122,7 @@ describe('the public controlled collection saved-view presentation', () => {
         onUpdate: () => undefined,
         onDelete: () => undefined,
       });
-      return <>{control}{details}</>;
+      return <><ViewsMenu views={menu} />{details}</>;
     }
     let fixture!: PluginUiTestkit;
     await act(async () => { fixture = await createPluginUiTestkit({
@@ -121,24 +133,25 @@ describe('the public controlled collection saved-view presentation', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
     }); });
     mounted.push(fixture);
-    await press(fixture, 'button', 'Spaces: No space');
+    await press(fixture, 'button', 'Filter');
     await press(fixture, 'menuitemradio', 'Review');
-    await press(fixture, 'button', 'Spaces: Review');
+    await press(fixture, 'button', 'Filter');
     await press(fixture, 'menuitem', 'Rename');
     await typeName('Renamed');
     expect(writes).toEqual([]);
     await press(fixture, 'button', 'Save space');
     expect(writes).toEqual(['open']);
-    await press(fixture, 'button', 'Spaces: Renamed');
-    await press(fixture, 'menuitem', 'New space');
+    await press(fixture, 'button', 'Filter');
+    await expect(fixture.getByRole('menuitemradio', { name: 'Renamed' })).resolves.toBeDefined();
+    await press(fixture, 'menuitem', SAVE_VIEW);
     await typeName('Mine');
     await press(fixture, 'button', 'Save space');
     await expect(fixture.getByRole('textbox', { name: 'Space name' })).resolves.toBeDefined();
     accept = true;
     await press(fixture, 'button', 'Save space');
-    await expect(fixture.getByRole('button', { name: 'Spaces: Mine' })).resolves.toBeDefined();
-    await press(fixture, 'button', 'Spaces: Mine');
-    await press(fixture, 'menuitem', 'New space');
+    expect(await fixture.queryByRole('textbox', { name: 'Space name' })).toBeUndefined();
+    await press(fixture, 'button', 'Filter');
+    await press(fixture, 'menuitem', SAVE_VIEW);
     await press(fixture, 'button', 'Cancel');
     expect(writes).toEqual(['open', 'Mine', 'Mine']);
   });
@@ -148,7 +161,7 @@ describe('the public controlled collection saved-view presentation', () => {
     const submissions: string[] = [];
     function Surface() {
       const [scope, setScope] = React.useState('account-a');
-      const { control, details } = useCollectionSavedViewsControl({
+      const { menu, details } = useCollectionSavedViewsControl({
         scope, items: [], selectedId: null, modified: false, labels,
         onSelect: () => undefined,
         onCreate: (name) => {
@@ -159,7 +172,7 @@ describe('the public controlled collection saved-view presentation', () => {
         onUpdate: () => undefined,
         onDelete: () => undefined,
       });
-      return <>{control}{details}<Button title="Switch Account" onPress={() => setScope('account-b')} /></>;
+      return <><ViewsMenu views={menu} />{details}<Button title="Switch Account" onPress={() => setScope('account-b')} /></>;
     }
     let fixture!: PluginUiTestkit;
     await act(async () => { fixture = await createPluginUiTestkit({
@@ -170,15 +183,15 @@ describe('the public controlled collection saved-view presentation', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
     }); });
     mounted.push(fixture);
-    await press(fixture, 'button', 'Spaces: No space');
-    await press(fixture, 'menuitem', 'New space');
+    await press(fixture, 'button', 'Filter');
+    await press(fixture, 'menuitem', SAVE_VIEW);
     await typeName('Private A');
     // The button starts the write without waiting for its external acceptance.
     await press(fixture, 'button', 'Save space');
     await press(fixture, 'button', 'Switch Account');
     expect(await fixture.queryByRole('textbox', { name: 'Space name' })).toBeUndefined();
-    await press(fixture, 'button', 'Spaces: No space');
-    await press(fixture, 'menuitem', 'New space');
+    await press(fixture, 'button', 'Filter');
+    await press(fixture, 'menuitem', SAVE_VIEW);
     await typeName('Private B');
     await act(async () => { settle?.(true); });
     expect(document.querySelector('input')?.value).toBe('Private B');

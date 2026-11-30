@@ -160,9 +160,9 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     ), [labelsByKey, model.sheets, present]);
     const serviceLabels = React.useMemo(() => new Map(model.sheets.map((sheet) => [sheet.serviceKey, sheet.label])), [model.sheets]);
     const filterFields = React.useMemo(() => ({
-        service: { label: t('sessionsList.filtersService'), icon: 'plug' as const, valueLabel: (serviceKey: string) => serviceLabels.get(serviceKey) ?? serviceKey },
+        service: { label: t('sessionsList.filtersService'), icon: 'link' as const, valueLabel: (serviceKey: string) => serviceLabels.get(serviceKey) ?? serviceKey },
         // A filter value is a short noun (a chip in a narrow column): the row's sentence keeps its "will retry".
-        status: { label: t('sessionsList.filtersStatus'), icon: 'circle-half' as const,
+        status: { label: t('sessionsList.filtersStatus'), icon: 'neutral' as const,
             valueLabel: (status: string) => status === 'refresh_failed_retryable' ? t('connectedServices.pools.behavior.switchOn.refreshFailure')
                 : resolveConnectedAccountCredentialStatusLabel(status as ConnectedServiceCredentialHealthStatusV1) },
     }), [serviceLabels]);
@@ -593,22 +593,18 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                 onChangeText: setQuery,
                 placeholder: t('connectedServicesCollection.searchCredentials'),
                 trailing: columnFilter.filterButton,
-                anchorRef: columnFilter.searchAnchorRef,
             } : null}
             footer={wayOut}
             scrollContent={(
-                <>
-                    <VirtualizedList
-                        testID="connected-services-rail:list"
-                        data={rows}
-                        keyExtractor={railRowKey}
-                        renderItem={renderRailRow}
-                        extraData={selection}
-                        style={RAIL_LIST_STYLE}
-                        contentContainerStyle={RAIL_LIST_CONTENT_STYLE}
-                    />
-                    {columnFilter.editorOverlay}
-                </>
+                <VirtualizedList
+                    testID="connected-services-rail:list"
+                    data={rows}
+                    keyExtractor={railRowKey}
+                    renderItem={renderRailRow}
+                    extraData={selection}
+                    style={RAIL_LIST_STYLE}
+                    contentContainerStyle={RAIL_LIST_CONTENT_STYLE}
+                />
             )}
         />
         </>

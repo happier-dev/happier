@@ -209,7 +209,7 @@ describe('shared entity Space presentation through real settings Actions and HTT
             try {
                 await act(async () => { mounted.view().update({ filters: input.narrowed }); });
                 expect(mounted.ids()).toEqual([input.rows[0]!.id]);
-                await screen.pressByTestIdAsync(`joined-filter-token:${tokenField[input.kind]}`);
+                await screen.pressByTestIdAsync(`joined-filter-token:${tokenField[input.kind]}:remove`);
                 expect(mounted.ids()).toHaveLength(2);
                 expect(mounted.view().filters).toEqual(input.defaultFilter);
                 expect(screen.findByTestId(`joined-filter-token:${tokenField[input.kind]}`)).toBeNull();

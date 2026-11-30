@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { PressableProps, View as NativeView } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { presentCollectionFilterValues, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 
 import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import { type DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
@@ -544,15 +545,13 @@ describe('DiscussionsList and its Session anchor consumer', () => {
             expect(screen.findByTestId('discussions-column-space-filter-open')).toBeNull();
             expect(screen.findByTestId('session-discussion-new:header')).not.toBeNull();
             await screen.pressByTestIdAsync('discussions-column-search:toggle');
-            await screen.pressByTestIdAsync('discussions-column-space-filter-open');
-            const editor = () => screen.findAll(node => node.props.testID === 'discussions-column-space-editor' && node.props.model)[0]!;
-            await screen.pressByTestIdAsync('collection-filter-field:state');
-            const options = () => editor().props.model.availableFields.find((field: { id: string }) => field.id === 'state').valueOptions;
+            const editor = () => readMountedCollectionFilter(screen.root, 'discussions-column-space-filter-open');
+            await presentCollectionFilterValues(screen.root, 'discussions-column-space-filter-open', 'state');
+            const options = () => editor().model.availableFields.find((field: { id: string }) => field.id === 'state').valueOptions;
             expect(options()).toEqual(expect.arrayContaining([
                 expect.objectContaining({ value: 'active', count: 2 }), expect.objectContaining({ value: 'archived', count: 1 }),
             ]));
-            await screen.pressByTestIdAsync('collection-filter-field:attention');
-            const attention = editor().props.model.availableFields.find((field: { id: string }) => field.id === 'attention');
+            const attention = editor().model.availableFields.find((field: { id: string }) => field.id === 'attention');
             expect(attention.valueOptions[0].count).toBeUndefined();
             expect(discussionApi.list.mock.calls.length).toBe(reads);
         } finally { vi.unstubAllGlobals(); }

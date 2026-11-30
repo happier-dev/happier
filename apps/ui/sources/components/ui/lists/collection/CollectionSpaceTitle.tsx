@@ -15,7 +15,6 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { SelectionListFilter } from '@/components/ui/selectionList';
 import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
-import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 
 import { type CollectionSpacesStripItem } from './CollectionSpacesStrip';
@@ -29,19 +28,6 @@ const EDIT_ITEM = 'edit';
 const MANAGE_ITEM = 'manage';
 const SHOW_SPACES_ITEM = 'show-spaces';
 const FACET_ITEM_PREFIX = 'facet:';
-
-/** A list's filters shown as the title menu's Filter submenu. */
-export type CollectionSpaceTitleFilter = Readonly<{
-  /** Conditions on beyond the space's own (the token count). */
-  count: number;
-  maxWidth: number;
-  maxHeight: number;
-  /**
-   * The filter editor; `done` closes the whole menu. On a phone the menu covers the list, so the editor ends
-   * with Show N results (`endsWithDone`).
-   */
-  render: (layout: Readonly<{ maxHeight: number; endsWithDone: boolean; done: () => void }>) => React.ReactNode;
-}>;
 
 type ShortcutId = keyof React.ContextType<typeof KeyboardShortcutLabelsContext>;
 
@@ -76,12 +62,8 @@ export const CollectionSpaceTitle = React.memo(function CollectionSpaceTitle(
     onSetSpacesEnabled: (next: boolean) => void;
     modified: boolean;
     onSelectSpace: (spaceId: string) => void;
+    /** Filter… opens the list's one filter menu, from the funnel that ends its search field. */
     onOpenFilter: () => void;
-    /**
-     * The list's filters as a submenu of the Filter row (beside the menu; pushed inside the menu's sheet on a
-     * phone). The row shows how many conditions are on. Without it, Filter… opens the list's own editor.
-     */
-    filter?: CollectionSpaceTitleFilter;
     onSaveAs: () => void;
     onSaveChanges: () => void;
     onEdit: () => void;
@@ -101,37 +83,14 @@ export const CollectionSpaceTitle = React.memo(function CollectionSpaceTitle(
   const iconColor = theme.colors.text.secondary;
   // A saved view that now differs from its space (P6 §7.1); Save changes / Save as follow in the menu.
   const filtered = props.spacesEnabled === true && props.modified;
-  const closeMenu = selection.onOpenChange;
-  const phone = useDeviceType() === 'phone';
-  const filterItem = React.useMemo((): DropdownMenuItem => {
-    const filter = props.filter;
-    const base = {
-      id: FILTER_ITEM,
-      testID: `${props.testIDPrefix}-menu-filter`,
-      icon: <Icon name="funnel-simple" size={ICON_SIZE.sm} color={iconColor} />,
-      shortcut: props.filterShortcutId ? shortcutLabels[props.filterShortcutId] : undefined,
-      category: 'actions',
-    };
-    if (!filter) return { ...base, title: t('sessionsList.spacesFilter') };
-    const name = t('sessionsList.conditionTitle');
-    return {
-      ...base,
-      title: filter.count > 0 ? `${name} · ${filter.count}` : name,
-      submenu: {
-        items: [],
-        title: name,
-        // The editor draws its own header (Filter · Clear); a phone keeps only its Back above it.
-        sheetHeader: 'none',
-        maxWidthCap: filter.maxWidth,
-        maxHeightCap: filter.maxHeight,
-        renderContent: ({ maxHeight }) => filter.render({
-          maxHeight,
-          endsWithDone: phone,
-          done: () => closeMenu(false),
-        }),
-      },
-    };
-  }, [closeMenu, iconColor, phone, props.filter, props.filterShortcutId, props.testIDPrefix, shortcutLabels]);
+  const filterItem = React.useMemo((): DropdownMenuItem => ({
+    id: FILTER_ITEM,
+    testID: `${props.testIDPrefix}-menu-filter`,
+    title: t('sessionsList.spacesFilter'),
+    icon: <Icon name="funnel-simple" size={ICON_SIZE.sm} color={iconColor} />,
+    shortcut: props.filterShortcutId ? shortcutLabels[props.filterShortcutId] : undefined,
+    category: 'actions',
+  }), [iconColor, props.filterShortcutId, props.testIDPrefix, shortcutLabels]);
   const items = React.useMemo<readonly DropdownMenuItem[]>(
     () => [
       ...selection.items.map((item, index): DropdownMenuItem => {

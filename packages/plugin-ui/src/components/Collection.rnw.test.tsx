@@ -137,6 +137,28 @@ import {
   type CollectionRowActions,
 } from './Collection.js';
 import { CollectionToolbar, CollectionToolbarCompactContext } from './CollectionToolbar.js';
+import type { CollectionFilter } from './CollectionConditionEditor.js';
+import type { CollectionConditionEdit, CollectionConditionField } from '../presentation/collection/conditionModel.js';
+
+/** A list's filter with conditions on (`search.conditions`): each token is one of its rows; edits are recorded. */
+function filterWith(conditions: readonly Readonly<{ field: string; values: readonly string[] }>[], edits: CollectionConditionEdit[] = []): CollectionFilter {
+  const fieldOf = (label: string): CollectionConditionField => ({ id: label.toLowerCase(), label, kind: 'set', operators: ['is'],
+    valueOptions: conditions.filter((entry) => entry.field === label).flatMap((entry) => entry.values.map((value) => ({ value, label: value }))) });
+  return {
+    model: {
+      availableFields: [],
+      rows: conditions.map((entry) => ({ id: `${entry.field}:is`, fieldId: entry.field.toLowerCase(), field: fieldOf(entry.field),
+        operator: 'is' as const, values: entry.values, available: true })),
+    },
+    labels: {
+      title: 'Filter', add: 'Add filter…', valueSearch: (field) => `${field}…`, or: ',',
+      operators: { is: 'is', is_not: 'is not', before: 'before', after: 'after', between: 'between', unavailable: 'unavailable' },
+      remove: (field) => `Remove ${field}`, noValues: (field) => `No ${field} yet`, unknownValue: (field) => `Unknown ${field}`,
+      loadingValues: 'Loading…', views: 'Views', saveView: 'Save current filters as a view…', saveAsView: 'Save as view',
+    },
+    onChange: (edit) => { edits.push(edit); },
+  };
+}
 import { DetailsPaneFooter, useDetailPageLead } from './DetailsPane.js';
 import { Button } from './Button.js';
 import { Select } from './Form.js';
@@ -4838,30 +4860,28 @@ describe('the control fields', () => {
 });
 
 describe('the search field', () => {
-  it('says the active filters as removable tokens on a quiet line under the field, and shows the key that focuses it', async () => {
-    const removed: string[] = [];
+  it('says the conditions on as tokens on a quiet line under the field, each removing its own, and shows the key that focuses it', async () => {
+    const edits: CollectionConditionEdit[] = [];
     const view = mount({
       search: {
         label: 'Search entries',
         value: '',
         onValueChange: () => undefined,
         testID: 'search',
-        tokens: [
-          { key: 'view', qualifier: 'view', label: 'My work', onRemove: () => { removed.push('view'); } },
-          { key: 'state', qualifier: 'is', label: 'open', onRemove: () => { removed.push('state'); } },
-        ],
+        conditions: filterWith([{ field: 'View', values: ['My work'] }, { field: 'State', values: ['open'] }], edits),
       },
     });
     view.measure(1440);
     const field = view.query('search.field')!;
     // The field holds only the query: tokens never share its line, so the query is never squeezed.
     expect(field.querySelectorAll('[aria-label^="Remove"]')).toHaveLength(0);
-    const line = view.query('search:tokens')!;
-    const tokens = [...line.querySelectorAll<HTMLElement>('[role="button"]')];
-    expect(tokens.map((token) => token.getAttribute('aria-label'))).toEqual(['Remove view My work', 'Remove is open']);
+    const line = view.query('search:tokens-chips')!;
+    const removes = [...line.querySelectorAll<HTMLElement>('[aria-label^="Remove"]')];
+    expect(removes.map((remove) => remove.getAttribute('aria-label'))).toEqual(['Remove View', 'Remove State']);
+    expect(line.querySelector('[data-testid="search:tokens-token:state"]')!.textContent).toContain('open');
     expect(field.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    await act(async () => { tokens[1]!.click(); });
-    expect(removed).toEqual(['state']);
+    await act(async () => { removes[1]!.click(); });
+    expect(edits).toEqual([{ type: 'remove', rowId: 'State:is' }]);
     // The field's own focus shortcut, said as a key cap after the text and hidden from assistive technology.
     const hint = view.query('search:shortcut');
     expect(hint?.textContent).toBe('/');
@@ -5030,27 +5050,24 @@ describe('the search field', () => {
   it('draws no token line while nothing narrows the list', () => {
     const view = mount({ search: { label: 'Search entries', value: '', onValueChange: () => undefined, testID: 'search' } });
     view.measure(1440);
-    expect(view.query('search:tokens')).toBeNull();
+    expect(view.query('search:tokens-chips')).toBeNull();
     view.unmount();
   });
 });
 
 describe('the search tokens on a phone', () => {
-  it('says only what tells the tokens apart where the toolbar folds, keeping their full names', async () => {
+  it('keeps every token whole on a phone: the line wraps instead of cutting a property or value', async () => {
     const view = mount({
       search: {
         label: 'Search entries', value: '', onValueChange: () => undefined, testID: 'search',
-        tokens: [
-          { key: 'a', qualifier: 'Source', label: 'acme/ledger', onRemove: () => undefined },
-          { key: 'b', qualifier: 'Source', label: 'PostHog', onRemove: () => undefined },
-        ],
+        conditions: filterWith([{ field: 'Source', values: ['acme/ledger', 'PostHog'] }]),
       },
     });
     view.measure(390);
-    const line = view.query('search:tokens')!;
-    const tokens = [...line.querySelectorAll<HTMLElement>('[role="button"]')];
-    expect(tokens.map((token) => token.getAttribute('aria-label'))).toEqual(['Remove Source acme/ledger', 'Remove Source PostHog']);
-    expect(tokens.map((token) => token.textContent)).toEqual(['acme/ledger', 'PostHog']);
+    const token = view.query('search:tokens-token:source')!;
+    expect(token.textContent).toContain('Source');
+    expect(token.textContent).toContain('acme/ledger, PostHog');
+    expect(token.querySelector('[aria-label="Remove Source"]')).not.toBeNull();
     view.unmount();
   });
 });
@@ -7668,14 +7685,7 @@ describe("the search in the caller's header row", () => {
     value: '',
     onValueChange: () => undefined,
     testID: 'search',
-    tokens: [
-      {
-        key: 'state',
-        qualifier: 'is',
-        label: 'open',
-        onRemove: () => undefined,
-      },
-    ],
+    conditions: filterWith([{ field: 'State', values: ['open'] }]),
   };
 
   it('hands the search to a header render at a bounded width, says its tokens under that header, and leaves the list pane without it', () => {
@@ -7695,9 +7705,9 @@ describe("the search in the caller's header row", () => {
     expect(view.query('collection-list')!.contains(input)).toBe(false);
     expect(view.queryAll('search')).toHaveLength(1);
     // The narrowings stand on the Collection's own line under the header, never inside the field's well.
-    expect(input.parentElement!.querySelector('[aria-label="Remove is open"]')).toBeNull();
-    expect(view.query('search:tokens')!.querySelector('[aria-label="Remove is open"]')).not.toBeNull();
-    expect(toolbar.compareDocumentPosition(view.query('search:tokens')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(input.parentElement!.querySelector('[aria-label="Remove State"]')).toBeNull();
+    expect(view.query('search:tokens-chips')!.querySelector('[aria-label="Remove State"]')).not.toBeNull();
+    expect(toolbar.compareDocumentPosition(view.query('search:tokens-chips')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // Search first, the caller's trailing controls after it.
     expect(
       input.compareDocumentPosition(view.query('trailing')!) &

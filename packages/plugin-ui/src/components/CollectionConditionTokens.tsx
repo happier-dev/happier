@@ -1,48 +1,66 @@
-import type { ReactNode } from 'react';
+import { useMemo, type ReactElement } from 'react';
 
-import { useOptionalHappierUiTypography } from '../environment/context.js';
 import {
   HappierCollectionConditionTokens,
-  type HappierCollectionConditionTokenChipProps,
   type HappierCollectionConditionTokensHost,
-  type HappierCollectionConditionTokensProps,
 } from '../presentation/collection/CollectionConditionTokens.js';
-import { HappierFilterChip } from '../presentation/collection/FilterChip.js';
-import { happierFocusRingStyle } from '../presentation/interaction/focusVisible.js';
-import { HappierText } from '../presentation/text/Text.js';
-import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
-import { Icon, PluginUiIconGlyph } from './Icon.js';
+import { buildCollectionConditionTokens, type CollectionConditionToken } from '../presentation/collection/CollectionConditionEditor.js';
+import { Button } from './Button.js';
+import {
+  CollectionConditionTokenAdd,
+  CollectionConditionTokenFilterProvider,
+  CollectionConditionTokenRemoveProvider,
+  CollectionConditionTokenView,
+  type CollectionFilter,
+} from './CollectionConditionEditor.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 
-export type CollectionConditionTokensProps = Omit<HappierCollectionConditionTokensProps, 'host'>;
-
-function ConditionChip(props: HappierCollectionConditionTokenChipProps) {
-  const theme = usePluginTheme();
-  const typography = useOptionalHappierUiTypography();
-  return <HappierFilterChip gap={theme.spacing.xsmall} testID={props.testID} accessibilityRole="button"
-    accessibilityLabel={[props.token.valueLabel, props.removeAccessibilityLabel].filter(Boolean).join(', ')}
-    onPress={() => props.onRemove(props.token.id)}
-    style={(state) => [{ borderColor: theme.colors.border, backgroundColor: state.pressed ? theme.colors.control : theme.colors.surface },
-      happierFocusRingStyle({ visible: state.focused === true, color: theme.colors.focus })]}>
-    <HappierText numberOfLines={1} style={[resolveHappierTypeRoleStyle('body', theme, typography, 'medium'), { color: theme.colors.text, flexShrink: 1 }]}>{props.token.valueLabel}</HappierText>
-    <PluginUiIconGlyph name="close" size={12} tone="secondary" />
-  </HappierFilterChip>;
-}
-function SaveText(props: Readonly<{ children: ReactNode }>) {
-  const theme = usePluginTheme();
-  const typography = useOptionalHappierUiTypography();
-  return <HappierText style={[resolveHappierTypeRoleStyle('meta', theme, typography, 'semiBold'), { color: theme.colors.secondaryText }]}>{props.children}</HappierText>;
-}
-function SaveIcon() {
-  return <Icon name="book" size="small" tone="secondary" />;
+function TokenSave(props: Readonly<{ testID: string; label: string; onPress: () => void }>): ReactElement {
+  return <Button title={props.label} variant="plain" size="small" onPress={props.onPress} testID={props.testID} />;
 }
 function useAppearance() {
   const theme = usePluginTheme();
-  return { gap: theme.spacing.small, paddingTop: theme.spacing.xsmall / 2, paddingBottom: theme.spacing.xsmall, savePaddingHorizontal: theme.spacing.xsmall, saveActive: theme.colors.control };
+  return { gap: theme.spacing.xsmall, paddingTop: theme.spacing.xsmall / 2, paddingBottom: theme.spacing.xsmall };
 }
-const HOST: HappierCollectionConditionTokensHost = { Chip: ConditionChip, SaveText, SaveIcon, useAppearance };
+const HOST: HappierCollectionConditionTokensHost = Object.freeze({
+  Token: CollectionConditionTokenView, Add: CollectionConditionTokenAdd, Save: TokenSave, useAppearance,
+});
 
-/** Removable conditions that stay visible in a narrow collection, with an optional Save action. */
-export function CollectionConditionTokens(props: CollectionConditionTokensProps) {
-  return <HappierCollectionConditionTokens {...props} host={HOST} />;
+export type CollectionConditionTokensProps = Readonly<{ testIDPrefix: string } & (
+  | { filter: CollectionFilter; tokens?: never; onRemove?: never; removeLabel?: never }
+  /**
+   * Conditions the shared model cannot hold yet (a database's typed comparisons): the same tokens, said in place and
+   * removable, with no menus on their segments; the list adds them with its own control.
+   */
+  | { filter?: never; tokens: readonly CollectionConditionToken[]; onRemove: (rowId: string) => void; removeLabel: (field: string) => string }
+)>;
+
+/**
+ * The one token line (DESIGN.md "One filter pattern"): what is on, under the toolbar, only while something is on.
+ * Each token edits its own condition in place; the + opens the filter menu; "Save as view" ends the line while the
+ * filters differ from the applied view.
+ */
+export function CollectionConditionTokens(props: CollectionConditionTokensProps): ReactElement | null {
+  const { filter } = props;
+  const built = useMemo(() => filter === undefined ? null : buildCollectionConditionTokens(filter), [filter]);
+  if (filter === undefined) {
+    return (
+      <CollectionConditionTokenRemoveProvider onRemove={props.onRemove} removeLabel={props.removeLabel}>
+        <HappierCollectionConditionTokens host={STATIC_HOST} testIDPrefix={props.testIDPrefix} tokens={props.tokens}
+          labels={NO_SAVE_LABELS} />
+      </CollectionConditionTokenRemoveProvider>
+    );
+  }
+  const save = filter.views?.modified === true ? filter.views.onSave : undefined;
+  return (
+    <CollectionConditionTokenFilterProvider filter={filter}>
+      <HappierCollectionConditionTokens host={HOST} testIDPrefix={props.testIDPrefix} tokens={built ?? []}
+        labels={filter.labels} {...(save === undefined ? {} : { onSave: save })} />
+    </CollectionConditionTokenFilterProvider>
+  );
 }
+
+const NO_SAVE_LABELS = Object.freeze({ saveAsView: '' });
+const STATIC_HOST: HappierCollectionConditionTokensHost = Object.freeze({
+  Token: CollectionConditionTokenView, Add: () => null, Save: TokenSave, useAppearance,
+});

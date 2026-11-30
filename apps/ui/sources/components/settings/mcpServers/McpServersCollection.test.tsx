@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -903,11 +904,10 @@ describe('MCP servers collection and tools', () => {
         expect(routerPushSpy).toHaveBeenCalledWith(mcpServerRoute('server-1'));
         vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
         onTestFinished(() => { vi.unstubAllGlobals(); });
-        await act(async () => collection.findByTestId('settings.mcpServers.page-filter-open')!.props.onPress());
-        const editor = () => collection.findAll(node => node.props.testID === 'settings.mcpServers.page-editor' && node.props.model)[0]!;
-        expect(editor().props.model.availableFields.find((field: { id: string }) => field.id === 'status').valueOptions)
+        const editor = () => readMountedCollectionFilter(collection.root, 'settings.mcpServers.page-filter-open');
+        expect(editor().model.availableFields.find((field: { id: string }) => field.id === 'status').valueOptions)
             .toContainEqual(expect.objectContaining({ value: 'cantrun' }));
-        await act(async () => editor().props.onChange({ type: 'add', condition: { fieldId: 'status', operator: 'is', values: ['cantrun'] } }));
+        await act(async () => editor().onChange({ type: 'add', condition: { fieldId: 'status', operator: 'is', values: ['cantrun'] } }));
         expect(row()).toBeDefined();
         expect(collection.findAll(node => node.props.testID === `mcp.server.card.${other.id}`)).toHaveLength(0);
         const withFailure = home.getCurrent().model;
@@ -1235,9 +1235,8 @@ describe('MCP servers collection and tools', () => {
         // The editor is a positioned popover; its placement listens to the browser window (a platform boundary).
         vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
         onTestFinished(() => { vi.unstubAllGlobals(); });
-        await act(async () => { screen.findByTestId('settings.mcpServers.rail-filter-open')!.props.onPress(); });
-        const editor = () => screen.findAll(node => node.props.testID === 'settings.mcpServers.rail-editor' && node.props.model !== undefined)[0]!;
-        const fields = editor().props.model.availableFields as readonly { id: string; label: string; valueOptions: readonly { value: unknown; label?: string }[] }[];
+        const editor = () => readMountedCollectionFilter(screen.root, 'settings.mcpServers.rail-filter-open');
+        const fields = editor().model.availableFields as readonly { id: string; label: string; valueOptions: readonly { value: unknown; label?: string }[] }[];
         const status = fields.find(field => field.id === 'status')!;
         const runsOn = fields.find(field => field.id === 'runsOn')!;
         expect(status.label).toBe('sessionsList.filtersStatus');
@@ -1248,16 +1247,16 @@ describe('MCP servers collection and tools', () => {
         expect(runsOn.valueOptions.map(option => option.value)).toEqual(namedMachine ? ['machine-1'] : []);
         if (namedMachine) expect(runsOn.valueOptions[0]!.label).toEqual(expect.any(String));
 
-        await act(async () => { editor().props.onChange({ type: 'add', condition: { fieldId: 'status', operator: 'is', values: ['off'] } }); });
+        await act(async () => { editor().onChange({ type: 'add', condition: { fieldId: 'status', operator: 'is', values: ['off'] } }); });
         expect(card('server-1')).toBeNull();
         expect(card('server-2')).not.toBeNull();
         expect(screen.findByTestId('settings.mcpServers.rail-filter-token:status')).not.toBeNull();
         expect(screen.findAll(node => node.props.testID === 'settings.mcpServers.rail-filter-open' && node.props.activeCount === 1)).not.toHaveLength(0);
 
-        await act(async () => { editor().props.onChange({ type: 'clear' }); });
+        await act(async () => { editor().onChange({ type: 'clear' }); });
         expect(card('server-1')).not.toBeNull();
         expect(screen.findByTestId('settings.mcpServers.rail-filter-token:status')).toBeNull();
-        await act(async () => { editor().props.onChange({ type: 'add', condition: { fieldId: 'runsOn', operator: 'is', values: ['machine-1'] } }); });
+        await act(async () => { editor().onChange({ type: 'add', condition: { fieldId: 'runsOn', operator: 'is', values: ['machine-1'] } }); });
         expect(card('server-1') !== null).toBe(namedMachine);
     });
 

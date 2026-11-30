@@ -25,7 +25,8 @@ import type { CollectionHeaderSlots } from './Collection.js';
 import { Select, type SelectOption } from './Form.js';
 import { Icon } from './Icon.js';
 import { Row } from './Layout.js';
-import { ListCollectionSearchActionContext } from './listCollectionHeader.js';
+import { ListCollectionFilterOpenerContext, ListCollectionSearchActionContext } from './listCollectionHeader.js';
+import { CollectionFilterMenu, type CollectionFilter } from './CollectionConditionEditor.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
 import {
   Menu, SheetMenu, type MenuGroup, type MenuItem, type MenuRadioGroup, type SheetMenuContentControls,
@@ -134,12 +135,13 @@ export type CollectionToolbarProps = Readonly<{
    */
   scope?: ReactNode;
   /**
-   * What narrows and orders the list (lab `spfield` B). The filters open from one funnel at the end of the search
-   * field, at every width: `sheet` is the page's narrowing form, anchored under the field on a wide page and the
-   * shared bottom sheet on a phone. What is on is said by the Collection's token line under the toolbar, never by
-   * chips at rest. `render()` is the wide row's other narrowing controls (an Order picker); folded they join ⋯ as
-   * `foldedChoices`. A page without a search keeps `render()` on the wide row and a round, counted Filters button
-   * when folded.
+   * What narrows and orders the list (polish lab `filters:menu`). The filters open from one funnel at the end of the
+   * search field, at every width, or by F: `conditions` is the list's filter (the one filter menu, anchored under
+   * the field on a wide page and the shared bottom sheet on a phone, its saved Views as its last section); `sheet` is
+   * instead a short scope form that is the whole filter. What is on is said by the Collection's token line under the
+   * toolbar, never by chips at rest. `render()` is the wide row's other narrowing controls (an Order picker); folded
+   * they join ⋯ as `foldedChoices`. A page without a search keeps `render()` on the wide row and a round, counted
+   * Filters button when folded.
    */
   refine?: Readonly<{
     label: string;
@@ -151,7 +153,9 @@ export type CollectionToolbarProps = Readonly<{
      * appears only when the toolbar folds, so the same filter never has two controls on one row.
      */
     inline?: boolean;
-    sheet: Readonly<{
+    /** The list's filter: conditions and saved views, in the one filter menu. */
+    conditions?: CollectionFilter;
+    sheet?: Readonly<{
       /** The narrowing form (a condition editor). It applies its own edits and closes the sheet through `close`. */
       render: (controls: SheetMenuContentControls) => ReactNode;
       /** `none` when the form leads with its own title and Clear, so the sheet draws no title band over it. */
@@ -268,9 +272,26 @@ export function CollectionToolbar(props: CollectionToolbarProps): ReactElement {
  * The one control that opens the page's filters: the funnel at the search field's end (`inField`), or, folded on a
  * page without a search, a round counted button beside ⋯. Anchored on a wide page, the shared bottom sheet on a phone.
  */
-function FilterFunnel(props: Readonly<{ refine: NonNullable<CollectionToolbarProps['refine']>; inField: boolean }>): ReactElement {
+function FilterFunnel(props: Readonly<{ refine: NonNullable<CollectionToolbarProps['refine']>; inField: boolean }>): ReactElement | null {
   const { refine } = props;
   const [open, setOpen] = useState(false);
+  const opener = useContext(ListCollectionFilterOpenerContext);
+  const conditions = refine.conditions;
+  // The funnel that ends the field is the one F opens; a second funnel (a lent title-line one) never claims it.
+  useEffect(() => {
+    if (opener === null || conditions === undefined || !props.inField) return;
+    opener.current = () => setOpen(true);
+    return () => { opener.current = null; };
+  }, [conditions, opener, props.inField]);
+  if (conditions !== undefined) {
+    return (
+      <CollectionFilterMenu filter={conditions} trigger={props.inField ? 'funnel' : 'well'}
+        {...(refine.activeCount === undefined ? {} : { activeCount: refine.activeCount })}
+        open={open} onOpenChange={setOpen} />
+    );
+  }
+  if (refine.sheet === undefined) return null;
+  const sheet = refine.sheet;
   const named = refine.activeCount ? `${refine.label}: ${refine.activeCount}` : refine.label;
   return (
     <SheetMenu
@@ -283,8 +304,8 @@ function FilterFunnel(props: Readonly<{ refine: NonNullable<CollectionToolbarPro
       {...(props.inField ? {} : { triggerAppearance: 'well' as const, triggerCount: refine.activeCount })}
       triggerAccessibilityLabel={named}
       placement="bottom"
-      sheet={{ title: refine.label, ...(refine.sheet.header === undefined ? {} : { header: refine.sheet.header }) }}
-      content={refine.sheet.render}
+      sheet={{ title: refine.label, ...(sheet.header === undefined ? {} : { header: sheet.header }) }}
+      content={sheet.render}
     />
   );
 }

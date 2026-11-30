@@ -1,5 +1,10 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import {
+    checkCollectionFilterValue,
+    presentCollectionFilterValues,
+    readMountedCollectionFilter,
+} from '@/dev/testkit/harness/collectionFilterDriver';
 import { act, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSkillsSurfaceHarness, createSkillsSurfaceItem as skill, createSkillsSurfaceLibrary as library } from '@/dev/testkit/harness/skillsSurfaceHarness';
@@ -239,7 +244,7 @@ it('moves rendered rows from use groups to personal folders, filters by the rout
         // The route Machine is the column filter's own Machine condition: one token, no second row.
         expect(screen.findByTestId('skills.rail-filter-token:machine')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.machineFilter')).toBeNull();
-        await act(async () => screen.pressByTestId('skills.rail-filter-token:machine'));
+        await act(async () => screen.pressByTestId('skills.rail-filter-token:machine:remove'));
         expect(screen.findByTestId('skills.rail.row.off')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.row.elsewhere')).not.toBeNull();
     } finally { await standardCleanup(); await home.dispose(); }
@@ -279,7 +284,7 @@ it.each(['rail', 'page'] as const)('keeps an unknown route Machine as a removabl
         expect(screen.findByTestId('skills.rail.row.off')).toBeNull();
         expect(screen.findByTestId('skills.rail-filter-token:machine')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.machineFilter')).toBeNull();
-        await act(async () => screen.pressByTestId('skills.rail-filter-token:machine'));
+        await act(async () => screen.pressByTestId('skills.rail-filter-token:machine:remove'));
         expect(screen.findByTestId('skills.rail.row.on')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.row.off')).not.toBeNull();
     } finally { await standardCleanup(); await home.dispose(); }
@@ -386,7 +391,7 @@ it('keeps source and Action query when clearing the route Machine token, with Up
         expect(screen.findByTestId('skills.rail.row.postgres-on')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.row.postgres-away')).toBeNull();
         expect(screen.findByTestId('skills.rail.updates')).not.toBeNull();
-        await act(async () => { screen.pressByTestId('skills.rail-filter-token:machine'); });
+        await act(async () => { screen.pressByTestId('skills.rail-filter-token:machine:remove'); });
         expect(await executor.execute('settings.column.filter.get', target, context)).toMatchObject({ ok: true,
             result: { filters: { source }, searchQuery: 'postgres' } });
         expect(screen.findByTestId('skills.rail-filter-token:machine')).toBeNull();
@@ -430,9 +435,8 @@ it.each(['rail', 'page'] as const)('narrows the %s by a Source condition from th
     try {
         const screen = await renderScreen(<SkillsList variant={variant} library={library([mine, builtIn])} />);
         expect(screen.findByTestId('skills.rail.row.builtin')).not.toBeNull();
-        await act(async () => screen.pressByTestId('skills.rail-filter-open'));
-        const editor = () => screen.findAll(node => node.props.testID === 'skills.rail-editor' && node.props.model !== undefined)[0]!;
-        const fields = editor().props.model.availableFields as readonly { id: string; label: string;
+        const filter = () => readMountedCollectionFilter(screen.root, 'skills.rail-filter-open');
+        const fields = filter().model.availableFields as readonly { id: string; label: string;
             valueOptions: readonly { value: unknown; label?: string }[] }[];
         expect(fields.map(field => [field.id, field.label])).toEqual([
             ['source', t('sessionsList.filtersSource')], ['machine', t('sessionsList.filtersMachine')],
@@ -440,16 +444,17 @@ it.each(['rail', 'page'] as const)('narrows the %s by a Source condition from th
         // Source values are where each skill came from, in the words its row shows, never provenance ids.
         expect(fields[0]!.valueOptions).toEqual(expect.arrayContaining([
             { value: 'you', label: t('capabilities.facts.you') }, { value: 'happier', label: t('capabilities.facts.happier') }]));
-        await act(async () => { editor().props.onChange({ type: 'add', condition: { fieldId: 'source', operator: 'is', values: ['you'] } }); });
+        await checkCollectionFilterValue(screen.root, 'skills.rail-filter-open', 'source', 'you');
         expect(screen.findByTestId('skills.rail.row.mine')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.row.builtin')).toBeNull();
         expect(screen.findByTestId('skills.rail-filter-token:source')).not.toBeNull();
-        await screen.pressByTestIdAsync('collection-filter-condition:source:is:value');
-        expect(editor().props.model.availableFields[0].valueOptions).toEqual(expect.arrayContaining([
+        // Presenting Source's values counts the held rows behind each.
+        await presentCollectionFilterValues(screen.root, 'skills.rail-filter-open', 'source');
+        expect(filter().model.availableFields[0]!.valueOptions).toEqual(expect.arrayContaining([
             expect.objectContaining({ value: 'you', count: 1 }), expect.objectContaining({ value: 'happier', count: 1 }),
         ]));
-        await screen.pressByTestIdAsync('collection-filter-condition:source:is:value');
-        await act(async () => screen.pressByTestId('skills.rail-filter-token:source'));
+        await act(async () => filter().onValuePickerChange?.(null));
+        await act(async () => screen.pressByTestId('skills.rail-filter-token:source:remove'));
         expect(screen.findByTestId('skills.rail.row.builtin')).not.toBeNull();
     } finally { vi.unstubAllGlobals(); await standardCleanup(); await home.dispose(); }
 });
@@ -471,15 +476,13 @@ it('counts held values only while the actual condition value picker is open and 
         const header = useCollectionConditionHeader({ testIDPrefix: 'counts', registry: adapter.registry,
             filters, bindings, baseFilter: {}, setFilters: () => {}, readHeldFacts: props.readFacts });
         current = header;
-        return <>{header.filterButton}{header.editorOverlay}</>;
+        return <>{header.filterButton}</>;
     }
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     try {
         const screen = await renderScreen(<HeaderProbe readFacts={readHeldFacts} />);
         expect(reads).toBe(0);
-        await screen.pressByTestIdAsync('counts-filter-open');
-        expect(reads).toBe(0);
-        await screen.pressByTestIdAsync('collection-filter-condition:source:is:value');
+        await presentCollectionFilterValues(screen.root, 'counts-filter-open', 'source');
         expect(current.model.availableFields[0]!.valueOptions.map(({ value, count }) => [value, count]))
             .toEqual([['you', 1], ['happier', 1], ['absent', 0]]);
         const countedModel = current.model;
@@ -492,7 +495,7 @@ it('counts held values only while the actual condition value picker is open and 
         expect(current.model).toBe(countedModel);
         await screen.update(<HeaderProbe readFacts={() => [...facts, { ...facts[0]!, key: 'unknown', fields: {} }]} />);
         expect(current.model.availableFields[0]!.valueOptions.every(option => option.count === undefined)).toBe(true);
-        await screen.pressByTestIdAsync('collection-filter-condition:source:is:value');
+        await act(async () => readMountedCollectionFilter(screen.root, 'counts-filter-open').onValuePickerChange?.(null));
         expect(current.model.availableFields[0]!.valueOptions.every(option => option.count === undefined)).toBe(true);
         const closedReads = reads;
         await screen.update(<HeaderProbe readFacts={() => { reads++; return [...facts]; }} />);
@@ -500,42 +503,22 @@ it('counts held values only while the actual condition value picker is open and 
     } finally { vi.unstubAllGlobals(); }
 });
 
-it('opens the filter editor at the search field\'s width, and keeps its own width under a header button', async () => {
-    const home = await createSkillsSurfaceHarness('https://skills-filter-width.test');
-    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+it.each(['rail', 'page'] as const)('ends the %s search field with the funnel, and keeps it in the header while the list has no field', async variant => {
+    const home = await createSkillsSurfaceHarness(`https://skills-filter-funnel-${variant}.test`);
     try {
-        const items = Array.from({ length: 9 }, (_, i) => skill(`width-${i}`));
-        const withField = await renderScreen(<SkillsList variant="rail" library={library(items)} />);
-        // The field's frame is measured once the rail has laid out; the editor opens under it.
-        withField.findAll(node => node.props.testID === 'skills.rail.search' && node.props.anchorRef !== undefined)[0]!.props.anchorRef.current = { measure: vi.fn() };
-        await act(async () => withField.pressByTestId('skills.rail-filter-open'));
-        const under = withField.findAll(node => node.props.placement === 'bottom' && node.props.open === true && node.props.anchorRef !== undefined)[0]!;
-        expect(under.props.portal.matchAnchorWidth).toBe(true);
-
-        // A short list has no search field: the editor hangs from the filter button at its own width.
-        const noField = await renderScreen(<SkillsList variant="rail" library={library(items.slice(0, 2))} />);
-        await act(async () => noField.pressByTestId('skills.rail-filter-open'));
-        const hung = noField.findAll(node => node.props.placement === 'bottom' && node.props.open === true && node.props.anchorRef !== undefined)[0]!;
-        expect(hung.props.portal.matchAnchorWidth).toBe(false);
-    } finally { vi.unstubAllGlobals(); await standardCleanup(); await home.dispose(); }
-});
-
-it.each(['rail', 'page'] as const)('anchors the %s filter editor on the search field, not on the filter button inside its well', async variant => {
-    const home = await createSkillsSurfaceHarness(`https://skills-filter-anchor-${variant}.test`);
-    const items = Array.from({ length: 9 }, (_, i) => skill(`anchor-${i}`));
-    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    try {
-        const screen = await renderScreen(<SkillsList variant={variant} library={library(items)} />);
-        await act(async () => screen.pressByTestId('skills.rail-filter-open'));
-        const field = screen.findAll(node => node.props.testID === 'skills.rail.search' && node.props.anchorRef !== undefined)[0];
-        const popover = screen.findAll(node => node.props.placement === 'bottom' && node.props.open === true && node.props.anchorRef !== undefined)[0];
+        const items = Array.from({ length: 9 }, (_, i) => skill(`funnel-${i}`));
+        const withField = await renderScreen(<SkillsList variant={variant} library={library(items)} />);
+        const field = withField.findAll(node => node.props.testID === 'skills.rail.search' && node.props.trailing !== undefined)[0];
         expect(field).toBeDefined();
-        expect(popover).toBeDefined();
-        // What the search field's frame resolves to is what the editor opens under.
-        const frame = { measure: vi.fn() };
-        field!.props.anchorRef.current = frame;
-        expect(popover!.props.anchorRef.current).toBe(frame);
-    } finally { vi.unstubAllGlobals(); await standardCleanup(); await home.dispose(); }
+        // The funnel is the shared filter menu; it opens beneath itself, so nothing else anchors it.
+        expect(withField.findAll(node => node.props.testID === 'skills.rail-filter-open' && typeof node.props.build === 'function').length)
+            .toBeGreaterThan(0);
+        await withField.unmount();
+        // A short list has no search field: the same funnel stands in the header.
+        const noField = await renderScreen(<SkillsList variant={variant} library={library(items.slice(0, 2))} />);
+        expect(noField.findAll(node => node.props.testID === 'skills.rail.search')).toHaveLength(0);
+        expect(readMountedCollectionFilter(noField.root, 'skills.rail-filter-open').model).toBeDefined();
+    } finally { await standardCleanup(); await home.dispose(); }
 });
 
 it("keeps the shared reach overview and the collection's rows in the phone page's single list", async () => {

@@ -1,144 +1,69 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentType,
-  type ReactElement,
-  type ReactNode,
-} from 'react';
-import { Platform, ScrollView, View, type ViewStyle } from 'react-native';
-import type { EntityListFilterResultV1, EntityFilterConditionOperatorV1 } from '@happier-dev/plugin-sdk/ui';
+import { useState, type ComponentType, type ReactElement, type ReactNode } from 'react';
+import { View } from 'react-native';
+import type { EntityFilterConditionOperatorV1 } from '@happier-dev/plugin-sdk/ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 
-import {
-  HappierPressable,
-  type HappierPressableStyleState,
-} from '../interaction/Pressable.js';
-import { happierFocusRingStyle } from '../interaction/focusVisible.js';
-import { useOptionalHappierUiTheme } from '../../environment/context.js';
-import { useHappierMaterialColorResolver } from '../layout/Surface.js';
-import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
-import type { SurfaceAddress, ThemeSelectionSurfaceBinding } from '../themeSurface.js';
-import { resolveThemeSurfaceAddress, useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
+import { HappierPressable } from '../interaction/Pressable.js';
+import type { HappierIconName } from '../content/Icon.js';
+import type { HappierMarkColor } from '../semantics.js';
 import type {
   CollectionConditionEdit,
   CollectionConditionField,
   CollectionConditionModel,
   CollectionConditionRow,
-  CollectionConditionValueOption,
   CollectionConditionValueCountRequest,
+  CollectionConditionValueOption,
 } from './conditionModel.js';
 import {
   collectionConditionOptionValues,
   collectionConditionValueLabels,
   isCollectionConditionOptionPicked,
 } from './conditionModel.js';
-import { HAPPIER_DISCLOSURE_CHEVRON_METRICS, HappierDisclosureChevron } from './DisclosureChevron.js';
 import type { HappierLocalDateTimeFieldProps } from '../form/LocalDateTimeField.js';
 import { parseHappierLocalDateTime, toHappierLocalDateTimeDraft } from '../form/localDateTimeValue.js';
 
 /**
- * The one condition editor (lab `clfilter:filter`, P6 §4.1): a filter as a list of conditions —
- * Field · operator · values · remove — that starts from what the list shows, lists the fields it can add
- * beneath, and counts the result live. One view (owner 2026-11-11): a field opens its values in place, under
- * it, and a pick becomes its condition there, so existing and new conditions never part across two views. Sessions, Workflows, Discussions, Settings columns and plugin pages draw
- * this same body over the shared condition model; each supplies its own registry, labels and host.
+ * The one filter for every collection (polish lab `filters:menu|tokens|operator`, owner 2026-11-30). A filter is a
+ * list of conditions over the shared condition model; this module is its one owner and decides, for every surface:
  *
- * The editor holds only which field's values are open and the order fields stood in when it opened. Every change leaves as one {@link CollectionConditionEdit}
- * that the owner applies through its registry, so the filter keeps a single writer.
+ * - **the menu** (`buildCollectionConditionMenu`): "Add filter…" search, the properties with their glyphs, each opening
+ *   its values (its own search, checked values first, each value's mark), a check applying at once. The host's shared
+ *   menu draws it (submenus beside on a wide page, pushed into the same sheet on a phone); the saved Views end it.
+ * - **the tokens** (`buildCollectionConditionTokens`): what is on, one quiet line `[Property][is][Value][×]`, each
+ *   segment opening the same choices in place.
+ * - **every edit** (`resolveCollectionConditionMenuSelection`, `resolveCollectionConditionOperatorEdit`): one
+ *   {@link CollectionConditionEdit} the list applies through its registry, so the filter keeps a single writer and
+ *   re-opening a property from the menu or from its token edits the same condition.
+ *
+ * Nothing here reads data. The closed menu builds nothing; a property's values are asked for only while its submenu
+ * is presented (`onValuePickerChange`), and the token line reads only the condition rows.
  */
-export type HappierCollectionConditionTextRole =
-  | 'title'
-  | 'field'
-  | 'operator'
-  | 'value'
-  | 'join'
-  | 'action'
-  | 'count'
-  | 'option'
-  /** A value's held count in a value list: quiet and tabular, never announced as it arrives. */
-  | 'optionCount'
-  | 'groupTitle'
-  | 'empty';
-
-export type HappierCollectionConditionIcon =
-  | 'remove'
-  | 'check';
-
-export type HappierCollectionConditionEditorHost = Readonly<{
-  /** The shared date/time field on the host's theme and platform picker. */
-  DateTimeField?: ComponentType<Omit<HappierLocalDateTimeFieldProps, 'theme' | 'picker'>>;
-  /** One run of text in an anatomy role (the host owns type and ink). */
-  Text: ComponentType<
-    Readonly<{
-      role: HappierCollectionConditionTextRole;
-      surface?: SurfaceAddress;
-      numberOfLines?: number;
-      accessibilityRole?: 'header';
-      testID?: string;
-      children: ReactNode;
-    }>
-  >;
-  /** The host's glyph for one of the editor's own marks. */
-  Icon: ComponentType<Readonly<{ name: HappierCollectionConditionIcon }>>;
-  /** A field's mark in the list of fields the filter can add, when the host has one. */
-  FieldIcon?: ComponentType<Readonly<{ fieldId: string }>>;
-  /** The host's search field, for a long value list. */
-  SearchField: ComponentType<
-    Readonly<{
-      value: string;
-      onChangeText: (text: string) => void;
-      placeholder: string;
-      testID?: string;
-      style: HappierStyleProp;
-    }>
-  >;
-  /** A footer action in the host's button chrome. */
-  Button: ComponentType<
-    Readonly<{
-      label: string;
-      tone: 'default' | 'primary';
-      disabled?: boolean;
-      onPress: () => void;
-      testID?: string;
-    }>
-  >;
-  /**
-   * A hit area the host asks for where the pointer is a finger. Controls keep their drawn sizes; each
-   * one's hit area reaches into the room around it within its row (DESIGN.md → touch targets).
-   */
-  touchTargetPx?: number;
-  /** Ink fills, read while rendering so they follow the host theme. */
-  useColors: () => Readonly<{
-    fill: string;
-    fillHover: string;
-    divider: string;
-    focus: string;
-  }>;
-}>;
 
 export type HappierCollectionConditionEditorLabels = Readonly<{
   /** Enables absolute time authoring when the host supplies its date/time field. */
   dateTime?: Readonly<{ date: string; time: string; from: string; to: string; apply: string }>;
+  /** The filter's name ("Filters"): the funnel's, the menu's and the phone sheet's. */
   title: string;
-  clear: string;
+  /** The menu's search ("Add filter…"), and the name of the + that ends the token line. */
   add: string;
-  addSearch: string;
-  /** Joins two values of one condition ("happier or website"). */
+  /** A property's own search ("Status…"). */
+  valueSearch: (field: string) => string;
+  /** Joins two values of one condition ("To do, In progress"). */
   or: string;
-  operators: Readonly<
-    Record<EntityFilterConditionOperatorV1 | 'unavailable', string>
-  >;
+  operators: Readonly<Record<EntityFilterConditionOperatorV1 | 'unavailable', string>>;
   remove: (field: string) => string;
-  count: (count: number) => string;
-  countPartial: (count: number) => string;
-  saveAsSpace: string;
-  done: string;
-  noFields: string;
-  noValues: string;
+  /** A property with no values to offer ("No labels yet"). */
+  noValues: (field: string) => string;
+  /** A token whose value no longer exists ("Unknown label"): kept, so it can still be removed. */
+  unknownValue: (field: string) => string;
+  /** The quiet row under a property's last-known values while its values arrive. */
+  loadingValues: string;
+  /** The menu's last section. */
+  views: string;
+  /** The Views section's last row. */
+  saveView: string;
+  /** The end of the token line, while the filters differ from the applied view. */
+  saveAsView: string;
 }>;
 
 /** A host-drawn picker for a field whose values need more than one flat list (nested or paged choices). */
@@ -154,746 +79,375 @@ export type HappierCollectionConditionValuePicker = (
   }>,
 ) => ReactNode | null;
 
-export type HappierCollectionConditionEditorProps = Readonly<{
-  host: HappierCollectionConditionEditorHost;
+/** One row of the filter menu, in the shared menu's vocabulary (`Menu`'s `MenuItem`). */
+export type CollectionConditionMenuItem = Readonly<{
+  id: string;
+  label: string;
+  subtitle?: string;
+  /** A quiet fact at the row's end: how many held rows carry this value. */
+  meta?: string;
+  icon?: HappierIconName;
+  swatch?: HappierMarkColor;
+  person?: string;
+  disabled?: boolean;
+} & (
+  | Readonly<{ kind: 'checkbox'; checked: boolean; submenu?: never }>
+  | Readonly<{ kind?: 'action'; checked?: never; submenu?: CollectionConditionMenuSubmenu }>
+)>;
+
+export type CollectionConditionMenuSubmenu = Readonly<{
+  title: string;
+  items: readonly CollectionConditionMenuItem[];
+  search?: Readonly<{ placeholder: string }>;
+  emptyLabel?: string;
+  onOpen?: () => void;
+  content?: (controls: Readonly<{ close: () => void; maxHeight: number }>) => ReactNode;
+}>;
+
+export type CollectionConditionMenuGroup = Readonly<{ id: string; title: string; items: readonly CollectionConditionMenuItem[] }>;
+
+/** What a list gives its filter: the model and how its conditions read. Shared by the menu and the tokens. */
+export type CollectionConditionSource = Readonly<{
   model: CollectionConditionModel;
-  onChange: (edit: CollectionConditionEdit) => void;
   labels: HappierCollectionConditionEditorLabels;
-  /** Distinct matched items and coverage from the list's own projection. */
-  result?: EntityListFilterResultV1;
-  /** A host whose result is not a plain count (a live preview) words it itself. */
-  resultSummary?: string;
-  onSaveAsSpace?: () => void;
-  onDone?: () => void;
-  doneLabel?: string;
-  doneDisabled?: boolean;
-  /** Rows the list starts from: drawn, never removed (Sessions' Whose). */
-  lockedFieldIds?: ReadonlySet<string>;
-  /** Rows equal to the list's own base: not drawn; adding the field edits that row. */
+  onChange: (edit: CollectionConditionEdit) => void;
+  /** Rows equal to the list's own base: never tokens; the menu still edits them. */
   hiddenFieldIds?: ReadonlySet<string>;
-  /** The Add filter list's order and groups; fields outside every group follow ungrouped. */
-  fieldGroups?: readonly Readonly<{
-    id: string;
-    title: string;
-    fieldIds: readonly string[];
-  }>[];
-  /** Fields offered in Add filter; defaults to every field the model makes available. */
+  /** Rows the list starts from (Sessions' Whose): tokens without ×. */
+  lockedFieldIds?: ReadonlySet<string>;
+  /** Fields a control on the page already states (a kind segment): one indicator, so no token. */
+  statedFieldIds?: ReadonlySet<string>;
+  /** Properties the menu offers; defaults to every field the model makes available. */
   addableFieldIds?: ReadonlySet<string>;
+  /** The menu's sections and their order; fields outside every group follow ungrouped. */
+  fieldGroups?: readonly Readonly<{ id: string; title: string; fieldIds: readonly string[] }>[];
   /** The words for a value without a bound option label. */
   formatValue?: (field: CollectionConditionField, value: JsonValue) => string;
   /** Words for a whole condition when its values read as fewer choices (a status group stored as its states). */
   summarizeValues?: (field: CollectionConditionField, values: readonly JsonValue[]) => readonly string[] | null;
+  /** Fields whose values are a host picker (paged audiences), drawn in their submenu's surface. */
   renderValuePicker?: HappierCollectionConditionValuePicker;
-  /** Explicit semantic bindings for fields whose choices have a public theme surface. */
-  valueSurfaceByField?: Readonly<Record<string, ThemeSelectionSurfaceBinding>>;
-  /** Demand only while a value list is presented; null on Back/dismissal/unmount. Never asks for a read. */
+  /** Demand only while a property's values are presented; null once the menu closes. Never asks for a read itself. */
   onValuePickerChange?: (request: CollectionConditionValueCountRequest | null) => void;
-  maxHeight?: number;
-  testID?: string;
 }>;
 
-export const HAPPIER_COLLECTION_CONDITION_EDITOR_METRICS = Object.freeze({
-  /** The popover's width (lab `clfilter:filter`). */
-  width: 356,
-  padding: 10,
-  rowMinHeight: 34,
-  fieldWidth: 76,
-  operatorWidth: 40,
-  valueMinHeight: 26,
-  valueRadius: 7,
-  removeSize: 22,
-  optionMinHeight: 34,
-  footerMinHeight: 52,
-  /** A value list longer than this offers search. */
-  searchThreshold: 8,
-});
-
-/** A condition row's control reaches the row's edges vertically and half the 6 px gap toward its neighbours. */
-function rowControlHitReach(drawnHeight: number) {
-  const vertical = Math.max(0, (HAPPIER_COLLECTION_CONDITION_EDITOR_METRICS.rowMinHeight - drawnHeight) / 2);
-  return { top: vertical, bottom: vertical, left: 3, right: 3 };
+const ID_PREFIX = 'collection-filter:';
+type MenuId =
+  | readonly ['field', string]
+  | readonly ['value', string, string, string | null];
+const encodeId = (id: MenuId) => ID_PREFIX + JSON.stringify(id);
+function decodeId(id: string): MenuId | null {
+  if (!id.startsWith(ID_PREFIX)) return null;
+  try {
+    const parsed: unknown = JSON.parse(id.slice(ID_PREFIX.length));
+    if (!Array.isArray(parsed)) return null;
+    if (parsed[0] === 'field' && typeof parsed[1] === 'string') return ['field', parsed[1]];
+    if (parsed[0] === 'value' && typeof parsed[1] === 'string' && typeof parsed[2] === 'string'
+      && (parsed[3] === null || typeof parsed[3] === 'string')) return ['value', parsed[1], parsed[2], parsed[3]];
+  } catch { /* not ours */ }
+  return null;
 }
 
-const M = HAPPIER_COLLECTION_CONDITION_EDITOR_METRICS;
+/** Whether a menu id is the filter's own (a property or a value), as opposed to a host section's (a view). */
+export function isCollectionConditionMenuId(id: string): boolean {
+  return decodeId(id) !== null;
+}
 
-const sameValue = (a: JsonValue, b: JsonValue) =>
-  JSON.stringify(a) === JSON.stringify(b);
-
-const optionValues = collectionConditionOptionValues;
-const optionPicked = isCollectionConditionOptionPicked;
+const valueKey = (value: JsonValue) => JSON.stringify(value);
 const includesValue = (values: readonly JsonValue[], value: JsonValue) =>
-  values.some((candidate) => sameValue(candidate, value));
-
-/** One value (a radio choice) or several (a set, OR within the condition). */
+  values.some((candidate) => valueKey(candidate) === valueKey(value));
 const isMultiValue = (field: CollectionConditionField) => field.kind === 'set';
+const liveRow = (row: CollectionConditionRow | null | undefined) =>
+  row && row.operator !== 'unavailable' ? row : null;
 
-/** The words of an open value list stand one disclosure box in from their field's name, under the field. */
-const VALUE_INDENT = HAPPIER_DISCLOSURE_CHEVRON_METRICS.boxPx;
-// A field or value list is a list picker: its rows run edge to edge like every menu row (HAPPIER_MENU_ROW_SHAPE),
-// stepping out of the body's padding to the popover's edge while their words stay on the group titles' edge.
-const OPTION_ROW = {
-  flexDirection: 'row',
-  alignItems: 'center',
-  gap: 8,
-  minHeight: M.optionMinHeight,
-  marginHorizontal: -M.padding,
-  paddingHorizontal: M.padding + 8,
-} as const satisfies HappierPortableStyle;
+function optionLabel(option: CollectionConditionValueOption): string {
+  return option.label ?? (typeof option.value === 'string' ? option.value : JSON.stringify(option.value));
+}
 
-const styles = Object.freeze({
-  root: { width: '100%', minWidth: 300 } satisfies ViewStyle,
-  body: {
-    paddingHorizontal: M.padding,
-    paddingTop: M.padding,
-    paddingBottom: M.padding,
-  } satisfies ViewStyle,
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 28,
-    paddingHorizontal: 4,
-    marginBottom: 4,
-  } satisfies ViewStyle,
-  grow: { flex: 1, minWidth: 0 } satisfies ViewStyle,
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minHeight: M.rowMinHeight,
-    paddingLeft: 8,
-    paddingRight: 4,
-  } satisfies ViewStyle,
-  field: { width: M.fieldWidth, flexShrink: 0 } satisfies ViewStyle,
-  operator: {
-    width: M.operatorWidth,
-    height: 24,
-    flexShrink: 0,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-  } satisfies HappierPortableStyle,
-  value: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: M.valueMinHeight,
-    borderRadius: M.valueRadius,
-    paddingHorizontal: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-  } satisfies HappierPortableStyle,
-  valueContent: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    overflow: 'hidden',
-  } satisfies HappierPortableStyle,
-  remove: {
-    width: M.removeSize,
-    height: M.removeSize,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-  } satisfies HappierPortableStyle,
-  removeSlot: { width: M.removeSize } satisfies ViewStyle,
-  operatorLabel: { width: M.operatorWidth, height: 24, flexShrink: 0, alignItems: 'center', justifyContent: 'center' } satisfies ViewStyle,
-  footer: {
-    minHeight: M.footerMinHeight,
-    marginHorizontal: M.padding,
-    paddingLeft: 4,
-    paddingVertical: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  } satisfies ViewStyle,
-  // The fields a filter can add follow its conditions, parted from them by the popover's hairline. With no
-  // conditions above them they follow the header directly: no hairline and no gap of their own.
-  fields: { marginTop: 6, paddingTop: 6, borderTopWidth: 1 } satisfies ViewStyle,
-  search: { marginVertical: 4 } satisfies ViewStyle,
-  groupTitle: {
-    paddingHorizontal: 8,
-    paddingTop: 8,
-    paddingBottom: 2,
-  } satisfies ViewStyle,
-  option: OPTION_ROW,
-  // A value under its field: the same edge-to-edge row, its words one disclosure box in.
-  valueOption: { ...OPTION_ROW, paddingLeft: M.padding + 8 + VALUE_INDENT } satisfies HappierPortableStyle,
-  valueSearch: { marginVertical: 4, marginLeft: 8 + VALUE_INDENT } satisfies ViewStyle,
-  optionMark: { width: 16, alignItems: 'center' } satisfies ViewStyle,
-  empty: { paddingHorizontal: 8, paddingVertical: 10 } satisfies ViewStyle,
-  valuesEmpty: { paddingLeft: 8 + VALUE_INDENT, paddingVertical: 10 } satisfies ViewStyle,
-});
+/** The row a property's values edit: the token's own, else the field's positive condition, else any of its rows. */
+function rowFor(model: CollectionConditionModel, fieldId: string, rowId: string | null): CollectionConditionRow | null {
+  if (rowId !== null) return model.rows.find((row) => row.id === rowId) ?? null;
+  const rows = model.rows.filter((row) => row.fieldId === fieldId);
+  return rows.find((row) => row.operator === 'is') ?? rows.find((row) => row.operator !== 'unavailable') ?? rows[0] ?? null;
+}
+
+function fieldFor(model: CollectionConditionModel, fieldId: string): CollectionConditionField | null {
+  return model.availableFields.find((field) => field.id === fieldId)
+    ?? model.rows.find((row) => row.fieldId === fieldId)?.field ?? null;
+}
+
+/** A field that is one choice, on or off ("Needs me"): the menu checks it in place instead of opening values. */
+function isOneChoice(field: CollectionConditionField, source: CollectionConditionSource): boolean {
+  const choices = field.valueOptions.filter((option) => !option.disabled);
+  return !isMultiValue(field) && choices.length === 1 && field.kind !== 'time'
+    && source.renderValuePicker?.(pickerInput(source, field, null, () => undefined)) == null;
+}
+
+function pickerInput(source: CollectionConditionSource, field: CollectionConditionField, rowId: string | null, close: () => void) {
+  const row = rowFor(source.model, field.id, rowId);
+  const live = liveRow(row);
+  const operator = live?.operator as EntityFilterConditionOperatorV1 | undefined ?? field.operators[0]!;
+  return {
+    field, row, operator, values: live?.values ?? [], close,
+    onChange: (values: readonly JsonValue[]) => {
+      if (live && values.length === 0) source.onChange({ type: 'remove', rowId: live.id });
+      else if (values.length > 0) source.onChange(live
+        ? { type: 'change', rowId: live.id, condition: { fieldId: field.id, operator, values: [...values] } }
+        : { type: 'add', condition: { fieldId: field.id, operator, values: [...values] } });
+    },
+  };
+}
 
 /**
- * The order fields stand in while the popover is open: its conditions first, then what it can add (in the owner's
- * groups). A field keeps its place when it gains or loses its condition, so nothing moves under the pointer; a field
- * that appears later joins the end. The next opening orders afresh.
+ * A property's values as menu rows: the ones checked when the menu opened first (so a check never moves a row under
+ * the pointer), each with its mark; then, while values arrive, one quiet row under the last-known ones.
  */
-function useStableFieldOrder(
-  conditionIds: readonly string[],
-  addIds: readonly string[],
-): Readonly<{ order: readonly string[]; openedWithConditions: number }> {
-  const state = useRef<{ order: string[]; openedWithConditions: number } | null>(null);
-  if (state.current === null) {
-    state.current = { order: [...conditionIds, ...addIds], openedWithConditions: conditionIds.length };
-  } else {
-    for (const id of [...conditionIds, ...addIds]) if (!state.current.order.includes(id)) state.current.order.push(id);
+export function buildCollectionConditionValueItems(
+  source: CollectionConditionSource,
+  field: CollectionConditionField,
+  options: Readonly<{ rowId?: string | null; checkedAtOpen?: ReadonlySet<string> }> = {},
+): readonly CollectionConditionMenuItem[] {
+  const rowId = options.rowId ?? null;
+  const row = liveRow(rowFor(source.model, field.id, rowId));
+  const checked = (option: CollectionConditionValueOption) => row !== null && isCollectionConditionOptionPicked(row.values, option);
+  const pinned = options.checkedAtOpen;
+  const first = (option: CollectionConditionValueOption) => pinned === undefined ? checked(option) : pinned.has(valueKey(option.value));
+  const ordered = [...field.valueOptions.filter(first), ...field.valueOptions.filter((option) => !first(option))];
+  const items: CollectionConditionMenuItem[] = ordered.map((option) => ({
+    id: encodeId(['value', field.id, valueKey(option.value), rowId]),
+    label: optionLabel(option),
+    kind: 'checkbox' as const,
+    checked: checked(option),
+    ...(option.disabled === true ? { disabled: true } : {}),
+    ...(option.count === undefined ? {} : { meta: String(option.count) }),
+    ...(option.icon === undefined ? {} : { icon: option.icon }),
+    ...(option.swatch === undefined ? {} : { swatch: option.swatch }),
+    ...(option.person === undefined ? {} : { person: option.person }),
+  }));
+  if (field.valuesLoading === true) {
+    items.push({ id: `${ID_PREFIX}loading:${field.id}`, label: source.labels.loadingValues, disabled: true });
   }
-  return state.current;
+  return items;
 }
 
-export const HappierCollectionConditionEditor = memo(
-  function HappierCollectionConditionEditor(
-    props: HappierCollectionConditionEditorProps,
-  ): ReactElement {
-    const { host, labels, model, onChange } = props;
-    const colors = host.useColors();
-    const theme = useOptionalHappierUiTheme();
-    const hitTarget = host.touchTargetPx;
-    // The one field whose values are open, in place under it; null when every field is folded.
-    const [openFieldId, setOpenFieldId] = useState<string | null>(null);
-    const [pickedOperator, setPickedOperator] = useState<Readonly<{ fieldId: string; operator: EntityFilterConditionOperatorV1 }> | null>(null);
-    const close = useCallback(() => { setOpenFieldId(null); setPickedOperator(null); }, []);
-    const toggle = useCallback((fieldId: string, operator?: EntityFilterConditionOperatorV1) => {
-      setPickedOperator(operator ? { fieldId, operator } : null);
-      setOpenFieldId((open) => open === fieldId ? null : fieldId);
-    }, []);
-    const [fieldQuery, setFieldQuery] = useState('');
-    const shownRows = useMemo(
-      () => model.rows.filter((row) => !props.hiddenFieldIds?.has(row.fieldId)),
-      [model.rows, props.hiddenFieldIds],
-    );
-    const rowForField = useCallback(
-      (fieldId: string) =>
-        model.rows.find((row) => row.fieldId === fieldId
-          && (pickedOperator?.fieldId !== fieldId || row.operator === pickedOperator.operator)) ?? null,
-      [model.rows, pickedOperator],
-    );
-    const fieldsById = useMemo(
-      () =>
-        new Map(
-          model.availableFields.map((field) => [field.id, field] as const),
-        ),
-      [model.availableFields],
-    );
-    const countDemand = useRef<{ key: string; request: CollectionConditionValueCountRequest | null }>({ key: 'null', request: null });
-    const countDemandListener = useRef(props.onValuePickerChange);
-    useEffect(() => { countDemandListener.current = props.onValuePickerChange; }, [props.onValuePickerChange]);
-    useEffect(() => {
-      if (!props.onValuePickerChange) return;
-      const field = openFieldId === null ? undefined
-        : fieldsById.get(openFieldId) ?? rowForField(openFieldId)?.field;
-      const request = field ? { fieldId: field.id, options: field.valueOptions.map(({ value, values }) =>
-        values ? { value, values } : { value }) } : null;
-      // Count arrivals and label-only rebindings cannot feed demand back into the producer.
-      const key = JSON.stringify(request);
-      if (countDemand.current.key === key) return;
-      countDemand.current = { key, request };
-      props.onValuePickerChange(request);
-    }, [fieldsById, openFieldId, props.onValuePickerChange, rowForField]);
-    useEffect(() => () => {
-      if (countDemand.current.request === null) return;
-      countDemand.current = { key: 'null', request: null };
-      countDemandListener.current?.(null);
-    }, []);
+/** The values a submenu draws: a host picker or a time form in its surface, else its value rows with their search. */
+function valueSubmenu(
+  source: CollectionConditionSource,
+  field: CollectionConditionField,
+  input: Readonly<{
+    rowId: string | null;
+    checkedAtOpen?: ReadonlySet<string>;
+    renderTimeValues?: (field: CollectionConditionField, row: CollectionConditionRow | null, close: () => void) => ReactNode;
+  }>,
+): CollectionConditionMenuSubmenu {
+  const { labels } = source;
+  const onOpen = source.onValuePickerChange === undefined ? undefined : () => {
+    source.onValuePickerChange?.({ fieldId: field.id, options: field.valueOptions.map(({ value, values }) =>
+      values ? { value, values } : { value }) });
+  };
+  const base = { title: field.label, ...(onOpen === undefined ? {} : { onOpen }) };
+  const picker = source.renderValuePicker;
+  if (picker !== undefined && picker(pickerInput(source, field, input.rowId, () => undefined)) != null) {
+    return { ...base, items: [], content: ({ close, maxHeight }) => picker({ ...pickerInput(source, field, input.rowId, close), maxHeight }) };
+  }
+  if (field.kind === 'time' && input.renderTimeValues !== undefined) {
+    const render = input.renderTimeValues;
+    return { ...base, items: [], content: ({ close }) => render(field, rowFor(source.model, field.id, input.rowId), close) };
+  }
+  return {
+    ...base,
+    items: buildCollectionConditionValueItems(source, field, input),
+    search: { placeholder: labels.valueSearch(field.label) },
+    emptyLabel: labels.noValues(field.label),
+  };
+}
 
-    // Fills resolve through the containing material: on glass a field is the plane's tint, never an opaque block.
-    const paintColor = useHappierMaterialColorResolver();
-    const press = (
-      state: HappierPressableStyleState,
-      base: HappierPortableStyle,
-      fill?: string,
-    ): HappierStyleProp => [
-      base,
-      fill !== undefined
-        ? {
-            backgroundColor: paintColor(
-              state.hovered || state.pressed ? colors.fillHover : fill,
-            ),
-          }
-        : null,
-      happierFocusRingStyle({ visible: state.focused, color: colors.focus }),
-    ];
+/** Properties the menu offers: available, allowed by the list, and with something to choose. */
+function menuFields(source: CollectionConditionSource, canAuthorTime: boolean): readonly CollectionConditionField[] {
+  const conditioned = new Set(source.model.rows.map((row) => row.fieldId));
+  const fields = [...source.model.availableFields];
+  for (const row of source.model.rows) if (!fields.some((field) => field.id === row.fieldId)) fields.push(row.field);
+  return fields.filter((field) => (conditioned.has(field.id) || source.addableFieldIds === undefined
+      || source.addableFieldIds.has(field.id))
+    && (field.valueOptions.length > 0 || field.valuesLoading === true || source.renderValuePicker !== undefined
+      || (field.kind === 'time' && canAuthorTime)));
+}
 
-    const valuePickerInput = useCallback((field: CollectionConditionField) => {
-      const row = rowForField(field.id);
-      const live = row && row.operator !== 'unavailable' ? row : null;
-      const operator = pickedOperator?.fieldId === field.id ? pickedOperator.operator
-        : row && row.operator !== 'unavailable' ? row.operator : field.operators[0]!;
-      return { field, row, operator, values: live?.values ?? [], close,
-        onChange: (values: readonly JsonValue[]) => {
-          if (live && values.length === 0) onChange({ type: 'remove', rowId: live.id });
-          else if (values.length > 0) onChange(live
-            ? { type: 'change', rowId: live.id, condition: { fieldId: field.id, operator, values: [...values] } }
-            : { type: 'add', condition: { fieldId: field.id, operator, values: [...values] } });
-        } };
-    }, [close, onChange, pickedOperator, rowForField]);
-
-    // A one-choice field ("Needs me · Waiting on you") is added whole; any other field opens its values in place.
-    const startField = useCallback(
-      (field: CollectionConditionField) => {
-        const existing = rowForField(field.id);
-        const choices = field.valueOptions.filter((option) => !option.disabled);
-        if (
-          !isMultiValue(field) &&
-          choices.length === 1 &&
-          !props.renderValuePicker?.(valuePickerInput(field))
-        ) {
-          const condition = {
-            fieldId: field.id,
-            operator: field.operators[0]!,
-            values: [choices[0]!.value],
-          };
-          onChange(
-            existing && existing.operator !== 'unavailable'
-              ? { type: 'change', rowId: existing.id, condition }
-              : { type: 'add', condition },
-          );
-          setOpenFieldId(null);
-          return;
-        }
-        toggle(field.id);
-      },
-      [onChange, props, rowForField, toggle, valuePickerInput],
-    );
-
-    const pickValue = useCallback(
-      (
-        field: CollectionConditionField,
-        option: CollectionConditionValueOption,
-      ) => {
-        const row = rowForField(field.id);
-        const live = row && row.operator !== 'unavailable' ? row : null;
-        const operator = live
-          ? (live.operator as EntityFilterConditionOperatorV1)
-          : field.operators[0]!;
-        if (!isMultiValue(field)) {
-          const condition = {
-            fieldId: field.id,
-            operator,
-            values: [...optionValues(option)],
-          };
-          onChange(
-            live
-              ? { type: 'change', rowId: live.id, condition }
-              : { type: 'add', condition },
-          );
-          setOpenFieldId(null);
-          return;
-        }
-        const current = live?.values ?? [];
-        const picked = optionValues(option);
-        const values = optionPicked(current, option)
-          ? current.filter((value) => !includesValue(picked, value))
-          : [...current, ...picked.filter((value) => !includesValue(current, value))];
-        if (live && values.length === 0)
-          onChange({ type: 'remove', rowId: live.id });
-        else if (live)
-          onChange({
-            type: 'change',
-            rowId: live.id,
-            condition: { fieldId: field.id, operator, values },
-          });
-        else
-          onChange({
-            type: 'add',
-            condition: { fieldId: field.id, operator, values },
-          });
-      },
-      [onChange, rowForField],
-    );
-
-    const toggleOperator = useCallback(
-      (row: CollectionConditionRow) => {
-        if (row.operator === 'unavailable') return;
-        if (row.field.kind === 'time' && host.DateTimeField && labels.dateTime) {
-          setOpenFieldId(row.fieldId);
-          return;
-        }
-        const next = row.field.operators.find(
-          (operator) => operator !== row.operator,
-        );
-        // A field holding both operators keeps each as its own row; the toggle only moves a lone one.
-        if (
-          !next ||
-          model.rows.some(
-            (candidate) =>
-              candidate.fieldId === row.fieldId && candidate.operator === next,
-          )
-        )
-          return;
-        onChange({
-          type: 'change',
-          rowId: row.id,
-          condition: {
-            fieldId: row.fieldId,
-            operator: next,
-            values: row.values,
-          },
-        });
-      },
-      [host.DateTimeField, labels.dateTime, model.rows, onChange],
-    );
-
-    const countLabel =
-      props.resultSummary ??
-      (props.result?.coverage === 'complete'
-        ? labels.count(props.result.matchedCount)
-        : props.result?.coverage === 'partial'
-          ? labels.countPartial(props.result.matchedCount)
-          : '');
-    const bodyMaxHeight =
-      props.maxHeight === undefined
-        ? undefined
-        : Math.max(0, props.maxHeight - M.footerMinHeight);
-    const { Text, Icon, Button, FieldIcon, SearchField } = host;
-
-    // Conditions, then the fields the filter can add, each standing once and keeping its place while open.
-    const addable = addableFields(props);
-    const addableIds = new Set(addable.map((field) => field.id));
-    const groups = props.fieldGroups ?? [];
-    const grouped = new Set(groups.flatMap((group) => group.fieldIds));
-    const groupedAddable = [
-      ...groups.flatMap((group) => group.fieldIds.filter((id) => addableIds.has(id))),
-      ...addable.filter((field) => !grouped.has(field.id)).map((field) => field.id),
-    ];
-    const conditionIds = [...new Set(shownRows.map((row) => row.fieldId))];
-    const { order, openedWithConditions } = useStableFieldOrder(conditionIds, groupedAddable);
-    const conditionedNow = new Set(conditionIds);
-    // A field stands where it stood at opening: with the conditions, or among the fields to add.
-    const openedConditions = new Set(order.slice(0, openedWithConditions));
-    const needle = fieldQuery.trim().toLocaleLowerCase();
-    const searchable = addable.length > M.searchThreshold;
-    const fieldOf = (id: string) => fieldsById.get(id) ?? rowForField(id)?.field ?? null;
-    const conditionsPart = order.filter((id) => openedConditions.has(id) && (conditionedNow.has(id) || addableIds.has(id)));
-    const addPart = order.filter((id) => !openedConditions.has(id) && (conditionedNow.has(id) || addableIds.has(id)))
-      .filter((id) => !needle || conditionedNow.has(id) || (fieldOf(id)?.label.toLocaleLowerCase().includes(needle) ?? false));
-    // Fields outside the owner's groups stand under the filter's own word for them ("Add filter").
-    const groupTitleOf = (id: string) => groups.find((group) => group.fieldIds.includes(id))?.title ?? labels.add;
-
-    const valuesOf = (field: CollectionConditionField): ReactNode => {
-      const picker = valuePickerInput(field);
-      const custom = props.renderValuePicker?.({
-        ...picker,
-        ...(bodyMaxHeight === undefined ? {} : { maxHeight: bodyMaxHeight }),
-      });
-      return custom ? (
-        <View testID={`collection-filter-values:${field.id}`}>
-          {field.operators.length > 1 ? <View style={{ flexDirection: 'row' }}>
-            {field.operators.map(operator => <HappierPressable key={operator}
-              testID={`collection-filter-values:${field.id}:operator:${operator}`}
-              accessibilityRole="radio" accessibilityLabel={labels.operators[operator]}
-              checked={picker.operator === operator}
-              onPress={() => setPickedOperator({ fieldId: field.id, operator })}
-              style={state => press(state, styles.operator, picker.operator === operator ? colors.fill : 'transparent')}>
-              <Text role="operator">{labels.operators[operator]}</Text>
-            </HappierPressable>)}
-          </View> : null}
-          {custom}
-        </View>
-      ) : field.kind === 'time' && host.DateTimeField && labels.dateTime ? (
-        <TimeValues key={rowForField(field.id)?.id ?? field.id} field={field} row={rowForField(field.id)} host={host}
-          DateTimeField={host.DateTimeField} copy={labels.dateTime} labels={labels} onChange={onChange} close={close} />
-      ) : (
-        <ValueList
-          field={field}
-          themeSurface={props.valueSurfaceByField?.[field.id]}
-          row={rowForField(field.id)}
-          host={host}
-          labels={labels}
-          colors={colors}
-          press={press}
-          onPick={pickValue}
-        />
-      );
-    };
-
-    const conditionRow = (row: CollectionConditionRow) => {
-      const locked = props.lockedFieldIds?.has(row.fieldId) === true;
-      const togglesOperator =
-        row.operator !== 'unavailable' &&
-        row.field.operators.length > 1 &&
-        row.field.kind === 'set';
-      const values =
-        props.summarizeValues?.(row.field, row.values) ??
-        collectionConditionValueLabels(row.field, row.values, props.formatValue);
-      const shown = values.length > 0 ? values : ['—'];
-      return (
-        <View
-          key={row.id}
-          testID={`collection-filter-condition:${row.fieldId}:${row.operator}`}
-          style={styles.row}
-        >
-          <View style={styles.field}>
-            <Text role="field" numberOfLines={1}>
-              {row.field.label}
-            </Text>
-          </View>
-          {togglesOperator ? (
-            <HappierPressable
-              testID={`collection-filter-condition:${row.fieldId}:${row.operator}:operator`}
-              accessibilityRole="button"
-              accessibilityLabel={`${row.field.label} ${labels.operators[row.operator]}`}
-              onPress={() => toggleOperator(row)}
-              hitTarget={hitTarget}
-              hitReach={rowControlHitReach(24)}
-              style={(state) =>
-                press(state, styles.operator, 'transparent')
-              }
-            >
-              <Text role="operator">
-                {labels.operators[row.operator]}
-              </Text>
-            </HappierPressable>
-          ) : (
-            <View style={styles.operatorLabel}>
-              <Text role="operator">
-                {labels.operators[row.operator]}
-              </Text>
-            </View>
-          )}
-          <HappierPressable
-            testID={`collection-filter-condition:${row.fieldId}:${row.operator}:value`}
-            accessibilityRole="button"
-            accessibilityLabel={`${row.field.label}: ${values.join(', ')}`}
-            expanded={openFieldId === row.fieldId}
-            disabled={!row.available}
-            onPress={() => toggle(row.fieldId, row.operator === 'unavailable' ? undefined : row.operator)}
-            hitTarget={hitTarget}
-            hitReach={rowControlHitReach(M.valueMinHeight)}
-            style={(state) => press(state, styles.value, colors.fill)}
-          >
-            {/* The chip's long values clip inside it; the chip itself never clips, so its hit area reaches the row. */}
-            <View style={styles.valueContent}>
-              {shown.map((value, index) => (
-                <View
-                  key={`${index}:${value}`}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 4,
-                    flexShrink: 1,
-                    minWidth: 0,
-                  }}
-                >
-                  {index > 0 ? <Text role="join">{labels.or}</Text> : null}
-                  <Text role="value" numberOfLines={1}>
-                    {value}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          </HappierPressable>
-          <View style={styles.removeSlot}>
-            {locked ? null : (
-              <HappierPressable
-                testID={`collection-filter-condition:${row.fieldId}:${row.operator}:remove`}
-                accessibilityRole="button"
-                accessibilityLabel={labels.remove(row.field.label)}
-                onPress={() =>
-                  onChange({ type: 'remove', rowId: row.id })
-                }
-                hitTarget={hitTarget}
-                // The row's last control: half the gap toward the value, the row's end padding beyond it.
-                hitReach={{ ...rowControlHitReach(M.removeSize), right: 4 }}
-                style={(state) => press(state, styles.remove, 'transparent')}
-              >
-                <Icon name="remove" />
-              </HappierPressable>
-            )}
-          </View>
-        </View>
-      );
-    };
-
-    // A field with conditions draws them; one without is a row that opens its values in place.
-    const fieldBlock = (id: string) => {
-      const field = fieldOf(id);
-      if (field === null) return null;
-      const rows = shownRows.filter((row) => row.fieldId === id);
-      const open = openFieldId === id;
-      return (
-        <View key={id}>
-          {rows.length > 0 ? rows.map(conditionRow) : (
-            <HappierPressable
-              testID={`collection-filter-field:${id}`}
-              accessibilityRole="button"
-              accessibilityLabel={field.label}
-              expanded={open}
-              onPress={() => startField(field)}
-              style={(state) => press(state, styles.option, 'transparent')}
-            >
-              {FieldIcon ? (
-                <View style={styles.optionMark}>
-                  <FieldIcon fieldId={id} />
-                </View>
-              ) : null}
-              <View style={styles.grow}>
-                <Text role="option" numberOfLines={1}>
-                  {field.label}
-                </Text>
-              </View>
-              <HappierDisclosureChevron expanded={open}
-                color={theme?.colors.secondaryText ?? colors.divider} reducedMotion />
-            </HappierPressable>
-          )}
-          {open ? valuesOf(field) : null}
-        </View>
-      );
-    };
-
-    const titledAddPart: ReactNode[] = [];
-    let lastGroupTitle: string | null = null;
-    for (const id of addPart) {
-      const title = groupTitleOf(id);
-      if (title !== null && title !== lastGroupTitle) {
-        titledAddPart.push(
-          <View key={`group:${title}`} style={styles.groupTitle}>
-            <Text role="groupTitle">{title}</Text>
-          </View>,
-        );
-      }
-      lastGroupTitle = title;
-      titledAddPart.push(fieldBlock(id));
+/**
+ * The filter menu's rows for the current query. Properties lead (grouped as the list orders them); a query also finds
+ * values by their words, each said with its property ("In progress · Status"). The host's shared menu filters and
+ * draws them; the Views section is the host's to append.
+ */
+export function buildCollectionConditionMenu(
+  source: CollectionConditionSource,
+  input: Readonly<{
+    query: string;
+    /** Values checked when the menu opened, per field: they lead their list for as long as it stays open. */
+    checkedAtOpen?: ReadonlyMap<string, ReadonlySet<string>>;
+    renderTimeValues?: (field: CollectionConditionField, row: CollectionConditionRow | null, close: () => void) => ReactNode;
+  }>,
+): Readonly<{ items: readonly CollectionConditionMenuItem[]; groups: readonly CollectionConditionMenuGroup[] }> {
+  const fields = menuFields(source, input.renderTimeValues !== undefined);
+  const property = (field: CollectionConditionField): CollectionConditionMenuItem => {
+    const icon = field.icon === undefined ? {} : { icon: field.icon };
+    if (isOneChoice(field, source)) {
+      return { id: encodeId(['field', field.id]), label: field.label, kind: 'checkbox',
+        checked: liveRow(rowFor(source.model, field.id, null)) !== null, ...icon };
     }
-
-    return (
-      <View testID={props.testID ?? 'collection-filter'} style={styles.root}>
-        <ScrollView
-          style={
-            bodyMaxHeight === undefined
-              ? undefined
-              : { maxHeight: bodyMaxHeight }
-          }
-          contentContainerStyle={styles.body}
-          showsVerticalScrollIndicator={Platform.OS === 'web'}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={styles.header}>
-            <View style={styles.grow}>
-              <Text role="title" accessibilityRole="header">
-                {labels.title}
-              </Text>
-            </View>
-            <HappierPressable
-              testID="collection-filter-clear"
-              accessibilityRole="button"
-              accessibilityLabel={labels.clear}
-              onPress={() => onChange({ type: 'clear' })}
-              hitTarget={hitTarget}
-              style={(state) =>
-                press(
-                  state,
-                  {
-                    paddingHorizontal: 4,
-                    minHeight: 24,
-                    borderRadius: 6,
-                    justifyContent: 'center',
-                  },
-                  'transparent',
-                )
-              }
-            >
-              <Text role="count">{labels.clear}</Text>
-            </HappierPressable>
-          </View>
-          {conditionsPart.map(fieldBlock)}
-          {addPart.length > 0 || searchable ? (
-            <View testID="collection-filter-fields"
-              style={conditionsPart.length > 0 ? [styles.fields, { borderTopColor: colors.divider }] : null}>
-              {searchable ? (
-                <SearchField
-                  value={fieldQuery}
-                  onChangeText={setFieldQuery}
-                  placeholder={labels.addSearch}
-                  testID="collection-filter-fields-search"
-                  style={styles.search}
-                />
-              ) : null}
-              {searchable && addPart.length === 0 ? (
-                <View style={styles.empty}>
-                  <Text role="empty">{labels.noFields}</Text>
-                </View>
-              ) : null}
-              {titledAddPart}
-            </View>
-          ) : null}
-        </ScrollView>
-        {/* Nothing to count and nothing to press: no footer, so the editor never ends in an empty band. */}
-        {countLabel || props.onSaveAsSpace || props.onDone ? (
-        <View
-          style={[
-            styles.footer,
-            { borderTopWidth: 1, borderTopColor: colors.divider },
-          ]}
-        >
-          <View style={styles.grow}>
-            <Text
-              role="count"
-              numberOfLines={1}
-              testID="collection-filter-count"
-            >
-              {countLabel}
-            </Text>
-          </View>
-          {props.onSaveAsSpace ? (
-            <Button
-              testID="session-list-space-save"
-              tone="default"
-              label={labels.saveAsSpace}
-              onPress={props.onSaveAsSpace}
-            />
-          ) : null}
-          {props.onDone ? (
-            <Button
-              testID="collection-filter-done"
-              tone="primary"
-              label={props.doneLabel ?? labels.done}
-              {...(props.doneDisabled === undefined
-                ? {}
-                : { disabled: props.doneDisabled })}
-              onPress={props.onDone}
-            />
-          ) : null}
-        </View>
-        ) : null}
-      </View>
-    );
-  },
-);
-
-/** Fields the filter can add: available, allowed by the owner, and not already a visible condition. */
-function addableFields(
-  props: HappierCollectionConditionEditorProps,
-): readonly CollectionConditionField[] {
-  const visible = new Set(
-    props.model.rows
-      .filter((row) => !props.hiddenFieldIds?.has(row.fieldId))
-      .map((row) => row.fieldId),
-  );
-  return props.model.availableFields.filter(
-    (field) =>
-      !visible.has(field.id) &&
-      (props.addableFieldIds === undefined ||
-        props.addableFieldIds.has(field.id)) &&
-      (field.valueOptions.length > 0 || props.renderValuePicker !== undefined
-        || (field.kind === 'time' && props.host.DateTimeField !== undefined && props.labels.dateTime !== undefined)),
-  );
+    const checkedAtOpen = input.checkedAtOpen?.get(field.id);
+    return { id: encodeId(['field', field.id]), label: field.label, ...icon,
+      submenu: valueSubmenu(source, field, { rowId: null,
+        ...(checkedAtOpen === undefined ? {} : { checkedAtOpen }),
+        ...(input.renderTimeValues === undefined ? {} : { renderTimeValues: input.renderTimeValues }) }) };
+  };
+  const groupsIn = source.fieldGroups ?? [];
+  const grouped = new Set(groupsIn.flatMap((group) => group.fieldIds));
+  const items = fields.filter((field) => !grouped.has(field.id)).map(property);
+  const groups = groupsIn.map((group) => ({
+    id: group.id, title: group.title,
+    items: group.fieldIds.flatMap((id) => fields.filter((field) => field.id === id)).map(property),
+  })).filter((group) => group.items.length > 0);
+  const needle = input.query.trim().toLocaleLowerCase();
+  if (needle === '') return { items, groups };
+  // A query reaches into the values too: each match is checked in place, named with its property.
+  const values = fields.filter((field) => !isOneChoice(field, source)).flatMap((field) =>
+    buildCollectionConditionValueItems(source, field).filter((item) => item.kind === 'checkbox'
+      && item.label.toLocaleLowerCase().includes(needle)).map((item) => ({ ...item, subtitle: field.label })));
+  return { items: [...items, ...values], groups };
 }
+
+/** The values checked now, per field: what `buildCollectionConditionMenu` pins first while it stays open. */
+export function readCollectionConditionCheckedValues(model: CollectionConditionModel): ReadonlyMap<string, ReadonlySet<string>> {
+  const checked = new Map<string, Set<string>>();
+  for (const row of model.rows) {
+    if (row.operator === 'unavailable') continue;
+    const set = checked.get(row.fieldId) ?? new Set<string>();
+    for (const option of row.field.valueOptions) {
+      if (isCollectionConditionOptionPicked(row.values, option)) set.add(valueKey(option.value));
+    }
+    checked.set(row.fieldId, set);
+  }
+  return checked;
+}
+
+/** The one edit a menu row means, or null for a row that is not the filter's (a view) or no longer applies. */
+export function resolveCollectionConditionMenuSelection(
+  source: CollectionConditionSource,
+  id: string,
+): CollectionConditionEdit | null {
+  const decoded = decodeId(id);
+  if (decoded === null) return null;
+  const { model } = source;
+  const field = fieldFor(model, decoded[1]);
+  if (field === null) return null;
+  if (decoded[0] === 'field') {
+    const choice = field.valueOptions.find((option) => !option.disabled);
+    if (!isOneChoice(field, source) || choice === undefined) return null;
+    const live = liveRow(rowFor(model, field.id, null));
+    if (live) return { type: 'remove', rowId: live.id };
+    return { type: 'add', condition: { fieldId: field.id, operator: field.operators[0]!, values: [...collectionConditionOptionValues(choice)] } };
+  }
+  const [, , key, rowId] = decoded;
+  const option = field.valueOptions.find((candidate) => valueKey(candidate.value) === key);
+  if (option === undefined || option.disabled === true) return null;
+  const live = liveRow(rowFor(model, field.id, rowId));
+  const operator = (live?.operator as EntityFilterConditionOperatorV1 | undefined) ?? field.operators[0]!;
+  const picked = collectionConditionOptionValues(option);
+  if (!isMultiValue(field)) {
+    const condition = { fieldId: field.id, operator, values: [...picked] };
+    if (live && isCollectionConditionOptionPicked(live.values, option)) return { type: 'remove', rowId: live.id };
+    return live ? { type: 'change', rowId: live.id, condition } : { type: 'add', condition };
+  }
+  const current = live?.values ?? [];
+  const values = isCollectionConditionOptionPicked(current, option)
+    ? current.filter((value) => !includesValue(picked, value))
+    : [...current, ...picked.filter((value) => !includesValue(current, value))];
+  if (live && values.length === 0) return { type: 'remove', rowId: live.id };
+  const condition = { fieldId: field.id, operator, values };
+  return live ? { type: 'change', rowId: live.id, condition } : { type: 'add', condition };
+}
+
+/** The operators a token's operator segment offers: is and is not only (owner 2026-11-30), where the field has both. */
+export function collectionConditionOperatorChoices(row: CollectionConditionRow): readonly ('is' | 'is_not')[] {
+  if (row.operator !== 'is' && row.operator !== 'is_not') return [];
+  const choices = (['is', 'is_not'] as const).filter((operator) => row.field.operators.includes(operator));
+  return choices.length > 1 ? choices : [];
+}
+
+/** A token's operator choice as an edit of its own row; null when unchanged or when the field already holds that one. */
+export function resolveCollectionConditionOperatorEdit(
+  model: CollectionConditionModel,
+  rowId: string,
+  operator: EntityFilterConditionOperatorV1,
+): CollectionConditionEdit | null {
+  const row = liveRow(model.rows.find((candidate) => candidate.id === rowId));
+  if (row === null || row.operator === operator || !row.field.operators.includes(operator)) return null;
+  // A field holding both keeps each as its own row: the choice moves only a lone one.
+  if (model.rows.some((candidate) => candidate.fieldId === row.fieldId && candidate.operator === operator)) return null;
+  return { type: 'change', rowId: row.id, condition: { fieldId: row.fieldId, operator, values: row.values } };
+}
+
+/** One condition on the token line: `[Property][operator][Value][×]`, read from the condition rows alone. */
+export type CollectionConditionToken = Readonly<{
+  rowId: string;
+  fieldId: string;
+  field: string;
+  icon?: HappierIconName;
+  /** A field that is only on or off ("Needs you") reads by its name alone: no property or operator segment. */
+  whole: boolean;
+  operator: string;
+  operatorChoices: readonly ('is' | 'is_not')[];
+  value: string;
+  /** A value the field no longer offers: the token stays, said as unknown, so it can be removed. */
+  unknown: boolean;
+  removable: boolean;
+}>;
+
+export function buildCollectionConditionTokens(source: CollectionConditionSource): readonly CollectionConditionToken[] {
+  const { labels } = source;
+  return source.model.rows.filter((row) => !source.hiddenFieldIds?.has(row.fieldId) && !source.statedFieldIds?.has(row.fieldId))
+    .map((row) => {
+      const field = row.field;
+      const summary = source.summarizeValues?.(field, row.values) ?? null;
+      const words = summary ?? collectionConditionValueLabels(field, row.values, source.formatValue);
+      // A value no option names any more, with no words of its own from the list: an unknown value, still removable.
+      const unknown = summary === null && source.formatValue === undefined && field.kind !== 'time'
+        && field.valueOptions.length > 0 && row.values.some((value) =>
+          !field.valueOptions.some((option) => includesValue(collectionConditionOptionValues(option), value)));
+      const value = row.operator === 'unavailable' ? labels.operators.unavailable
+        : unknown ? labels.unknownValue(field.label)
+        : words.join(row.operator === 'between' ? ' – ' : `${labels.or} `);
+      return {
+        rowId: row.id, fieldId: row.fieldId, field: field.label,
+        ...(field.icon === undefined ? {} : { icon: field.icon }),
+        whole: field.kind === 'boolean',
+        operator: labels.operators[row.operator],
+        operatorChoices: collectionConditionOperatorChoices(row),
+        value,
+        unknown,
+        removable: source.lockedFieldIds?.has(row.fieldId) !== true,
+      };
+    });
+}
+
+/** The host's pieces for an absolute time condition, drawn in a submenu's (or a token's) surface. */
+export type HappierCollectionConditionTimeHost = Readonly<{
+  DateTimeField: ComponentType<Omit<HappierLocalDateTimeFieldProps, 'theme' | 'picker'>>;
+  Text: ComponentType<Readonly<{ role: 'field' | 'operator'; children: ReactNode }>>;
+  Button: ComponentType<Readonly<{ label: string; tone: 'primary'; disabled?: boolean; onPress: () => void; testID?: string }>>;
+}>;
 
 /** Draft absolute bounds locally; the registry remains the writer of the selected condition. */
-function TimeValues(props: Readonly<{
+export function HappierCollectionConditionTimeValues(props: Readonly<{
   field: CollectionConditionField;
   row: CollectionConditionRow | null;
-  host: HappierCollectionConditionEditorHost;
-  DateTimeField: NonNullable<HappierCollectionConditionEditorHost['DateTimeField']>;
-  copy: NonNullable<HappierCollectionConditionEditorLabels['dateTime']>;
+  host: HappierCollectionConditionTimeHost;
   labels: HappierCollectionConditionEditorLabels;
   onChange: (edit: CollectionConditionEdit) => void;
   close: () => void;
-}>) {
-  const { field, row, host, DateTimeField, copy, labels } = props;
+}>): ReactElement | null {
+  const { field, row, host, labels } = props;
+  const copy = labels.dateTime;
   const original = (index: number) => {
     const value = row?.values[index];
     return typeof value === 'number' ? value : null;
@@ -903,6 +457,7 @@ function TimeValues(props: Readonly<{
     ? row.operator : field.operators[0]!);
   const [from, setFrom] = useState(() => draft(original(0)));
   const [to, setTo] = useState(() => draft(original(1)));
+  if (copy === undefined) return null;
   const instant = (value: typeof from, index: number) => {
     const saved = original(index);
     const savedDraft = draft(saved);
@@ -913,7 +468,7 @@ function TimeValues(props: Readonly<{
   const toMs = instant(to, 1);
   const valid = fromMs !== null && (operator !== 'between' || (toMs !== null && fromMs <= toMs));
   const prefix = `collection-filter-time:${field.id}`;
-  const { Text, Button } = host;
+  const { Text, Button, DateTimeField } = host;
   return <View testID={`collection-filter-values:${field.id}`} style={{ gap: 12, padding: 12 }}>
     <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
       {field.operators.map(choice => <HappierPressable key={choice} accessibilityRole="radio"
@@ -933,104 +488,9 @@ function TimeValues(props: Readonly<{
     <Button label={copy.apply} tone="primary" disabled={!valid} testID={`${prefix}:apply`} onPress={() => {
       if (!valid || fromMs === null) return;
       const condition = { fieldId: field.id, operator, values: operator === 'between' ? [fromMs, toMs!] : [fromMs] };
-      props.onChange(row ? { type: 'change', rowId: row.id, condition } : { type: 'add', condition });
+      const live = liveRow(row);
+      props.onChange(live ? { type: 'change', rowId: live.id, condition } : { type: 'add', condition });
       props.close();
     }} />
   </View>;
-}
-
-type PressStyle = (
-  state: HappierPressableStyleState,
-  base: HappierPortableStyle,
-  fill?: string,
-) => HappierStyleProp;
-
-/** A field's values, open in place under it. The popover's own body scrolls them with everything else. */
-function ValueList(
-  props: Readonly<{
-    themeSurface?: ThemeSelectionSurfaceBinding;
-    field: CollectionConditionField;
-    row: CollectionConditionRow | null;
-    host: HappierCollectionConditionEditorHost;
-    labels: HappierCollectionConditionEditorLabels;
-    colors: ReturnType<HappierCollectionConditionEditorHost['useColors']>;
-    press: PressStyle;
-    onPick: (
-      field: CollectionConditionField,
-      option: CollectionConditionValueOption,
-    ) => void;
-  }>,
-): ReactElement {
-  const { field, host, labels } = props;
-  const rootSurface = useThemeSurfaceBinding(props.themeSurface?.root);
-  const [query, setQuery] = useState('');
-  const needle = query.trim().toLocaleLowerCase();
-  const options = needle
-    ? field.valueOptions.filter((option) =>
-        (option.label ?? JSON.stringify(option.value))
-          .toLocaleLowerCase()
-          .includes(needle),
-      )
-    : field.valueOptions;
-  const multi = isMultiValue(field);
-  const { Text, Icon, SearchField } = host;
-  return (
-    <View testID={`collection-filter-values:${field.id}`} {...{ dataSet: rootSurface.dataSet }} style={rootSurface.style as ViewStyle}>
-      {field.valueOptions.length > M.searchThreshold ? (
-        <SearchField
-          value={query}
-          onChangeText={setQuery}
-          placeholder={field.label}
-          testID="collection-filter-values-search"
-          style={styles.valueSearch}
-        />
-      ) : null}
-      {options.length === 0 ? (
-        <View style={styles.valuesEmpty}>
-          <Text role="empty">{labels.noValues}</Text>
-        </View>
-      ) : null}
-      {options.map((option) => {
-        const selected =
-          props.row !== null && optionPicked(props.row.values, option);
-        const surfaceFacts = { selected, disabled: option.disabled === true };
-        const rowSurface = props.themeSurface ? resolveThemeSurfaceAddress(props.themeSurface.row, surfaceFacts) : undefined;
-        const labelSurface = props.themeSurface?.label ? resolveThemeSurfaceAddress(props.themeSurface.label, surfaceFacts) : undefined;
-        const label =
-          option.label ??
-          (typeof option.value === 'string'
-            ? option.value
-            : JSON.stringify(option.value));
-        const valueKey = typeof option.value === 'string' ? option.value : JSON.stringify(option.value);
-        return (
-          <HappierPressable
-            key={JSON.stringify(option.value)}
-            themeSurface={rowSurface}
-            testID={`collection-filter-value:${field.id}:${valueKey}`}
-            accessibilityRole={multi ? 'checkbox' : 'radio'}
-            accessibilityLabel={label}
-            checked={selected}
-            disabled={option.disabled === true}
-            onPress={() => props.onPick(field, option)}
-            style={(state) => props.press(state, styles.valueOption, 'transparent')}
-          >
-            <View style={styles.grow}>
-              <Text role="option" numberOfLines={1} surface={labelSurface}>
-                {label}
-              </Text>
-            </View>
-            {/* How many held rows carry it (lab `clfilter:add`); absent when nothing local says. */}
-            {option.count !== undefined ? (
-              <Text role="optionCount" numberOfLines={1} testID={`collection-filter-value-count:${field.id}:${valueKey}`}>
-                {String(option.count)}
-              </Text>
-            ) : null}
-            <View style={styles.optionMark}>
-              {selected ? <Icon name="check" /> : null}
-            </View>
-          </HappierPressable>
-        );
-      })}
-    </View>
-  );
 }

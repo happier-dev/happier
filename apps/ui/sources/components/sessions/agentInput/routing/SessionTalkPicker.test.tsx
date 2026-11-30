@@ -222,7 +222,7 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
       expect(matchingReads).toHaveLength(1);
     } finally { await act(async () => held.resolve()); }
     await vi.waitFor(() => {
-      const done = screen.findByTestId('collection-filter-done');
+      const done = screen.findByTestId('session-list-stored-filter-done');
       expect(done).not.toBeNull();
       expect(done?.props.disabled).toBe(false);
       expect(screen.getTextContent()).toContain('complete:ui');
@@ -333,12 +333,12 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
     await act(async () => screen.pressByTestId('session-talk-target:matching'));
     // An inline step of the same picker: the list gives way to the shared editor, with Back.
     expect(screen.findByTestId('session-talk-target:manager')).toBeNull();
-    expect(screen.findByTestId('session-list-filter-editor-surface')).not.toBeNull();
+    expect(screen.findByTestId('session-list-stored-filter')).not.toBeNull();
     expect(screen.findByTestId('session-talk-matching-back')).not.toBeNull();
     // "Use these" waits for the Action's own preview to prove who the filter reaches.
     await vi.waitFor(() => {
-      const done = screen.findByTestId('collection-filter-done');
-      const summary = screen.findByTestId('collection-filter-count')?.props.children;
+      const done = screen.findByTestId('session-list-stored-filter-done');
+      const summary = screen.findByTestId('session-list-stored-filter-summary')?.props.children;
       expect(done).not.toBeNull();
       expect(done?.props.disabled, String(summary)).not.toBe(true);
     });
@@ -360,8 +360,8 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
         changeKinds: ['session'], sessionListQueryAffects: true,
       }));
       await vi.waitFor(() => expect(refreshing).toBe(true));
-      expect(screen.findByTestId('collection-filter-done')?.props.disabled).not.toBe(true);
-      await act(async () => screen.pressByTestId('collection-filter-done'));
+      expect(screen.findByTestId('session-list-stored-filter-done')?.props.disabled).not.toBe(true);
+      await act(async () => screen.pressByTestId('session-list-stored-filter-done'));
     } finally { await act(async () => held.resolve()); }
     expect(writes).toHaveLength(1);
     const written = writes[0];

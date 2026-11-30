@@ -2,6 +2,7 @@ import * as React from 'react';
 import {
   Status,
   useCollectionSavedViewsControl,
+  type CollectionFilterViews,
   type CollectionSavedViewsLabels,
 } from '@happier-dev/plugin-ui/components';
 import { usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
@@ -32,12 +33,12 @@ export type TriageViewsControlPropsV1 = Readonly<{
 type TriageViewItem = Readonly<{ id: string; label: string; view: CorpusSavedViewV1 }>;
 
 /**
- * Triage binds its Account-owned views and notices to the public controlled
- * collection picker. Catalog storage and Rename/Update meaning remain with
- * savedViews.ts and savedViewsCommand.ts; selection uses the host page location.
+ * Triage binds its Account-owned views and notices to the public controlled saved views, which the filter menu ends
+ * with (polish lab `filters:menu`). Catalog storage and Rename/Update meaning remain with savedViews.ts and
+ * savedViewsCommand.ts; selection uses the host page location.
  */
 export function useTriageViewsControl(props: TriageViewsControlPropsV1): Readonly<{
-  control: React.ReactElement;
+  menu: CollectionFilterViews;
   details: React.ReactElement | null;
 }> {
   const hostApi = usePluginHostApi();
@@ -50,12 +51,9 @@ export function useTriageViewsControl(props: TriageViewsControlPropsV1): Readonl
   const labels = React.useMemo((): CollectionSavedViewsLabels => ({
     title: text('plugins.triage.surface.views', 'Views'),
     unselected: text('plugins.triage.surface.views.none', 'No saved view'),
-    actions: text('plugins.triage.surface.views.operations', 'View actions'),
-    create: text('plugins.triage.surface.views.save', 'Save as new view'),
     rename: text('plugins.triage.surface.views.rename', 'Rename'),
     update: text('plugins.triage.surface.views.update', 'Update this view'),
     delete: text('plugins.triage.surface.views.delete', 'Delete'),
-    modified: text('plugins.triage.surface.views.modified', 'Modified'),
     name: text('plugins.triage.surface.views.name', 'View name'),
     confirm: text('plugins.triage.surface.views.confirm', 'Save view'),
     cancel: text('plugins.triage.surface.views.cancel', 'Cancel'),

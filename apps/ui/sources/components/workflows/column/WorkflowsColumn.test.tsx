@@ -3,6 +3,7 @@ import * as React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { presentCollectionFilterValues, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -546,10 +547,9 @@ describe('WorkflowsColumn', () => {
         await vi.waitFor(() => expect(executeMock.mock.calls.some(call => call[0] === 'workflow.run.summaries')).toBe(true));
         const readCount = () => executeMock.mock.calls.filter(call => call[0] === 'workflow.definition.list' || call[0] === 'workflow.run.summaries').length;
         const reads = readCount();
-        await screen.pressByTestIdAsync('workflows-column-space-filter-open');
-        await screen.pressByTestIdAsync('collection-filter-field:view');
-        const editor = () => screen.findAll(node => node.props.testID === 'workflows-column-space-editor' && node.props.model)[0]!;
-        const options = editor().props.model.availableFields.find((field: { id: string }) => field.id === 'view').valueOptions;
+        await presentCollectionFilterValues(screen.root, 'workflows-column-space-filter-open', 'view');
+        const editor = () => readMountedCollectionFilter(screen.root, 'workflows-column-space-filter-open');
+        const options = editor().model.availableFields.find((field: { id: string }) => field.id === 'view').valueOptions;
         expect(options).toEqual(expect.arrayContaining([
             expect.objectContaining({ value: 'triggered', count: 0 }), expect.objectContaining({ value: 'running', count: 1 }),
         ]));

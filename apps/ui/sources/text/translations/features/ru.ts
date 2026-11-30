@@ -15732,7 +15732,7 @@ const sessionListFilterTranslations = { ru: translated({
         filterShowCount: ({ count }: { count: number }) => `Показать ${count}`,
         conditionOpBefore: "до", conditionOpAfter: "после", conditionOpBetween: "между",
     conditionTimeFrom: "С", conditionTimeTo: "По", conditionUnavailable: "недоступно", conditionNoFields: "Все фильтры уже используются", conditionUnder: "Под", conditionBot: "Бот", conditionUpdated: "Обновлено", conditionMachine: "Машина", conditionAgent: "Агент", conditionOwner: "Владелец", conditionSection: "Раздел", conditionBranch: "Ветка", conditionInactiveShown: "Показаны",
-        conditionTitle: "Фильтр", conditionClear: "Очистить", conditionAdd: "Добавить фильтр", conditionAddSearch: "Фильтровать по…",
+        conditionTitle: "Фильтр", conditionClear: "Очистить", conditionAdd: "Добавить фильтр", conditionAddSearch: "Фильтровать по…", filterMenuSearch: "Добавить фильтр…", filterValueSearch: ({ field }: { field: string }) => `${field}…`, filterNoValues: ({ field }: { field: string }) => `Пока нет значений: ${field}`, filterUnknownValue: ({ field }: { field: string }) => `Неизвестно: ${field}`, filterViews: "Представления", filterSaveView: "Сохранить текущие фильтры как представление…", filterSaveAsView: "Сохранить как представление",
         conditionRemove: ({ field }: { field: string }) => `Убрать: ${field}`, conditionOr: "или", conditionOpAre: "—", conditionOpIs: "—",
         conditionOpIsNot: "не", conditionOpHasAny: "есть любой из", conditionWhose: "Чьи",
         conditionWaitingOnYou: "Ждёт вас", conditionSessionsAndRuns: "Сессии и запуски", conditionCoordinators: "Координаторы",

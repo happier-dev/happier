@@ -5,23 +5,16 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import type { SessionListScopeV1 } from '@happier-dev/protocol/sessions/listing/query';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
-import type { CollectionConditionValueCountRequest, CollectionConditionValueCounts } from '@happier-dev/plugin-ui/components';
 
 import { t } from '@/text';
 import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { SelectionListFilter } from '@/components/ui/selectionList';
-import type { SessionOrganizationProjection } from '@/sync/domains/session/organization/types';
 
-import {
-    buildSessionListFilterTagOptions,
-    qualifySessionListFilterOptionLabel,
-} from './sessionListFilterTagOptions';
-import { buildSessionListFilterSubmenu, SessionListFilterEditorControl } from './SessionListFilterEditorControl';
+import { qualifySessionListFilterOptionLabel } from './sessionListFilterTagOptions';
 import type { SessionListFilterEditorProps } from './SessionListFilterEditor';
 import type { SessionListViewFilterController } from './useSessionListViewFilterController';
 import { registerSessionListScopeActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import type { SessionListSpaceChrome } from './useSessionListSpaceChrome';
-import { buildCollectionConditionEditorLabels } from '@/components/ui/lists/collection/CollectionConditionEditor';
 import { CollectionSpaceTitle } from '@/components/ui/lists/collection/CollectionSpaceTitle';
 import { useSetCollectionSpacesEnabled } from '@/components/ui/lists/collection/useSetCollectionSpacesEnabled';
 import { useSessionListSpaceKeyboardCommands } from '@/keyboard/sessionListSpaces';
@@ -29,6 +22,7 @@ import { useCollectionFilterSettingsCommand } from '@/components/settings/sessio
 import { collectionSpaceSettingRefs } from '@/components/settings/session/collectionSpaceSettings';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import type { SessionListConditionCopy } from './sessionListConditionFields';
+import { sessionListStyles } from '../sessionListStyles';
 import { buildSessionListFacets } from './sessionListFacets';
 
 const styles = StyleSheet.create((theme) => ({
@@ -81,7 +75,6 @@ export function buildSessionListFilterAudienceOptions(
 /** The editor's copy: one set for every surface that edits a Sessions filter. */
 export function buildSessionListFilterEditorLabels(): SessionListFilterEditorProps['labels'] {
     return {
-        title: t('sessionsList.filtersTitle'),
         search: t('sessionsList.filtersSearch'),
         show: t('sessionsList.filtersShow'),
         scope: t('sessionsList.filtersScope'),
@@ -126,7 +119,6 @@ export function buildSessionListFilterEditorLabels(): SessionListFilterEditorPro
         noOptions: t('sessionsList.filtersNoOptions'),
         onlyCoordinators: t('sessionsList.filtersOnlyCoordinators'),
         onlyCoordinatorsDescription: t('sessionsList.filtersOnlyCoordinatorsDescription'),
-        clear: t('common.reset'),
         done: t('sessionsList.filtersDone'),
         catalogLoading: t('common.loading'),
         catalogMore: t('common.more'),
@@ -136,17 +128,18 @@ export function buildSessionListFilterEditorLabels(): SessionListFilterEditorPro
         catalogEnd: t('session.access.allLoaded'),
         archived: t('sessionsList.filtersArchived'),
         moreTags: (count: number) => t('sessionsList.filtersMoreTags', { count }),
-        resultCount: (count: number) => t('sessionsList.filtersResultCount', { count }),
         conditions: buildSessionListConditionLabels(),
     };
 }
 
 /** The condition list's words, shared by every surface that edits a Sessions filter. */
 export function buildSessionListConditionLabels(): SessionListConditionCopy {
-    const { count, ...editor } = buildCollectionConditionEditorLabels();
     return {
-        ...editor,
-        resultCount: count,
+        operators: {
+            is: t('sessionsList.conditionOpIs'),
+            is_not: t('sessionsList.conditionOpIsNot'),
+            unavailable: t('sessionsList.conditionUnavailable'),
+        },
         waitingOnYou: t('sessionsList.conditionWaitingOnYou'),
         onlyCoordinators: t('sessionsList.filtersOnlyCoordinators'),
         inactiveHidden: t('sessionsList.conditionInactiveHidden'),
@@ -235,16 +228,11 @@ export function buildSessionListActiveFilterChips(
 }
 
 export const SessionListFilterControl = React.memo(function SessionListFilterControl(props: Readonly<{
-    conditionValueCounts?: CollectionConditionValueCounts;
-    onConditionValueCountRequest?: (request: CollectionConditionValueCountRequest | null) => void;
     controller: SessionListViewFilterController;
-    organizationProjectionsByServerId: Readonly<Record<string, SessionOrganizationProjection>>;
-    /** Opens the archived list; the active corpus passes it so Archived sits in the scope menu. */
-    onOpenArchived?: () => void;
     /** Distinct matched work and source coverage from the canonical visible projection. */
     filterResult?: EntityListFilterResultV1;
     keyboardEnabled?: boolean;
-    /** The column's one space chrome owner: navigation, the editor's open state and anchor, the save form. */
+    /** The column's one space chrome owner: navigation, the filter menu's open state, the save form. */
     spaceChrome: SessionListSpaceChrome;
 }>) {
     const { controller, spaceChrome } = props;
@@ -256,7 +244,7 @@ export const SessionListFilterControl = React.memo(function SessionListFilterCon
     useSessionListSpaceKeyboardCommands({
         enabled: props.keyboardEnabled !== false,
         selectOrdinal: spaceNavigation.selectOrdinal,
-        ...(titleMode ? { openFilter } : {}),
+        openFilter,
     });
     useCollectionFilterSettingsCommand({
         entityKind: 'sessionWork',
@@ -272,30 +260,6 @@ export const SessionListFilterControl = React.memo(function SessionListFilterCon
     React.useLayoutEffect(() => { controllerRef.current = actionController; });
     React.useEffect(() => registerSessionListScopeActionOwner(() => controllerRef.current),
         [controller.corpusStorage, controller.viewContextKey, controller.retentionScopeKey]);
-    const audienceOptions = React.useMemo(
-        () => buildSessionListFilterAudienceOptions(controller.homeOptions, controller.viewContext),
-        [controller.homeOptions, controller.viewContext],
-    );
-    const tagOptions = React.useMemo(() => buildSessionListFilterTagOptions({
-        homeOptions: controller.homeOptions,
-        organizationProjectionsByServerId: props.organizationProjectionsByServerId,
-    }), [controller.homeOptions, props.organizationProjectionsByServerId]);
-    const allMountedHomesSelected = React.useMemo(() => {
-        const selected = new Set(controller.filters.homeServerIds);
-        return selected.size === controller.homeOptions.length
-            && controller.homeOptions.every((home) => selected.has(home.serverId));
-    }, [controller.filters.homeServerIds, controller.homeOptions]);
-    // The trigger's label already names the scope, so "narrowed" means a facet beyond it.
-    const active = controller.filters.attention !== 'any'
-        || controller.filters.show !== (controller.fixedShow ?? controller.defaultFilters.show)
-        || controller.filters.startedBy.length !== controller.defaultFilters.startedBy.length
-        || controller.filters.startedBy.some((starter) => !controller.defaultFilters.startedBy.includes(starter))
-        || !controller.includeInactive
-        || !allMountedHomesSelected
-        || controller.filters.audiences.include.length + controller.filters.audiences.exclude.length > 0
-        || controller.filters.tagIds.include.length + controller.filters.tagIds.exclude.length > 0
-        || controller.filters.source !== 'all';
-    const labels = buildSessionListFilterEditorLabels();
 
     // A Team is named for people, not addressed by them. The immutable id shows
     // only while the Home has not answered with the Team's real name yet.
@@ -303,66 +267,23 @@ export const SessionListFilterControl = React.memo(function SessionListFilterCon
     const corpusLabel = controller.corpusPresentation === 'legacy_owner_or_direct'
         ? t('sessionsList.filtersLegacyOwnerDirect')
         : semanticScopeLabel;
-    const scopedLabel = controller.viewContext.kind === 'team'
-        ? `${corpusLabel} · ${
-            controller.viewContext.teamDisplayName?.trim() || controller.viewContext.team.teamId
-        }`
-        : corpusLabel;
-    // The attention facet narrows the corpus as much as the scope does, so the
-    // collapsed control has to say it is on rather than leaving the list looking
-    // inexplicably short. Short form here; the editor keeps the full sentence.
-    const controlLabel = controller.filters.attention === 'needs_my_attention'
-        ? `${scopedLabel} · ${t('workStatus.buckets.needs_you')}`
-        : scopedLabel;
-
-    const editorProps: React.ComponentProps<typeof SessionListFilterEditorControl>['editor'] = {
-        conditionValueCounts: props.conditionValueCounts,
-        onConditionValueCountRequest: props.onConditionValueCountRequest,
-        result: props.filterResult,
-        filters: controller.filters,
-        includeInactive: controller.includeInactive,
-        inactiveVisibilityAvailable: controller.corpusStorage === 'active',
-        queryEnabled: controller.queryEnabled,
-        followingAvailable: controller.followingAvailable,
-        sourceAvailable: controller.sourceAvailable,
-        homes: controller.homeOptions,
-        audiences: audienceOptions,
-        teamAudienceContext: controller.viewContext,
-        tags: tagOptions,
-        labels,
-        fixedHomeServerIds: controller.fixedHomeServerIds,
-        fixedAudienceKeys: controller.fixedAudienceKeys,
-        fixedShow: controller.fixedShow,
-        updateFilters: controller.updateFilters,
-        removeAuthoritativelyDeletedSelections: controller.removeAuthoritativelyDeletedSelections,
-        setIncludeInactive: controller.setIncludeInactive,
-        setSource: controller.setSource,
-        resetFilters: controller.resetFilters,
-        onOpenArchived: props.onOpenArchived,
-        resultCount: props.filterResult?.coverage === 'complete' ? props.filterResult.matchedCount : undefined,
-        baseFilters: controller.contextDefaultFilters,
-        baseIncludeInactive: controller.contextDefaultFilters.includeInactive ?? true,
-        ...(titleMode ? { onSaveAsSpace: spaceChrome.openSaveAs } : {}),
-    };
-    const editorControl = (
-        <SessionListFilterEditorControl
-            keyboardEnabled={props.keyboardEnabled}
-            {...(titleMode ? { controlled: { open: spaceChrome.filterOpen, onOpenChange: setFilterOpen, anchorRef: spaceChrome.anchorRef } } : {})}
-            label={controller.fixedShow === 'runs' ? readSessionListWorkFilterSummary(controller) ?? labels.runs : controlLabel}
-            presentation={controller.fixedShow === 'runs' ? 'summary' : 'title'}
-            active={active}
-            editor={editorProps}
-        />
-    );
-    if (!titleMode) return editorControl;
+    if (!titleMode) {
+        // A fixed Run window says what it shows in one quiet line; pressing it opens the same filter menu.
+        const summary = readSessionListWorkFilterSummary(controller) ?? t('sessionsList.filtersShowRuns');
+        return (
+            <Pressable testID="session-list-filter-trigger" accessibilityRole="button" accessibilityLabel={summary}
+                accessibilityState={{ expanded: spaceChrome.filterOpen }} onPress={openFilter}>
+                <Text numberOfLines={1} style={sessionListStyles.searchChromeStatusText}>{summary}</Text>
+            </Pressable>
+        );
+    }
     // Until the Account's spaces are admitted the title names the corpus it shows (truthfully legacy when it is).
     const spaceLabel = controller.activeSpace?.name ?? corpusLabel;
     const titleLabel = controller.viewContext.kind === 'team'
         ? `${spaceLabel} · ${controller.viewContext.teamDisplayName?.trim() || controller.viewContext.team.teamId}`
         : spaceLabel;
     return (
-        <>
-            <SettingAnchor setting={collectionSpaceSettingRefs('sessionWork').filters}>
+        <SettingAnchor setting={collectionSpaceSettingRefs('sessionWork').filters}>
             <CollectionSpaceTitle
                 scope={controller.spaceSettingsScope ? accountSettingsScopeKeySuffix(controller.spaceSettingsScope) : 'sessionWork'}
                 testIDPrefix="session-list-space"
@@ -378,14 +299,10 @@ export const SessionListFilterControl = React.memo(function SessionListFilterCon
                 onSelectSpace={(spaceId) => { void spaceNavigation.selectSpace(spaceId); }}
                 facets={facets}
                 onOpenFilter={openFilter}
-                // The title menu's Filter row opens the editor as its submenu; ⌥F, the strip and Find keep the popover.
-                filter={buildSessionListFilterSubmenu(editorProps, spaceChrome.activeCount)}
                 onSaveAs={spaceChrome.openSaveAs}
                 onSaveChanges={spaceChrome.saveChanges}
                 onEdit={spaceChrome.openEdit}
             />
-            </SettingAnchor>
-            {editorControl}
-        </>
+        </SettingAnchor>
     );
 });

@@ -86,7 +86,7 @@ const APPROVED_CATALOG_VOCABULARY = [
   // configuration-surfaces pilot (consumed by that plan): measured list+detail and column layouts.
   'ListDetailLayout', 'Columns', 'Column',
   // r0.41 (Triage plan): the generic Collection (table, list, board, grid and their detail containers).
-  'Collection', 'CollectionAddMenu', 'CollectionConditionEditor', 'CollectionLoadingRows', 'CollectionToolbar',
+  'Collection', 'CollectionAddMenu', 'CollectionFilterMenu', 'CollectionLoadingRows', 'CollectionToolbar',
   // Embeddable Happier plan 05: a host-mediated live Session (one controller, composable parts).
   'SessionProvider', 'SessionTranscript', 'SessionComposer', 'SessionChat',
   // Pane states and shell columns: existing public adapters over shared presentation owners.
@@ -158,6 +158,8 @@ const APPROVED_CATALOG_VOCABULARY = [
 
 // These author-barrel values build or describe presentation models without mounting UI.
 const APPROVED_PRESENTATION_SUPPORT_EXPORTS = [
+  // The one filter's words in the host's locale (polish lab filters:menu): no UI is mounted.
+  'buildCollectionConditionEditorLabels',
   'SELECTION_LIST_STATUS_VARIANTS',
   'SHARE_ACCESS_LEVEL_ORDER',
   'SHARE_DIRECTORY_KINDS',
@@ -2281,20 +2283,21 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'V2 has no collection-add-menu node; native and RNW authors supply held choices to the incumbent dropdown presenter.' },
   },
   {
-    publicName: 'CollectionConditionEditor',
-    propTypeName: 'CollectionConditionEditorProps',
-    family: 'Collection condition editor',
+    publicName: 'CollectionFilterMenu',
+    propTypeName: 'CollectionFilterMenuProps',
+    family: 'Collection filter menu',
     disposition: 'required',
     proofTier: 'behavior-owning',
-    // Core and plugin adapters share the editor; a maintained public product consumer is not yet recorded.
+    // Core and plugin lists open the one filter menu; a maintained public product consumer is not yet recorded.
     phase: 'in-progress',
     publiclyExported: true,
     sharedModule: 'presentation/collection/CollectionConditionEditor.tsx',
-    sharedSymbol: 'HappierCollectionConditionEditor',
-    pluginOwner: { module: 'components/CollectionConditionEditor.tsx', symbol: 'CollectionConditionEditor' },
-    coreConsumers: ['components/ui/lists/collection/CollectionConditionEditor.tsx'],
+    sharedSymbol: 'buildCollectionConditionMenu',
+    pluginOwner: { module: 'components/CollectionConditionEditor.tsx', symbol: 'CollectionFilterMenu' },
+    // Core lists open it through the same public adapter (`useCollectionConditionHeader`), not a core copy.
+    coreConsumers: [],
     devMountSymbols: [],
-    declarative: { kind: 'not-applicable', reason: 'V2 has no condition-editor node; controlled native surfaces consume the shared Collection condition model.' },
+    declarative: { kind: 'not-applicable', reason: 'V2 has no filter-menu node; controlled native surfaces consume the shared Collection condition model.' },
   },
   {
     publicName: 'CollectionLoadingRows',
@@ -3496,9 +3499,10 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     sharedModule: 'presentation/collection/CollectionConditionTokens.tsx',
     sharedSymbol: 'HappierCollectionConditionTokens',
     pluginOwner: { module: 'components/CollectionConditionTokens.tsx', symbol: 'CollectionConditionTokens' },
-    coreConsumers: ['components/ui/lists/collection/CollectionConditionTokens.tsx'],
+    // Core lists draw it through the same public adapter (`useCollectionConditionHeader`), not a core copy.
+    coreConsumers: [],
     devMountSymbols: [],
-    declarative: { kind: 'not-applicable', reason: 'V2 has no condition-token node; callers own filter removal and saving. No maintained exact public consumer is recorded yet.' },
+    declarative: { kind: 'not-applicable', reason: 'V2 has no condition-token node; each token edits its condition through the shared filter. No maintained exact public consumer is recorded yet.' },
   },
   {
     publicName: 'CollectionSpaceIcon',
@@ -4529,7 +4533,7 @@ describe('graduated shared presentation families (§8.2)', () => {
       'Columns',
       'Column',
       'CollectionAddMenu',
-      'CollectionConditionEditor',
+      'CollectionFilterMenu',
       'CollectionLoadingRows',
       'CollectionToolbar',
       'FollowPolicyEditor',

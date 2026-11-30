@@ -15704,7 +15704,7 @@ const sessionListFilterTranslations = { de: translated({
         conditionOpBefore: "vor", conditionOpAfter: "nach", conditionOpBetween: "zwischen",
     conditionTimeFrom: "Von", conditionTimeTo: "Bis", conditionUnavailable: "nicht verfügbar", conditionNoFields: "Alle Filter sind in Gebrauch", conditionUnder: "Unter", conditionBot: "Bot", conditionUpdated: "Aktualisiert", conditionMachine: "Rechner", conditionAgent: "Agent", conditionOwner: "Eigentümer", conditionSection: "Abschnitt", conditionBranch: "Branch", conditionInactiveShown: "Angezeigt",
         spacesSessionListSettings: "Einstellungen der Sitzungsliste", conditionTitle: "Filter", conditionClear: "Löschen",
-        conditionAdd: "Filter hinzufügen", conditionAddSearch: "Filtern nach…",
+        conditionAdd: "Filter hinzufügen", conditionAddSearch: "Filtern nach…", filterMenuSearch: "Filter hinzufügen…", filterValueSearch: ({ field }: { field: string }) => `${field}…`, filterNoValues: ({ field }: { field: string }) => `Noch keine Werte für ${field}`, filterUnknownValue: ({ field }: { field: string }) => `${field} unbekannt`, filterViews: "Ansichten", filterSaveView: "Aktuelle Filter als Ansicht speichern…", filterSaveAsView: "Als Ansicht speichern",
         conditionRemove: ({ field }: { field: string }) => `${field} entfernen`, conditionOr: "oder", conditionOpAre: "sind", conditionOpIs: "ist",
         conditionOpIsNot: "ist nicht", conditionOpHasAny: "hat eines von", conditionWhose: "Wessen",
         conditionWaitingOnYou: "Wartet auf dich", conditionSessionsAndRuns: "Sitzungen und Läufe", conditionCoordinators: "Koordinatoren",

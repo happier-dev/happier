@@ -48,11 +48,6 @@ export function deploymentEnvironmentListFilterFacts(
 
 const NO_ITEMS: readonly EnvironmentItem[] = Object.freeze([]);
 const SERVICES_SPACE_ICON = { kind: 'icon', name: 'rocket-launch' } as const;
-const SERVICES_FILTER_FIELD_ICONS = Object.freeze({
-  projects: 'folder',
-  states: 'circle-half',
-  machines: 'desktop',
-} as const);
 
 /** The one Services draft every mounted Services list narrows through (the column and the Apps page). */
 const servicesListDraft =
@@ -160,6 +155,7 @@ export function useServicesSpaceHeader(
       fields: {
         projects: {
           label: t('projects.deployments.services.filterProject'),
+          icon: 'board',
           valueOptions: [...projects].map(([value, label]) => ({
             value,
             label,
@@ -167,6 +163,7 @@ export function useServicesSpaceHeader(
         },
         states: {
           label: t('projects.deployments.services.columnState'),
+          icon: 'neutral',
           valueOptions: [
             {
               value: 'needsYou',
@@ -188,6 +185,7 @@ export function useServicesSpaceHeader(
         },
         machines: {
           label: t('sessionsList.filtersMachine'),
+          icon: 'desktop',
           valueOptions: machineIds.flatMap((value) => {
             const label = machineNames[value];
             return label ? [{ value, label }] : [];
@@ -224,7 +222,6 @@ export function useServicesSpaceHeader(
     view,
     registry: deploymentEnvironmentListFilterFieldsV1,
     bindings,
-    fieldIcons: SERVICES_FILTER_FIELD_ICONS,
     facets,
     ...(view.spacesReady ? { readHeldFacts } : {}),
     result: view.filterResult,

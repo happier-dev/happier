@@ -15644,7 +15644,7 @@ const sessionListFilterTranslations = { ja: translated({
         conditionOpBefore: "より前", conditionOpAfter: "より後", conditionOpBetween: "の間",
     conditionTimeFrom: "開始", conditionTimeTo: "終了", conditionUnavailable: "利用不可", conditionNoFields: "すべてのフィルターを使用中", conditionUnder: "配下", conditionBot: "ボット", conditionUpdated: "更新日", conditionMachine: "マシン", conditionAgent: "エージェント", conditionOwner: "所有者", conditionSection: "セクション", conditionBranch: "ブランチ", conditionInactiveShown: "表示",
         spacesSaveFailed: "このスペースを保存できませんでした", spacesNeedsAccount: "スペースを保存するにはアカウントを選択してください", spacesFromEverywhere: "すべての場所から", spacesSessionListSettings: "セッション一覧の設定", conditionTitle: "フィルター",
-        conditionClear: "クリア", conditionAdd: "フィルターを追加", conditionAddSearch: "絞り込み…", conditionRemove: ({ field }: { field: string }) => `${field}を削除`,
+        conditionClear: "クリア", conditionAdd: "フィルターを追加", conditionAddSearch: "絞り込み…", filterMenuSearch: "フィルターを追加…", filterValueSearch: ({ field }: { field: string }) => `${field}…`, filterNoValues: ({ field }: { field: string }) => `${field}はまだありません`, filterUnknownValue: ({ field }: { field: string }) => `不明な${field}`, filterViews: "ビュー", filterSaveView: "現在のフィルターをビューとして保存…", filterSaveAsView: "ビューとして保存", conditionRemove: ({ field }: { field: string }) => `${field}を削除`,
         conditionOr: "または", conditionOpAre: "が", conditionOpIs: "が", conditionOpIsNot: "ではない", conditionOpHasAny: "のいずれかを含む", conditionWhose: "誰の",
         conditionWaitingOnYou: "あなたを待っています", conditionSessionsAndRuns: "セッションと実行", conditionCoordinators: "コーディネーター",
         conditionHideInactive: "非アクティブを隠す", conditionInactiveHidden: "非表示", conditionHome: "Home", conditionGroupWork: "作業",

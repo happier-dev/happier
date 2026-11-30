@@ -2,6 +2,7 @@ import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecord
 import { storage } from '@/sync/domains/state/storageStore';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { checkCollectionFilterValue } from '@/dev/testkit/harness/collectionFilterDriver';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { activateStorageAccountScope } from '@/dev/testkit/mocks/storage';
 import { standardCleanup } from '@/dev/testkit';
@@ -968,10 +969,9 @@ describe('SessionFollowSourcesEditor', () => {
 
             // Which sessions: the Sessions list's own editor, inline in the same panel; nothing is written until Save.
             await press(screen, 'session-follow-source-rule:rule-1-filter');
-            await press(screen, 'collection-filter-field:statuses');
-            await press(screen, 'collection-filter-value:statuses:failed');
+            await checkCollectionFilterValue(screen.root, 'session-list-stored-filter-open', 'statuses', 'failed');
             expect(writes).toHaveLength(0);
-            await press(screen, 'collection-filter-done');
+            await press(screen, 'session-list-stored-filter-done');
             await vi.waitFor(() => expect(writes).toHaveLength(1));
             expect(writes[0]).toMatchObject({ expectedVersion: 3, content: { t: 'plain', v: { policy: { preset: 'important' } } } });
             const saved = writes[0]!.content;
@@ -999,9 +999,8 @@ describe('SessionFollowSourcesEditor', () => {
                 page={{ sourceKey: 'rule:rule-1', onClose, frame: (parts) => <>{parts.body}{parts.footer}</> }}
             />);
             await press(screen, 'session-follow-source-rule:rule-1-filter');
-            await press(screen, 'collection-filter-field:statuses');
-            await press(screen, 'collection-filter-value:statuses:failed');
-            await press(screen, 'collection-filter-done');
+            await checkCollectionFilterValue(screen.root, 'session-list-stored-filter-open', 'statuses', 'failed');
+            await press(screen, 'session-list-stored-filter-done');
             await vi.waitFor(() => expect(writes).toHaveLength(1));
             expect(writes[0]).toMatchObject({ expectedVersion: 3 });
             await press(screen, 'session-follow-source-rule:rule-1-remove');

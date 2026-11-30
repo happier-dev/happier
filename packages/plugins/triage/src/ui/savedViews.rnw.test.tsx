@@ -51,7 +51,7 @@ import { parseTriageRouteSubPathV1 } from './navigation/location.js';
 import { refreshTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 import { renderSurface as renderShellSurface } from './surface.js';
-import { filterFacetOption, toolbarMenuItem } from './shell/toolbarMenus.test-support.js';
+import { filterFacetOption, filterMenuItem } from './shell/toolbarMenus.test-support.js';
 
 /**
  * The saved-view lens a reader can actually reach.
@@ -342,7 +342,7 @@ async function mountShell(options: Readonly<{
         failNextWrite: harness.failNextWrite,
         intentPromptCount: () => intentPrompts,
         selectFromAgent: async (viewId) => {
-            if (mountId === undefined) throw new Error('Select through the Views control first to obtain its mounted address');
+            if (mountId === undefined) throw new Error('Select a view from the filter menu first to obtain its mounted address');
             return await invokeMounted({ mountId, operation: { kind: 'selectSavedView', viewId } }, 'agent');
         },
     };
@@ -398,7 +398,7 @@ describe('the PRs & Issues saved-view lens', () => {
             directAccountRead: true,
         });
         await act(async () => { await shell.press(await filterFacetOption(shell, 'State', { name: 'Open' })); });
-        await act(async () => { await shell.press(await toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Save as new view' })); });
+        await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Save current filters as a view…' })); });
         await editViewName('My direct saved view');
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Save view' })); });
         const saved = storedValue(accountKv).views.find((view) => view.label === 'My direct saved view');
@@ -410,8 +410,8 @@ describe('the PRs & Issues saved-view lens', () => {
     it.each(['create', 'rename'] as const)('retains the exact %s name after a conflict and retries it', async (kind) => {
         const { shell, accountKv } = await mountShell({ subPath: SELECTED_VIEW_LOCATION });
         await act(async () => {
-            await shell.press(await toolbarMenuItem(shell, 'Views', 'menuitem', {
-                name: kind === 'create' ? 'Save as new view' : 'Rename',
+            await shell.press(await filterMenuItem(shell, 'menuitem', {
+                name: kind === 'create' ? 'Save current filters as a view…' : 'Rename',
             }));
         });
         const label = 'My exact naming draft';
@@ -430,7 +430,7 @@ describe('the PRs & Issues saved-view lens', () => {
 
     it('preserves a create draft through a failed write and Account recovery', async () => {
         const { shell, accountKv, failNextWrite } = await mountShell();
-        await act(async () => { await shell.press(await toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Save as new view' })); });
+        await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Save current filters as a view…' })); });
         await editViewName('Retry this name');
         failNextWrite();
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Save view' })); });
@@ -455,7 +455,7 @@ describe('the PRs & Issues saved-view lens', () => {
             await act(async () => { await Promise.resolve(); });
         }
 
-        await expect(toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL })).resolves.toBeTruthy();
+        await expect(filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL })).resolves.toBeTruthy();
         await expect(shell.queryByText(
             'Happier cannot reach your account right now, so saved views cannot be changed.',
         )).resolves.toBeUndefined();
@@ -464,7 +464,7 @@ describe('the PRs & Issues saved-view lens', () => {
     it('applies a selected view’s query, facets, order and Smart policy together', async () => {
         const { shell, locations, accountKv } = await mountShell();
 
-        const option = await toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL });
+        const option = await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL });
         await act(async () => { await shell.press(option); });
 
         // All four halves of the stored lens reach the one reducer, so the
@@ -489,7 +489,7 @@ describe('the PRs & Issues saved-view lens', () => {
         const { shell, accountKv, locations } = await mountShell({ rejectRoute: true });
 
         await act(async () => {
-            await shell.press(await toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL }));
+            await shell.press(await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL }));
         });
         for (let settle = 0; settle < 3; settle += 1) {
             await act(async () => { await Promise.resolve(); });
@@ -507,10 +507,10 @@ describe('the PRs & Issues saved-view lens', () => {
 
     it('shares UI and agent selection through the registered Action and restores the settled device location', async () => {
         const { shell, locations, accountKv, selectFromAgent } = await mountShell();
-        await act(async () => { await shell.press(await toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL })); });
+        await act(async () => { await shell.press(await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL })); });
         expect((await shell.getByRole('textbox')).value).toBe(VIEW_QUERY);
         await act(async () => { expect(await selectFromAgent(null)).toEqual({ status: 'applied' }); });
-        await expect(toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: 'No saved view', state: { checked: true } })).resolves.toBeTruthy();
+        await expect(filterMenuItem(shell, 'menuitemradio', { name: 'No saved view', state: { checked: true } })).resolves.toBeTruthy();
         await act(async () => { expect(await selectFromAgent(VIEW_ID)).toEqual({ status: 'applied' }); });
         await act(async () => { expect(await selectFromAgent('unknown')).toEqual({ status: 'unavailable' }); });
         expect(accountKv.setCallCount()).toBe(0);
@@ -520,14 +520,14 @@ describe('the PRs & Issues saved-view lens', () => {
         mounted.splice(mounted.indexOf(shell), 1);
         const restarted = await mountShell({ subPath });
         expect((await restarted.shell.getByRole('textbox')).value).toBe(VIEW_QUERY);
-        await expect(toolbarMenuItem(restarted.shell, 'Views', 'menuitemradio', { name: VIEW_LABEL, state: { checked: true } })).resolves.toBeTruthy();
+        await expect(filterMenuItem(restarted.shell, 'menuitemradio', { name: VIEW_LABEL, state: { checked: true } })).resolves.toBeTruthy();
         expect(restarted.accountKv.setCallCount()).toBe(0);
     });
 
     it('marks the lens modified after an edit without writing the saved view', async () => {
         const { shell, accountKv } = await mountShell();
 
-        const option = await toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL });
+        const option = await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL });
         await act(async () => { await shell.press(option); });
         const writesAfterSelect = accountKv.setCallCount();
 
@@ -537,8 +537,8 @@ describe('the PRs & Issues saved-view lens', () => {
         // The reader is looking at something the saved view does not describe,
         // and they are told so — but nothing durable moved. An implementation
         // that saved on every edit would silently overwrite the lens they
-        // started from.
-        await expect(shell.queryByText('Modified')).resolves.toBeTruthy();
+        // started from. The token line ends in "Save as view" while the filters differ from the applied view.
+        await expect(shell.getByRole('button', { name: 'Save as view' })).resolves.toBeTruthy();
         expect(accountKv.setCallCount()).toBe(writesAfterSelect);
         expect(storedValue(accountKv).views[0]?.filters.states).toEqual(['done']);
     });
@@ -546,12 +546,12 @@ describe('the PRs & Issues saved-view lens', () => {
     it('writes the edited lens at the current revision on an explicit mounted Update', async () => {
         const { shell, accountKv } = await mountShell({ directAccountRead: true });
 
-        const option = await toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: VIEW_LABEL });
+        const option = await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL });
         await act(async () => { await shell.press(option); });
         const openFacet = await filterFacetOption(shell, 'State', { name: 'Open' });
         await act(async () => { await shell.press(openFacet); });
 
-        const update = await toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Update this view' });
+        const update = await filterMenuItem(shell, 'menuitem', { name: 'Update this view' });
         expect(accountKv.setCallCount()).toBe(0);
         await act(async () => { await shell.press(update); });
         await act(async () => { await Promise.resolve(); });
@@ -577,7 +577,7 @@ describe('the PRs & Issues saved-view lens', () => {
         });
 
         await act(async () => {
-            await shell.press(await toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Update this view' }));
+            await shell.press(await filterMenuItem(shell, 'menuitem', { name: 'Update this view' }));
         });
         for (let settle = 0; settle < 3; settle += 1) {
             await act(async () => { await Promise.resolve(); });
@@ -590,7 +590,7 @@ describe('the PRs & Issues saved-view lens', () => {
             label: 'Renamed elsewhere',
             filters: { states: ['done'] },
         });
-        await expect(toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: 'Renamed elsewhere' })).resolves.toBeTruthy();
+        await expect(filterMenuItem(shell, 'menuitemradio', { name: 'Renamed elsewhere' })).resolves.toBeTruthy();
     });
 
     it('clears only the selected view id when the view is deleted', async () => {
@@ -604,7 +604,7 @@ describe('the PRs & Issues saved-view lens', () => {
             filters: { states: ['done', 'open'] },
         });
 
-        const remove = await toolbarMenuItem(shell, 'Views', 'menuitem', { name: 'Delete' });
+        const remove = await filterMenuItem(shell, 'menuitem', { name: 'Delete' });
         await act(async () => { await shell.press(remove); });
         await act(async () => { await Promise.resolve(); });
 
@@ -621,7 +621,7 @@ describe('the PRs & Issues saved-view lens', () => {
             name: 'Done',
             state: { checked: false },
         })).resolves.toBeTruthy();
-        await expect(toolbarMenuItem(shell, 'Views', 'menuitemradio', {
+        await expect(filterMenuItem(shell, 'menuitemradio', {
             name: VIEW_LABEL,
             state: { checked: false },
         })).resolves.toBeTruthy();

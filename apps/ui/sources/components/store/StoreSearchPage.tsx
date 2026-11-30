@@ -510,31 +510,29 @@ function SearchResults(
       <PageContentColumn>
         {/* The main-screen head every main page draws (ruling 11-13). The Store is search-first: its field arrives
             open (unfocused); the funnel ends it, the result count reports under it, and kinds and conditions narrow it. */}
-        <View ref={filter.searchAnchorRef as never}>
-          <MainScreenHeader
-            testID="store.search.header"
-            title={t('capabilities.store.discover.title')}
-            description={t('capabilities.store.discover.purpose')}
-            actions={<StoreProjectScopeChip />}
-            search={{
-              value: state.query,
-              onChangeText: state.setQuery,
-              placeholder: t(phone ? 'capabilities.store.discover.searchShort' : 'capabilities.store.discover.search'),
-              testID: 'store.search.field',
-              ...(filter.filterButton ? { trailing: filter.filterButton } : {}),
-            }}
-            band={!phone || filter.tokenRow ? <>
-              {/* Kinds narrow what is fetched before it is fetched; a phone reaches the same choice in the filter editor. */}
-              {phone ? null : <SearchKindBar selectedKind={selectedKind} setKind={setKind} contributedKinds={allContributedKinds} />}
-              {filter.tokenRow ?? null}
-            </> : undefined}
-            status={query.length > 0 && !loading && count > 0 ? (
-              <Text variant="meta" style={styles.count} testID="store.search.count">
-                {t('capabilities.store.search.results', { count })}
-              </Text>
-            ) : undefined}
-          />
-        </View>
+        <MainScreenHeader
+          testID="store.search.header"
+          title={t('capabilities.store.discover.title')}
+          description={t('capabilities.store.discover.purpose')}
+          actions={<StoreProjectScopeChip />}
+          search={{
+            value: state.query,
+            onChangeText: state.setQuery,
+            placeholder: t(phone ? 'capabilities.store.discover.searchShort' : 'capabilities.store.discover.search'),
+            testID: 'store.search.field',
+            ...(filter.filterButton ? { trailing: filter.filterButton } : {}),
+          }}
+          band={!phone || filter.tokenRow ? <>
+            {/* Kinds narrow what is fetched before it is fetched; a phone reaches the same choice in the filter editor. */}
+            {phone ? null : <SearchKindBar selectedKind={selectedKind} setKind={setKind} contributedKinds={allContributedKinds} />}
+            {filter.tokenRow ?? null}
+          </> : undefined}
+          status={query.length > 0 && !loading && count > 0 ? (
+            <Text variant="meta" style={styles.count} testID="store.search.count">
+              {t('capabilities.store.search.results', { count })}
+            </Text>
+          ) : undefined}
+        />
         {/* The Machine chooser narrows Software results: it stands only where Software is asked for, found, or failed to load. */}
         {lists.software && (selectedKind === 'software' || lists.software.items.length > 0 || !!lists.software.error)
           ? <SoftwareSource list={lists.software} target={props.softwareTarget} /> : null}
@@ -554,7 +552,6 @@ function SearchResults(
           {...(preview ? { groupAction } : {})}
         />
         <ContributedStoreKindSections kinds={contributedKinds} mode="search" presented={props.presented} query={query} filters={filter.filters} />
-        {filter.editorOverlay}
       </PageContentColumn>
     </ItemList>
   );

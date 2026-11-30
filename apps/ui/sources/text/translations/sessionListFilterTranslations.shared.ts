@@ -84,7 +84,7 @@ export const en = {
     filterShowCount: ({ count }: { count: number }) => `Show ${count}`,
     conditionOpBefore: "before", conditionOpAfter: "after", conditionOpBetween: "between",
     conditionTimeFrom: "From", conditionTimeTo: "To", conditionUnavailable: "unavailable", conditionNoFields: "Every filter is in use", conditionUnder: "Under", conditionBot: "Bot", conditionUpdated: "Updated", conditionMachine: "Machine", conditionAgent: "Agent", conditionOwner: "Owner", conditionSection: "Section", conditionBranch: "Branch", conditionInactiveShown: "Shown",
-    conditionTitle: "Filter", conditionClear: "Clear", conditionAdd: "Add filter", conditionAddSearch: "Filter by…",
+    conditionTitle: "Filter", conditionClear: "Clear", conditionAdd: "Add filter", conditionAddSearch: "Filter by…", filterMenuSearch: "Add filter…", filterValueSearch: ({ field }: { field: string }) => `${field}…`, filterNoValues: ({ field }: { field: string }) => `No ${field.toLowerCase()} yet`, filterUnknownValue: ({ field }: { field: string }) => `Unknown ${field.toLowerCase()}`, filterViews: "Views", filterSaveView: "Save current filters as a view…", filterSaveAsView: "Save as view",
     conditionRemove: ({ field }: { field: string }) => `Remove ${field}`, conditionOr: "or", conditionOpAre: "are", conditionOpIs: "is",
     conditionOpIsNot: "isn't", conditionOpHasAny: "has any", conditionWhose: "Whose",
     conditionWaitingOnYou: "Waiting on you", conditionSessionsAndRuns: "Sessions and runs", conditionCoordinators: "Coordinators",

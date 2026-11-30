@@ -433,15 +433,17 @@ async function selectHeaderTagFilter(
     screen: Awaited<ReturnType<typeof renderSessionsList>>,
     label: string,
 ) {
-    const control = screen.root.find((node) => typeof node.props.editor?.updateFilters === 'function');
-    const { editor } = control.props as import('./search/SessionListFilterEditorControl').SessionListFilterEditorControlProps;
-    const tag = expectPresent(editor.tags.find((option) => option.label === label), 'expected qualified tag filter option');
-    // The phone modal is a presentation boundary; exercise its canonical editor callback and
-    // retained filter owner instead of restoring the retired standalone tag dropdown.
-    await act(async () => editor.updateFilters({
-        ...editor.filters,
-        tagIds: { include: [{ serverId: tag.serverId, tagId: tag.tagId }], exclude: [] },
-    }));
+    // The funnel's menu is a presentation boundary; check the tag's value through the shared filter's own
+    // selection owner and the Sessions writers it routes to, instead of restoring the retired tag dropdown.
+    const chrome = screen.root.find((node) => typeof node.props.filterButton?.menu?.props?.build === 'function');
+    const { buildCollectionConditionEditorLabels, resolveCollectionConditionMenuSelection } = await import('@happier-dev/plugin-ui/components');
+    const filter = (chrome.props.filterButton.menu.props.build as (labels: unknown) => import('@happier-dev/plugin-ui/components').CollectionFilter)(
+        buildCollectionConditionEditorLabels((_key, fallback) => fallback));
+    const tags = expectPresent(filter.model.availableFields.find((field) => field.id === 'tagIds'), 'expected the Tags property');
+    const tag = expectPresent(tags.valueOptions.find((option) => option.label === label), 'expected qualified tag filter option');
+    const edit = expectPresent(resolveCollectionConditionMenuSelection(filter,
+        `collection-filter:${JSON.stringify(['value', 'tagIds', JSON.stringify(tag.value), null])}`), 'expected the tag check');
+    await act(async () => filter.onChange(edit));
 }
 
 function findRecordedGestureDetectors(

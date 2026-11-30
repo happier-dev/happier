@@ -9,15 +9,25 @@ afterAll(() => vi.unstubAllGlobals());
 // Third-party Markdown rendering is outside this filter editor contract.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
 
-import { invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 
 import { createSessionListSpaceChromeFixture } from './sessionListSpaceChromeTestFixture';
 import { createSessionListViewFilterDefaults, type SessionListViewFilters } from './sessionListViewFilters';
-import { SessionListFilterEditor, type SessionListFilterEditorProps } from './SessionListFilterEditor';
+import {
+    buildCollectionConditionEditorLabels,
+    buildCollectionConditionMenu,
+    buildCollectionConditionTokens,
+    resolveCollectionConditionMenuSelection,
+    type CollectionConditionMenuItem,
+    type CollectionFilter,
+} from '@happier-dev/plugin-ui/components';
+import { useSessionListFilter, type SessionListFilterEditorProps } from './SessionListFilterEditor';
 import { clearSessionListViewFilterRetentionForTests, useSessionListViewFilters } from './useSessionListViewFilters';
 import { buildSessionListConditionLabels, readSessionListWorkFilterSummary, SessionListFilterControl } from './SessionListFilterControl';
 import type { SessionListViewFilterController } from './useSessionListViewFilterController';
 import { SessionListSearchChrome } from './SessionListSearchChrome';
+import { useSessionListSpaceChrome } from './useSessionListSpaceChrome';
 import { Text } from '@/components/ui/text/Text';
 import { fromStoredSessionListFilter, toStoredSessionListFilter } from './storedSessionListFilter';
 
@@ -39,10 +49,9 @@ const labels = {
     inactiveSessions: 'Inactive sessions', showInactive: 'Show', hideInactive: 'Hide', homes: 'Homes',
     sharedWith: 'Shared with', outsideTeams: 'Personal & direct', tags: 'Tags', source: 'Source',
     allSources: 'All', persistedSource: 'Happier', directSource: 'External', noOptions: 'No options',
-    clear: 'Reset', done: 'Done', title: 'Session filters', archived: 'Archived',
+    done: 'Done', archived: 'Archived',
     moreTags: (count: number) => `+ ${count} more`,
-    resultCount: (count: number) => `${count} sessions`,
-    conditions: { ...buildSessionListConditionLabels(), resultCount: (count: number) => `${count} sessions` },
+    conditions: buildSessionListConditionLabels(),
     scope: 'Scope', sessions: 'Sessions', runs: 'Runs', both: 'Both', startedBy: 'Started by',
     startedByYou: 'You', startedByTriggers: 'Triggers', startedByAgents: 'Agents',
     runsNeedingYouAlwaysShow: 'Runs that need you always show',
@@ -74,7 +83,7 @@ function editorProps(overrides: HarnessOverrides = {}): SessionListFilterEditorP
     };
 }
 
-describe('SessionListFilterEditor panel', () => {
+describe('the Sessions filter menu', () => {
     it('keeps the fixed Runs filter summary visible at its default and Reset preserves the Runs destination', async () => {
         let owner: ReturnType<typeof useSessionListViewFilters> | null = null;
         function RunsFilterSummaryHarness() {
@@ -129,7 +138,7 @@ describe('SessionListFilterEditor panel', () => {
         expect(screen.getTextContent()).toContain('"show":"both","startedBy":["you"]');
     });
 
-    it('names the space in the Sessions title and marks Runs narrowing in the Runs summary control', async () => {
+    it('refreshes the mounted Sessions title and source filter when the locale changes', async () => {
         const defaults = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] });
         const controller: SessionListViewFilterController = {
             filters: defaults, displayFilters: defaults, defaultFilters: defaults, contextDefaultFilters: defaults, updateFilters: vi.fn(), setSearchQuery: vi.fn(),
@@ -144,81 +153,97 @@ describe('SessionListFilterEditor panel', () => {
             spaceSettingsScope: null, includeNeedsYouEverywhere: false, isSpaceModified: false,
         };
         const chrome = createSessionListSpaceChromeFixture();
-        const screen = await renderScreen(<SessionListFilterControl spaceChrome={chrome} controller={controller} organizationProjectionsByServerId={{}} />);
+        const organization = {};
+        const directFilters = { ...defaults, source: 'direct' as const };
+        const directController = { ...controller, filters: directFilters, displayFilters: directFilters };
+        function SourceFilterTokens() {
+            const spaceDropRef = React.useRef(null);
+            const chrome = useSessionListSpaceChrome({ controller: directController, organizationProjectionsByServerId: organization, spaceDropRef });
+            return chrome.filterTokens;
+        }
+        const screen = await renderScreen(<>
+            <SessionListFilterControl spaceChrome={chrome} controller={controller} />
+            <SourceFilterTokens />
+        </>);
         // The Sessions column's title is the space's menu, not a filter trigger (lab `clfilter`).
         expect(screen.findByTestId('session-list-filter-trigger')).toBeNull();
         expect(screen.findByTestId('session-list-space-title')?.props.accessibilityLabel).toContain('My work');
+        expect(screen.getTextContent()).toContain('External');
+        const previousLanguage = getPreferredLanguage();
+        await preloadTranslationsForSettings('zh-Hans');
+        try {
+            await act(async () => setPreferredLanguageFromSettings('zh-Hans'));
+            const localizedTitle = t('sessionsList.filtersMyWork');
+            expect(localizedTitle).not.toBe('My work');
+            expect(screen.findByTestId('session-list-space-title')?.props.accessibilityLabel).toContain(localizedTitle);
+            expect(screen.getTextContent()).toContain(t('sessionsList.filtersSourceDirect'));
+        } finally {
+            await act(async () => setPreferredLanguageFromSettings(previousLanguage));
+        }
+        // A fixed Run window says what it shows, and pressing that line opens the same filter menu.
         const runs = { ...controller, fixedShow: 'runs' as const, filters: { ...defaults, show: 'runs' as const } };
-        await act(async () => screen.update(<SessionListFilterControl spaceChrome={chrome} controller={runs} organizationProjectionsByServerId={{}} />));
-        expect(screen.findByTestId('session-list-filter-trigger')?.props.accessibilityState.selected).toBe(false);
-        await act(async () => screen.update(<SessionListFilterControl spaceChrome={chrome} controller={{ ...runs, filters: { ...runs.filters, startedBy: [] } }} organizationProjectionsByServerId={{}} />));
-        expect(screen.findByTestId('session-list-filter-trigger')?.props.accessibilityState.selected).toBe(true);
+        await act(async () => screen.update(<SessionListFilterControl spaceChrome={chrome} controller={runs} />));
+        expect(screen.findByTestId('session-list-filter-trigger')?.props.accessibilityLabel).toBe('Runs · You');
+        await screen.pressByTestIdAsync('session-list-filter-trigger');
+        expect(chrome.setFilterOpen).toHaveBeenLastCalledWith(true);
+        await act(async () => screen.update(<SessionListFilterControl spaceChrome={chrome} controller={{ ...runs, filters: { ...runs.filters, startedBy: [] } }} />));
+        expect(screen.findByTestId('session-list-filter-trigger')?.props.accessibilityLabel).not.toBe('Runs · You');
     });
 
-    it('adds Sessions and runs and Started by as conditions over retained state; Clear restores the base', async () => {
-        function RetainedFilterEditor() {
-            const owner = useSessionListViewFilters({
-                contextKey: 'filter-panel',
-                defaults: { homeServerIds: ['home-a'] },
-                accountScopeResolutions: new Map(),
-            });
-            return <SessionListFilterEditor {...editorProps({ ...owner })} />;
-        }
-        const screen = await renderScreen(<RetainedFilterEditor />);
-        // At the base only Whose shows; nothing narrows yet.
-        expect(screen.findByTestId('collection-filter-condition:scope:is')).not.toBeNull();
-        expect(screen.findByTestId('collection-filter-condition:show:is')).toBeNull();
+    it('adds Sessions and runs and Started by as conditions over retained state; a token × returns its field to the base', async () => {
+        const menu = await mountFilter((owner) => editorProps({ ...owner }), { retained: 'filter-panel' });
+        // At the base nothing narrows: no token, Whose included.
+        expect(menu.tokens()).toEqual([]);
 
-        await addField(screen, 'show');
-        await screen.pressByTestIdAsync(sharedValue('show', 'runs'));
-        // A one-value field closes its values once chosen and shows as a condition.
-        expect(screen.findByTestId('collection-filter-condition:show:is')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('Runs');
+        await menu.check('show', 'Runs');
+        expect(menu.tokens()).toEqual([{ fieldId: 'show', value: 'Runs', removable: true }]);
 
-        await addField(screen, 'startedBy');
-        await screen.pressByTestIdAsync(sharedValue('startedBy', 'triggers'));
-        await screen.pressByTestIdAsync(sharedValue('startedBy', 'you'));
-        await screen.pressByTestIdAsync('collection-filter-condition:startedBy:is:value');
-        expect(screen.findByTestId('collection-filter-condition:startedBy:is')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('Triggers');
+        await menu.check('startedBy', 'Triggers');
+        expect(menu.tokens().map((token) => token.fieldId)).toEqual(['show', 'startedBy']);
+        expect(menu.tokens()[1]!.value).toContain('Triggers');
 
-        await screen.pressByTestIdAsync('collection-filter-condition:show:is:remove');
-        expect(screen.findByTestId('collection-filter-condition:show:is')).toBeNull();
-        expect(screen.findByTestId('collection-filter-condition:startedBy:is')).not.toBeNull();
-
-        await screen.pressByTestIdAsync('collection-filter-clear');
-        expect(screen.findByTestId('collection-filter-condition:startedBy:is')).toBeNull();
+        await menu.remove('show');
+        expect(menu.tokens().map((token) => token.fieldId)).toEqual(['startedBy']);
+        await menu.remove('startedBy');
+        expect(menu.tokens()).toEqual([]);
     });
 
     it('keeps the Runs destination fixed while leaving its Started by field available', async () => {
-        const screen = await renderScreen(<SessionListFilterEditor {...editorProps({
+        const menu = await mountFilter(() => editorProps({
             fixedShow: 'runs',
             filters: { ...createSessionListViewFilterDefaults(), show: 'runs' },
-        })} />);
-        expect(screen.findByTestId(fieldOption('show'))).toBeNull();
-        expect(screen.findByTestId(fieldOption('startedBy'))).not.toBeNull();
+        }));
+        expect(menu.field('show')).toBeUndefined();
+        expect(menu.field('startedBy')).toBeDefined();
+    });
+
+    it('draws the menu in the Work, People and Kind sections, each property with its glyph', async () => {
+        const menu = await mountFilter(() => editorProps({
+            homes: [{ serverId: 'home-a', label: 'Home A' }, { serverId: 'home-b', label: 'Home B' }],
+        }));
+        const built = buildCollectionConditionMenu(menu.filter(), { query: '' });
+        expect(built.groups.map((group) => group.id)).toEqual(['work', 'people', 'kind']);
+        expect(menu.field('statuses')?.icon).toBe('neutral');
+        expect(menu.field('homeServerIds')?.icon).toBe('desktop');
     });
 
     it('offers only the available scopes for Whose and writes the chosen one; Archived opens without writing', async () => {
         const updateFilters = vi.fn();
         const setIncludeInactive = vi.fn();
         const onOpenArchived = vi.fn();
-        const screen = await renderScreen(
-            <SessionListFilterEditor {...editorProps({ followingAvailable: false, updateFilters, setIncludeInactive, onOpenArchived })} />,
-        );
-        await screen.pressByTestIdAsync('collection-filter-condition:scope:is:value');
-        expect(screen.findByTestId(valueOption('scope:my_work'))).not.toBeNull();
+        const menu = await mountFilter(() => editorProps({ followingAvailable: false, updateFilters, setIncludeInactive, onOpenArchived }));
+        // Whose is drawn by the list's own picker inside its submenu.
+        const picker = await menu.renderPicker('scope');
+        expect(picker.findByTestId(valueOption('scope:my_work'))).not.toBeNull();
         // Following is not answerable on this Home: choosing it writes nothing.
-        const following = screen.findByTestId(valueOption('scope:following'));
-        if (following) await screen.pressByTestIdAsync(valueOption('scope:following'));
+        if (picker.findByTestId(valueOption('scope:following'))) await picker.pressByTestIdAsync(valueOption('scope:following'));
         expect(updateFilters).not.toHaveBeenCalled();
 
-        await screen.pressByTestIdAsync(valueOption('scope:all_accessible'));
+        await picker.pressByTestIdAsync(valueOption('scope:all_accessible'));
         expect(updateFilters).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all_accessible' }));
 
         updateFilters.mockClear();
-        await screen.pressByTestIdAsync('collection-filter-condition:scope:is:value');
-        await screen.pressByTestIdAsync(valueOption('destination:archived'));
+        await picker.pressByTestIdAsync(valueOption('destination:archived'));
         expect(onOpenArchived).toHaveBeenCalledTimes(1);
         expect(updateFilters).not.toHaveBeenCalled();
         expect(setIncludeInactive).not.toHaveBeenCalled();
@@ -228,109 +253,130 @@ describe('SessionListFilterEditor panel', () => {
         const updateFilters = vi.fn();
         const setIncludeInactive = vi.fn();
         const setSource = vi.fn();
-        const screen = await renderScreen(<SessionListFilterEditor {...editorProps({ updateFilters, setIncludeInactive, setSource })} />);
+        const menu = await mountFilter(() => editorProps({ updateFilters, setIncludeInactive, setSource }));
 
-        await addField(screen, 'attention');
+        await menu.check('attention');
         expect(updateFilters).toHaveBeenLastCalledWith(expect.objectContaining({ attention: 'needs_my_attention' }));
-        await addField(screen, 'includeInactive');
+        await menu.check('includeInactive');
         expect(setIncludeInactive).toHaveBeenLastCalledWith(false);
-        await addField(screen, 'source');
-        await screen.pressByTestIdAsync(sharedValue('source', 'direct'));
+        await menu.check('source', 'External');
         expect(setSource).toHaveBeenLastCalledWith('direct');
         // Source has its own persisted owner; it never also writes the retained view filters.
         expect(updateFilters).toHaveBeenCalledTimes(1);
     });
 
-    it('removing Needs me returns to any attention', async () => {
+    it("removing Needs me's token returns to any attention", async () => {
         const updateFilters = vi.fn();
         const filters: SessionListViewFilters = {
             ...createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] }),
             attention: 'needs_my_attention',
         };
-        const screen = await renderScreen(<SessionListFilterEditor {...editorProps({ filters, updateFilters })} />);
-        expect(screen.getTextContent()).toContain('Waiting on you');
-        await screen.pressByTestIdAsync('collection-filter-condition:attention:is:remove');
+        const menu = await mountFilter(() => editorProps({ filters, updateFilters }));
+        expect(menu.tokens()).toEqual([{ fieldId: 'attention', value: 'Waiting on you', removable: true }]);
+        await menu.remove('attention');
         expect(updateFilters).toHaveBeenLastCalledWith(expect.objectContaining({ attention: 'any' }));
     });
 
-    it('selects Homes and excludes Tags by qualified identity, preserving the condition after saving', async () => {
-        const updateFilters = vi.fn();
+    it('selects Homes and Tags by qualified identity, preserving the condition after saving', async () => {
         const tags = Array.from({ length: 7 }, (_, index) => ({ serverId: 'home-a', tagId: `tag-${index}`, label: `tag ${index}` }));
-        const filters = createSessionListViewFilterDefaults({ homeServerIds: ['home-a', 'home-b'] });
-        const screen = await renderScreen(<SessionListFilterEditor {...editorProps({
-            filters,
-            updateFilters,
-            homes: [{ serverId: 'home-a', label: 'Home A' }, { serverId: 'home-b', label: 'Home B' }],
-            tags,
-        })} />);
+        const homes = [{ serverId: 'home-a', label: 'Home A' }, { serverId: 'home-b', label: 'Home B' }];
+        const menu = await mountFilter((owner) => editorProps({ ...owner, homes, tags }), {
+            retained: 'filter-homes-tags', homeServerIds: ['home-a', 'home-b'],
+        });
 
-        await addField(screen, 'homeServerIds');
-        await screen.pressByTestIdAsync(sharedValue('homeServerIds', 'home-b'));
-        expect(updateFilters).toHaveBeenLastCalledWith(expect.objectContaining({ homeServerIds: ['home-a'] }));
+        await menu.check('homeServerIds', 'Home B');
+        expect(menu.current().filters.homeServerIds).toEqual(['home-a']);
 
-        await addField(screen, 'tagIds');
-        const lastTag = sharedValue('tagIds', JSON.stringify({ serverId: 'home-a', tagId: 'tag-6' }));
-        await vi.waitFor(() => expect(screen.findByTestId(lastTag)).not.toBeNull());
-        await screen.pressByTestIdAsync(lastTag);
-        await act(async () => screen.update(<SessionListFilterEditor {...editorProps({
-            filters: updateFilters.mock.calls.at(-1)![0], updateFilters, tags,
-        })} />));
-        await screen.pressByTestIdAsync('collection-filter-condition:tagIds:is:operator');
-        expect(updateFilters).toHaveBeenLastCalledWith(expect.objectContaining({ tagIds: { include: [], exclude: [{ serverId: 'home-a', tagId: 'tag-6' }] } }));
-        const saved = toStoredSessionListFilter(updateFilters.mock.calls.at(-1)![0]);
-        await act(async () => screen.update(<SessionListFilterEditor {...editorProps({
-            filters: fromStoredSessionListFilter(saved, ['home-a']), tags,
-        })} />));
-        expect(screen.findByTestId('collection-filter-condition:tagIds:is_not:value')).not.toBeNull();
+        await menu.check('tagIds', 'tag 6');
+        expect(menu.current().filters.tagIds).toEqual({ include: [{ serverId: 'home-a', tagId: 'tag-6' }], exclude: [] });
+        const saved = toStoredSessionListFilter(menu.current().filters);
+        expect(fromStoredSessionListFilter(saved, ['home-a', 'home-b']).tagIds).toEqual(menu.current().filters.tagIds);
     });
 
-    it('states the result count, clears through the filter owner, and Done only closes', async () => {
-        const resetFilters = vi.fn();
-        const onDone = vi.fn();
-        const screen = await renderScreen(<SessionListFilterEditor {...editorProps({ resetFilters, onDone, resultCount: 14 })} />);
-        expect(screen.getTextContent()).toContain('14 sessions');
-        screen.pressByTestId('collection-filter-clear');
-        expect(resetFilters).toHaveBeenCalledTimes(1);
-        screen.pressByTestId('collection-filter-done');
-        expect(onDone).toHaveBeenCalledTimes(1);
-        expect(resetFilters).toHaveBeenCalledTimes(1);
-    });
-
-    it('says a partial result is partial instead of an authoritative count', async () => {
-        const screen = await renderScreen(<SessionListFilterEditor {...editorProps({ result: { matchedCount: 5, coverage: 'partial' } })} />);
-        expect(screen.findByTestId('collection-filter-count')?.props.children).not.toBe('5 sessions');
-        expect(screen.getTextContent()).toContain('5');
-    });
-
-    it('reaches the touch target from Clear and Done without enlarging what they draw', async () => {
-        vi.stubGlobal('navigator', { maxTouchPoints: 1 });
-        const screen = await renderScreen(<SessionListFilterEditor {...editorProps({ onDone: vi.fn() })} />);
-        const flatten = (style: unknown): Record<string, unknown> => (
-            typeof style === 'function'
-                ? flatten(style({ hovered: false, pressed: false, focused: false }))
-                : Array.isArray(style)
-                ? style.reduce<Record<string, unknown>>((result, value) => ({ ...result, ...flatten(value) }), {})
-                : (style as Record<string, unknown> | null) ?? {}
-        );
-        // A touch target is a hit area, not a drawn size (DESIGN.md): drawn height plus the invisible frame's reach.
-        const reach = (testID: string) => {
-            const control = screen.findByTestId(testID)!;
-            const frame = control.findAll((node) => (node.props as { dataSet?: { happierHitArea?: string } }).dataSet?.happierHitArea === 'true')[0];
-            const edges = flatten(frame?.props.style);
-            return { drawn: Number(flatten(control.props.style).minHeight ?? 0), reached: Number(flatten(control.props.style).minHeight ?? 0) - Number(edges.top ?? 0) - Number(edges.bottom ?? 0) };
+    it('ends the phone sheet with what the list shows, and the menu with Save as view', async () => {
+        const onSaveAsSpace = vi.fn();
+        const filters: SessionListViewFilters = {
+            ...createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] }), attention: 'needs_my_attention',
         };
-        expect(reach('collection-filter-clear').drawn).toBe(24);
-        expect(reach('collection-filter-clear').reached).toBeGreaterThanOrEqual(44);
-        expect(reach('collection-filter-done').reached).toBeGreaterThanOrEqual(44);
+        const complete = await mountFilter(() => editorProps({ filters, onSaveAsSpace, result: { matchedCount: 14, coverage: 'complete' } }));
+        expect(complete.filter().doneLabel).toBe(t('sessionsList.filterShowCount', { count: 14 }));
+        expect(complete.filter().views?.modified).toBe(true);
+        complete.filter().views?.onSave?.();
+        expect(onSaveAsSpace).toHaveBeenCalledTimes(1);
+        // A partial count is never stated as the answer.
+        const partial = await mountFilter(() => editorProps({ result: { matchedCount: 5, coverage: 'partial' } }));
+        expect(partial.filter().doneLabel).toBe('Done');
+        expect(partial.filter().views).toBeUndefined();
     });
 });
 
-const fieldOption = (fieldId: string) => `collection-filter-field:${fieldId}`;
-const sharedValue = (fieldId: string, value: string) => `collection-filter-value:${fieldId}:${value}`;
 const valueOption = (optionId: string) => `session-list-filter-editor:session-list-filters:option:${optionId}`;
+const LABELS = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+const fieldId = (id: string) => `collection-filter:${JSON.stringify(['field', id])}`;
 
-/** The field, in the editor's one view: a toggle applies at once, a field with values opens them in place. */
-async function addField(screen: Awaited<ReturnType<typeof renderScreen>>, fieldId: string): Promise<void> {
-    await vi.waitFor(() => expect(screen.findByTestId(fieldOption(fieldId))).not.toBeNull());
-    await screen.pressByTestIdAsync(fieldOption(fieldId));
+type Owner = ReturnType<typeof useSessionListViewFilters>;
+
+/**
+ * The Sessions filter as its menu and token line read it: the shared owner's pure menu rows and tokens over the
+ * filter this list builds, a check resolved to its one edit, and a token's × as the remove edit it sends.
+ */
+async function mountFilter(
+    propsFor: (owner: Partial<Owner>) => SessionListFilterEditorProps,
+    options: Readonly<{ retained?: string; homeServerIds?: readonly string[] }> = {},
+) {
+    let built: CollectionFilter | null = null;
+    let owner: Owner | null = null;
+    function Retained() {
+        const retained = useSessionListViewFilters({ contextKey: options.retained!,
+            defaults: { homeServerIds: [...(options.homeServerIds ?? ['home-a'])] }, accountScopeResolutions: new Map() });
+        owner = retained;
+        return <Bound props={propsFor(retained)} />;
+    }
+    function Static() {
+        return <Bound props={propsFor({})} />;
+    }
+    function Bound(input: Readonly<{ props: SessionListFilterEditorProps }>) {
+        const filter = useSessionListFilter(input.props, true);
+        built = filter.build(LABELS);
+        return null;
+    }
+    await renderScreen(options.retained ? <Retained /> : <Static />);
+    const filter = () => built!;
+    const items = (): readonly CollectionConditionMenuItem[] => {
+        const menu = buildCollectionConditionMenu(filter(), { query: '' });
+        return [...menu.items, ...menu.groups.flatMap((group) => group.items)];
+    };
+    const field = (id: string) => items().find((item) => item.id === fieldId(id));
+    const apply = async (id: string) => {
+        const edit = resolveCollectionConditionMenuSelection(filter(), id);
+        expect(edit).not.toBeNull();
+        await act(async () => filter().onChange(edit!));
+    };
+    return {
+        filter,
+        field,
+        current: () => owner!,
+        /** A one-choice property checks itself; any other checks the value with these words in its submenu. */
+        check: (id: string, valueLabel?: string) => {
+            const property = field(id);
+            expect(property, id).toBeDefined();
+            if (valueLabel === undefined) return apply(property!.id);
+            const value = property!.submenu?.items.find((item) => item.label === valueLabel);
+            expect(value, `${id}: ${valueLabel}`).toBeDefined();
+            return apply(value!.id);
+        },
+        remove: async (id: string) => {
+            const token = buildCollectionConditionTokens(filter()).find((candidate) => candidate.fieldId === id)!;
+            await act(async () => filter().onChange({ type: 'remove', rowId: token.rowId }));
+        },
+        tokens: () => buildCollectionConditionTokens(filter()).map((token) => ({
+            fieldId: token.fieldId, value: token.value, removable: token.removable,
+        })),
+        /** The list's own picker in a property's submenu, rendered as the submenu draws it. */
+        renderPicker: async (id: string) => {
+            const content = field(id)?.submenu?.content;
+            expect(content, id).toBeDefined();
+            return renderScreen(<>{content!({ close: () => undefined, maxHeight: 400 })}</>);
+        },
+    };
 }

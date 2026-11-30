@@ -4,6 +4,7 @@ import { CollectionDraftTitleScope, useCollectionDraftTitle } from '@/components
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import {
     createProviderConnectionViewFixture,
     createProviderConnectionsDescribeFixture,
@@ -887,31 +888,32 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const reads = providerConnectionReads().length;
         await React.act(async () => { findComposite(screen, 'settings-providers-search', 'onChangeText')!.props.onChangeText('Personal'); });
         expect(findConnectionRow(screen, 'pc_other')).toBeNull();
-        await screen.pressByTestIdAsync('settings-providers-filter-open');
-        const editor = () => screen.findAll(node => node.props.testID === 'settings-providers-editor' && node.props.model !== undefined)[0]!;
-        expect(editor().props.model.availableFields.find((field: { id: string }) => field.id === 'source').valueOptions)
+        const editor = () => readMountedCollectionFilter(screen.root, 'settings-providers-filter-open');
+        expect(editor().model.availableFields.find((field: { id: string }) => field.id === 'source').valueOptions)
             .toEqual(expect.arrayContaining([{ value: 'plugin/acme', label: 'Acme' }, { value: 'plugin/other', label: 'Other' }]));
         // Search narrows visible rows, not the admitted corpus that supplies condition choices/counts.
         await React.act(async () => { findComposite(screen, 'settings-providers-search', 'onChangeText')!.props.onChangeText(''); });
-        await React.act(async () => { editor().props.onChange({ type: 'add', condition: {
+        await React.act(async () => { editor().onChange({ type: 'add', condition: {
             fieldId: 'source', operator: 'is', values: ['plugin/other'],
         } }); });
         expect(findConnectionRow(screen, 'pc_acme')).toBeNull();
         expect(findConnectionRow(screen, 'pc_other')).not.toBeNull();
         await showFound(screen);
         expect(screen.findByTestId('settings-provider-found:installation:plugin/other')).not.toBeNull();
-        await React.act(async () => { editor().props.onChange({ type: 'add', condition: {
+        await React.act(async () => { editor().onChange({ type: 'add', condition: {
             fieldId: 'status', operator: 'is', values: ['unreachable'],
         } }); });
         // Found installations have no connection health: a status condition must not guess it.
         expect(screen.findByTestId('settings-provider-found:installation:plugin/other')).toBeNull();
-        expect(editor().props.result).toMatchObject({ matchedCount: 1, coverage: 'partial' });
+        // A partial answer is never stated as a count: the phone sheet's way back is a plain Done.
+        const { t } = await import('@/text');
+        expect(editor().doneLabel).toBe(t('sessionsList.filtersDone'));
         await screen.pressByTestIdAsync('settings-providers-view:all');
         expect(findConnectionRow(screen, 'pc_other')).not.toBeNull();
-        await screen.pressByTestIdAsync('settings-providers-filter-token:source');
+        await screen.pressByTestIdAsync('settings-providers-filter-token:source:remove');
         expect(findConnectionRow(screen, 'pc_acme')).toBeNull();
         expect(findConnectionRow(screen, 'pc_other')).not.toBeNull();
-        await screen.pressByTestIdAsync('settings-providers-filter-token:status');
+        await screen.pressByTestIdAsync('settings-providers-filter-token:status:remove');
         expect(findConnectionRow(screen, 'pc_acme')).not.toBeNull();
         expect(providerConnectionReads()).toHaveLength(reads);
         await React.act(async () => { findConnectionRow(screen, 'pc_other')?.props.onPress(); });

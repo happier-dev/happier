@@ -15583,7 +15583,7 @@ const sessionListFilterTranslations = { zhHant: translated({
         filterShowCount: ({ count }: { count: number }) => `顯示 ${count} 項`,
         conditionOpBefore: "早於", conditionOpAfter: "晚於", conditionOpBetween: "介於",
     conditionTimeFrom: "從", conditionTimeTo: "至", conditionUnavailable: "無法使用", conditionNoFields: "所有篩選皆已使用", conditionUnder: "下屬", conditionBot: "機器人", conditionUpdated: "更新時間", conditionMachine: "機器", conditionAgent: "代理", conditionOwner: "擁有者", conditionSection: "分區", conditionBranch: "分支", conditionInactiveShown: "顯示",
-        spacesSessionListSettings: "工作階段清單設定", conditionTitle: "篩選", conditionClear: "清除", conditionAdd: "新增篩選", conditionAddSearch: "篩選條件…",
+        spacesSessionListSettings: "工作階段清單設定", conditionTitle: "篩選", conditionClear: "清除", conditionAdd: "新增篩選", conditionAddSearch: "篩選條件…", filterMenuSearch: "新增篩選…", filterValueSearch: ({ field }: { field: string }) => `${field}…`, filterNoValues: ({ field }: { field: string }) => `尚無${field}`, filterUnknownValue: ({ field }: { field: string }) => `未知的${field}`, filterViews: "檢視", filterSaveView: "將目前篩選儲存為檢視…", filterSaveAsView: "儲存為檢視",
         conditionRemove: ({ field }: { field: string }) => `移除${field}`, conditionOr: "或", conditionOpAre: "是", conditionOpIs: "是",
         conditionOpIsNot: "不是", conditionOpHasAny: "包含任一", conditionWhose: "歸屬", conditionWaitingOnYou: "等待你",
         conditionSessionsAndRuns: "工作階段與執行", conditionCoordinators: "協調者", conditionHideInactive: "隱藏非使用中", conditionInactiveHidden: "已隱藏",

@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { afterEach, expect, it } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
+import { Button, CollectionFilterMenu, defineUiSurface } from '@happier-dev/plugin-ui';
 import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
@@ -14,7 +14,8 @@ import {
 } from '../../settings/savedViews.js';
 import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
 import { useTriageViewsControl } from './control.js';
-import { pressToolbarMenuItem } from '../shell/toolbarMenus.test-support.js';
+import { useTriageFilterV1 } from '../filters/rail.js';
+import { filterMenuItem } from '../shell/toolbarMenus.test-support.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -22,7 +23,7 @@ afterEach(async () => { for (const fixture of mounted.splice(0)) await fixture.d
 
 async function typeName(value: string) {
   // The semantic testkit has no typing action; use the real DOM input boundary.
-  const input = document.querySelector('input');
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="View name"]');
   expect(input).not.toBeNull();
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
@@ -36,7 +37,7 @@ it('withdraws Triage’s private naming draft when the captured Account host cha
   const pendingA = new Promise<void>((resolve) => { acceptA = resolve; });
   function TriageControl({ account }: { account: 'a' | 'b' }) {
     const boundary = accounts[account];
-    const { control, details } = useTriageViewsControl({
+    const { menu, details } = useTriageViewsControl({
       views: [], selectedViewId: null, status: 'unsaved', namesUnavailableSources: false,
       busy: false, unavailableReason: null, unreadable: false, notice: null,
       text: (_key, fallback) => fallback,
@@ -54,7 +55,12 @@ it('withdraws Triage’s private naming draft when the captured Account host cha
       },
       onRenameView: async () => false, onUpdateView: () => undefined, onDeleteView: () => undefined,
     });
-    return <>{control}{details}</>;
+    // The views are the filter menu's last section; Triage's filter carries them.
+    const filter = useTriageFilterV1({
+      facets: [], views: menu, doneLabel: 'Show results',
+      onToggleFilterValue: () => undefined, onClearFacet: () => undefined, onClearFilters: () => undefined,
+    });
+    return <><CollectionFilterMenu filter={filter} trigger="funnel" />{details}</>;
   }
   const surface = defineUiSurface((context) => {
     const [account, setAccount] = React.useState<'a' | 'b'>('a');
@@ -75,15 +81,19 @@ it('withdraws Triage’s private naming draft when the captured Account host cha
   }); });
   mounted.push(fixture);
   const press = async (name: string) => { await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); }); };
-  await pressToolbarMenuItem(fixture, 'Views', 'menuitem', 'Save as new view');
+  const saveAsView = async () => {
+    const item = await filterMenuItem(fixture, 'menuitem', { name: 'Save current filters as a view…' });
+    await act(async () => { await fixture.press(item); });
+  };
+  await saveAsView();
   await typeName('Private Account A');
   await press('Save view');
   await press('Switch Account');
   expect(await fixture.queryByRole('textbox', { name: 'View name' })).toBeUndefined();
-  await pressToolbarMenuItem(fixture, 'Views', 'menuitem', 'Save as new view');
+  await saveAsView();
   await typeName('Private Account B');
   await act(async () => { acceptA?.(); });
-  expect(document.querySelector('input')?.value).toBe('Private Account B');
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="View name"]')?.value).toBe('Private Account B');
   expect(accounts.a.read(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1)).toMatchObject({ views: [{ label: 'Private Account A' }] });
   expect(accounts.b.read(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1)).toBeUndefined();
 });

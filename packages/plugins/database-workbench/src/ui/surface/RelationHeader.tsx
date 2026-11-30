@@ -58,12 +58,18 @@ export function RelationHeader(
       sort
         ? [
             {
-              id: 'sort',
-              label: sort.column,
-              valueLabel:
+              rowId: 'sort',
+              fieldId: sort.column,
+              field: sort.column,
+              whole: false,
+              operator: '',
+              operatorChoices: [],
+              value:
                 sort.direction === 'desc'
                   ? translate('plugins.database.sort.descending', 'descending')
                   : translate('plugins.database.sort.ascending', 'ascending'),
+              unknown: false,
+              removable: true,
             },
           ]
         : [],
@@ -144,15 +150,8 @@ export function RelationHeader(
             testIDPrefix="database-sort"
             tokens={sortTokens}
             onRemove={() => void location.navigate({ sort: [] })}
-            labels={{
-              remove: (column) =>
-                translate(
-                  'plugins.database.sort.clear',
-                  'Clear sort by {column}',
-                  { column },
-                ),
-              save: '',
-            }}
+            removeLabel={(column) =>
+              translate('plugins.database.sort.clear', 'Clear sort by {column}', { column })}
           />
         ) : null}
         <Stack grow />

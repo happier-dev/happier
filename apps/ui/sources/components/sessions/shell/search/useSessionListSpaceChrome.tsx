@@ -1,14 +1,19 @@
 import * as React from 'react';
 import type { View } from 'react-native';
-import { collectionConditionValueLabels } from '@happier-dev/plugin-ui/components';
+import {
+  collectionConditionValueLabels,
+  type CollectionConditionValueCountRequest,
+  type CollectionConditionValueCounts,
+} from '@happier-dev/plugin-ui/components';
 import { hasHappierCollectionSpacesStrip } from '@happier-dev/plugin-ui/presentation';
+import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 
-import { CollectionConditionTokens } from '@/components/ui/lists/collection/CollectionConditionTokens';
+import { ScopedFilterMenu, ScopedFilterTokens } from '@/components/ui/lists/collection/useCollectionConditionHeader';
 import { CollectionSpacesStrip } from '@/components/ui/lists/collection/CollectionSpacesStrip';
 import { useCollectionSpaceEditing } from '@/components/ui/lists/collection/useCollectionSpaceEditing';
 import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
 import type { SessionOrganizationProjection } from '@/sync/domains/session/organization/types';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 
 import {
   buildSessionListFilterAudienceOptions,
@@ -19,10 +24,10 @@ import { resolveSessionListFilterScopeAvailability } from './sessionListFilterEd
 import { buildSessionListFilterTagOptions } from './sessionListFilterTagOptions';
 import {
   buildSessionListConditionBindings,
-  restoreSessionListConditionToBase,
   buildSessionListConditionModel,
   resolveSessionListBaseConditionFields,
 } from './sessionListConditionFields';
+import { useSessionListFilter, type SessionListFilterEditorProps } from './SessionListFilterEditor';
 import { toStoredSessionListFilter } from './storedSessionListFilter';
 import { useProjectPickerOptions } from '@/components/projects/useProjectPickerOptions';
 import { buildSessionListFilterSectionOptions } from './useSessionListFilterLocalOptions';
@@ -42,7 +47,7 @@ export type SessionListConditionToken = Readonly<{
 /** Fields that are on or off read by their name alone ("Needs me"). */
 const TOGGLE_FIELDS: ReadonlySet<string> = new Set(['attention', 'coordinator', 'includeInactive']);
 
-/** The conditions the list shows beyond its space, in words: tokens, the save form's name and summary. */
+/** The conditions the list shows beyond its base, in words: the save form's name and summary. */
 export function useSessionListConditionTokens(
   controller: SessionListViewFilterController,
   organizationProjectionsByServerId: Readonly<
@@ -51,6 +56,7 @@ export function useSessionListConditionTokens(
   baseFilters: SessionListViewFilterController['filters'],
 ): readonly SessionListConditionToken[] {
   const projects = useProjectPickerOptions();
+  const language = usePreferredLanguage();
   return React.useMemo(() => {
     const labels = buildSessionListFilterEditorLabels();
     const baseIncludeInactive = baseFilters.includeInactive ?? true;
@@ -84,7 +90,7 @@ export function useSessionListConditionTokens(
       const field = row.operator === 'is_not' ? `${row.field.label} ${labels.conditions.operators.is_not}` : row.field.label;
       return [{ rowId: row.id, fieldId: row.fieldId, field, values }];
     });
-  }, [baseFilters, controller, organizationProjectionsByServerId, projects]);
+  }, [baseFilters, controller, language, organizationProjectionsByServerId, projects]);
 }
 
 const isToggleToken = (token: SessionListConditionToken) => TOGGLE_FIELDS.has(token.fieldId);
@@ -104,9 +110,9 @@ function suggestSpaceName(
 }
 
 /**
- * The Sessions column's space chrome (lab `clspaces`, `clfilter`): one owner for the strip, the filter
- * editor's open state and anchor, the condition tokens and the save/edit form. Every entry point — the
- * title menu, the strip, Find's filter button, ⌥F and the digit shortcuts — routes through it.
+ * The Sessions column's space chrome (lab `clspaces`, polish lab `filters:menu|tokens`): one owner for the strip, the
+ * filter menu (the funnel that ends Find's field) and its open state, the token line and the save/edit form. Every
+ * entry point — the title menu, View options, Find's funnel, ⌥F and the digit shortcuts — routes through it.
  */
 export function useSessionListSpaceChrome(
   input: Readonly<{
@@ -116,6 +122,12 @@ export function useSessionListSpaceChrome(
     >;
     /** The list owner's Add to space, assigned once the list's drag owner exists; read only during a carry. */
     spaceDropRef: React.RefObject<SessionSpaceDrop | null>;
+    /** Distinct matched work and its coverage, from the canonical visible projection (the phone sheet's way back). */
+    filterResult?: EntityListFilterResultV1;
+    conditionValueCounts?: CollectionConditionValueCounts;
+    onConditionValueCountRequest?: (request: CollectionConditionValueCountRequest | null) => void;
+    /** Opens the archived list; the active corpus passes it so Archived sits under Whose. */
+    onOpenArchived?: () => void;
   }>,
 ) {
   const { controller } = input;
@@ -128,12 +140,6 @@ export function useSessionListSpaceChrome(
     navigation.acknowledgeFilterOpenRequest();
   }, [navigation]);
 
-  const baseFilters = controller.defaultFilters;
-  const tokens = useSessionListConditionTokens(
-    controller,
-    input.organizationProjectionsByServerId,
-    baseFilters,
-  );
   const allTokens = useSessionListConditionTokens(
     controller,
     input.organizationProjectionsByServerId,
@@ -173,19 +179,57 @@ export function useSessionListSpaceChrome(
   });
   const { openSaveAs, openEdit, saveChanges, formOverlay: overlays } = editing;
   const stripReorder = React.useMemo(() => ({ entityKind: 'sessionWork' as const, invoke: editing.invoke }), [editing.invoke]);
-  const removeToken = React.useCallback(
-    (fieldId: string) => {
-      restoreSessionListConditionToBase(fieldId, {
-        filters: controller.filters,
-        base: baseFilters,
-        baseIncludeInactive: baseFilters.includeInactive ?? true,
-        updateFilters: controller.updateFilters,
-        setSource: controller.setSource,
-        setIncludeInactive: controller.setIncludeInactive,
-      });
-    },
-    [baseFilters, controller],
+
+  const { homeOptions, viewContext } = controller;
+  const audienceOptions = React.useMemo(
+    () => buildSessionListFilterAudienceOptions(homeOptions, viewContext),
+    [homeOptions, viewContext],
   );
+  const tagOptions = React.useMemo(() => buildSessionListFilterTagOptions({
+    homeOptions,
+    organizationProjectionsByServerId: organizationProjections,
+  }), [homeOptions, organizationProjections]);
+  // The Session words follow the reader's language.
+  const language = usePreferredLanguage();
+  const labels = React.useMemo(() => buildSessionListFilterEditorLabels(), [language]);
+  const openArchivedFromFilter = input.onOpenArchived;
+  // Leaving for the archived list closes the filter first.
+  const onOpenArchived = React.useMemo(() => openArchivedFromFilter ? () => {
+    setFilterOpen(false);
+    openArchivedFromFilter();
+  } : undefined, [openArchivedFromFilter]);
+  const titleMode = controller.fixedShow !== 'runs';
+  const editorProps = React.useMemo((): SessionListFilterEditorProps => ({
+    conditionValueCounts: input.conditionValueCounts,
+    onConditionValueCountRequest: input.onConditionValueCountRequest,
+    result: input.filterResult,
+    filters: controller.filters,
+    includeInactive: controller.includeInactive,
+    inactiveVisibilityAvailable: controller.corpusStorage === 'active',
+    queryEnabled: controller.queryEnabled,
+    followingAvailable: controller.followingAvailable,
+    sourceAvailable: controller.sourceAvailable,
+    homes: homeOptions,
+    audiences: audienceOptions,
+    teamAudienceContext: viewContext,
+    tags: tagOptions,
+    labels,
+    fixedHomeServerIds: controller.fixedHomeServerIds,
+    fixedAudienceKeys: controller.fixedAudienceKeys,
+    fixedShow: controller.fixedShow,
+    updateFilters: controller.updateFilters,
+    removeAuthoritativelyDeletedSelections: controller.removeAuthoritativelyDeletedSelections,
+    setIncludeInactive: controller.setIncludeInactive,
+    setSource: controller.setSource,
+    resetFilters: controller.resetFilters,
+    onOpenArchived,
+    // Tokens say what narrows the list beyond its space; removing one returns that field to the space's.
+    baseFilters: controller.defaultFilters,
+    baseIncludeInactive: controller.defaultFilters.includeInactive ?? true,
+    ...(titleMode ? { onSaveAsSpace: openSaveAs } : {}),
+  }), [audienceOptions, controller, homeOptions, input.conditionValueCounts, input.filterResult,
+    input.onConditionValueCountRequest, labels, onOpenArchived, openSaveAs, tagOptions, titleMode, viewContext]);
+  const filter = useSessionListFilter(editorProps, filterOpen);
 
   const shortcutLabels = React.useContext(KeyboardShortcutLabelsContext);
   const stripItems = React.useMemo(
@@ -233,20 +277,14 @@ export function useSessionListSpaceChrome(
       />
     ), [controller.fixedShow, controller.spacesEnabled, controller.selectedSpaceId, stripItems, navigation, openSaveAs, stripReorder, editSpace, wrapTabTarget]);
 
-  const conditionTokens = React.useMemo(() => tokens.map((token) => ({
-    id: token.fieldId,
-    label: token.field,
-    valueLabel: isToggleToken(token) ? token.field : token.values.join(', '),
-  })), [tokens]);
-  const filterTokens = React.useMemo(() =>
-    tokens.length === 0 ? null : (
-      <CollectionConditionTokens
-        testIDPrefix="session-list-filter"
-        tokens={conditionTokens}
-        onRemove={removeToken}
-        onSave={openSaveAs}
-      />
-    ), [openSaveAs, removeToken, tokens]);
+  // The funnel that ends Find's field: the one filter menu, opened by every entry point through `filterOpen`.
+  const filterMenu = React.useMemo((): React.ReactNode => (
+    <ScopedFilterMenu build={filter.build} trigger="funnel" activeCount={filter.activeCount}
+      open={filterOpen} onOpenChange={setFilterOpen} testID="session-list-filter-open" />
+  ), [filter.activeCount, filter.build, filterOpen]);
+  // Only what is on: no line at rest.
+  const filterTokens = React.useMemo(() => filter.activeCount === 0 ? null
+    : <ScopedFilterTokens build={filter.build} testIDPrefix="session-list-filter" />, [filter.activeCount, filter.build]);
 
   const selectedIndex = controller.spaces.findIndex((space) => space.id === controller.selectedSpaceId);
   const spaceCount = controller.spaces.length;
@@ -261,10 +299,12 @@ export function useSessionListSpaceChrome(
 
   return React.useMemo(() => ({
     navigation,
+    /** The header's bottom edge, where the save form hangs. */
     anchorRef,
     filterOpen,
     setFilterOpen,
-    activeCount: tokens.length,
+    activeCount: filter.activeCount,
+    filterMenu,
     strip,
     filterTokens,
     overlays,
@@ -272,7 +312,8 @@ export function useSessionListSpaceChrome(
     openEdit,
     saveChanges,
     spaceSwipe,
-  }), [spaceSwipe, anchorRef, filterOpen, filterTokens, navigation, openEdit, openSaveAs, overlays, saveChanges, strip, tokens.length]);
+  }), [spaceSwipe, anchorRef, filter.activeCount, filterMenu, filterOpen, filterTokens, navigation, openEdit, openSaveAs,
+    overlays, saveChanges, strip]);
 }
 
 export type SessionListSpaceChrome = ReturnType<

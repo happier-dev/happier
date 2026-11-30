@@ -57,13 +57,6 @@ type ReviewSpace = CollectionSpaceV1<'review'>;
 const MEMBERSHIP_ACTION = 'collection.space.membership.set';
 const REVIEW_DRAG_KINDS = ['artifact'] as const;
 const REVIEW_SPACE_ICON = createDefaultCollectionSpaceV1('review').icon;
-const REVIEW_FILTER_FIELD_ICONS = Object.freeze({
-  subjectKind: 'git-diff',
-  state: 'circle-half',
-  sourceKind: 'lightning',
-  needsDecision: 'hourglass',
-  updated: 'calendar',
-} as const);
 /** One Reviews draft for every mounted Reviews list. */
 const reviewsListDraft = createCollectionSpaceDraftStore<'review'>();
 
@@ -244,18 +237,21 @@ export function useReviewsSpaceHeader(
       fields: {
         subjectKind: {
           label: t('reviewWalkthrough.collection.fieldSubject'),
+          icon: 'review',
           valueOptions: (
             ['comparison', 'pull_request', 'repository'] as const
           ).map((value) => ({ value, label: reviewSubjectLabel(value) })),
         },
         state: {
           label: t('reviewWalkthrough.collection.fieldState'),
+          icon: 'neutral',
           valueOptions: (
             ['running', 'completed', 'partial', 'failed', 'cancelled'] as const
           ).map((value) => ({ value, label: reviewStateLabel(value) })),
         },
         sourceKind: {
           label: t('reviewWalkthrough.collection.fieldSource'),
+          icon: 'list',
           valueOptions: [
             {
               value: 'direct',
@@ -269,8 +265,9 @@ export function useReviewsSpaceHeader(
         },
         needsDecision: {
           label: t('reviewWalkthrough.collection.fieldPending'),
+          icon: 'attention',
         },
-        updated: { label: t('sessionsList.conditionUpdated') },
+        updated: { label: t('sessionsList.conditionUpdated'), icon: 'waiting' },
       },
     }),
     [],
@@ -307,7 +304,6 @@ export function useReviewsSpaceHeader(
     view,
     registry: reviewListFilterFieldsV1,
     bindings,
-    fieldIcons: REVIEW_FILTER_FIELD_ICONS,
     facets,
     // A loaded page is partial while the server supplies a continuation cursor.
     result: {

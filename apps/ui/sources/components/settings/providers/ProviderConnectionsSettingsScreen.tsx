@@ -154,12 +154,12 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
             sourceNames.set(source.contributionKey, source.providerName);
         }
         return {
-            status: { label: t('sessionsList.filtersStatus'), icon: 'circle-half' as const,
+            status: { label: t('sessionsList.filtersStatus'), icon: 'neutral' as const,
                 valueLabel: (value: string) => {
                     const key = PROVIDER_CONNECTION_STATUS_KEY[value as ProviderConnectionPresentationStatus];
                     return key ? t(key) : value;
                 } },
-            source: { label: t('sessionsList.filtersSource'), icon: 'cloud' as const, valueLabel: (value: string) => sourceNames.get(value) ?? value },
+            source: { label: t('sessionsList.filtersSource'), icon: 'list' as const, valueLabel: (value: string) => sourceNames.get(value) ?? value },
         };
     }, [heldCollection.found, data]);
     const filter = useSettingsColumnFilter({ column: 'providers', presented: active && !home,
@@ -443,14 +443,13 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
                 count={data ? shownCount : null}
                 headerAction={collection.total > 0 && !searchable ? <>{filter.filterButton}{addMenu}</> : addMenu}
                 strip={filter.tokenRow}
-                search={searchable ? { ...search, trailing: filter.filterButton, anchorRef: filter.searchAnchorRef } : null}
+                search={searchable ? { ...search, trailing: filter.filterButton } : null}
                 filters={filters}
             >
                 <CollectionIndexRow testID="settings-providers-all"
                     selected={pathname === PROVIDERS_COLLECTION_ROUTE}
                     onPress={() => { setRailView('all'); navigate('/(app)/settings/providers'); }} />
                 {rows}
-                {filter.editorOverlay}
             </CollectionList>
         );
     }
@@ -596,9 +595,9 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
                 <CollectionList
                     testID="settings-providers-screen"
                     strip={home ? null : filter.tokenRow}
-                    search={!home && searchable ? { ...search, trailing: filter.filterButton, anchorRef: filter.searchAnchorRef } : null}
+                    search={!home && searchable ? { ...search, trailing: filter.filterButton } : null}
                     filters={filters}
-                    scrollContent={<>{pageSections}{home ? null : filter.editorOverlay}</>}
+                    scrollContent={pageSections}
                 />
             </SettingSection>
             {/* Where no home stands beside a rail, the page still invites the providers to connect (lab tp:providers). */}

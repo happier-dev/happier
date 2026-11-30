@@ -103,7 +103,8 @@ import { HAPPIER_ITEM_DENSITY_ROW_HEIGHT, HAPPIER_ROW_CONTENT_POINTER_EVENTS, HA
 import { HappierRadioMark } from '../presentation/form/RadioMark.js';
 import { HAPPIER_DISCLOSURE_CHEVRON_METRICS, HappierDisclosureChevron } from '../presentation/collection/DisclosureChevron.js';
 import { ListCollectionControlContext, type ListCollectionControl } from './listCollectionControl.js';
-import { CollectionKeyCap, ListCollectionHeader, useListCollectionSearch, useListSelectionModeControl, type ListCollectionSearchToken } from './listCollectionHeader.js';
+import { CollectionKeyCap, ListCollectionFilterOpenerContext, ListCollectionHeader, useListCollectionSearch, useListSelectionModeControl } from './listCollectionHeader.js';
+import type { CollectionFilter } from './CollectionConditionEditor.js';
 import { CollectionDrawsSelectionBarContext, ListDefaultSelectionBar, ListMultiSelectionProvider, useListMultiSelectionStoreSnapshot } from './ListMultiSelection.js';
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
 import { DetailsPane, DetailsPaneBody, PushedDetailHeader, PushedDetailLeadContextInternal, useDetailsPanePlacement, useDetailsPaneHostInstalled, usePushedDetailPageInternal, type PushedDetailHeaderPlacementInternal } from './DetailsPane.js';
@@ -700,14 +701,14 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    * `dashboard` 1232). Bounds both the Collection header and its list/table stage to that centered measure.
    */
   pageColumn?: keyof typeof HAPPIER_PAGE_METRICS.columnMaxWidthPx;
-  /** The List's search field; the model owns what matches. `tokens` are the narrowings in force, removable. */
+  /** The List's search field; the model owns what matches. `conditions` is the list's filter, said as tokens under it. */
   search?: Readonly<{
     label: string;
     value: string;
     onValueChange: (value: string) => void;
     onComposingValueChange?: (value: string | null) => void;
     placeholder?: string;
-    tokens?: readonly ListCollectionSearchToken[];
+    conditions?: CollectionFilter;
     /**
      * Placed by a `header` render: `fill` takes the whole width the render gives it (a dialog's tools row, where
      * the search is the row's last, growing field) instead of the toolbar's bounded width. `fixed` holds the narrowest
@@ -3291,7 +3292,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const openSearch = useCallback(() => openSearchRef.current(), []);
   const escapeEmptySearchRef = useRef<() => boolean>(() => false);
   const escapeEmptySearch = useCallback(() => escapeEmptySearchRef.current(), []);
-  const search = useListCollectionSearch(props.search, rootRef, compactToolbar, renderSearchToggle === undefined ? undefined : dismissSearch,
+  const search = useListCollectionSearch(props.search, rootRef, renderSearchToggle === undefined ? undefined : dismissSearch,
     renderSearchToggle === undefined ? undefined : openSearch, escapeEmptySearch);
   const searchDisclosure = useHappierSearchDisclosure(search.query, renderSearchToggle === undefined ? undefined : search.clear);
   dismissSearchRef.current = searchDisclosure.close;
@@ -3734,6 +3735,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const toolbarHeader = header == null ? header : (
     <PageColumn maxWidthPx={pageColumnMaxWidthPx}>
       <CollectionToolbarCompactContext.Provider value={compactToolbar}>
+        <ListCollectionFilterOpenerContext.Provider value={search.filterOpenerRef}>
         <CollectionToolbarOverflowContext.Provider value={toolbarFit}>
         <CollectionToolbarStatusOutletContext.Provider value={statusOutlet}>
         <CollectionTitleLineLendContext.Provider value={titleLineLend}>
@@ -3754,6 +3756,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         </CollectionTitleLineLendContext.Provider>
         </CollectionToolbarStatusOutletContext.Provider>
         </CollectionToolbarOverflowContext.Provider>
+        </ListCollectionFilterOpenerContext.Provider>
       </CollectionToolbarCompactContext.Provider>
     </PageColumn>
   );

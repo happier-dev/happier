@@ -57,7 +57,7 @@ function importsOnlyNeutralPresentationContract(source: string, contract: 'field
       : contract === 'conditionJson' ? { JsonValue: true }
       : contract === 'conditionModel' ? { EntityFilterEvaluatorV1: true,
         EntityFilterFieldKindV1: true, EntityFilterRegistryV1: true, EntityFilterConditionOperatorV1: true }
-        : contract === 'conditionEditor' ? { EntityListFilterResultV1: true, EntityFilterConditionOperatorV1: true }
+        : contract === 'conditionEditor' ? { EntityFilterConditionOperatorV1: true }
       : contract === 'themeSurface' ? { PluginUiThemeV1: true, SurfaceAddress: true }
       : contract === 'themeBinding'
         ? { THEME_SURFACE_REGISTRY: false, SurfaceAddress: true, SurfaceId: true, ThemeSurfaceState: true }
@@ -221,7 +221,7 @@ describe('author package boundary', () => {
   it('admits only the erased condition registry/model types, never SDK runtime or transport', () => {
     const json = "\nimport type { JsonValue } from '@happier-dev/plugin-sdk';";
     const model = "import type { EntityFilterEvaluatorV1, EntityFilterFieldKindV1, EntityFilterRegistryV1, EntityFilterConditionOperatorV1 } from '@happier-dev/plugin-sdk/ui';" + json;
-    const editor = "import type { EntityListFilterResultV1, EntityFilterConditionOperatorV1 } from '@happier-dev/plugin-sdk/ui';" + json;
+    const editor = "import type { EntityFilterConditionOperatorV1 } from '@happier-dev/plugin-sdk/ui';" + json;
     for (const [source, contract] of [[model, 'conditionModel'], [editor, 'conditionEditor']] as const) {
       expect(importsOnlyNeutralPresentationContract(source, contract)).toBe(true);
       expect(importsOnlyNeutralPresentationContract(source.replace('import type', 'import'), contract)).toBe(false);

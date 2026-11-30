@@ -105,24 +105,22 @@ type DiscussionListItem = DiscussionActivityItem
 /** What the Discussions column shows (lab T2-A filter): everything, or only what needs you, unread or archived. */
 type DiscussionColumnFilter = 'all' | 'needs_you' | 'unread' | 'archived' | 'commentsOnItems';
 
-/** The Discussion fields' words in the shared condition editor (R9): Status, Needs you, Unread. */
+/** The Discussion fields' words and glyphs in the shared filter menu (R9): Status, Needs you, Unread. */
 function buildDiscussionConditionBindings(): CollectionConditionBindings {
     const needsYou = t('session.collaboration.discussion.home.needsYou');
     const unread = t('session.collaboration.discussion.home.filterUnread');
     const itemComments = t('session.collaboration.discussion.controls.commentsOnItems');
     return { fields: {
-        state: { label: t('sessionsList.filtersStatus'), valueOptions: [
+        state: { label: t('sessionsList.filtersStatus'), icon: 'neutral', valueOptions: [
             { value: 'active', label: t('sessionsList.conditionActive') },
             { value: 'archived', label: t('session.collaboration.discussion.archived') },
         ] },
-        attention: { label: needsYou, valueOptions: [{ value: true, label: needsYou }] },
-        unreadOnly: { label: unread, valueOptions: [{ value: true, label: unread }] },
-        commentsOnItems: { label: itemComments, valueOptions: [{ value: true, label: itemComments }] },
+        attention: { label: needsYou, icon: 'attention', valueOptions: [{ value: true, label: needsYou }] },
+        unreadOnly: { label: unread, icon: 'mention', valueOptions: [{ value: true, label: unread }] },
+        commentsOnItems: { label: itemComments, icon: 'conversations', valueOptions: [{ value: true, label: itemComments }] },
     } };
 }
 const DISCUSSION_SPACE_ICON = { kind: 'icon', name: 'conversations' } as const;
-/** The Discussions registry's field marks in the filter editor. */
-const DISCUSSION_FILTER_FIELD_ICONS = Object.freeze({ state: 'circle-half', attention: 'hand', unreadOnly: 'envelope', commentsOnItems: 'conversations' } as const);
 
 /** Summary facts stay held by the repository; attention exists only where the current scoped join knows it. */
 function discussionListFilterFacts(row: DiscussionOpenedSummaryV1, attention?: DiscussionListRow): DiscussionListFilterFactsV1 {
@@ -387,7 +385,6 @@ function DiscussionsListReady(props: Readonly<{
             spacesReady: view.spacesReady, spaceSettingsScope: view.spaceSettingsScope, filters, setFilters: view.setFilters },
         registry: discussionListFilterFieldsV1,
         bindings: conditionBindings,
-        fieldIcons: DISCUSSION_FILTER_FIELD_ICONS,
         facets: discussionFacets,
         ...(column && view.bound && view.spacesReady ? { readHeldFacts } : {}),
         result: projection.filterResult,

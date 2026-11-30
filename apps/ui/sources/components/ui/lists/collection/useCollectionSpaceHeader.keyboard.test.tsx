@@ -55,7 +55,7 @@ describe('focused collection header commands', () => {
             const workHeader = useCollectionSpaceHeader({ entityKind: 'workflow', testIDPrefix: 'work', defaultName: 'Workflows', view: { ...work, setFilters: filters => work.update({ filters }) }, registry: workflowListFilterFieldsV1, bindings: {}, defaultIcon: workflow.icon, keyboardEnabled: focus === 'workflow' });
             const talkHeader = useCollectionSpaceHeader({ entityKind: 'discussion', testIDPrefix: 'talk', defaultName: 'Discussions', view: { ...talk, setFilters: filters => talk.update({ filters }) }, registry: discussionListFilterFieldsV1, bindings: {}, defaultIcon: discussion.icon, keyboardEnabled: focus === 'discussion' });
             selected = [work.selectedSpaceId, talk.selectedSpaceId];
-            return <>{workHeader.titleControl}{workHeader.overlays}{talkHeader.titleControl}{talkHeader.overlays}</>;
+            return <>{workHeader.titleControl}{workHeader.filterButton}{workHeader.overlays}{talkHeader.titleControl}{talkHeader.filterButton}{talkHeader.overlays}</>;
         }
         const element = (focus: 'workflow' | 'discussion') => <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}><KeyboardShortcutProvider handlers={{}}><Headers focus={focus} /></KeyboardShortcutProvider></HappierUiPlatformProvider>;
         try {
@@ -63,8 +63,8 @@ describe('focused collection header commands', () => {
             await act(async () => { expect(command!('sessionList.space.select2')).toBe(true); });
             await vi.waitFor(() => expect(selected).toEqual(['workflow-second', 'all-discussions']));
             await act(async () => { expect(command!('sessionList.filter.open')).toBe(true); });
-            expect(screen.findByTestId('work-editor')).not.toBeNull();
-            expect(screen.findByTestId('talk-editor')).toBeNull();
+            expect(menuOpen(screen, 'work')).toBe(true);
+            expect(menuOpen(screen, 'talk')).toBe(false);
             await act(async () => { account.replaceSettings(settingsParse({
                 ...account.persistedSettings,
                 keyboardShortcutOverridesV1: { 'sessionList.space.select2': [{ binding: 'Ctrl+Shift+2' }] },
@@ -78,7 +78,12 @@ describe('focused collection header commands', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, discussionSpacesEnabled: false })); });
             expect(command!('sessionList.space.select1')).toBe(false);
             await act(async () => { expect(command!('sessionList.filter.open')).toBe(true); });
-            expect(screen.findByTestId('talk-editor')).not.toBeNull();
+            expect(menuOpen(screen, 'talk')).toBe(true);
         } finally { standardCleanup(); await account.dispose(); browser.restore(); }
     });
 });
+
+/** Whether a header's one filter menu (its funnel) is open. */
+function menuOpen(screen: Awaited<ReturnType<typeof renderScreen>>, prefix: string): boolean {
+    return screen.findAll(node => node.props.testID === `${prefix}-filter-open` && typeof node.props.build === 'function')[0]?.props.open === true;
+}

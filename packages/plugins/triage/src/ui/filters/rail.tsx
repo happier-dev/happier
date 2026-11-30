@@ -1,10 +1,9 @@
 import { TRIAGE_LIST_SORT_DIRECTIONS_V1, type TriageListSortFieldV1, type TriageListSortV1 } from '@happier-dev/triage-protocol/v1';
 import * as React from 'react';
-import { View } from 'react-native';
 import {
-  CollectionConditionEditor, HAPPIER_COLLECTION_CONDITION_EDITOR_METRICS, Select, useHappierCollectionLayout,
-  type CollectionConditionEdit, type CollectionConditionModel, type CollectionToolbarProps,
-  type EntityListFilterResultV1, type HappierCollectionConditionEditorLabels, type MenuGroup, type SheetMenuContentControls,
+  Select, useCollectionConditionEditorLabels, useHappierCollectionLayout,
+  type CollectionConditionEdit, type CollectionConditionModel, type CollectionFilter, type CollectionFilterViews,
+  type CollectionToolbarProps, type IconName, type MenuGroup,
 } from '@happier-dev/plugin-ui';
 
 import {
@@ -26,19 +25,15 @@ import { TRIAGE_LIST_ORDERS_V1 } from '../../projection/listWindow.js';
  * which reducer action one press means — there is no Triage Pressable, chip
  * component, popover or focus handling in this file.
  *
- * **Filters live in the search field (owner 2026-11-06, lab `spfield` B).** No chips at rest: the funnel at the end
- * of the list's search field (plugin-ui `CollectionToolbar`) opens `TriageFilterSheet`, the shared condition editor
- * anchored under the field on a wide page and the shared sheet on a phone, so the portal, the initial focus,
- * dismissal, focus return, Escape and Android Back are the host's. Every selected value is said, and removable, as a
- * token on the quiet line under the toolbar (the shell's `searchTokens`).
+ * **One filter menu (owner 2026-11-30, polish lab `filters:menu`).** No chips at rest: the funnel at the end of the
+ * list's search field (plugin-ui `CollectionToolbar`), or F, opens the shared filter menu over Triage's facets
+ * (`useTriageFilterV1`): "Add filter…", each facet with its glyph opening its values, and the saved views as its last
+ * section. It is anchored under the field on a wide page and the shared sheet on a phone, so the portal, the initial
+ * focus, dismissal, focus return, Escape and Android Back are the host's. Every selected value is said, and editable
+ * in place, as a token on the quiet line under the toolbar (the shell's `search.conditions`).
  *
- * **Views and Order stay separate on a wide page.** The table puts Order in its title
- * column; list and board keep the toolbar control. They are separate lens questions —
- * which saved lens this is, and which ladder ranks it.
- *
- * **One filter UI at every width.** The funnel opens the SAME condition editor (`TriageFilterSheet`) wide and
- * folded; on a phone's sheet it is finished by "Show N results". When the toolbar folds, Order and Smart order join ⋯
- * as radio groups (`readTriageOrderChoicesV1`). Views stays in the toolbar at every width.
+ * **Order stays its own question.** The table puts Order in its title column; list and board keep the toolbar
+ * control. When the toolbar folds, Order and Smart order join ⋯ as radio groups (`readTriageOrderChoicesV1`).
  */
 
 /** The wide row's ordering controls beside the search; the filters open from the search field's funnel. */
@@ -168,7 +163,7 @@ export function readTriageOrderChoicesV1(props: Readonly<{
 }
 
 /**
- * The folded editor's one way back to the list, saying what it shows. Coverage is the window owner's fact, including
+ * The phone sheet's one way back to the list, saying what it shows. Coverage is the window owner's fact, including
  * a cold/unavailable window: filtering never turns a loaded subset into an authoritative total.
  */
 export function readTriageFilterDoneLabelV1(props: Readonly<{
@@ -200,6 +195,7 @@ export function readTriageFilterConditionModelV1(facets: readonly TriageFilterFa
   const fields = shown.map((facet) => ({
     id: facet.facet,
     label: facet.label,
+    icon: TRIAGE_FACET_GLYPHS[facet.facet],
     kind: 'set' as const,
     operators: ['is' as const],
     valueOptions: [
@@ -218,6 +214,11 @@ export function readTriageFilterConditionModelV1(facets: readonly TriageFilterFa
     }),
   };
 }
+
+/** Each facet's glyph in the filter menu and on its token (its declaration, beside its label). */
+const TRIAGE_FACET_GLYPHS = {
+  sources: 'list', types: 'board', scopes: 'target', states: 'neutral', attention: 'attention', labels: 'tag', ready: 'check',
+} as const satisfies Record<TriageFilterFacetPlanV1['facet'], IconName>;
 
 /** One editor edit as the reducer actions it means: the option values it adds or drops, a facet emptied, or all. */
 function applyTriageFilterEdit(
@@ -239,83 +240,30 @@ function applyTriageFilterEdit(
   }
 }
 
-function readTriageConditionLabelsV1(text: TriageTextResolverV1): HappierCollectionConditionEditorLabels {
-  return {
-    title: text('plugins.triage.surface.filters.condition.title', 'Filter'),
-    clear: text('plugins.triage.surface.filters.condition.clear', 'Clear'),
-    add: text('plugins.triage.surface.filters.condition.add', 'Add filter'),
-    addSearch: text('plugins.triage.surface.filters.condition.addSearch', 'Filter by…'),
-    or: text('plugins.triage.surface.filters.condition.or', 'or'),
-    operators: {
-      is: text('plugins.triage.surface.filters.condition.is', 'is'),
-      is_not: text('plugins.triage.surface.filters.condition.isNot', 'isn\u2019t'),
-      before: text('plugins.triage.surface.filters.condition.before', 'before'),
-      after: text('plugins.triage.surface.filters.condition.after', 'after'),
-      between: text('plugins.triage.surface.filters.condition.between', 'between'),
-      unavailable: text('plugins.triage.surface.filters.condition.unavailable', 'unavailable'),
-    },
-    remove: (field) => text('plugins.triage.surface.filters.condition.remove', 'Remove {field}').replace('{field}', field),
-    count: (count) => (count === 1 ? text('plugins.triage.surface.filters.condition.countOne', '1 item')
-      : text('plugins.triage.surface.filters.condition.count', '{count} items').replace('{count}', String(count))),
-    countPartial: (count) => text('plugins.triage.surface.filters.condition.countPartial', '{count} loaded \u00b7 more may match')
-      .replace('{count}', String(count)),
-    saveAsSpace: text('plugins.triage.surface.filters.condition.saveAsView', 'Save as view'),
-    done: text('plugins.triage.surface.filters.condition.done', 'Done'),
-    noFields: text('plugins.triage.surface.filters.condition.noFields', 'Every filter is in use'),
-    noValues: text('plugins.triage.surface.filters.condition.noValues', 'No filters available'),
-  };
-}
-
-/** The editor's own width (lab `clfilter:filter`), the same as Sessions' and Workflows' filter popover. */
-const conditionEditorFrameStyle = { width: HAPPIER_COLLECTION_CONDITION_EDITOR_METRICS.width, maxWidth: '100%' } as const;
-
 type TriageFilterEditorPropsV1 = Readonly<{
   facets: readonly TriageFilterFacetPlanV1[];
-  text: TriageTextResolverV1;
   onToggleFilterValue: (selection: TriageFilterFacetValueV1) => void;
   onClearFacet: (facet: TriageFilterFacetPlanV1['facet']) => void;
   onClearFilters: () => void;
-  result: EntityListFilterResultV1 | undefined;
 }>;
 
 /**
- * The one filter form (`CollectionConditionEditor`, the editor Sessions and Workflows use): what narrows the list as
- * "Field is value" rows, Add filter for another facet, Clear. The wide Filters popover and the folded sheet both draw
- * this, so there is one filter UI at every width.
+ * Triage's filter for the shared filter menu and token line: its facets as conditions (one `set` field each, with its
+ * glyph), its saved views as the menu's last section, and the phone sheet's way back ("Show 9 results").
  */
-function TriageFilterEditor(props: TriageFilterEditorPropsV1 & Readonly<{
-  done?: Readonly<{ label: string; onPress: () => void }>;
-  maxHeight?: number;
-}>): React.ReactElement {
-  const { facets, onClearFacet, onClearFilters, onToggleFilterValue, result, text } = props;
+export function useTriageFilterV1(props: TriageFilterEditorPropsV1 & Readonly<{
+  views?: CollectionFilterViews;
+  doneLabel: string;
+}>): CollectionFilter {
+  const { facets, onClearFacet, onClearFilters, onToggleFilterValue, views, doneLabel } = props;
+  const labels = useCollectionConditionEditorLabels();
   const model = React.useMemo(() => readTriageFilterConditionModelV1(facets), [facets]);
-  const labels = React.useMemo(() => readTriageConditionLabelsV1(text), [text]);
   const onChange = React.useCallback((edit: CollectionConditionEdit) => {
     applyTriageFilterEdit(facets, edit, { onToggleFilterValue, onClearFacet, onClearFilters });
   }, [facets, onClearFacet, onClearFilters, onToggleFilterValue]);
-  return (
-    <CollectionConditionEditor model={model} labels={labels} onChange={onChange}
-      {...(result === undefined ? {} : { result })}
-      {...(props.done === undefined ? {} : { onDone: props.done.onPress, doneLabel: props.done.label })}
-      {...(props.maxHeight === undefined ? {} : { maxHeight: props.maxHeight })} />
-  );
-}
-
-/**
- * The folded toolbar's Filters (`CollectionToolbar` `refine.sheet`): the same editor in the shared sheet, which it
- * titles itself ("Filter · Clear"), finished by the one primary that says what the list now shows. Anchored (a desktop
- * row that folded), it keeps the popover's editor width.
- */
-export function TriageFilterSheet(props: TriageFilterEditorPropsV1 & Readonly<{
-  controls: SheetMenuContentControls;
-  doneLabel: string;
-}>): React.ReactElement {
-  const { controls, doneLabel, ...editor } = props;
-  // The one way back says what the list now shows ("Show 9 results"), so the editor's own count is not said again.
-  // The one way back says what the list now shows ("Show 9 results"), so the editor's own count is not said again.
-  const body = <TriageFilterEditor {...editor} result={undefined} done={{ label: doneLabel, onPress: controls.close }}
-    maxHeight={controls.maxHeight} />;
-  return controls.sheet ? body : <View style={conditionEditorFrameStyle}>{body}</View>;
+  return React.useMemo(() => ({
+    model, labels, onChange, doneLabel, testID: 'triage-filter', ...(views === undefined ? {} : { views }),
+  }), [doneLabel, labels, model, onChange, views]);
 }
 
 /**

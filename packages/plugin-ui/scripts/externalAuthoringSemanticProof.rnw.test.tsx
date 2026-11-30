@@ -236,7 +236,8 @@ describe('external author semantic proof', () => {
       surface: externalAuthoringSemanticSurface,
       surfaceContext: createSurfaceContextFixture(),
       subPath: location,
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      // The filter is a menu: present it inline while open, as the app host presents it in its portal.
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
         replacePageLocation: ({ subPath }) => { location = subPath; return subPath; },
         executeAction: async () => { actions += 1; return null; },
@@ -245,26 +246,33 @@ describe('external author semantic proof', () => {
       },
     });
     let fixture = await mount();
-    const click = async (selector: string) => {
-      const element = document.querySelector<HTMLElement>(selector);
-      expect(element).not.toBeNull();
-      await act(async () => { element!.click(); });
+    // Text entry is a DOM boundary; the semantic testkit supports presses only.
+    const type = async (selector: string, value: string) => {
+      const field = document.querySelector<HTMLInputElement>(selector);
+      expect(field).not.toBeNull();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        field!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
     };
     const choices = async () => (await fixture.getAllByRole('radio')).filter(row => row.name?.startsWith('Choose ')).map(row => row.name);
     try {
       expect(await choices()).toEqual([expect.stringContaining('Choose Current review'), 'Choose Terminal review', 'Choose Release review']);
-      await fixture.press(await fixture.getByRole('button', { name: 'Edit release filter' }));
-      await click('[data-testid^="collection-filter-field:"]');
-      await click('[data-testid^="collection-filter-value:"][data-testid$=":ready"]');
+      // The one filter menu: its search reaches the stage's values, and a check applies at once.
+      await fixture.press(await fixture.getByRole('button', { name: 'Filter' }));
+      await type('input[placeholder="Add filter…"]', 'Ready');
+      await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Ready · Release stage' }));
       expect(await choices()).toEqual(['Choose Release review']);
       expect(location).toBe('');
-      await fixture.press(await fixture.getByRole('button', { name: 'Save release filter' }));
+      // Cleared, the search shows the whole menu again, its saved views last.
+      await type('input[placeholder="Add filter…"]', '');
+      await fixture.press(await fixture.getByRole('menuitem', { name: 'Save current filters as a view…' }));
       expect(location).not.toBe('');
       const savedLocation = location;
       await fixture.dispose();
       fixture = await mount();
       expect(await choices()).toEqual(['Choose Release review']);
-      await fixture.press(await fixture.getByRole('button', { name: 'Edit release filter' }));
+      // What is on is said once, as the stage's token under the filter.
       await expect(fixture.getByText('Release stage')).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Withdraw release field' }));
       await expect(fixture.queryByText('Release stage')).resolves.toBeUndefined();

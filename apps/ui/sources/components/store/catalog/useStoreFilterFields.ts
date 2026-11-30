@@ -17,7 +17,7 @@ export function useStoreFilterFields(curation: RegistryCuration['curation'], pre
     const localize = useProjectedPluginLocalizedTextResolver();
     const sourceLabel = t('capabilities.store.catalogLabel');
     const source = React.useMemo<SettingsColumnFilterField>(() => ({
-        label: sourceLabel, icon: 'cloud', valueLabel: value => sources.find(candidate => candidate.id === value)?.title
+        label: sourceLabel, icon: 'list', valueLabel: value => sources.find(candidate => candidate.id === value)?.title
             ?? pluginSources.get(value) ?? value,
     }), [sourceLabel, sources, pluginSources]);
     return React.useMemo(() => {
@@ -28,14 +28,14 @@ export function useStoreFilterFields(curation: RegistryCuration['curation'], pre
             for (const job of page.discovery.jobs) jobs.set(storeEditorialGroupKey(page.sourceId, job.id), job.title);
         }
         return {
-            kind: { label: t('capabilities.store.search.kind'), icon: 'squares-four' as const, valueLabel: value => {
+            kind: { label: t('capabilities.store.search.kind'), icon: 'board' as const, valueLabel: value => {
                 if (Object.hasOwn(storeKinds, value)) return kindCopy(value as StoreKind).title;
                 const contribution = contributedKinds?.[value];
                 return contribution ? localize(contribution.pluginId, contribution.definition.title) : value;
             } },
             source,
-            category: { label: t('capabilities.store.search.category'), icon: 'stack' as const, valueLabel: value => categories.get(value) ?? value },
-            job: { label: t('capabilities.store.discover.jobsTitle'), icon: 'list-checks' as const, valueLabel: value => jobs.get(value) ?? value },
+            category: { label: t('capabilities.store.search.category'), icon: 'tag' as const, valueLabel: value => categories.get(value) ?? value },
+            job: { label: t('capabilities.store.discover.jobsTitle'), icon: 'task' as const, valueLabel: value => jobs.get(value) ?? value },
         };
     }, [curation, source, contributedKinds, localize]);
 }

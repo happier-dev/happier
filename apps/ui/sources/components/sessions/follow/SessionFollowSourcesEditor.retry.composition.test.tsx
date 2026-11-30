@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { checkCollectionFilterValue } from '@/dev/testkit/harness/collectionFilterDriver';
 import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createMachineFixture, createRootLayoutFeaturesResponse, createSessionFixture,
     createSessionListRenderableSessionFixture, flushHookEffects, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
@@ -164,9 +165,8 @@ it('reads its saved rule filter and Include again result back into the open edit
         await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId(row)).toBeTruthy(); });
         await screen.pressByTestIdAsync(row);
         await screen.pressByTestIdAsync(`${row}-filter`);
-        await screen.pressByTestIdAsync('collection-filter-field:statuses');
-        await screen.pressByTestIdAsync('collection-filter-value:statuses:failed');
-        await screen.pressByTestIdAsync('collection-filter-done');
+        await checkCollectionFilterValue(screen.root, 'session-list-stored-filter-open', 'statuses', 'failed');
+        await screen.pressByTestIdAsync('session-list-stored-filter-done');
         await vi.waitFor(() => expect(rule.version).toBe(4));
         await vi.waitFor(() => expect(screen.findAllByTestId(`${row}-filter`).find(node => typeof node.props.onPress === 'function')?.props.disabled).toBe(false));
         expect(rule.content.t === 'plain' ? rule.content.v.filter.statuses?.include : null).toContain('failed');
@@ -269,10 +269,7 @@ it('acquires one private census for Following rule counts, draft edits, and a ne
         await screen.pressByTestIdAsync(row('payments'));
         await screen.pressByTestIdAsync(`${row('payments')}-filter`);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('count=1001'));
-        await screen.pressByTestIdAsync('collection-filter-field:statuses');
-        await screen.pressByTestIdAsync('collection-filter-value:statuses:failed');
-        // Its value field folds the values it opened.
-        await screen.pressByTestIdAsync('collection-filter-condition:statuses:is:value');
+        await checkCollectionFilterValue(screen.root, 'session-list-stored-filter-open', 'statuses', 'failed');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('count=0'));
         expect(censusReads()).toBe(1);
         await screen.pressByTestIdAsync(`${row('payments')}-filter-back`);

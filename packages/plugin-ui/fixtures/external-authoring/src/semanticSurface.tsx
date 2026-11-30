@@ -37,8 +37,8 @@ import {
 import { useHappierUiAccessibility, useHappierUiLocalization } from '@happier-dev/plugin-ui/environment';
 import {
   CountedDisclosureItem, ItemAddRow, FloatingFrame as AuthorFloatingFrame, TechnicalDetailsDisclosure, HAPPIER_BALANCED_TEXT_WRAP,
-  CollectionConditionEditor, conditionModelFromFilter, applyCollectionConditionEdit, compileEntityListFilterV1,
-  type TechnicalDetailsLine, type CollectionConditionEditorProps,
+  CollectionFilterMenu, CollectionConditionTokens, useCollectionConditionEditorLabels, conditionModelFromFilter,
+  applyCollectionConditionEdit, compileEntityListFilterV1, type TechnicalDetailsLine, type CollectionFilter,
   CodeEditor, type CodeEditorCompletionItem, type CodeEditorCompletionPosition,
   type CodeEditorCompletionSource, type CodeEditorSelectionRange, type CollectionColumnsBinding,
 } from '@happier-dev/plugin-ui/components';
@@ -106,12 +106,6 @@ export function ExternalAuthorBrandBoundary(props: Pick<HappierBrandMarkProps, '
 }
 
 const externalReviews = externalReleaseReviews;
-const releaseFilterLabels: CollectionConditionEditorProps['labels'] = {
-  title: 'Release filter', clear: 'Clear', add: 'Add filter', addSearch: 'Choose field', back: 'Back', or: 'or',
-  operators: { is: 'is', is_not: 'is not', before: 'before', after: 'after', between: 'between', unavailable: 'unavailable' },
-  remove: field => `Remove ${field}`, count: count => `${count} reviews`, countPartial: count => `${count} loaded`,
-  saveAsSpace: 'Save release filter', done: 'Done', noFields: 'No fields', noValues: 'No values',
-};
 const externalReviewReferences: readonly TechnicalDetailsLine[] = externalReviews.map((review) => ({
   key: review.id,
   label: review.title,
@@ -236,7 +230,6 @@ function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInpu
   const externalReleaseFieldCurrent = !isRecord(props.launchInput) || props.launchInput.releaseFieldCurrent !== false;
   const [releaseFieldWithdrawn, setReleaseFieldWithdrawn] = useState(false);
   const releaseFieldCurrent = externalReleaseFieldCurrent && !releaseFieldWithdrawn;
-  const [releaseFilterOpen, setReleaseFilterOpen] = useState(false);
   const [releaseSaveError, setReleaseSaveError] = useState(false);
   const releaseRegistry = useMemo(() => externalReleaseStageRegistry(releaseFieldCurrent), [releaseFieldCurrent]);
   const releaseConditions = useMemo(() => conditionModelFromFilter(releaseRegistry, releaseFilter, { fields: {
@@ -244,6 +237,19 @@ function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInpu
       { value: 'ready', label: 'Ready' }, { value: 'blocked', label: 'Blocked' }, { value: 'reviewing', label: 'Reviewing' },
     ] },
   } }), [releaseRegistry, releaseFilter]);
+  const filterWords = useCollectionConditionEditorLabels();
+  // The one filter menu and token line over the release stage; saving keeps the selection in this device's location.
+  const releaseFilterMenu = useMemo((): CollectionFilter => ({
+    model: releaseConditions, labels: filterWords,
+    onChange: edit => setReleaseFilter(current => applyCollectionConditionEdit(releaseRegistry, current, edit)),
+    views: { items: [], radioGroups: [], selectItem: () => false, onSave: () => { void (async () => {
+      setReleaseSaveError(false);
+      try {
+        const settled = await hostApi.replacePageLocation(`release-filter/${encodeURIComponent(JSON.stringify(releaseFilter))}`);
+        setReleaseFilter(readExternalReleaseFilterLocation(settled.subPath) ?? {});
+      } catch { setReleaseSaveError(true); }
+    })(); } },
+  }), [filterWords, hostApi, releaseConditions, releaseFilter, releaseRegistry]);
   const matchReleaseStage = useMemo(() => compileEntityListFilterV1(releaseRegistry, releaseFilter), [releaseRegistry, releaseFilter]);
   const filterReview = useCallback((review: (typeof externalReviews)[number]) => matchReleaseStage(review) === 'match', [matchReleaseStage]);
   const reviewModel = useHappierCollection({
@@ -402,19 +408,8 @@ function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInpu
       >
         {props.subPath === undefined ? null : <ItemGroup title="Release filter"
           description="Filter the held reviews and keep this selection on this device.">
-          <Item title="Review selection" accessory={<Button title="Edit release filter" variant="plain"
-            onPress={() => setReleaseFilterOpen(true)} />} />
-          {releaseFilterOpen ? <CollectionConditionEditor model={releaseConditions} labels={releaseFilterLabels}
-            onChange={edit => setReleaseFilter(current => applyCollectionConditionEdit(releaseRegistry, current, edit))}
-            onDone={() => setReleaseFilterOpen(false)}
-            onSaveAsSpace={async () => {
-              setReleaseSaveError(false);
-              try {
-                const settled = await hostApi.replacePageLocation(`release-filter/${encodeURIComponent(JSON.stringify(releaseFilter))}`);
-                setReleaseFilter(readExternalReleaseFilterLocation(settled.subPath) ?? {});
-                setReleaseFilterOpen(false);
-              } catch { setReleaseSaveError(true); }
-            }} /> : null}
+          <Item title="Review selection" accessory={<CollectionFilterMenu filter={releaseFilterMenu} trigger="funnel" />} />
+          <CollectionConditionTokens filter={releaseFilterMenu} testIDPrefix="external-release-filter" />
           <Item title="Release stage field" accessory={<Button variant="plain"
             title={releaseFieldWithdrawn ? 'Restore release field' : 'Withdraw release field'}
             disabled={!externalReleaseFieldCurrent}

@@ -5,7 +5,7 @@ import type { MenuItem } from '@happier-dev/plugin-ui/components';
 import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { resolveHappierMenuContent, resolveHappierMenuRadioGroups, resolveHappierMarkColor } from '@happier-dev/plugin-ui/presentation';
 import { useHappierUiTheme } from '@happier-dev/plugin-ui/environment';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuItem, type DropdownMenuSubmenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Avatar, Icon, TaskStatusGlyph, HappierStatusDot, Text } from '@happier-dev/plugin-ui/components';
 
 type PopoverInput = Parameters<PluginUiPresentationHost['renderPopover']>[0];
@@ -47,15 +47,27 @@ export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: 
             accessibilityLabel: item.action?.accessibilityLabel ?? [item.label, item.subtitle, item.meta].filter(Boolean).join(' · '),
             rightElement: <Text variant="meta" tone="secondary" value={item.meta} numberOfLines={1} />,
         }),
-        ...(item.submenu ? { submenu: { items: item.submenu.items.map(child => project(child)), title: item.submenu.title } } : {}),
+        ...(item.submenu ? { submenu: projectSubmenu(item.submenu) } : {}),
     });
+    const projectSubmenu = (submenu: NonNullable<MenuItem['submenu']>): DropdownMenuSubmenu => {
+        const content = submenu.content;
+        return {
+            items: submenu.items.map(child => project(child)),
+            title: submenu.title,
+            ...(submenu.search ? { search: true, searchPlaceholder: submenu.search.placeholder } : {}),
+            ...(submenu.emptyLabel === undefined ? {} : { emptyLabel: submenu.emptyLabel }),
+            ...(submenu.onOpen ? { onOpen: submenu.onOpen } : {}),
+            ...(content ? { renderContent: (layout) => content({ close: layout.requestClose, maxHeight: layout.maxHeight }) } : {}),
+        };
+    };
     const items = [
         ...source.ungroupedEntries.map(entry => project(entry.item)),
         ...source.groups.flatMap(group => group.entries.map(entry => project(entry.item, group.accessibilityLabel))),
     ];
     // The menu's own search field, keyboard and filtering (the same match the package uses) serve a searchable menu.
     return <DropdownMenu open={input.open} onOpenChange={open => { if (!open) input.onRequestClose(); }}
-        trigger={null} items={items} search={menu.search !== undefined} searchControl={menu.search} matchTriggerWidth={input.width === 'anchor'}
+        trigger={null} items={items} search={menu.search !== undefined} searchControl={menu.search}
+        {...(menu.search?.placeholder === undefined ? {} : { searchPlaceholder: menu.search.placeholder })} matchTriggerWidth={input.width === 'anchor'}
         placement={input.placement} popoverAnchorRef={input.anchorRef} popoverFocusReturnRef={input.focusReturnRef}
         popoverFollowScrollRef={input.followScrollRef} popoverAccessibilityLabel={input.sheet?.title ?? menu.accessibilityLabel}
         popoverSheetHeader={input.sheet?.header} popoverSheetFooter={input.sheet?.footer}

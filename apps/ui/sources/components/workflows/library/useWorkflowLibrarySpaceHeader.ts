@@ -20,14 +20,13 @@ function buildWorkflowConditionBindings(): CollectionConditionBindings {
     fields: {
       view: {
         label: t('workflows.destination.columns.view'),
+        icon: 'neutral',
         valueOptions: Object.entries(views).map(([value, label]) => ({ value, label })),
       },
     },
   };
 }
 const WORKFLOW_SPACE_ICON = { kind: 'icon', name: 'list' } as const;
-/** The Workflows registry's field mark in the filter editor. */
-const WORKFLOW_FILTER_FIELD_ICONS = Object.freeze({ view: 'circle-half' } as const);
 
 /**
  * The saved-space header of a Workflow library list (R9, R8-7): the title chevron, spaces strip, condition
@@ -72,7 +71,6 @@ export function useWorkflowLibrarySpaceHeader(
     },
     registry: workflowListFilterFieldsV1,
     bindings,
-    fieldIcons: WORKFLOW_FILTER_FIELD_ICONS,
     facets,
     ...(libraryView.spacesReady ? { readHeldFacts } : {}),
     result: libraryView.filterResult,

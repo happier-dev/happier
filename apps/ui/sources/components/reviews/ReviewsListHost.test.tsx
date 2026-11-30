@@ -4,6 +4,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readCollectionFilterProperty, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
@@ -470,8 +471,8 @@ describe('/reviews live host', () => {
             const byline = `${t('reviewWalkthrough.collection.subjectRepository')} · ${t('reviewWalkthrough.collection.stateCompleted')}`;
             expect(screen.findHostByTestId('reviews:row:review-live')?.props.accessibilityLabel)
                 .toBe(`${t('detailsSurface.review.title')} · ${pendingLabel} · ${byline} · ${formatShortRelativeTimeAt(1, Date.now())}`);
-            await screen.pressByTestIdAsync('reviews-space-filter-open');
-            expect(screen.getTextContent()).toContain(t('sessionsList.conditionCountPartial', { count: 1 }));
+            // A loaded page with more behind it is never stated as the count: the phone sheet's way back is a plain Done.
+            expect(readMountedCollectionFilter(screen.root, 'reviews-space-filter-open').doneLabel).toBe(t('sessionsList.filtersDone'));
             await screen.pressByTestIdAsync('reviews:row:review-live');
             expect(routerPush).toHaveBeenCalledWith(artifactViewRoute('review-live'));
             await act(async () => { screen.update(page(false)); });

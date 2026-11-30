@@ -15699,7 +15699,7 @@ const sessionListFilterTranslations = { ca: translated({
         conditionOpBefore: "abans de", conditionOpAfter: "després de", conditionOpBetween: "entre",
     conditionTimeFrom: "Des de", conditionTimeTo: "Fins a", conditionUnavailable: "no disponible", conditionNoFields: "Tots els filtres estan en ús", conditionUnder: "Sota", conditionBot: "Bot", conditionUpdated: "Actualitzat", conditionMachine: "Màquina", conditionAgent: "Agent", conditionOwner: "Propietari", conditionSection: "Secció", conditionBranch: "Branca", conditionInactiveShown: "Visibles",
         spacesSessionListSettings: "Configuració de la llista de sessions", conditionTitle: "Filtre", conditionClear: "Esborra",
-        conditionAdd: "Afegeix un filtre", conditionAddSearch: "Filtra per…", conditionRemove: ({ field }: { field: string }) => `Treu ${field}`,
+        conditionAdd: "Afegeix un filtre", conditionAddSearch: "Filtra per…", filterMenuSearch: "Afegeix un filtre…", filterValueSearch: ({ field }: { field: string }) => `${field}…`, filterNoValues: ({ field }: { field: string }) => `Encara no hi ha ${field.toLowerCase()}`, filterUnknownValue: ({ field }: { field: string }) => `${field}: desconegut`, filterViews: "Vistes", filterSaveView: "Desa els filtres actuals com a vista…", filterSaveAsView: "Desa com a vista", conditionRemove: ({ field }: { field: string }) => `Treu ${field}`,
         conditionOr: "o", conditionOpAre: "són", conditionOpIs: "és", conditionOpIsNot: "no és", conditionOpHasAny: "té algun",
         conditionWhose: "De qui", conditionWaitingOnYou: "T’espera",
         conditionSessionsAndRuns: "Sessions i execucions", conditionCoordinators: "Coordinadors", conditionHideInactive: "Amaga les inactives",

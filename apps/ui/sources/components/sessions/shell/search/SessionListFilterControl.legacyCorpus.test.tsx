@@ -1,5 +1,10 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+    buildCollectionConditionEditorLabels,
+    buildCollectionConditionMenu,
+    type CollectionFilter,
+} from '@happier-dev/plugin-ui/components';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
@@ -7,21 +12,10 @@ import { t } from '@/text';
 import { createSessionListSpaceChromeFixture } from './sessionListSpaceChromeTestFixture';
 import { createSessionListViewFilterDefaults } from './sessionListViewFilters';
 import type { SessionListViewFilterController } from './useSessionListViewFilterController';
-
-const editorControlSpy = vi.fn();
-
-vi.mock('./SessionListFilterEditorControl', () => ({
-    // The title menu's Filter submenu is covered by CollectionSpaceTitle's tests; here only the editor host is observed.
-    buildSessionListFilterSubmenu: (_editor: unknown, count: number) => ({ count, maxWidth: 356, maxHeight: 520, render: () => null }),
-    SessionListFilterEditorControl: (props: Readonly<Record<string, unknown>>) => {
-        editorControlSpy(props);
-        return React.createElement('SessionListFilterEditorControl', props);
-    },
-}));
+import { useSessionListSpaceChrome } from './useSessionListSpaceChrome';
 
 afterEach(() => {
     standardCleanup();
-    editorControlSpy.mockClear();
 });
 
 function controller(
@@ -62,59 +56,44 @@ function controller(
 // Prepare the real filter-control graph outside the behavioral budget.
 const { SessionListFilterControl } = await import('./SessionListFilterControl');
 
+const MENU_LABELS = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+
+/** The column's one filter, as its funnel menu builds it from the space chrome. */
+async function columnFilter(input: Readonly<{ controller: SessionListViewFilterController; onOpenArchived?: () => void }>) {
+    let filter: CollectionFilter | null = null;
+    function Column() {
+        const spaceDropRef = React.useRef(null);
+        const chrome = useSessionListSpaceChrome({ controller: input.controller, organizationProjectionsByServerId: {},
+            spaceDropRef, ...(input.onOpenArchived ? { onOpenArchived: input.onOpenArchived } : {}) });
+        const menu = chrome.filterMenu as React.ReactElement<{ build: (labels: typeof MENU_LABELS) => CollectionFilter }>;
+        filter = menu.props.build(MENU_LABELS);
+        return null;
+    }
+    await renderScreen(<Column />);
+    const menu = buildCollectionConditionMenu(filter!, { query: '' });
+    const fields = [...menu.items, ...menu.groups.flatMap((group) => group.items)];
+    return { filter: filter!, field: (id: string) => fields.find((item) => item.id === `collection-filter:${JSON.stringify(['field', id])}`) };
+}
+
 describe('SessionListFilterControl legacy corpus presentation', () => {
     it('labels the released owner/direct corpus truthfully and exposes no semantic query scopes', async () => {
-        await renderScreen(
-            <SessionListFilterControl spaceChrome={createSessionListSpaceChromeFixture()}
-                controller={controller()}
-                organizationProjectionsByServerId={{}}
-            />,
+        const screen = await renderScreen(
+            <SessionListFilterControl spaceChrome={createSessionListSpaceChromeFixture()} controller={controller()} />,
         );
-
-        const props = editorControlSpy.mock.lastCall?.[0] as Readonly<{
-            label: string;
-            editor: Readonly<{ queryEnabled: boolean }>;
-        }>;
         // The legacy corpus is named by its own declared label, never by the semantic scope's (copy: 93cdda7854
         // set the shared catalog's legacy wording to "My work"; this pins the key, not the words).
-        expect(props.label).toBe(t('sessionsList.filtersLegacyOwnerDirect'));
-        expect(props.editor.queryEnabled).toBe(false);
+        expect(screen.findByTestId('session-list-space-title')?.props.accessibilityLabel).toContain(t('sessionsList.filtersLegacyOwnerDirect'));
+        // Without exact filtered listing, Needs you is not a property the menu offers.
+        expect((await columnFilter({ controller: controller() })).field('attention')).toBeUndefined();
     });
 
     it('retains My work and semantic query scopes when exact filtered listing is available', async () => {
-        await renderScreen(
-            <SessionListFilterControl spaceChrome={createSessionListSpaceChromeFixture()}
-                controller={controller({ queryEnabled: true, corpusPresentation: 'semantic_query' })}
-                organizationProjectionsByServerId={{}}
-            />,
+        const semantic = controller({ queryEnabled: true, corpusPresentation: 'semantic_query' });
+        const screen = await renderScreen(
+            <SessionListFilterControl spaceChrome={createSessionListSpaceChromeFixture()} controller={semantic} />,
         );
-
-        const props = editorControlSpy.mock.lastCall?.[0] as Readonly<{
-            label: string;
-            editor: Readonly<{ queryEnabled: boolean }>;
-        }>;
-        expect(props.label).toBe('My work');
-        expect(props.editor.queryEnabled).toBe(true);
-    });
-
-    it('names the attention scope in the collapsed control label', async () => {
-        const base = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] });
-        await renderScreen(
-            <SessionListFilterControl spaceChrome={createSessionListSpaceChromeFixture()}
-                controller={controller({
-                    queryEnabled: true,
-                    corpusPresentation: 'semantic_query',
-                    filters: { ...base, attention: 'needs_my_attention' },
-                })}
-                organizationProjectionsByServerId={{}}
-            />,
-        );
-
-        const props = editorControlSpy.mock.lastCall?.[0] as Readonly<{ label: string; active: boolean }>;
-        // The collapsed chrome is the only place a compact host can say which facet
-        // shortened the list, and it is the control's accessible name as well.
-        expect(props.label).toBe('My work · Needs you');
-        expect(props.active).toBe(true);
+        expect(screen.findByTestId('session-list-space-title')?.props.accessibilityLabel).toContain('My work');
+        expect((await columnFilter({ controller: semantic })).field('attention')).toBeDefined();
     });
 
     it('says the attention filter in the same words in the title menu, its token and the collapsed control', async () => {
@@ -125,43 +104,21 @@ describe('SessionListFilterControl legacy corpus presentation', () => {
         expect(buildSessionListConditionLabels().fields.attention).toBe(menuWord);
     });
 
-    it('hands the Archived destination to the scope menu and reads the scope from the label, not the narrowed mark', async () => {
+    it('offers the Archived destination under Whose, and leaving for it closes the filter first', async () => {
         const openArchived = vi.fn();
-        const base = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] });
-        await renderScreen(
-            <SessionListFilterControl spaceChrome={createSessionListSpaceChromeFixture()}
-                controller={controller({
-                    queryEnabled: true,
-                    corpusPresentation: 'semantic_query',
-                    filters: { ...base, scope: 'all_accessible' },
-                })}
-                organizationProjectionsByServerId={{}}
-                onOpenArchived={openArchived}
-            />,
-        );
-
-        const props = editorControlSpy.mock.lastCall?.[0] as Readonly<{
-            label: string;
-            active: boolean;
-            editor: Readonly<{ onOpenArchived?: () => void; labels: Readonly<{ archived?: string }> }>;
-        }>;
-        expect(props.editor.onOpenArchived).toBe(openArchived);
-        expect(props.editor.labels.archived).toBeTruthy();
-        // A broader scope is already said by the label; "narrowed" is for facets beyond it.
-        expect(props.active).toBe(false);
+        const column = await columnFilter({
+            controller: controller({ queryEnabled: true, corpusPresentation: 'semantic_query', followingAvailable: true }),
+            onOpenArchived: openArchived,
+        });
+        const whose = await renderScreen(<>{column.field('scope')?.submenu?.content?.({ close: () => undefined, maxHeight: 400 })}</>);
+        await whose.pressByTestIdAsync('session-list-filter-editor:session-list-filters:option:destination:archived');
+        expect(openArchived).toHaveBeenCalledTimes(1);
     });
 
-    it('marks the inactive preference unavailable for the archived corpus', async () => {
-        await renderScreen(
-            <SessionListFilterControl spaceChrome={createSessionListSpaceChromeFixture()}
-                controller={controller({ corpusStorage: 'archived' })}
-                organizationProjectionsByServerId={{}}
-            />,
-        );
-
-        const props = editorControlSpy.mock.lastCall?.[0] as Readonly<{
-            editor: Readonly<{ inactiveVisibilityAvailable: boolean }>;
-        }>;
-        expect(props.editor.inactiveVisibilityAvailable).toBe(false);
+    it('offers no inactive choice on the archived corpus', async () => {
+        const archived = await columnFilter({ controller: controller({ corpusStorage: 'archived', queryEnabled: true }) });
+        expect(archived.field('includeInactive')).toBeUndefined();
+        const active = await columnFilter({ controller: controller({ queryEnabled: true }) });
+        expect(active.field('includeInactive')).toBeDefined();
     });
 });

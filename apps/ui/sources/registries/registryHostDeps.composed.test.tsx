@@ -1300,14 +1300,15 @@ it('opens a native catalog category with the only online Store Machine and one c
     expect(destination.searchParams.get('browserProfile')).toBe('selected-profile');
     expect(JSON.parse(destination.searchParams.get('machine')!)).toEqual({ serverId: 'srv_registry_native_category', machineId: 'category-machine' });
     await kindPage.unmount();
-    const { CollectionConditionTokens } = await import('@/components/ui/lists/collection/CollectionConditionTokens');
+    const { CollectionConditionTokens } = await import('@happier-dev/plugin-ui/components');
     const filteredPage = await renderScreen(<DestinationInstanceHost tabId="native-category-filter" ref={{ kind: 'plugins',
         params: { view: 'kind', kind: 'browserExtension', filters: JSON.stringify({ source: { include: ['builtin:chrome-web-store'], exclude: [] } }) } }}
         pathname="/plugins" focused visible navigation={navigation}>
         <AppPaneProvider><StoreScreen /></AppPaneProvider>
     </DestinationInstanceHost>);
     await waitForHomeGovernance(() => expect(filteredPage.findAllByType(Directory).flatMap(node => node.props.rows).map(row => row.title)).toContain('Dark Reader'));
-    expect(filteredPage.findAllByType(CollectionConditionTokens).flatMap(node => node.props.tokens)).toEqual([]);
+    // The route's source condition is stated by the kind page itself: no token line.
+    expect(filteredPage.findAllByType(CollectionConditionTokens)).toHaveLength(0);
     await filteredPage.unmount();
     const { StoreCategoryPage } = await import('@/components/store/discover/StoreDiscoverPages');
     const { StoreDirectory } = await import('@/components/store/discover/StoreDirectorySection');
