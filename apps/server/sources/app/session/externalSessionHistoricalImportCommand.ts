@@ -1428,15 +1428,6 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             if (job.state !== "importing") {
                 return errorResponse("invalid_state", "Historical import is not accepting batches.");
             }
-            const existingLocalIds = new Set(
-                (await tx.sessionMessage.findMany({
-                    where: {
-                        sessionId: session.id,
-                        localId: { in: command.items.map((item) => item.localId) },
-                    },
-                    select: { localId: true },
-                })).flatMap((message) => message.localId ? [message.localId] : []),
-            );
             const written = await writeHistoricalSessionMessageBatchInTx(tx, {
                 sessionId: session.id,
                 writeAuthority: "historical_import",
@@ -1470,21 +1461,17 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 job.acceptedThroughServerSeq ?? 0,
                 written.lastSeq ?? 0,
             );
-            const insertedMessages = written.messages.filter((message) => (
-                message.localId !== null
-                && !existingLocalIds.has(message.localId)
-            ));
             const insertedMessageIds = job.insertedMessageIds === null
                 ? null
                 : [
                     ...job.insertedMessageIds,
-                    ...insertedMessages.map((message) => message.id),
+                    ...written.insertedMessages.map((message) => message.id),
                 ];
             const insertedSequenceSpans = job.insertedSequenceSpans === null
                 ? null
                 : appendInsertedSequenceSpans(
                     job.insertedSequenceSpans,
-                    insertedMessages.map((message) => message.seq),
+                    written.insertedMessages.map((message) => message.seq),
                 );
             job = {
                 ...job,
@@ -1523,6 +1510,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 if (visibleSessionSeq > resolveVisibleSessionSeq(session)) {
                     await stampViewerUnreadEntryInTx(tx, {
                         sessionId: session.id,
+                        ownerAccountId: params.actorUserId,
                         visibleSessionSeq,
                         at: new Date(),
                     });

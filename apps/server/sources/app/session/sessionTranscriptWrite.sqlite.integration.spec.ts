@@ -33,6 +33,7 @@ import { deriveSessionSystemRecordAddressKeys } from "@/app/session/systemRecord
 import { loadUsageMessageStatsForQuery } from "@/app/usage/query/loadUsageMessageStatsForQuery";
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
+import { assertExternalSessionHistoricalImportBatchCost } from "./externalSessionHistoricalImportCost.test-support";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -135,6 +136,10 @@ describe("canonical transcript sequence writer on SQLite", () => {
         }
         await harness.close();
     });
+
+    it("keeps external history batch SQL bounded while preserving replay and discard", async () => {
+        await assertExternalSessionHistoricalImportBatchCost("sqlite");
+    }, 60_000);
 
     it("creates fresh SQLite transcript tables with the private Message row revision", async () => {
         const columns = await db.$queryRawUnsafe<Array<{ name: string }>>(

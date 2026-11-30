@@ -22,6 +22,7 @@ import {
 } from "@/app/session/sessionTranscriptWrite";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
 import { loadUsageMessageStatsForQuery } from "@/app/usage/query/loadUsageMessageStatsForQuery";
+import { assertExternalSessionHistoricalImportBatchCost } from "./externalSessionHistoricalImportCost.test-support";
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -259,6 +260,10 @@ describe("historical transcript writer database contract", () => {
         }
         if (connected) await db.$disconnect();
     });
+
+    it.skipIf(provider !== "postgres")("keeps external history batch SQL bounded while preserving replay and discard", async () => {
+        await assertExternalSessionHistoricalImportBatchCost("postgres");
+    }, 60_000);
 
     it.skipIf(provider !== 'postgres')('readmits the historical storage mode after a transition wins before Account admission', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

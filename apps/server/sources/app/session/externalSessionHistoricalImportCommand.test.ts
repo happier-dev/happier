@@ -214,11 +214,6 @@ describe("external Session historical import create-race settlement", () => {
         const tx = {
             session: {
                 findFirst: vi.fn().mockResolvedValue(session),
-                // The canonical writer reads this row twice: once for the Session
-                // encryption mode and once for the write-authority storage state.
-                // Omitting `currentStorageState` made the batch short-circuit at the
-                // write-authority gate, so this case never reached the post-write CAS
-                // fence it exists to prove.
                 findUnique: vi.fn().mockResolvedValue({
                     encryptionMode: "plain",
                     currentStorageState: "machine_only",
@@ -227,8 +222,8 @@ describe("external Session historical import create-race settlement", () => {
                 updateMany,
             },
             sessionMessage: {
-                findMany: vi.fn().mockResolvedValue([]),
-                create: vi.fn().mockResolvedValue(storedMessage),
+                findMany: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([storedMessage]),
+                createMany: vi.fn().mockResolvedValue({ count: 1 }),
             },
             sessionSystemRecord: {
                 findFirst: vi.fn().mockResolvedValue(winner),
@@ -412,7 +407,7 @@ describe("external Session historical import create-race settlement", () => {
             },
             sessionMessage: {
                 findMany: vi.fn().mockResolvedValue([]),
-                create: vi.fn(),
+                createMany: vi.fn(),
             },
             sessionSystemRecord: {
                 findFirst: vi.fn().mockResolvedValue(winner),
@@ -447,7 +442,7 @@ describe("external Session historical import create-race settlement", () => {
             kind: "error",
             errorCode: "storage_mode_conflict",
         });
-        expect(tx.sessionMessage.create).not.toHaveBeenCalled();
+        expect(tx.sessionMessage.createMany).not.toHaveBeenCalled();
     });
 
     it("returns a typed conflict when the discard storage transition loses its expected-state fence", async () => {
