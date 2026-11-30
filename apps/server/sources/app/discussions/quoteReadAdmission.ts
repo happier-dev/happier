@@ -56,10 +56,13 @@ export async function resolveDiscussionQuoteSourcesInTx(tx: Tx, groups: readonly
         }
     }
     const result = new Map<string, ReadonlyMap<string, DiscussionQuoteSource | null>>();
-    for (const group of groups) {
+    const resolvedGroups = await Promise.all(groups.map(async group => {
         const roots = new Map<string, string>();
         const docs = await resolveDiscussionDocSourcesInTx(tx, { discussionId: group.discussionId, rootMessageIds: roots,
             ...(group.rows ? { admittedMessages: group.rows } : { messages: group.storedTargets }) });
+        return { group, roots, docs };
+    }));
+    for (const { group, roots, docs } of resolvedGroups) {
         if (!docs.ok) return docs;
         const anchor = anchors.get(group.discussionId);
         result.set(group.discussionId, new Map<string, DiscussionQuoteSource | null>([...docs.value].map(([id, doc]) => [id, doc ? { kind: 'doc', doc }

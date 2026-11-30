@@ -119,7 +119,11 @@ export function createTriageSearchEntriesActionHandler(): TriageDataActionHandle
                 query: input.query,
                 order: 'smart',
                 limit,
-            }, createTriageListEntriesDeps(context));
+            }, {
+                ...createTriageListEntriesDeps(context),
+                // Universal search discards configuredSources scope metadata; skip N_sources listScopeUnits RPCs.
+                executeScopeUnits: undefined,
+            });
             if (context.signal.aborted) throw new PluginError({ code: 'plugin_action_aborted' });
             return searchTriageEntries(input, pass.window, pass.admittedSources);
         } catch (error) {

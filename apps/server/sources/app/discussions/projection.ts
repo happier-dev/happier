@@ -9,7 +9,7 @@ import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from '@happie
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import { prismaRuntime as sql } from '@/storage/prisma';
-import { discussionSqlName as name } from './readSql';
+import { discussionJsonText, discussionSqlName as name } from './readSql';
 import type { Tx } from "@/storage/inTx";
 import type { Prisma } from '@prisma/client';
 import { projectAuthenticatedAccountActorsById } from '@/app/session/messages/projectSessionMessageAccountActors';
@@ -194,16 +194,20 @@ export async function loadDiscussionKnownAccountActorFactsInTx(tx: Tx, discussio
     const subjectBuckets = new Map(discussionIds.map(discussionId => [discussionId, new Map<string, DiscussionAccountActorSubject>()]));
     const recentAuthors = new Map(discussionIds.map(discussionId => [discussionId, new Map<string, number>()]));
     if (discussionIds.length === 0) return { subjectsByDiscussion: new Map(), recentAuthorAccountIdsByDiscussion: new Map() };
+    const producer = sql.sql`m.${name('producerV1')}`;
     const [authorGroups, producerRows] = await Promise.all([
         tx.discussionMessage.groupBy({
             by: ['discussionId', 'authorAccountId'],
             where: { discussionId: { in: [...discussionIds] }, NOT: { authorAccountId: null } },
             _max: { seq: true },
         }),
-        tx.discussionMessage.findMany({
-            where: { discussionId: { in: [...discussionIds] }, producerV1: { not: getActivePrismaRuntime().DbNull } },
-            select: { id: true, discussionId: true, producerV1: true },
-        }),
+        // This path is only a candidate filter. Stored producer admission still owns attribution validity.
+        tx.$queryRaw<Pick<DiscussionMessageRow, 'id' | 'discussionId' | 'producerV1'>[]>(sql.sql`
+            SELECT m.${name('id')}, m.${name('discussionId')}, ${producer}
+            FROM ${name('DiscussionMessage')} m
+            WHERE m.${name('discussionId')} IN (${sql.join(discussionIds)})
+                AND ${discussionJsonText(producer, ['kind'])} = 'agent'
+                AND ${discussionJsonText(producer, ['actionRequestAttributionV1', 'requester', 'accountId'])} IS NOT NULL`),
     ]);
     for (const group of authorGroups) {
         if (group.authorAccountId === null) continue;
@@ -316,15 +320,38 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
     if (params.discussions.length === 0) return facts;
     const discussionIds = params.discussions.map((discussion) => discussion.id);
 
+    // Attention already holds some exact rows in this snapshot. Reuse them;
+    // fetch only missing latest/root tuples, never the same message twice.
+    const required = params.discussions.flatMap(discussion => [{ discussionId: discussion.id, seq: discussion.messageSeq },
+        ...(params.includeFirstMessage && discussion.messageSeq !== 1 ? [{ discussionId: discussion.id, seq: 1 }] : [])]);
+    const supplied = new Map((params.messages ?? []).map(row => [JSON.stringify([row.discussionId, row.seq]), row]));
+    const summaryMessages: DiscussionMessageRow[] = [];
+    const missing = required.filter(tuple => {
+        const row = supplied.get(JSON.stringify([tuple.discussionId, tuple.seq]));
+        if (row) summaryMessages.push(row);
+        return row === undefined;
+    });
+
     // Match the explicit roster's disclosure boundary. Collective grants do not
     // disclose membership; only Accounts already disclosed by content join the roster.
-    const [accountGrants, participants, knownActors] = await Promise.all([
+    // All five reads depend only on params.discussions and run in one DB wave.
+    const [accountGrants, participants, knownActors, missingMessages, cursors] = await Promise.all([
         tx.discussionGrant.findMany({ where: { principalKind: 'account', discussionId: { in: discussionIds } },
             select: { discussionId: true, accountId: true }, orderBy: { accountId: 'asc' } }),
         tx.discussionParticipant.findMany({ where: { discussionId: { in: discussionIds }, removedAt: null, sessionId: { not: null } },
             select: { discussionId: true, sessionId: true }, orderBy: { participantSlotId: 'asc' } }),
         loadDiscussionKnownAccountActorFactsInTx(tx, discussionIds, params.messageAdmissions),
+        missing.length
+            ? tx.discussionMessage.findMany({ where: { OR: missing }, select: DISCUSSION_MESSAGE_SELECT })
+            : Promise.resolve([] as DiscussionMessageRow[]),
+        params.tracked
+            ? tx.discussionReadState.findMany({
+                where: { accountId: params.viewerAccountId, discussionId: { in: discussionIds } },
+                select: { discussionId: true, lastReadSeq: true },
+            })
+            : Promise.resolve([] as DiscussionCursorRow[]),
     ]);
+    summaryMessages.push(...missingMessages);
     const accountSubjectsByDiscussion = new Map(params.discussions.map(discussion => {
         const subjects = new Map<string, DiscussionAccountActorSubject>();
         addDiscussionAccountActorSubject(subjects, { discussionId: discussion.id, accountId: discussion.ownerAccountId });
@@ -346,49 +373,23 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
         sessionsByDiscussion.set(participant.discussionId, sessions);
     }
 
-    // Attention already holds some exact rows in this snapshot. Reuse them;
-    // fetch only missing latest/root tuples, never the same message twice.
-    const required = params.discussions.flatMap(discussion => [{ discussionId: discussion.id, seq: discussion.messageSeq },
-        ...(params.includeFirstMessage && discussion.messageSeq !== 1 ? [{ discussionId: discussion.id, seq: 1 }] : [])]);
-    const supplied = new Map((params.messages ?? []).map(row => [JSON.stringify([row.discussionId, row.seq]), row]));
-    const summaryMessages: DiscussionMessageRow[] = [];
-    const missing = required.filter(tuple => {
-        const row = supplied.get(JSON.stringify([tuple.discussionId, tuple.seq]));
-        if (row) summaryMessages.push(row);
-        return row === undefined;
-    });
-    if (missing.length) summaryMessages.push(...await tx.discussionMessage.findMany({
-        where: { OR: missing }, select: DISCUSSION_MESSAGE_SELECT,
-    }));
     const latestSeqByDiscussion = new Map(params.discussions.map(discussion => [discussion.id, discussion.messageSeq]));
     const latestByDiscussion = new Map(summaryMessages.filter(row => latestSeqByDiscussion.get(row.discussionId) === row.seq)
         .map(row => [row.discussionId, row as DiscussionMessageRow]));
     const firstByDiscussion = new Map(summaryMessages.filter(row => row.seq === 1).map(row => [row.discussionId, row as DiscussionMessageRow]));
 
-    const cursors = params.tracked
-        ? await tx.discussionReadState.findMany({
-            where: { accountId: params.viewerAccountId, discussionId: { in: discussionIds } },
-            select: { discussionId: true, lastReadSeq: true },
-        })
-        : [];
     const cursorByDiscussion = new Map(cursors.map((row) => [row.discussionId, row.lastReadSeq]));
 
-    const unreadCounts = await countUnreadMessagesInTx(tx, {
-        viewerAccountId: params.viewerAccountId,
-        cursors,
-    });
-    const unreadMentionCounts = await countUnreadMentionsInTx(tx, {
-        viewerAccountId: params.viewerAccountId,
-        cursors,
-    });
+    const unreadByDiscussion = await countUnreadSummaryInTx(tx, params.viewerAccountId, cursors);
 
     for (const discussion of params.discussions) {
         const latestMessage = latestByDiscussion.get(discussion.id);
         if (!latestMessage) continue;
+        const unread = unreadByDiscussion.get(discussion.id);
         facts.set(discussion.id, {
             lastReadSeq: cursorByDiscussion.get(discussion.id) ?? null,
-            unreadCount: unreadCounts.get(discussion.id) ?? 0,
-            unreadMentionCount: unreadMentionCounts.get(discussion.id) ?? 0,
+            unreadCount: unread?.unreadCount ?? 0,
+            unreadMentionCount: unread?.unreadMentionCount ?? 0,
             recentAuthorAccountIds: knownActors.recentAuthorAccountIdsByDiscussion.get(discussion.id) ?? [],
             participantAccountSubjects: [...accountSubjectsByDiscussion.get(discussion.id)!.values()],
             participantSessionIds: sessionsByDiscussion.get(discussion.id) ?? [],
@@ -424,6 +425,25 @@ export function discussionUnreadMessagesWhere(params: Readonly<{
 export function discussionUnreadMessageAuthorSql(viewerAccountId: string): Prisma.Sql {
     return sql.sql`(m.${name('authorAccountId')} <> ${viewerAccountId} OR m.${name('authorAccountId')} IS NULL
         OR m.${name('producerV1')} IS NOT NULL)`;
+}
+
+/** The summary's two counters share the same admitted cursor ranges and message scan. */
+async function countUnreadSummaryInTx(tx: Tx, viewerAccountId: string, cursors: readonly DiscussionCursorRow[]) {
+    if (cursors.length === 0) return new Map<string, { unreadCount: number; unreadMentionCount: number }>();
+    const ranges = cursors.map(({ discussionId, lastReadSeq }) =>
+        sql.sql`(m.${name('discussionId')} = ${discussionId} AND m.${name('seq')} > ${lastReadSeq})`);
+    const groups = await tx.$queryRaw<{ discussionId: string; unreadCount: bigint | number; unreadMentionCount: bigint | number }[]>(sql.sql`
+        SELECT m.${name('discussionId')}, COUNT(*) AS ${name('unreadCount')},
+            COUNT(CASE WHEN EXISTS (
+                SELECT 1 FROM ${name('DiscussionMessageMention')} mention
+                WHERE mention.${name('messageId')} = m.${name('id')} AND mention.${name('accountId')} = ${viewerAccountId}
+            ) THEN 1 END) AS ${name('unreadMentionCount')}
+        FROM ${name('DiscussionMessage')} m
+        WHERE (${sql.join(ranges, ' OR ')}) AND ${discussionUnreadMessageAuthorSql(viewerAccountId)}
+        GROUP BY m.${name('discussionId')}`);
+    return new Map(groups.map(group => [group.discussionId, {
+        unreadCount: Number(group.unreadCount), unreadMentionCount: Number(group.unreadMentionCount),
+    }]));
 }
 
 export async function countUnreadMessagesInTx(tx: Tx, params: Readonly<{

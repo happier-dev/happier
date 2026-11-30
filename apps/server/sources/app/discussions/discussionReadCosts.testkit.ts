@@ -10,7 +10,7 @@ import * as storage from '@/storage/prisma';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage, restoreDiscussion } from './mutations';
-import { listDiscussions, readDiscussionMessages } from './queries';
+import { getDiscussion, listDiscussions, readDiscussionMessages } from './queries';
 import { readDiscussionAttention } from './attentionFacts';
 import { resolveDiscussionDocSourcesInTx, type DiscussionDocSource } from './docPassages';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -29,8 +29,8 @@ import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/pr
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { encodeDiscussionListCursorV1 } from './pagination';
 import { listDiscussionParticipants } from './accessService';
-import { loadDiscussionKnownAccountActorFactsInTx } from './projection';
-import { admitDiscussionQuoteSourcesInTx, discussionQuoteSourceKey, resolveDiscussionQuoteReadabilityInTx, type DiscussionQuoteSource } from './quoteReadAdmission';
+import { admitDiscussionStoredMessage, DISCUSSION_MESSAGE_SELECT, DISCUSSION_SELECT, loadDiscussionKnownAccountActorFactsInTx, loadDiscussionViewerFactsInTx } from './projection';
+import { admitDiscussionQuoteSourcesInTx, discussionQuoteSourceKey, resolveDiscussionQuoteReadabilityInTx, resolveDiscussionQuoteSourcesInTx, type DiscussionQuoteSource } from './quoteReadAdmission';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionResult } from './serviceTypes';
@@ -58,7 +58,11 @@ async function measure<T>(run: () => Promise<T>) {
                 return (...args: unknown[]) => observeQuery(Reflect.apply(delegate, target, args), result => {
                     // Transaction deadline probes are not resource reads.
                     const text = typeof args[0] === 'string' ? args[0] : String(Reflect.get(args[0] as object, 'sql'));
-                    if (/Discussion/.test(text)) reads.push({ model: /WITH RECURSIVE/.test(text) ? 'ancestors' : 'raw', rows: Array.isArray(result) ? result.length : 0 });
+                    if (/Discussion/.test(text)) {
+                        const summary = /^\s*SELECT\b[\s\S]*\bFROM\s+["`]DiscussionMessage["`]\s+m\s+WHERE\b/i.test(text);
+                        const model = /WITH RECURSIVE/.test(text) ? 'ancestors' : summary ? 'summary' : 'raw';
+                        reads.push({ model, rows: Array.isArray(result) ? result.length : 0 });
+                    }
                 });
             }
             if (typeof delegate === 'function') return delegate.bind(target);
@@ -123,6 +127,123 @@ export function discussionReadCostContracts() {
         await db.session.deleteMany({ where: { accountId: { in: ids } } });
         await db.account.deleteMany({ where: { id: { in: ids } } });
     });
+
+    it('R3-02 transfers and admits only historical requester candidates', async () => {
+        const owner = await account(), author = await account(), requester = await account();
+        const [unattributedId, attributedId] = await seedDiscussions(owner.id, 2);
+        const serverId = await getOrCreateServerIdentityId();
+        const agent = { v: 1, kind: 'agent', sessionId: 'agent-session' };
+        const attribution = { requestRef: 'request', requester: { serverId, accountId: requester.id },
+            persona: { serverId, sessionId: agent.sessionId }, origin: null };
+        const requesterVariants = [
+            { ...agent, actionRequestAttributionV1: attribution },
+            { ...agent, runId: 'run', toolCallId: 'tool',
+                sourceSession: { sourceSessionId: agent.sessionId, sourceTurnId: 'turn', via: 'action' },
+                replyReturn: { serverId, requestLocalId: 'request', outcome: 'answer' },
+                actionRequestAttributionV1: { ...attribution, storedExtension: true,
+                    requester: { ...attribution.requester, storedExtension: true },
+                    origin: { kind: 'session', session: attribution.persona, messageId: 'original' } }, storedExtension: true },
+            { ...agent, actionRequestAttributionV1: { ...attribution,
+                origin: { kind: 'discussion', discussion: { serverId, discussionId: attributedId }, messageId: 'original' } } },
+        ];
+        const workflow = { v: 1, kind: 'workflow', runId: 'run', invocationRecordId: 'invocation', invocationAttempt: '1',
+            execution: { kind: 'detached_run', executionRunId: 'run' }, outcome: 'answer' };
+        const unattributed = Array.from({ length: 60 }, (_, index) => [agent, workflow,
+            { ...agent, actionRequestAttributionV1: { ...attribution, requester: null } }][index % 3]!);
+        for (const producer of [...requesterVariants, ...unattributed]) {
+            expect(DiscussionProducerV1StoredSchema.safeParse(producer).success).toBe(true);
+        }
+        await db.discussionMessage.createMany({ data: [
+            ...unattributed.map((producerV1, index) => ({ discussionId: unattributedId, seq: index + 1, producerV1 })),
+            ...requesterVariants.map((producerV1, index) => ({ discussionId: attributedId, seq: index + 1, producerV1 })),
+        ].map(row => ({ ...row, localId: randomUUID(), authorAccountId: author.id, requestEqualityEvidenceV1: evidence, content: body })) });
+
+        const read = async (discussionId: string, cached: boolean) => {
+            const row = cached ? await db.discussionMessage.findFirstOrThrow({ where: { discussionId, seq: 1 }, select: DISCUSSION_MESSAGE_SELECT }) : null;
+            const admitted = row ? admitDiscussionStoredMessage(row, 'plain') : null;
+            if (admitted && !admitted.ok) throw new Error(admitted.error);
+            const admissions = admitted ? new Map([[admitted.value.id, admitted.value]]) : undefined;
+            const parser = vi.spyOn(DiscussionProducerV1StoredSchema, 'safeParse');
+            try {
+                const measured = await sqlProfile.measure(() => inReadSnapshot(tx => loadDiscussionKnownAccountActorFactsInTx(tx, [discussionId], admissions)));
+                const history = measured.statements.filter(statement => /\bFROM\b[^]*?["`]DiscussionMessage["`]/i.test(statement.sql));
+                const counts = { statements: history.length, producerRows: history.find(statement => /producerV1/.test(statement.sql))?.rows,
+                    producerParses: parser.mock.calls.length };
+                console.info('DISCUSSION_R3_HISTORY', JSON.stringify(counts));
+                expect(measured.result.recentAuthorAccountIdsByDiscussion.get(discussionId)).toEqual([author.id]);
+                return { counts, subjects: measured.result.subjectsByDiscussion.get(discussionId) };
+            } finally { parser.mockRestore(); }
+        };
+        const attributed = await read(attributedId, false);
+        expect(attributed.subjects).toEqual(expect.arrayContaining([{ discussionId: attributedId, accountId: requester.id, serverId }]));
+        expect(attributed.counts).toEqual({ statements: 2, producerRows: 3, producerParses: 3 });
+        const missing = await read(unattributedId, true);
+        expect(missing.subjects).toEqual([{ discussionId: unattributedId, accountId: author.id }]);
+        expect(missing.counts).toEqual({ statements: 2, producerRows: 0, producerParses: 0 });
+    });
+
+    it('R3-07 reads one private cursor and one exact unread summary aggregate', async () => {
+        const viewer = await account(), other = await account();
+        const [discussionId, zeroId, untrackedId] = await seedDiscussions(viewer.id, 3);
+        const posts = [
+            { authorAccountId: other.id, mention: viewer.id }, // at the cursor floor
+            { authorAccountId: viewer.id, mention: viewer.id }, // self-human
+            { authorAccountId: null, mention: viewer.id },
+            { authorAccountId: viewer.id, mention: viewer.id, producerV1: { v: 1, kind: 'agent', sessionId: 'agent' } },
+            { authorAccountId: other.id, mention: other.id },
+        ];
+        await db.discussionMessage.createMany({ data: posts.map(({ mention: _, ...row }, index) => ({ ...row, discussionId,
+            seq: index + 1, localId: randomUUID(), requestEqualityEvidenceV1: evidence, content: body })) });
+        const rows = await db.discussionMessage.findMany({ where: { discussionId }, orderBy: { seq: 'asc' } });
+        await db.discussionMessageMention.createMany({ data: rows.map((row, index) => ({ messageId: row.id, accountId: posts[index]!.mention })) });
+        await db.discussion.update({ where: { id: discussionId }, data: { messageSeq: rows.length } });
+        await db.discussionMessage.createMany({ data: [zeroId, untrackedId].map(id => ({ discussionId: id, seq: 1,
+            localId: randomUUID(), authorAccountId: other.id, requestEqualityEvidenceV1: evidence, content: body })) });
+        await db.discussionReadState.createMany({ data: [{ discussionId, accountId: viewer.id, lastReadSeq: 1 },
+            { discussionId: zeroId, accountId: viewer.id, lastReadSeq: 1 }, { discussionId: untrackedId, accountId: other.id, lastReadSeq: 0 }] });
+        const isUnreadAggregate = (sql: string) => /COUNT\(/i.test(sql) && /["`]DiscussionMessage["`]/i.test(sql);
+        const measured = await sqlProfile.measure(() => listDiscussions({ actorAccountId: viewer.id, authentication }), isUnreadAggregate);
+        expect(measured.result).toMatchObject({ ok: true, value: { discussions: expect.arrayContaining([
+            expect.objectContaining({ id: discussionId, lastReadSeq: 1, unreadCount: 3, unreadMentionCount: 2 }),
+            expect.objectContaining({ id: zeroId, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0 }),
+            expect.objectContaining({ id: untrackedId, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0 }),
+        ]) } });
+        const aggregates = measured.statements.filter(({ sql }) => isUnreadAggregate(sql));
+        const cursorReads = measured.statements.filter(({ sql }) => /\bFROM\b[^]*?["`]DiscussionReadState["`]/i.test(sql)).length;
+        console.info('DISCUSSION_R3_UNREAD', JSON.stringify({ cursorReads, aggregates: aggregates.length,
+            plans: aggregates.flatMap(({ plan }) => plan ?? []) }));
+        const untracked = await sqlProfile.measure(() => getDiscussion({ actorAccountId: viewer.id, authentication, discussionId: untrackedId }));
+        expect(untracked.result).toMatchObject({ ok: true, value: { discussion: { lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0 } } });
+        expect(untracked.statements.filter(({ sql }) => isUnreadAggregate(sql))).toHaveLength(0);
+        expect({ cursorReads, aggregates: aggregates.length }).toEqual({ cursorReads: 1, aggregates: 1 });
+    });
+
+    it.each(['R3-08', 'R3-15'] as const)('%s posts with an exact audience and no message refetch', async finding => {
+        const owner = await account();
+        const [discussionId] = await seedDiscussions(owner.id, 1);
+        const input = { actorAccountId: owner.id, authentication, discussionId,
+            request: { localId: randomUUID(), content: body, mentionedAccountIds: [] } };
+        const measured = await sqlProfile.measure(() => postDiscussionMessage(input));
+        expect(measured.result).toMatchObject({ ok: true, value: { message: { content: body, mentionedAccountIds: [],
+            accountActor: { accountId: owner.id, accessibility: 'current' } } } });
+        expect(await postDiscussionMessage(input)).toEqual(measured.result);
+        expect(await postDiscussionMessage({ ...input, request: { ...input.request, content: { ...body, v: { ...body.v, parts: [{ t: 'text', text: 'Changed' }] } } } }))
+            .toEqual({ ok: false, error: 'discussion_idempotency_conflict' });
+        const statements = measured.statements.map(statement => statement.sql);
+        const isMessageInsert = (sql: string) => /\bINSERT\s+INTO\s+(?:["`]\w+["`]\.)?["`]DiscussionMessage["`]/i.test(sql);
+        const inserts = statements.filter(isMessageInsert).length;
+        const afterInsert = statements.slice(statements.findIndex(isMessageInsert) + 1);
+        const messageRefetches = afterInsert.filter(sql => /\bFROM\s+(?:["`]\w+["`]\.)?["`]DiscussionMessage["`]/i.test(sql)).length;
+        const actorProjection = afterInsert.findIndex(sql => /["`]username["`]/i.test(sql) && /\bFROM\s+(?:["`]\w+["`]\.)?["`]Account["`]/i.test(sql));
+        expect(actorProjection).toBeGreaterThanOrEqual(0);
+        const isAudienceRead = (sql: string) => /\bFROM\s+(?:["`]\w+["`]\.)?["`]Discussion["`]/i.test(sql);
+        const postEffectResolutions = afterInsert.slice(0, actorProjection).filter(isAudienceRead).length;
+        const terminalResolutions = afterInsert.slice(actorProjection + 1).filter(isAudienceRead).length;
+        console.info('DISCUSSION_R3_POST', JSON.stringify({ finding, inserts, messageRefetches, postEffectResolutions, terminalResolutions }));
+        if (finding === 'R3-08') expect({ postEffectResolutions, terminalResolutions }).toEqual({ postEffectResolutions: 1, terminalResolutions: 1 });
+        else expect({ inserts, messageRefetches }).toEqual({ inserts: 1, messageRefetches: 0 });
+    });
+
     it('bounds attention SQL across revoked candidate windows on a populated server', async () => {
         const viewer = await account(), author = await account(), stranger = await account(), encryptedOwner = await account();
         const team = await db.team.create({ data: { name: 'Attention fixture' } });
@@ -502,17 +623,18 @@ export function discussionReadCostContracts() {
         expect(known.subjectsByDiscussion.get(discussionId)).toEqual(expect.arrayContaining([
             expect.objectContaining({ accountId: requester.id, serverId }),
         ]));
-        const measured = await measure(() => listDiscussionParticipants({
+        const measured = await sqlProfile.measure(() => listDiscussionParticipants({
             actorAccountId: owner.id, authentication, discussionId,
         }));
         expect(measured.result).toMatchObject({ ok: true, value: { accountActors: expect.arrayContaining([
             expect.objectContaining({ accountId: author.id, accessibility: 'former' }),
             expect.objectContaining({ accountId: requester.id, accessibility: 'former' }),
         ]) } });
-        const actorSourceReads = measured.reads.filter(read => read.model === 'discussionMessage');
-        console.info('DISCUSSION_READ_COST', JSON.stringify({ finding: 'D5', count, actorSourceReads }));
+        const actorSourceRows = measured.statements.filter(({ sql }) => /\bFROM\b[^]*?["`]DiscussionMessage["`]/i.test(sql) && /producerV1/.test(sql))
+            .map(read => read.rows);
+        console.info('DISCUSSION_READ_COST', JSON.stringify({ finding: 'D5', count, actorSourceRows }));
         // One finite request admits once and projects all disclosed actors in one set read.
-        expect(actorSourceReads).toEqual([{ model: 'discussionMessage', rows: 1 }]);
+        expect(actorSourceRows).toEqual([1]);
     });
 
     it.each([1, 1_000, 20_000])('B-S2 selects one real Doc thread before N=%i unrelated rows leave storage', async count => {
@@ -548,7 +670,7 @@ export function discussionReadCostContracts() {
             openCommentCount: 3 }], nextCursor: null } });
         const materialized = measured.reads.filter(read => read.model === 'discussion').reduce((sum, read) => sum + read.rows, 0);
         console.info('DISCUSSION_READ_COST', JSON.stringify({ finding: 'B-S2', count, materialized, reads: measured.reads.length }));
-        expect(materialized).toBe(2);
+        expect(materialized).toBe(1);
         expect(await archiveDiscussion(actor)).toMatchObject({ ok: true, value: { discussion: { openCommentCount: 0 } } });
         expect(await restoreDiscussion(actor)).toMatchObject({ ok: true, value: { discussion: { openCommentCount: 3 } } });
     });
@@ -579,7 +701,7 @@ export function discussionReadCostContracts() {
         expect(measured.result).toMatchObject({ ok: true, value: { discussions: [{ id: second }], nextCursor: expect.any(String) } });
         const materialized = measured.reads.filter(read => read.model === 'discussion').reduce((sum, read) => sum + read.rows, 0);
         console.info('DISCUSSION_READ_COST', JSON.stringify({ finding: 'B-S2a', count: 1_000, materialized, reads: measured.reads.length }));
-        expect(materialized).toBe(4);
+        expect(materialized).toBe(2);
         expect(measured.reads.filter(read => read.model === 'raw')).toEqual([{ model: 'raw', rows: 2 }]);
         if (!measured.result.ok || !measured.result.value.nextCursor) throw new Error('Missing second page');
         expect(await listDiscussions({ actorAccountId: owner.id, authentication, limit: 1, cursor: measured.result.value.nextCursor }))
@@ -857,5 +979,148 @@ export function discussionReadCostContracts() {
         await db.discussionReadState.delete({ where: { discussionId_accountId: { discussionId, accountId: owner.id } } });
         expect(await readDiscussionAttention({ actorAccountId: owner.id, authentication, limit: 1 }))
             .toEqual({ ok: true, value: { incomplete: false, nextCursor: null, discussions: [] } });
+    });
+
+    it('R4 eliminates duplicate Discussion reads and trailing hasMoreOlder probe on descending pages', async () => {
+        const owner = await account(), other = await account();
+        const [d10, d5, d3] = await seedDiscussions(owner.id, 3);
+        const seedMessages = async (discussionId: string, count: number) => {
+            await db.discussionMessage.createMany({
+                data: Array.from({ length: count }, (_, index) => ({
+                    discussionId,
+                    seq: index + 1,
+                    localId: randomUUID(),
+                    authorAccountId: index % 2 === 0 ? owner.id : other.id,
+                    requestEqualityEvidenceV1: evidence,
+                    content: body,
+                    createdAt: new Date(10_000 + index),
+                })),
+            });
+            await db.discussion.update({ where: { id: discussionId }, data: { messageSeq: count, lastMessageAt: new Date(10_000 + count) } });
+        };
+        await seedMessages(d10!, 10);
+        await seedMessages(d5!, 5);
+        await seedMessages(d3!, 3);
+
+        const got = await measure(() => getDiscussion({ actorAccountId: owner.id, authentication, discussionId: d10! }));
+        expect(got.result).toMatchObject({ ok: true, value: { discussion: { id: d10, messageSeq: 10 } } });
+        const getDiscussionSelects = got.reads.filter(read => read.model === 'discussion').length;
+
+        const pageMore = await measure(() => readDiscussionMessages({ actorAccountId: owner.id, authentication, discussionId: d10!, limit: 5 }));
+        expect(pageMore.result).toMatchObject({ ok: true, value: { hasMoreOlder: true, messageSeq: 10 } });
+        if (!pageMore.result.ok) throw new Error(pageMore.result.error);
+        expect(pageMore.result.value.messages.map(m => m.seq)).toEqual([6, 7, 8, 9, 10]);
+        const readMessagesDiscussionSelects = pageMore.reads.filter(read => read.model === 'discussion').length;
+        const readMessagesMessageSelects = pageMore.reads.filter(read => read.model === 'discussionMessage').length;
+
+        const pageExact = await measure(() => readDiscussionMessages({ actorAccountId: owner.id, authentication, discussionId: d5!, limit: 5 }));
+        expect(pageExact.result).toMatchObject({ ok: true, value: { hasMoreOlder: false, messageSeq: 5 } });
+        expect(pageExact.reads.filter(read => read.model === 'discussionMessage')).toHaveLength(1);
+
+        const pageShort = await measure(() => readDiscussionMessages({ actorAccountId: owner.id, authentication, discussionId: d3!, limit: 5 }));
+        expect(pageShort.result).toMatchObject({ ok: true, value: { hasMoreOlder: false, messageSeq: 3 } });
+        expect(pageShort.reads.filter(read => read.model === 'discussionMessage')).toHaveLength(1);
+
+        const listed = await measure(() => listDiscussions({ actorAccountId: owner.id, authentication, limit: 10 }));
+        expect(listed.result).toMatchObject({ ok: true });
+        if (!listed.result.ok) throw new Error(listed.result.error);
+        expect(listed.result.value.discussions.map(d => d.id)).toEqual([d10, d5, d3]);
+        const listDiscussionSelects = listed.reads.filter(read => read.model === 'discussion').length;
+
+        console.info('DISCUSSION_R4_READ_COUNTS', JSON.stringify({
+            getDiscussionSelects,
+            readMessagesDiscussionSelects,
+            readMessagesMessageSelects,
+            listDiscussionSelects,
+        }));
+        expect(getDiscussionSelects).toBe(1);
+        expect(readMessagesDiscussionSelects).toBe(1);
+        expect(readMessagesMessageSelects).toBe(1);
+        expect(listDiscussionSelects).toBe(1);
+    });
+
+    it('R4 parallelizes viewer-facts waves and per-discussion quote ancestry CTEs', async () => {
+        const owner = await account(), other = await account();
+        const ids = await seedDiscussions(owner.id, 3);
+        const messagePairs: Array<{ discussionId: string; rootId: string; replyId: string }> = [];
+        for (const discussionId of ids) {
+            const rootId = randomUUID();
+            const replyId = randomUUID();
+            await db.discussionMessage.createMany({
+                data: [
+                    { id: rootId, discussionId, localId: rootId, seq: 1, authorAccountId: other.id, requestEqualityEvidenceV1: evidence, content: body },
+                    { id: replyId, discussionId, localId: replyId, seq: 2, authorAccountId: other.id, requestEqualityEvidenceV1: evidence, content: body,
+                        replyTargetV1: { kind: 'message', messageId: rootId } },
+                ],
+            });
+            await db.discussion.update({ where: { id: discussionId }, data: { messageSeq: 2, lastMessageAt: new Date(20_000) } });
+            await db.discussionReadState.create({ data: { discussionId, accountId: owner.id, lastReadSeq: 0 } });
+            messagePairs.push({ discussionId, rootId, replyId });
+        }
+
+        const observeWaves = (tx: Tx) => {
+            let inFlight = 0;
+            let maxInFlight = 0;
+            let waves = 0;
+            const wrap = (query: unknown) => observeLazyPrismaQuery(query, () => ({
+                started() {
+                    if (inFlight === 0) waves += 1;
+                    inFlight += 1;
+                    if (inFlight > maxInFlight) maxInFlight = inFlight;
+                },
+                settled() {
+                    inFlight -= 1;
+                },
+            }), undefined, consume => consume());
+            const proxy = new Proxy(tx, {
+                get(target, property, receiver) {
+                    const delegate: unknown = Reflect.get(target, property, receiver);
+                    if ((property === '$queryRaw' || property === '$queryRawUnsafe') && typeof delegate === 'function') {
+                        return (...args: unknown[]) => wrap(Reflect.apply(delegate, target, args));
+                    }
+                    if (typeof delegate === 'function') return delegate.bind(target);
+                    if (delegate === null || typeof delegate !== 'object') return delegate;
+                    return new Proxy(delegate, {
+                        get(ownerDelegate, operation, delegateReceiver) {
+                            const method: unknown = Reflect.get(ownerDelegate, operation, delegateReceiver);
+                            if (typeof method !== 'function' || !/^(?:find|groupBy|count|aggregate)/.test(String(operation))) return method;
+                            return (...args: unknown[]) => wrap(Reflect.apply(method, ownerDelegate, args));
+                        },
+                    });
+                },
+            });
+            return { tx: proxy, stats: () => ({ waves, maxInFlight }) };
+        };
+
+        const discussions = await db.discussion.findMany({ where: { id: { in: ids } }, select: DISCUSSION_SELECT });
+        const viewerFactsWaveStats = await inReadSnapshot(async tx => {
+            const observed = observeWaves(tx);
+            const facts = await loadDiscussionViewerFactsInTx(observed.tx, {
+                viewerAccountId: owner.id,
+                discussions,
+                tracked: true,
+            });
+            expect(facts.size).toBe(3);
+            return observed.stats();
+        });
+
+        const quoteAncestryWaveStats = await inReadSnapshot(async tx => {
+            const observed = observeWaves(tx);
+            const resolved = await resolveDiscussionQuoteSourcesInTx(observed.tx, messagePairs.map(({ discussionId, rootId, replyId }) => ({
+                discussionId,
+                discussion: { anchorV1: null },
+                rows: [{ id: replyId, replyTargetV1: { kind: 'message', messageId: rootId } }],
+            })));
+            expect(resolved.ok).toBe(true);
+            return observed.stats();
+        });
+
+        console.info('DISCUSSION_R4_WAVE_COUNTS', JSON.stringify({ viewerFactsWaveStats, quoteAncestryWaveStats }));
+        // Round 1: [grants, participants, knownActors (2), missing latest, cursors] -> Round 2: unread aggregate.
+        expect(viewerFactsWaveStats.waves).toBeLessThanOrEqual(2);
+        expect(viewerFactsWaveStats.maxInFlight).toBeGreaterThanOrEqual(4);
+        // All 3 per-discussion recursive-CTE ancestor lookups launch in 1 concurrent wave.
+        expect(quoteAncestryWaveStats.waves).toBe(1);
+        expect(quoteAncestryWaveStats.maxInFlight).toBe(3);
     });
 }

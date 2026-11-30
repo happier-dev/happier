@@ -179,8 +179,8 @@ describe('Discussion owner cost contracts (SQLite; not PostgreSQL lock evidence)
                 cursor: encodeDiscussionListCursorV1({ v: 1, at: Date.now() + 2_000, id: 'start' }) });
             expect(result).toMatchObject({ ok: true, value: { discussions: [{ id: created.value.discussion.id }], nextCursor: null } });
             console.info('DISCUSSION_DOC_CANDIDATE_ROWS', fetched);
-            // One matching candidate plus its access admission; unrelated rows never leave storage.
-            expect(fetched).toBe(2);
+            // One matching candidate admitted with its Discussion row in a single read; unrelated rows never leave storage.
+            expect(fetched).toBe(1);
         } finally { observation.mockRestore(); }
     });
 });
