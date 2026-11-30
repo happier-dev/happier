@@ -3252,6 +3252,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/widgets/homeWidgetActionPortV1',
     '@happier-dev/protocol/widgets/index',
     '@happier-dev/protocol/widgets/instanceIdsV1',
+    '@happier-dev/protocol/widgets/pluginActionWidgetMetricV1',
     '@happier-dev/protocol/widgets/publicProfileWidgetPresetsV1',
     '@happier-dev/protocol/widgets/sessionBoardWidgetActionPortV1',
     '@happier-dev/protocol/widgets/usageBreakdownTitleV1',

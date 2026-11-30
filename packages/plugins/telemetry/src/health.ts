@@ -309,6 +309,12 @@ export const telemetryHealthActions: Record<string, PluginActionDefinition> = {
     },
     [databaseActionLocalIdV1(TELEMETRY_METRICS_READ_ACTION_ID_V1)]: {
         ...metadata(TELEMETRY_METRICS_READ_ACTION_ID_V1), inputSchema: keyFlowReadInputSchema, resultSchema: keyFlowReadResultSchema,
+        widgetMetric: {
+            template: 'line', title: 'Request latency (p95)', unit: { kind: 'duration' }, dataPath: 'trend',
+            dataWhen: { op: 'eq', path: 'result.measurements.basis', value: 'metric_points' },
+            points: { timePath: 'until', valuePath: 'p95', fallbackValuePath: 'value' },
+            window: { startPath: 'result.measurements.window.since', endPath: 'result.measurements.window.until' },
+        },
         async run(value: unknown, context: PluginInvocationContext) {
             const input: ProtocolSchemaInput<typeof keyFlowReadInputSchema> = keyFlowReadInputSchema.parse(value);
             if (input.until <= input.since) throw new PluginError({ code: 'invalid_parameters' });

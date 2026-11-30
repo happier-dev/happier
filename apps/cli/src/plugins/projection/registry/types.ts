@@ -436,6 +436,7 @@ type ResolvedActionPresentation = Readonly<{
     placementBindings?: PluginActionContributionV2['placementBindings'];
     /** Canonical Action presentation order retained through the legacy passthrough shell. */
     priority?: PluginActionContributionV2['priority'];
+    widgetMetric?: PluginActionContributionV2['widgetMetric'];
 }>;
 type ResolvedActionSafety =
     | Readonly<{

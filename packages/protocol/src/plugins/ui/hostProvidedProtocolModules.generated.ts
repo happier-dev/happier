@@ -3254,6 +3254,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/widgets/homeWidgetActionPortV1': () => import('../../widgets/homeWidgetActionPortV1.js'),
     '@happier-dev/protocol/widgets/index': () => import('../../widgets/index.js'),
     '@happier-dev/protocol/widgets/instanceIdsV1': () => import('../../widgets/instanceIdsV1.js'),
+    '@happier-dev/protocol/widgets/pluginActionWidgetMetricV1': () => import('../../widgets/pluginActionWidgetMetricV1.js'),
     '@happier-dev/protocol/widgets/publicProfileWidgetPresetsV1': () => import('../../widgets/publicProfileWidgetPresetsV1.js'),
     '@happier-dev/protocol/widgets/sessionBoardWidgetActionPortV1': () => import('../../widgets/sessionBoardWidgetActionPortV1.js'),
     '@happier-dev/protocol/widgets/usageBreakdownTitleV1': () => import('../../widgets/usageBreakdownTitleV1.js'),

@@ -287,6 +287,34 @@ function sameAccount(left: ConnectedAccountRef, right: ConnectedAccountRef): boo
         && left.service.localId === right.service.localId;
 }
 
+/** Resolve an explicitly selected connection through the current caller's listed Accounts. */
+export async function resolvePosthogAccountClient(
+    context: PosthogSourceContext,
+    binding: PosthogAccountBinding,
+    signal: AbortSignal,
+): Promise<Readonly<{ ok: true; origin: PosthogApiOrigin; client: ReturnType<typeof createPosthogInvocationClient> }>
+    | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>> {
+    if (binding.purpose !== POSTHOG_CONNECTED_ACCOUNT_PURPOSE) {
+        return { ok: false, failure: sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.requestInvalid) };
+    }
+    const listing = await readTriageSourceAccountListingV1({
+        connectedAccounts: context.services.connectedAccounts,
+        purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
+        signal,
+    });
+    if (listing.kind === 'failed') throw listing.error;
+    const entry = listing.kind === 'unbound' ? undefined
+        : listing.listing.accounts.find((candidate) => sameAccount(candidate.account, binding.account));
+    if (entry === undefined) {
+        return { ok: false, failure: sourceFailure('authentication', POSTHOG_FAILURE_CODES.unauthorized) };
+    }
+    const selected = selectPosthogApiOrigin(entry.connectedAccountOrigins);
+    if (!selected.ok) {
+        return { ok: false, failure: sourceFailure('unsupportedContract', originFailureCode(selected.reason)) };
+    }
+    return { ok: true, origin: selected.origin, client: createPosthogInvocationClient(context, entry.account, selected.origin) };
+}
+
 /** Factory seam for tests or a caller that supplies a real external deadline. */
 export type PosthogConfigurationDirectoryReader = (
     input: unknown,
@@ -307,30 +335,9 @@ export function createPosthogConfigurationDirectoryReader(
         kind: 'unavailable',
         failure,
     });
-    if (parsed.binding.purpose !== POSTHOG_CONNECTED_ACCOUNT_PURPOSE) {
-        return unavailable(sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.requestInvalid));
-    }
-    const accountListing = await readTriageSourceAccountListingV1({
-        connectedAccounts: context.services.connectedAccounts,
-        purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
-        signal,
-    });
-    if (accountListing.kind === 'failed') throw accountListing.error;
-    if (accountListing.kind === 'unbound') {
-        return unavailable(sourceFailure('authentication', POSTHOG_FAILURE_CODES.unauthorized));
-    }
-    const listed = accountListing.listing.accounts.find((entry) => (
-        sameAccount(entry.account, parsed.binding.account)
-    ));
-    if (listed === undefined) {
-        return unavailable(sourceFailure('authentication', POSTHOG_FAILURE_CODES.unauthorized));
-    }
-    const selected = selectPosthogApiOrigin(listed.connectedAccountOrigins);
-    if (!selected.ok) {
-        return unavailable(sourceFailure('unsupportedContract', originFailureCode(selected.reason)));
-    }
-    const { origin } = selected;
-    const client = createPosthogInvocationClient(context, listed.account, origin);
+    const connection = await resolvePosthogAccountClient(context, parsed.binding, signal);
+    if (!connection.ok) return unavailable(connection.failure);
+    const { origin, client } = connection;
     const readPage = async <T>(
         initialPath: string,
         parseRow: (value: unknown) => T | null,

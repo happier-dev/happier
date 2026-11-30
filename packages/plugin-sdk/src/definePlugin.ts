@@ -280,6 +280,7 @@ type ActionContribution = Readonly<{
     inputHints?: PluginActionInputHints;
     connectedAccountPurposeBindings?: readonly Readonly<NonNullable<PublicActionContribution['connectedAccountPurposeBindings']>[number]>[];
     resultSchema?: PluginJsonSchema;
+    widgetMetric?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['widgetMetric']>>;
     availability?: PluginActionAvailability;
     hostAccess?: readonly string[];
     priority?: number;
@@ -334,6 +335,7 @@ export type PluginActionDeclaration = Readonly<{
     sessionTarget?: NonNullable<PublicActionContribution['sessionTarget']>;
     connectedAccountPurposeBindings?: readonly Readonly<NonNullable<PublicActionContribution['connectedAccountPurposeBindings']>[number]>[];
     resultSchema?: PluginJsonSchema | ProtocolComposableSchema<unknown, JsonValue>;
+    widgetMetric?: ReadonlyAuthorDeclaration<NonNullable<PublicActionContribution['widgetMetric']>>;
     availability?: NonNullable<PublicActionContribution['availability']>;
     hostAccess?: readonly string[];
     priority?: number;

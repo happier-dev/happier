@@ -4351,6 +4351,25 @@ Environment and route choices come from the host's scoped option sources.
 App vitals and Slowest routes use the same collector assignment. Deployment
 comparison in App metric is shown when available for the selected series.
 
+### Phone widget metrics (unreleased 0.3)
+
+A read-only UI Action with a result schema can declare `widgetMetric` in its
+contribution. Choose `figure`, `line`, `bars`, `meter`, `steps`, `status` or
+`list` and point `dataPath` at the existing result. Use the same data
+presentations as `@happier-dev/plugin-ui`. A Line or Bars can bind the time
+and value fields of existing domain rows. The manifest can also identify a
+unit, observed time, window, comparison and prior values by field path.
+The host projects the existing result into native drawing bounds and
+calculates delta, pace and the usual range. The widget uses the normal
+contributed Action executor and credential admission.
+
+Declare currency using the typed currency unit to apply the host's default
+sensitivity. Use `sensitive: true` or a producer's typed sensitive flag for
+other private values. The native preview handles redaction from that fact.
+The Telemetry metric uses the App metric request latency trend. Database
+Workbench uses the size reading from its Overview. PostHog lists saved
+Trends in the selected project and reads one saved Insight by ID.
+
 ### Plugin Project pages (0.3 development source)
 
 `appPage` also admits `target: { kind: 'project' }` through the same surface

@@ -32,6 +32,11 @@ function errorTrackingBase(teamRouteId: PosthogTeamRouteId): string {
     return `/api/projects/${String(teamRouteId)}/error_tracking`;
 }
 
+export function savedInsightsPath(teamRouteId: PosthogTeamRouteId, insightId?: number): string {
+    const collection = `/api/projects/${String(teamRouteId)}/insights/`;
+    return insightId === undefined ? collection : `${collection}${String(insightId)}/`;
+}
+
 /** POST — the one scan plane. Body carries every narrowing input explicitly. */
 export function errorTrackingIssuesQueryPath(teamRouteId: PosthogTeamRouteId): string {
     return `${errorTrackingBase(teamRouteId)}/query/issues/`;

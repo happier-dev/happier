@@ -30,6 +30,9 @@ import crudIssueRead from '../api/__fixtures__/crudIssueRead.json' with { type: 
 import queryIssueEventsPage from '../api/__fixtures__/queryIssueEventsPage.json' with { type: 'json' };
 import queryIssueDetail from '../api/__fixtures__/queryIssueDetail.json' with { type: 'json' };
 import issueActivityPage from '../api/__fixtures__/issueActivityPage.json' with { type: 'json' };
+import savedInsightsPage from '../api/__fixtures__/savedInsightsPage.json' with { type: 'json' };
+import trend from '../api/__fixtures__/savedInsightTrend.json' with { type: 'json' };
+import savedInsightThrottled from '../api/__fixtures__/savedInsightThrottled.json' with { type: 'json' };
 import { POSTHOG_ACTION_IDS, POSTHOG_CONNECTED_ACCOUNT_PURPOSE, POSTHOG_PLUGIN_ID } from '../posthogContracts.js';
 import { PosthogConfigurationDirectoryResultV1Schema } from '../connect/configurationContract.js';
 import {
@@ -2010,4 +2013,53 @@ it.each([['malformed', 2, 2], ['advancing empty', 200, 0]] as const)('source-glo
     const result = await scanPosthogSource({ v: 1, instance: { ...base, configuration: { v: 1, token: encoded.token } }, sort: { field: 'updated', direction: 'desc' }, page: { kind: 'initial', limit } }, host.value);
     expect(result).toMatchObject({ kind: 'page', observations: [], evidence: { kind: 'partial' } });
     expect(host.request).toHaveBeenCalledTimes(1);
+});
+
+describe('saved PostHog trends through the portable Actions', () => {
+    const binding = { purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE, account: ACCOUNT };
+    const listInput = { binding, teamPathId: 4821 };
+    const listPath = '/api/projects/4821/insights/';
+    it('lists saved trends and loads the selected Insight without a query', async () => {
+        const host = context([savedInsightsPage, trend]);
+        const kit = await createPluginTestkit({
+            manifest: PLUGIN_MANIFEST, module: { activate: POSTHOG_PLUGIN.activate, activateAccount },
+            services: host.value.services,
+        });
+        try {
+            expect(await kit.invokeAction(POSTHOG_ACTION_IDS.listSavedInsights, listInput))
+                .toEqual({ kind: 'page', rows: [{ id: 13, title: 'Daily activity' }], nextOffset: null });
+            expect(await kit.invokeAction(POSTHOG_ACTION_IDS.readSavedInsight, { ...listInput, insightId: 13 })).toMatchObject({
+                kind: 'ready', title: 'Daily activity', asOf: Date.parse(trend.last_refresh), sensitive: true,
+                window: { start: Date.parse('2026-11-01'), end: Date.parse('2026-11-04') },
+                series: [{ label: 'Sessions', points: [
+                    { x: Date.parse('2026-11-01'), y: 4 },
+                    { x: Date.parse('2026-11-02'), y: null },
+                    { x: Date.parse('2026-11-03'), y: 0 },
+                ] }],
+            });
+            expect(host.request.mock.calls.map(([request]) => [request.method, new URL(request.url).pathname]))
+                .toEqual([['GET', listPath], ['GET', `${listPath}13/`]]);
+            expect(new URL(host.request.mock.calls[0]![0].url).searchParams.get('saved')).toBe('true');
+        } finally {
+            await kit.dispose();
+        }
+    });
+
+    it('preserves a provider throttle and does not follow a redirect', async () => {
+        const host = context([savedInsightThrottled, {}], [429, 302]);
+        const kit = await createPluginTestkit({
+            manifest: PLUGIN_MANIFEST, module: { activate: POSTHOG_PLUGIN.activate, activateAccount },
+            services: host.value.services,
+        });
+        try {
+            const input = { ...listInput, insightId: 13 };
+            expect(await kit.invokeAction(POSTHOG_ACTION_IDS.readSavedInsight, input)).toMatchObject({
+                kind: 'unavailable', failure: { class: 'rateLimit', code: POSTHOG_FAILURE_CODES.throttled },
+            });
+            expect(await kit.invokeAction(POSTHOG_ACTION_IDS.readSavedInsight, input)).toMatchObject({ kind: 'unavailable' });
+            expect(host.request).toHaveBeenCalledTimes(2);
+        } finally {
+            await kit.dispose();
+        }
+    });
 });

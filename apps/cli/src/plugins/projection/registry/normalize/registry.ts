@@ -312,6 +312,7 @@ export function toActionDefinition(definition: PluginActionContributionV2): Reso
     },
     ...(definition.contextualDefaults ? { contextualDefaults: definition.contextualDefaults } : {}),
     ...(definition.sessionTarget ? { sessionTarget: definition.sessionTarget } : {}),
+    ...(definition.widgetMetric ? { widgetMetric: definition.widgetMetric } : {}),
     ...(definition.confirmationWhen === undefined ? {} : { confirmationWhen: definition.confirmationWhen }),
     ...(definition.approvalScope === undefined ? {} : { approvalScope: definition.approvalScope }),
     ...(definition.approvalInputCustody === undefined ? {} : { approvalInputCustody: definition.approvalInputCustody }),

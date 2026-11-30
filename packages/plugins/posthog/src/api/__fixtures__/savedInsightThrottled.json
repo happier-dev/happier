@@ -1,0 +1,6 @@
+{
+  "type": "throttled",
+  "code": "throttled",
+  "detail": "Request was throttled",
+  "attr": null
+}

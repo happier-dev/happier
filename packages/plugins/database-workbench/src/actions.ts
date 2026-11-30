@@ -110,6 +110,10 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
             // Agents reach writes too: the access decider and the D13 level decide admission and Ask.
             ...common, ...metadata, inputSchema,
             resultSchema: databaseAbi.DatabaseOperationResultV1Schema,
+            ...(actionId === database.DATABASE_STATS_READ_ACTION_ID_V1 ? { widgetMetric: {
+                template: 'figure' as const, title: 'Database size', unit: { kind: 'bytes' as const },
+                dataPath: 'observation.data.bytes', asOfPath: 'observation.observedAtMs',
+            } } : {}),
             // All entries come from the P1 operation union; the SDK has already parsed the input.
             run: async (input: JsonValue, context: PluginInvocationContext) => {
                 const result = await executeOperation(input as databaseAbi.DatabaseOperationInputV1, context);

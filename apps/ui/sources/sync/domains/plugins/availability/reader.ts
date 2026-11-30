@@ -2270,6 +2270,7 @@ function deriveAccountUiProjection(input: Readonly<{
                 ...projectAccountActionInputHints(action),
                 scopes: action.scopes, surfaces: action.surfaces, execution,
                 ...(action.sessionTarget ? { sessionTarget: action.sessionTarget } : {}),
+                ...(action.widgetMetric ? { widgetMetric: action.widgetMetric } : {}),
                 placementBindings: action.placementBindings, dangerLevel: action.dangerLevel,
                 ...(action.approvalScope === undefined ? {} : { approvalScope: action.approvalScope }),
                 ...(action.confirmation ? { confirmation: action.confirmation } : {}),

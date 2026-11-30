@@ -827,6 +827,43 @@ export type PluginActionContributionV2 = {
     };
     connectedAccountPurposeBindings?: ActionDtoShape_53e1eb1e385e3ea0;
     resultSchema?: PluginJsonSchemaV2 | undefined;
+    widgetMetric?: undefined | {
+        template: 'bars' | 'figure' | 'line' | 'list' | 'meter' | 'status' | 'steps';
+        dataPath: string;
+        title?: ActionDtoShape_ec3d938d82ac1079;
+        dataWhen?: InputPredicate | undefined;
+        unit?: undefined | {
+            kind: 'bytes';
+        } | {
+            kind: 'count';
+        } | {
+            kind: 'currency';
+            code: string;
+        } | {
+            kind: 'duration';
+        } | {
+            kind: 'percent';
+        } | {
+            kind: 'rate';
+            per: 'hour' | 'minute' | 'second';
+        };
+        unitPath?: string | undefined;
+        sensitive?: true | undefined;
+        sensitivePath?: string | undefined;
+        asOfPath?: string | undefined;
+        comparePath?: string | undefined;
+        priorPeriodsPath?: string | undefined;
+        window?: undefined | {
+            startPath: string;
+            endPath: string;
+        };
+        points?: undefined | {
+            timePath: string;
+            valuePath: string;
+            fallbackValuePath?: string | undefined;
+        };
+        listActionId?: string | undefined;
+    };
     availability?: ActionDtoShape_a19dbeafd697950a;
     hostAccess?: string[] | undefined;
     priority?: number | undefined;

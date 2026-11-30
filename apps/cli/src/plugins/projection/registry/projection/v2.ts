@@ -808,6 +808,7 @@ function buildActionsById(
             ...(action.definition.slash ? { slash: { tokens: [...action.definition.slash.tokens] } } : {}),
             ...(inputHints ? { inputHints } : {}),
             ...(action.definition.sessionTarget === undefined ? {} : { sessionTarget: action.definition.sessionTarget }),
+            ...(action.definition.widgetMetric === undefined ? {} : { widgetMetric: action.definition.widgetMetric }),
             ...(action.definition.priority === undefined ? {} : { priority: action.definition.priority }),
             dangerLevel: action.definition.dangerLevel,
             ...(action.definition.approvalScope === undefined ? {} : { approvalScope: action.definition.approvalScope }),

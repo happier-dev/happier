@@ -1,4 +1,5 @@
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
+import { PluginActionWidgetMetricV1Schema } from '../../widgets/pluginActionWidgetMetricV1.js';
 import { deriveActionInputHints } from '../../actions/schemaInputHints.js';
 export { PluginActionInvocationBindingV1Schema, type PluginActionInvocationBindingV1 } from './invocationBindingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -623,6 +624,7 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
     PluginActionConnectedAccountPurposeBindingV2Schema,
   ).check(z.maxLength(8))),
   resultSchema: z.optional(PluginJsonSchemaV2Schema),
+  widgetMetric: z.optional(PluginActionWidgetMetricV1Schema),
   availability: z.optional(PluginActionAvailabilityV2Schema),
   hostAccess: z.optional(z.array(PluginHostAccessRequestIdV2Schema).check(z.minLength(1), z.superRefine((values, ctx) => {
     const seen = new Set<string>();
@@ -637,6 +639,9 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
   confirmation: z.optional(PluginActionConfirmationV2Schema),
   confirmationWhen: z.optional(PluginActionConfirmationWhenV2Schema),
 }).check(z.superRefine((value, ctx) => {
+  if (value.widgetMetric && (value.dangerLevel !== 'safe' || value.readOnly !== true || !value.surfaces.includes('ui') || value.confirmation || value.confirmationWhen || !value.resultSchema)) {
+    ctx.addIssue({ code: 'custom', path: ['widgetMetric'], message: 'A widget metric requires a UI-readable Action with a result schema and no confirmation.' });
+  }
   if (value.operation && value.execution.target !== 'daemon') {
     ctx.addIssue({
       code: "custom",

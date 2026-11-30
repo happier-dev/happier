@@ -1,4 +1,5 @@
 export * from './widgetInstanceV1.js';
+export { PluginWidgetMetricUnitV1Schema } from './pluginActionWidgetMetricV1.js';
 export * from './widgetPublicSnapshotV1.js';
 export * from './widgetPublicSnapshotPreparationV1.js';
 export * from './widgetLayoutItemV1.js';

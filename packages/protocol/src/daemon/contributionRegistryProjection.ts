@@ -1363,6 +1363,7 @@ export const PluginProjectedActionV2Schema = lazyZodSchema(() => (<T extends z.Z
   // `DaemonPluginActionSchemasReadRequestSchema`.
   inputHints: zMini.optional(PluginProjectedActionInputHintsV2Schema),
   sessionTarget: zMini.optional(ActionSessionTargetDeclarationV1Schema),
+  widgetMetric: PluginActionContributionV2Schema.shape.widgetMetric,
   /** Current declared purpose scope, shared by host setup and Action admission. */
   connectedAccountPurposes: z.optional(z.array(PluginProjectedConnectedAccountPurposeDeclarationV1Schema)),
   priority: z.optional(z.number().check(z.int())),

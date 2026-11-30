@@ -354,6 +354,8 @@ describe('PostHog plugin manifest', () => {
         // `plugin`) invocation stays exactly as reachable as before.
         const mountedOnly = [
             POSTHOG_ACTION_IDS.configuration,
+            POSTHOG_ACTION_IDS.listSavedInsights,
+            POSTHOG_ACTION_IDS.readSavedInsight,
             POSTHOG_ACTION_IDS.listInstances,
             POSTHOG_ACTION_IDS.listScopeUnits,
             POSTHOG_ACTION_IDS.issueEvents,

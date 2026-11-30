@@ -3253,6 +3253,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/widgets/homeWidgetActionPortV1': () => require('@happier-dev/protocol/widgets/homeWidgetActionPortV1'),
     '@happier-dev/protocol/widgets/index': () => require('@happier-dev/protocol/widgets/index'),
     '@happier-dev/protocol/widgets/instanceIdsV1': () => require('@happier-dev/protocol/widgets/instanceIdsV1'),
+    '@happier-dev/protocol/widgets/pluginActionWidgetMetricV1': () => require('@happier-dev/protocol/widgets/pluginActionWidgetMetricV1'),
     '@happier-dev/protocol/widgets/publicProfileWidgetPresetsV1': () => require('@happier-dev/protocol/widgets/publicProfileWidgetPresetsV1'),
     '@happier-dev/protocol/widgets/sessionBoardWidgetActionPortV1': () => require('@happier-dev/protocol/widgets/sessionBoardWidgetActionPortV1'),
     '@happier-dev/protocol/widgets/usageBreakdownTitleV1': () => require('@happier-dev/protocol/widgets/usageBreakdownTitleV1'),

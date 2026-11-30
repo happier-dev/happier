@@ -8,6 +8,11 @@ import { PosthogSampledEventsInputV1Schema, PosthogSampledEventsResultV1Schema }
 import { PosthogCodeVariablesInputV1Schema, PosthogCodeVariablesResultV1Schema } from './source/detail/codeVariablesContract.js';
 import { getPosthogSourceEntry, readPosthogNativeOverview, listPosthogInstances, readPosthogActivity, readPosthogConfigurationDirectory, readPosthogScopeUnits, readPosthogCodeVariablesForIssue, readPosthogSampledEvents, scanPosthogSource, resolvePosthogIssue, suppressPosthogIssue, unsuppressPosthogIssue, assignPosthogIssue } from './source/operations.js';
 import { PosthogIssueAssignInputV1Schema, PosthogIssueWriteInputV1Schema } from './source/writeContracts.js';
+import { listPosthogSavedInsights, readPosthogSavedInsight } from './source/savedInsights.js';
+import {
+    PosthogSavedInsightInputSchema, PosthogSavedInsightResultSchema,
+    PosthogSavedInsightsInputSchema, PosthogSavedInsightsResultSchema,
+} from './source/savedInsightsContract.js';
 const ACCOUNT_EXECUTION = { target: 'account', account: { artifactId: 'posthog-account-runtime', exportName: 'activate' } } as const;
 const sources = TriageSourcesContributionProtocolV1;
 const READ_HOST_ACCESS = [POSTHOG_CONNECTED_ACCOUNT_PURPOSE, POSTHOG_NETWORK_HOST_ACCESS_ID];
@@ -16,6 +21,37 @@ const INSTANCE_ACCOUNT_BINDINGS = [{
         purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
     }];
 export const POSTHOG_ACCOUNT_ACTIONS = {
+    [POSTHOG_ACTION_IDS.listSavedInsights]: {
+        execution: ACCOUNT_EXECUTION,
+        title: 'List saved PostHog trends',
+        readOnly: true,
+        surfaces: ['ui', 'plugin'],
+        personOnly: true,
+        placementBindings: [],
+        inputSchema: PosthogSavedInsightsInputSchema.jsonSchema,
+        resultSchema: PosthogSavedInsightsResultSchema.jsonSchema,
+        hostAccess: READ_HOST_ACCESS,
+        connectedAccountPurposeBindings: [{ path: 'binding.account', purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE }],
+        run: listPosthogSavedInsights,
+    },
+    [POSTHOG_ACTION_IDS.readSavedInsight]: {
+        execution: ACCOUNT_EXECUTION,
+        title: 'Read a saved PostHog trend',
+        readOnly: true,
+        surfaces: ['ui', 'plugin'],
+        personOnly: true,
+        placementBindings: [],
+        inputSchema: PosthogSavedInsightInputSchema.jsonSchema,
+        resultSchema: PosthogSavedInsightResultSchema.jsonSchema,
+        widgetMetric: {
+            template: 'line', dataPath: 'series', asOfPath: 'asOf', sensitivePath: 'sensitive',
+            window: { startPath: 'window.start', endPath: 'window.end' },
+            listActionId: POSTHOG_ACTION_IDS.listSavedInsights,
+        },
+        hostAccess: READ_HOST_ACCESS,
+        connectedAccountPurposeBindings: [{ path: 'binding.account', purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE }],
+        run: readPosthogSavedInsight,
+    },
     [POSTHOG_ACTION_IDS.resolve]: {
         execution: ACCOUNT_EXECUTION,
         title: 'Resolve PostHog issue',
