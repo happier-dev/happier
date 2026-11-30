@@ -561,32 +561,21 @@ const baseExpoConfig = {
                     deploymentTarget: expoBuildPropertiesPlugin[1].ios.deploymentTarget,
                     frequentUpdates: iosLiveActivitiesFrequentUpdates,
                     enablePushNotifications: iosLiveActivitiesPushNotifications,
-                    // Both widgets and the Live Activity are drawn natively in SwiftUI over the snapshots
-                    // the runtime already writes: `entryView` names each widget's view, and every Swift
-                    // source (shared design first) goes in `liveActivity.sourceFiles`. Agent marks come
-                    // from each Agent plugin's canonical agent-mark.svg.
-                    widgets: [
-                        {
-                            name: "HappierFocusWidget",
-                            displayName: "Happier Focus",
-                            description: "Shows the current focus session and quick actions at a glance.",
-                            supportedFamilies: ["systemSmall", "systemMedium", "systemLarge", "accessoryRectangular", "accessoryCircular", "accessoryInline"],
-                            entryView: "HappierFocusWidgetView",
-                        },
-                        {
-                            name: "HappierSessionsWidget",
-                            displayName: "Happier Sessions",
-                            description: "Shows multiple active sessions and their current attention state.",
-                            supportedFamilies: ["systemSmall", "systemMedium", "systemLarge"],
-                            entryView: "HappierSessionsWidgetView",
-                        },
-                    ],
+                    // The widget gallery (seven configurable kinds) and the Live Activity are drawn natively in
+                    // SwiftUI. expo-widgets 55 generates only StaticConfiguration widgets, so it generates none here:
+                    // `liveActivity.widgetName` names the one native bundle entry (HappierWidgetExtension in
+                    // HappierWidgetGallery.swift, the Live Activity plus the gallery), and every Swift source (shared
+                    // design first) goes in `liveActivity.sourceFiles`. Agent marks come from each Agent plugin's
+                    // canonical agent-mark.svg.
+                    widgets: [],
                     liveActivity: {
-                        widgetName: "HappierFocusLiveActivityWidget",
+                        widgetName: "HappierWidgetExtension",
                         sourceFiles: [
                             "./widgets/native/HappierActivityDesign.swift",
                             "./widgets/native/HappierFocusLiveActivityView.swift",
                             "./widgets/native/HappierActivityWidgets.swift",
+                            "./widgets/native/HappierWidgetTemplates.swift",
+                            "./widgets/native/HappierWidgetGallery.swift",
                         ],
                         svgAssets: resolveLiveActivityAgentMarkAssets(),
                     },

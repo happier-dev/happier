@@ -23,6 +23,8 @@ describe('LiveActivity.xcstrings', () => {
       'HappierActivityDesign.swift',
       'HappierFocusLiveActivityView.swift',
       'HappierActivityWidgets.swift',
+      'HappierWidgetTemplates.swift',
+      'HappierWidgetGallery.swift',
     ]
       .map(nativeFile)
       .join('\n');
@@ -33,6 +35,10 @@ describe('LiveActivity.xcstrings', () => {
       ),
     );
     keys.delete('liveActivity.state');
+    // The gallery reads its own keys through a `liveActivity.widget.` prefix helper; check those too.
+    for (const match of swift.matchAll(/widgetString\("([A-Za-z.]+)"/g)) {
+      keys.add(`liveActivity.widget.${match[1]}`);
+    }
 
     expect(keys.size).toBeGreaterThan(0);
     for (const key of keys) {

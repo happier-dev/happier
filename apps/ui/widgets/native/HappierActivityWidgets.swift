@@ -1,9 +1,8 @@
-// Native renderer for the Home Screen and Lock Screen widgets (Happier Focus, Happier Sessions).
-// They draw the ActivitySurfaceSnapshot that
+// Native renderer for the Sessions widget (the gallery's Sessions kind, HappierWidgetGallery.swift).
+// It draws the ActivitySurfaceSnapshot that
 // `apps/ui/sources/activity/presentation/activitySurfaceSnapshot.ts` builds. The runtime hands it to
-// expo-widgets `updateSnapshot`, expo-widgets stores it as the widget timeline, and its
-// WidgetsTimelineProvider reads it back into the entry these views receive (the expo-widgets
-// `entryView` option swaps them in for the JavaScript-evaluated entry view).
+// expo-widgets `updateSnapshot` under the kind's name, expo-widgets stores it as the widget timeline, and its
+// WidgetsTimelineProvider reads it back into the entry this view receives.
 // The snapshot owns state, copy, privacy and routes; this file only decides how they look.
 // Design basis: "Quiet forms" (.happier/design-lab/islands-lab-1130/JUDGEMENT.md §4 "Widgets", DECISIONS.md §1):
 // widgets follow the system appearance, every row ends in its kind's form, and the dot, the wait and the form are
@@ -36,6 +35,8 @@ struct WidgetSurfaceSession: Decodable, Hashable, Identifiable {
   /// The ask in plain words, present only while a Session needs you (contract 112ab3b9849). Optional per state, so it
   /// is a decoded `var` the decoder contract test (which pins every `let`) does not require in every row.
   var askHeadline: String? = nil
+  /// The ask's buttons (Allow once / Deny), drawn on medium and large; each carries the app's opaque token.
+  var actions: [HomeWidgetSnapshot.Action]? = nil
 
   var id: String { sessionId }
   var itemGlyph: ActivityItemGlyph? { ActivityItemGlyph(item?.glyph) }
@@ -288,37 +289,30 @@ struct WidgetSurfaceModel {
   }
 }
 
-// MARK: - Entry views (what the expo-widgets `entryView` option names)
+// MARK: - Entry view (the Sessions gallery kind, HappierWidgetGallery.swift)
 
-struct HappierFocusWidgetView: View {
-  let entry: WidgetsTimelineEntry
+/// The Sessions kind: Session attention with the ask leading, or one chosen Session's pin.
+struct HappierSessionsKindView: View {
+  let entry: SessionsWidgetEntry
   @Environment(\.widgetFamily) private var family
   @Environment(\.widgetRenderingMode) private var renderingMode
-
-  init(entry: WidgetsTimelineEntry) { self.entry = entry }
-
-  var body: some View {
-    let model = WidgetSurfaceModel(
-      snapshot: .decode(entry.props), date: entry.date, fullColor: renderingMode == .fullColor, source: "HappierFocusWidget"
-    )
-    HappierFocusWidgetBody(model: model, family: family)
-      .widgetSurfaceBackground(family: family, palette: model.palette)
-  }
-}
-
-struct HappierSessionsWidgetView: View {
-  let entry: WidgetsTimelineEntry
-  @Environment(\.widgetFamily) private var family
-  @Environment(\.widgetRenderingMode) private var renderingMode
-
-  init(entry: WidgetsTimelineEntry) { self.entry = entry }
+  @Environment(\.showsWidgetContainerBackground) private var showsBackground
 
   var body: some View {
-    let model = WidgetSurfaceModel(
-      snapshot: .decode(entry.props), date: entry.date, fullColor: renderingMode == .fullColor, source: "HappierSessionsWidget"
-    )
-    HappierSessionsWidgetBody(model: model, family: family)
-      .widgetSurfaceBackground(family: family, palette: model.palette)
+    if let pinned = entry.pinned {
+      let fullColor = renderingMode == .fullColor
+      let context = HomeTileContext(family: family, palette: fullColor ? .system : .monochrome, fullColor: fullColor,
+                                    showsBackground: showsBackground, now: entry.date)
+      HomeTileContent(kind: .sessions, content: pinned, context: context)
+        .homeTileBackground(context)
+    } else {
+      let model = WidgetSurfaceModel(
+        snapshot: WidgetSurfaceSnapshot.decode(entry.activity?.props), date: entry.date, fullColor: renderingMode == .fullColor,
+        source: HomeWidgetKind.sessions.widgetKind
+      )
+      HappierFocusWidgetBody(model: model, family: family)
+        .widgetSurfaceBackground(family: family, palette: model.palette)
+    }
   }
 }
 
@@ -379,13 +373,15 @@ struct HappierFocusWidgetBody: View {
     let reading = session.previewText.flatMap { $0.isEmpty ? nil : $0 }
     let action = model.itemTarget(session) != nil && session.phase == .needsYou ? session.item?.openLabel : nil
     let hasForm = WidgetFormLine.hasContent(session, model: model)
-    // A Session's ask has no decision here yet (Allow needs an authenticated widget intent): one line opens it.
-    let answerURL = session.item == nil && session.phase == .needsYou && !model.isStale ? model.url(session) : nil
-    // Medium has room under the header for two rows, or one beside a reading line, a form or an action. Large fills its
-    // height: six rows, five under a reading line, a form, an action or the answer line.
+    // The ask's own buttons when the snapshot carries them (Allow once / Deny); otherwise one line opens it.
+    let buttons = (session.actions ?? []).filter { HomeActionRow.label($0.kind) != nil }
+    let answerURL = buttons.isEmpty && session.item == nil && session.phase == .needsYou && !model.isStale ? model.url(session) : nil
+    // Medium has room under the header for two rows, or one beside a reading line, a form, an action or the buttons.
+    // Large fills its height: five rows over the footer, four under a reading line, a form, an action or the answer
+    // line, three under the buttons.
     let rowSlots = isLarge
-      ? (reading != nil || action != nil || hasForm || answerURL != nil ? 5 : 6)
-      : (reading != nil || action != nil || hasForm ? 1 : 2)
+      ? (!buttons.isEmpty ? 3 : reading != nil || action != nil || hasForm || answerURL != nil ? 4 : 5)
+      : (reading != nil || action != nil || hasForm || !buttons.isEmpty ? 1 : 2)
     var rows = Array(model.others.prefix(rowSlots))
     // Who else needs you and has no row: their marks, as the island's shelf. On medium the line takes the last
     // row's place.
@@ -409,13 +405,16 @@ struct HappierFocusWidgetBody: View {
           }
         }
       }
-      if isLarge, let answerURL {
+      if !buttons.isEmpty {
+        HomeActionRow(actions: buttons, source: model.source, palette: model.palette)
+          .padding(.leading, 40)
+          .padding(.top, 10)
+      } else if isLarge, let answerURL {
         // The Home Screen is in use, so the line says "Open to answer", as the island does.
         Link(destination: answerURL) { ActivityAnswerLabel(locked: false, palette: model.palette) }
           .padding(.leading, 40)
           .padding(.top, 8)
-      }
-      if let action, let target = model.itemTarget(session) {
+      } else if let action, let target = model.itemTarget(session) {
         HStack(spacing: 14) {
           if hasForm { WidgetFormLine(model: model, session: session, showsNames: false) }
           Spacer(minLength: 0)
@@ -435,63 +434,27 @@ struct HappierFocusWidgetBody: View {
           .padding(.top, isLarge ? 16 : 12)
       }
       Spacer(minLength: 0)
+      // Large stands on a footer, so a short list never leaves the lower half empty and unexplained.
+      if isLarge, let footer = largeFooter {
+        Text(footer)
+          .font(ActivityType.smallLine)
+          .monospacedDigit()
+          .foregroundStyle(model.palette.tertiary)
+          .lineLimit(1)
+          .padding(.top, 10)
+      }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
-}
 
-// MARK: - Happier Sessions: what waits, in order, each ending in its form
-
-struct HappierSessionsWidgetBody: View {
-  let model: WidgetSurfaceModel
-  let family: WidgetFamily
-
-  private var rowLimit: Int {
-    switch family {
-    case .systemSmall: return 3
-    case .systemMedium: return 3
-    default: return 6
-    }
-  }
-
-  var body: some View {
-    let rows = Array(model.sessions.prefix(rowLimit))
-    let remaining = model.sessions.count - rows.count
-    Group {
-      if rows.isEmpty {
-        WidgetEmptyView(model: model, family: family)
-      } else if family == .systemSmall {
-        VStack(alignment: .leading, spacing: 10) {
-          ForEach(rows) { session in WidgetCompactRow(model: model, session: session) }
-          Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      } else {
-        VStack(alignment: .leading, spacing: 0) {
-          HStack(alignment: .firstTextBaseline) {
-            Text(model.staleLabel ?? model.snapshot.labels?.sessionsTitle ?? "")
-              .font(ActivityType.stateLine)
-              .foregroundStyle(model.palette.secondary)
-              .lineLimit(1)
-            Spacer(minLength: 8)
-            if remaining > 0 {
-              Text("+\(remaining)")
-                .font(ActivityType.stateLine)
-                .monospacedDigit()
-                .foregroundStyle(model.palette.tertiary)
-            }
-          }
-          VStack(alignment: .leading, spacing: family == .systemMedium ? 10 : 14) {
-            ForEach(rows) { session in WidgetSessionRow(model: model, session: session) }
-          }
-          .padding(.top, 10)
-          Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      }
-    }
-    // A list opens the Inbox; each row opens its own Session where the family allows links.
-    .widgetURL(rows.count == 1 ? (model.url(rows[0]) ?? model.inboxURL) : (model.inboxURL ?? model.defaultURL))
+  /// "Needs you 2 · Working 3", or the stale label once the snapshot is out of date.
+  private var largeFooter: String? {
+    if let stale = model.staleLabel { return stale }
+    let labels = model.snapshot.labels
+    let needs = model.needsYouCount > 0 ? labels?.attentionLabel.map { "\($0) \(model.needsYouCount)" } : nil
+    let running = model.runningCount > 0 ? labels?.runningLabel.map { "\($0) \(model.runningCount)" } : nil
+    let line = activitySentence([needs ?? "", running ?? ""])
+    return line.isEmpty ? nil : line
   }
 }
 

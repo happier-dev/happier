@@ -327,8 +327,17 @@ struct ActivityRail: Hashable {
   let names: [String?]
   /// The 1-based step the person reads ("step 4 of 5").
   let position: Int
+  /// Each step's share of the Run's length (a widget's Workflow: Data ink's duration rail); nil spaces steps evenly.
+  var weights: [Double]? = nil
 
   var total: Int { states.count }
+
+  init(states: [ActivityNodeState], names: [String?], position: Int, weights: [Double]? = nil) {
+    self.states = states
+    self.names = names
+    self.position = position
+    self.weights = weights?.count == states.count ? weights : nil
+  }
 
   init?(facts: ActivityWorkflowFacts?, completed: Int?, total: Int?, phase: ActivityPhase) {
     let names = facts?.stepNames ?? []
@@ -368,6 +377,15 @@ struct ActivitySeal: Hashable {
   let blocking: Int
   /// One bar per finding (capped), blocking first: the tally's weight.
   let tally: [ActivityNodeState]
+
+  /// A review queue's seal on a widget: owed while a verdict waits, else the count inside.
+  init(owed: Bool, findings: Int) {
+    self.owed = owed
+    stamped = false
+    self.findings = findings
+    blocking = 0
+    tally = []
+  }
 
   init(facts: ActivityReviewFacts?, phase: ActivityPhase) {
     let severities = facts?.findingsBySeverity ?? [:]
@@ -548,7 +566,11 @@ struct ActivityRailView: View {
     let alignment: Alignment = isFirst ? .leading : isLast ? .trailing : .center
     let x: CGFloat = isFirst ? 0 : isLast ? width - span : xs[index] - span / 2
     let color: Color = state == .failed ? palette.dangerText : lit ? palette.primary : palette.tertiary
-    return Text(rail.names[index] ?? "")
+    // On a duration rail short steps crowd: an unlit name with too little room beside its node is left out.
+    let xs = positions(width: width)
+    let room = min(index > 0 ? xs[index] - xs[index - 1] : .infinity, index < xs.count - 1 ? xs[index + 1] - xs[index] : .infinity)
+    let crowded = rail.weights != nil && !lit && room < 60
+    return Text(crowded ? "" : rail.names[index] ?? "")
       .font(.system(.caption2).weight(lit ? .semibold : .regular))
       .foregroundStyle(color)
       .lineLimit(1)
@@ -558,6 +580,26 @@ struct ActivityRailView: View {
 
   private func positions(width: CGFloat) -> [CGFloat] {
     guard rail.total > 1 else { return [node / 2] }
+    // Duration rail: the gap between two nodes is the two steps' mean length, so a long step reads long. The ends stay
+    // on the content edges and nodes never touch.
+    if let weights = rail.weights, weights.reduce(0, +) > 0 {
+      let gaps = zip(weights, weights.dropFirst()).map { ($0 + $1) / 2 }
+      let floor = Double(node + 6)
+      let span = Double(width - node)
+      let raw = gaps.reduce(0, +)
+      guard raw > 0, floor * Double(gaps.count) < span else { return even(width: width) }
+      // Give every gap the floor, then share what is left by length.
+      let spare = span - floor * Double(gaps.count)
+      var x = Double(node / 2)
+      return [CGFloat(x)] + gaps.map { gap in
+        x += floor + spare * gap / raw
+        return CGFloat(x)
+      }
+    }
+    return even(width: width)
+  }
+
+  private func even(width: CGFloat) -> [CGFloat] {
     let step = (width - node) / CGFloat(rail.total - 1)
     return (0..<rail.total).map { node / 2 + CGFloat($0) * step }
   }

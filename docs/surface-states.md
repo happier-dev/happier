@@ -567,6 +567,12 @@ The caps follow the widget templates' minimum mark width and spacing. The larges
 
 The app batches one WidgetCenter reload when a placed snapshot's material projection changes or is removed. It refreshes and requests a reload every 30 minutes while the enabled app is active. iOS can coalesce timeline reloads.
 
+### Extension rendering
+
+[`HappierWidgetGallery.swift`](../apps/ui/widgets/native/HappierWidgetGallery.swift) registers the seven kinds as `AppIntentConfiguration` widgets (iOS 17 and later; the Live Activity keeps iOS 16). expo-widgets 55 generates only `StaticConfiguration`, so its plugin generates no widget and `liveActivity.widgetName` names the one native bundle entry. Each kind's picker is an `EntityStringQuery` over `entities-<kind>.json`, run in the extension: "Needs you now" first, then the rest, searchable by title and state line. On every timeline request the extension rewrites `placements.json` from `WidgetCenter.getCurrentConfigurations`. [`HappierWidgetTemplates.swift`](../apps/ui/widgets/native/HappierWidgetTemplates.swift) draws the T1–T7 templates. A pin without a matching snapshot shows the subject's title and "Open Happier to load". A pin whose subject left the list shows "No longer available". A snapshot older than two refresh intervals is drawn as stale with its as-of time. A sensitive value is drawn as "Unlock to see" under the system's privacy redaction (locked phone, StandBy). The Sessions kind with no Session chosen draws the activity snapshot that the runtime writes under `HappierSessionsWidget`.
+
+Buttons: a snapshot may carry `actions [{kind,target}]`, where `kind` is `allowOnce`, `deny`, `approve`, `retry`, `markSeen` or `laterToday`. Medium and larger tiles draw at most two of them, and only when `decisionsAllowed` is true. While an optional `quietUntil` (ms) lies ahead, the tile drops its amber dot, wait and buttons, ranks itself at zero relevance, and returns by itself when the quiet period ends. Each button runs `LiveActivityAuthenticatedUserInteraction`, so iOS asks for an unlock first. Its source is `HappierWidget.<kind>` and its target is the opaque token. The app resolves the token and performs the effect through the Live Activity's buffered interaction path.
+
 ## Related
 
 [Collection presentation](collection-presentation.md), [Plugin platform](plugin-platform.md), [DESIGN.md](../DESIGN.md), [UI instructions](../apps/ui/AGENTS.md).

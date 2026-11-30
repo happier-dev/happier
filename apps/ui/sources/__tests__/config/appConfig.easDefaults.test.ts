@@ -728,31 +728,24 @@ describe('app.config.js', () => {
         expect(pluginNames).not.toContain('expo-calendar');
     });
 
-    it('draws both widgets and the Live Activity natively from one shared set of Swift sources', () => {
+    it('draws the widget gallery and the Live Activity natively from one shared set of Swift sources', () => {
         const exp = withCleanEnv(() => getPublicConfig());
         const widgetPlugin = (exp.plugins ?? []).find((entry: any) => Array.isArray(entry) && entry[0] === 'expo-widgets');
 
+        // The seven configurable kinds are native AppIntentConfiguration widgets (HappierWidgetGallery.swift), so
+        // expo-widgets generates no StaticConfiguration widget; its bundle holds the one native entry.
         expect(widgetPlugin).toEqual([
             'expo-widgets',
             expect.objectContaining({
-                widgets: [
-                    expect.objectContaining({
-                        name: 'HappierFocusWidget',
-                        displayName: 'Happier Focus',
-                        entryView: 'HappierFocusWidgetView',
-                    }),
-                    expect.objectContaining({
-                        name: 'HappierSessionsWidget',
-                        displayName: 'Happier Sessions',
-                        entryView: 'HappierSessionsWidgetView',
-                    }),
-                ],
+                widgets: [],
                 liveActivity: expect.objectContaining({
-                    widgetName: 'HappierFocusLiveActivityWidget',
+                    widgetName: 'HappierWidgetExtension',
                     sourceFiles: [
                         './widgets/native/HappierActivityDesign.swift',
                         './widgets/native/HappierFocusLiveActivityView.swift',
                         './widgets/native/HappierActivityWidgets.swift',
+                        './widgets/native/HappierWidgetTemplates.swift',
+                        './widgets/native/HappierWidgetGallery.swift',
                     ],
                     svgAssets: expect.objectContaining({
                         'agent-mark-claude': '../../packages/plugins/claude/assets/agent-mark.svg',
