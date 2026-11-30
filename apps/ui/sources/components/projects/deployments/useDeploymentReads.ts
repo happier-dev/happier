@@ -313,9 +313,9 @@ export function useReceiptRead(controller: DeploymentReadControllerV1 | null, en
 }
 
 export function useDeploymentReceipt(controller: DeploymentReadControllerV1 | null, environmentId: string | null, deploymentId: string | null,
-    demand: DeploymentReadDemandV1) {
+    demand: DeploymentReadDemandV1, options?: Readonly<{ health?: false }>) {
     const read = useReceiptRead(controller, environmentId, deploymentId, demand);
-    const environment = useEnvironmentRead(controller, environmentId, demand, deploymentId ?? false);
+    const environment = useEnvironmentRead(controller, environmentId, demand, options?.health ?? deploymentId ?? false);
     const history = useDeploymentAttemptHistory(controller, deploymentId ? environmentId : null, demand);
     return useDeploymentReceiptWithContext(read, environment, history);
 }
@@ -350,7 +350,7 @@ export type EnvironmentRollbackMenuResult =
 export function useEnvironmentRollbackMenu(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
     receiptId: string | null, open: boolean) {
     const read = useDeploymentReceipt(open ? controller : null, open ? environmentId : null, open ? receiptId : null,
-        open ? { mounted: true, visible: true, focused: true } : INACTIVE);
+        open ? { mounted: true, visible: true, focused: true } : INACTIVE, { health: false });
     let result: EnvironmentRollbackMenuResult;
     const failed = [read.snapshot, read.environmentSnapshot, read.retainedHistory].find(snapshot => snapshot.status === 'unavailable');
     if (!open) result = { status: 'idle' };

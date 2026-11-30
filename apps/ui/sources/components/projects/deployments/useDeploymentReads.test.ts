@@ -115,7 +115,16 @@ describe('deployment React demand', () => {
     });
     it('reads rollback facts only while the menu is open and leaves eligibility with the receipt owner', async () => {
         const boundary = createBoundary();
-        const controller = createDeploymentReadControllerV1({ scope, transport: boundary.transport });
+        const link = boundary.detail.targetLinks[0]!.targetLink;
+        let healthWatches = 0;
+        const controller = createDeploymentReadControllerV1({ scope, transport: { ...boundary.transport,
+            async readEnvironment(...request) {
+                await boundary.transport.readEnvironment(...request);
+                return { ok: true, value: { ...boundary.detail,
+                    targetLinks: [{ targetLink: { ...link, activeDeploymentId: boundary.receipt.id } }] } };
+            },
+            observeEnvironmentHealth() { healthWatches += 1; return () => {}; },
+        } });
         let open = false;
         const hook = await renderHook(() => useEnvironmentRollbackMenu(controller, boundary.row.id, boundary.receipt.id, open));
         try {
@@ -124,6 +133,7 @@ describe('deployment React demand', () => {
             expect(hook.getCurrent().result.status).toBe('idle');
             open = true; await hook.rerender(); await flushHookEffects();
             expect(boundary.reads).toBe(3);
+            expect(healthWatches).toBe(0);
             expect(hook.getCurrent().result.status).toBe('empty');
             open = false; await hook.rerender(); await flushHookEffects();
             const closedReads = boundary.reads;
