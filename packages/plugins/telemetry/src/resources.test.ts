@@ -429,10 +429,10 @@ describe('capture demanded Resource through real public Actions', () => {
                 expect(await read()).toMatchObject({ view: 'queries', result: { ok: true, items: [{ id: 'next' }] } });
                 await lease.runtime.store.write([next]);
                 expect(notify).toHaveBeenCalledOnce();
-                lease.runtime.recordCoverage(captureSourcePartition(source, 'requester'), 'store_busy', '/project');
+                lease.runtime.recordCoverage(captureSourcePartition(source, 'requester'), 'next_batch_overflow', '/project');
                 expect(notify).toHaveBeenCalledTimes(2);
                 expect(await read()).toMatchObject({
-                    view: 'queries', coverage: { lostObservations: 1, reason: 'store_busy' },
+                    view: 'queries', coverage: { lostObservations: 1, reason: 'next_batch_overflow' },
                     result: { ok: true, items: [{ id: 'next' }] },
                 });
                 expect(admit).toHaveBeenCalledOnce();

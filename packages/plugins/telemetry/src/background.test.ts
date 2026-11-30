@@ -65,7 +65,7 @@ describe('local capture background lifecycle', () => {
    runtime.observeWire([{ kind: 'transaction', id: 'removed-before-flush', connectionId: 'wire',
     startedAt: 3, durationMs: 1, outcome: 'commit', executionIds: [] }],
    { partition: 'first', physicalRootIdentity: '/physical/first' });
-   expect(runtime.ingest.coverage('first')).toEqual({ lostObservations: 1, reason: 'store_busy' });
+   expect(runtime.ingest.coverage('first')).toEqual({ lostObservations: 0, reason: null });
    const removed = runtime.removeWorktree('/physical/first');
    held.release();
    await removed;

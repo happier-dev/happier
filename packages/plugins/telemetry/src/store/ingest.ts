@@ -1,3 +1,4 @@
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
 import type { CaptureEvent } from './capture.js';
 
 export type CaptureCoverage = Readonly<{ lostObservations: number; reason: string | null }>;
@@ -12,6 +13,7 @@ export function createCaptureIngest(
  publish: (coverage: CaptureCoverage, partitions: readonly string[]) => void = () => {},
 ) {
  let pending: Promise<void> | null = null;
+ let nextBatch: CaptureEvent[] | null = null;
  let failure: string | null = null;
  let lostObservations = 0;
  let reason: string | null = null;
@@ -76,13 +78,28 @@ export function createCaptureIngest(
  return {
   /** Called inside exclusive admission. */
   write: persist,
-  /** The wire relay offers only when idle and never waits for persistence. */
+  /** The relay never waits. Offers during a write share one bounded next batch. */
   offer(events: readonly CaptureEvent[]): boolean {
    if (!events.length) return true;
    if (failure) { loseEvents(events, failure); return false; }
-   if (pending) { loseEvents(events, 'store_busy'); return false; }
-   void exclusive(() => persist(events));
-   return true;
+   if (!pending) {
+    void exclusive(() => persist(events));
+    return true;
+   }
+   if (!nextBatch) {
+    const batch: CaptureEvent[] = [];
+    nextBatch = batch;
+    // Reserve the next batch in the same order as OTLP requests and scoped clears.
+    void exclusive(() => {
+     nextBatch = null;
+     return persist(batch);
+    });
+   }
+   const retained = Math.min(events.length, limits.maximumAffectedRows - nextBatch.length);
+   for (let index = 0; index < retained; index++) nextBatch.push(events[index]!);
+   if (retained === events.length) return true;
+   loseEvents(events.slice(retained), 'next_batch_overflow');
+   return false;
   },
   coverage,
   recordLoss(partition: string, cause: string, count = 1, physicalRootIdentity?: string) {

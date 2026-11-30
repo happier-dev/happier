@@ -356,7 +356,7 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       await waitFor(async () => {
         const status = DatabaseCaptureStatusResultV1Schema.parse(await capture(DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source }));
         return status.ok && status.enabled === true && status.coverage.lostObservations > beforeLoss.coverage.lostObservations
-          && status.coverage.reason !== null && status.coverage.reason !== 'store_busy';
+          && status.coverage.reason !== null && status.coverage.reason !== 'next_batch_overflow';
       }, { context: 'F7 selected Capture reports the failed Store write while still forwarding' });
     } finally {
       try { captureStore.exec('DROP TRIGGER IF EXISTS f7_reject_wire'); }

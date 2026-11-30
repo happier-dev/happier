@@ -436,7 +436,7 @@ describe('capture runtime through real HTTP and SQLite', () => {
         }
     });
 
-    it('counts wire observations per partition while an OTLP write is held', async () => {
+    it('commits wire observations from both partitions in one batch after a held OTLP write', async () => {
         const f = await fixture();
         const first = await f.runtime.acquireReceiver({ port: 0, context: { partition } });
         const otherPartition = 'another-account/machine/project/worktree';
@@ -449,17 +449,19 @@ describe('capture runtime through real HTTP and SQLite', () => {
             const tracesPending = post(first.endpoint, 'traces', traceRequest());
             await held.entered;
             observeTransaction(otherPartition);
-            expect(f.runtime.ingest.coverage(otherPartition)).toMatchObject({ lostObservations: 1, reason: 'store_busy' });
-            expect(f.runtime.ingest.coverage(partition)).toMatchObject({ lostObservations: 0 });
-            expect(f.publications).toEqual([[otherPartition]]);
-
             observeTransaction(partition);
-            expect(f.runtime.ingest.coverage(partition)).toMatchObject({ lostObservations: 1, reason: 'store_busy' });
-            expect(f.runtime.ingest.coverage(otherPartition)).toMatchObject({ lostObservations: 1, reason: 'store_busy' });
-            expect(f.runtime.ingest.coverage('unaffected-partition')).toMatchObject({ lostObservations: 0 });
-            expect(f.publications).toEqual([[otherPartition], [partition]]);
+            expect(f.publications).toEqual([]);
             held.release();
             expect((await tracesPending).status).toBe(200);
+            await f.runtime.ingest.settled();
+            expect(f.runtime.ingest.coverage()).toEqual({ lostObservations: 0, reason: null });
+            expect(await f.runtime.store.list({ worktree: otherPartition, kind: 'transaction', limit: 10 })).toEqual([
+                expect.objectContaining({ id: 'wire-transaction' }),
+            ]);
+            expect(await f.runtime.store.list({ worktree: partition, kind: 'transaction', limit: 10 })).toEqual([
+                expect.objectContaining({ id: 'wire-transaction' }),
+            ]);
+            expect(f.publications).toEqual([[partition], [otherPartition, partition]]);
         } finally {
             held.release();
             await first.release();
