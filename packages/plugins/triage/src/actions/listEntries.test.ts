@@ -839,7 +839,7 @@ describe('the aggregate list coverage claim', () => {
         await refreshing;
         const snapshot = store.getSnapshot();
         expect(limits).toEqual([0, MAX_TRIAGE_LIST_WINDOW_ROWS_V1]);
-        expect({ scopeReads, scans }).toEqual({ scopeReads: 2, scans: 1 });
+        expect({ scopeReads, scans }).toEqual({ scopeReads: 1, scans: 1 });
         expect(snapshot.configuredSources.find(source => source.sourceInstanceId === INSTANCE_ID)?.scope?.projection).toEqual({
             kind: 'failed', failure: { class: 'unknown', code: refusal instanceof PluginError ? code : 'scope_projection_unavailable' },
         });
@@ -858,7 +858,10 @@ describe('the aggregate list coverage claim', () => {
         await store.refresh('manual');
         const recovered = store.getSnapshot();
         expect(limits).toEqual([0, MAX_TRIAGE_LIST_WINDOW_ROWS_V1, 0, MAX_TRIAGE_LIST_WINDOW_ROWS_V1]);
-        expect({ scopeReads, scans }).toEqual({ scopeReads: 4, scans: 2 });
+        expect({ scopeReads, scans }).toEqual({ scopeReads: 2, scans: 2 });
+        expect(recovered.configuredSources.find(source => source.sourceInstanceId === INSTANCE_ID)?.scope?.projection).toEqual({
+            kind: 'page', status: 'complete', selection: { kind: 'all' }, units: [],
+        });
         expect(recovered.window?.rows).toEqual([]);
         expect(recovered.window?.coverage).toBe('complete');
         expect(recovered.unreadableSources).toBeUndefined();
@@ -1510,4 +1513,140 @@ describe('the aggregate list continuation set', () => {
         expect([...seen].some((entryId) => entryId.startsWith(`${tail}-p1-`))).toBe(true);
         expect(fetchedCount).toBe(seen.size);
     }, 60_000);
+
+    it('invokes listScopeUnits and source-instances query once per unsorted listWindowStore cycle while preserving scope and sortFields', async () => {
+        const { collections, control } = createTestkitCorpusCollections();
+        control.sourceInstances.seed(toCorpusStoredValue(configuredRow({
+            instanceTag: paddedInstanceTag('a'), sourceInstanceId: INSTANCE_ID, configuredAtMs: 1,
+        })));
+        const admitted: TriageAdmittedSourceV1 = {
+            ...ADMITTED_SOURCE,
+            descriptor: {
+                ...ADMITTED_SOURCE.descriptor,
+                sortFields: ['updated'],
+                scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects' },
+            },
+            operations: {
+                ...ADMITTED_SOURCE.operations,
+                listScopeUnits: {} as NonNullable<TriageAdmittedSourceV1['operations']['listScopeUnits']>,
+            },
+        };
+        const scopeProjection: TriageListScopeUnitsResultV1 = {
+            kind: 'page',
+            status: 'complete',
+            selection: { kind: 'all' },
+            units: [{ id: 'proj-1', label: 'Project One' }],
+            sortFields: ['created'],
+        };
+        let scopeReads = 0;
+        let scans = 0;
+        let sourceInstanceQueries = 0;
+        let sourceInstanceGets = 0;
+        const trackedSourceInstances: typeof collections.sourceInstances = {
+            ...collections.sourceInstances,
+            query: async (...args) => {
+                sourceInstanceQueries += 1;
+                return await collections.sourceInstances.query(...args);
+            },
+            get: async (...args) => {
+                sourceInstanceGets += 1;
+                return await collections.sourceInstances.get(...args);
+            },
+        };
+        const store = createTriageListWindowStore({
+            readEntries: async (input) => TriageListEntriesResultV1Schema.parse(await listTriageEntries(input, {
+                sourceInstances: trackedSourceInstances,
+                readSourceSnapshot: async () => ({ contributions: [admitted] }),
+                executeScopeUnits: async () => {
+                    scopeReads += 1;
+                    return scopeProjection;
+                },
+                executeScan: async () => {
+                    scans += 1;
+                    return {
+                        kind: 'complete',
+                        evidence: { kind: 'walkFinished' },
+                        observations: [{
+                            kind: 'present',
+                            localRef: { kindId: 'pull-request', collisionScope: 'repo', entryId: 'pr-1' },
+                            snapshot: testkitSnapshot({ createdAtMs: 10 }),
+                            sourceUpdatedAtMs: 20,
+                            locator: testkitLocator(),
+                            viewer: testkitViewer(),
+                        }],
+                    };
+                },
+                nowMs: () => 1000,
+            })),
+            nowMs: () => 1000,
+        });
+
+        await store.refresh('view');
+        const afterInitial = store.getSnapshot();
+        expect({ scopeReads, scans, sourceInstanceQueries, sourceInstanceGets }).toEqual({
+            scopeReads: 1,
+            scans: 1,
+            sourceInstanceQueries: 1,
+            sourceInstanceGets: 1,
+        });
+        expect(afterInitial.configuredSources.find(s => s.sourceInstanceId === INSTANCE_ID)).toMatchObject({
+            scope: { projection: scopeProjection },
+            sortFields: ['created'],
+        });
+
+        // Targeted refreshSources reuses the roster and skips listScopeUnits while preserving scope + sortFields.
+        await store.refreshSources([INSTANCE_ID]);
+        const afterSourceRefresh = store.getSnapshot();
+        expect({ scopeReads, scans, sourceInstanceQueries }).toEqual({
+            scopeReads: 1,
+            scans: 2,
+            sourceInstanceQueries: 1,
+        });
+        expect(afterSourceRefresh.configuredSources.find(s => s.sourceInstanceId === INSTANCE_ID)).toMatchObject({
+            scope: { projection: scopeProjection },
+            sortFields: ['created'],
+        });
+
+        // A direct listTriageEntries call with includeConfiguredScope: false skips listScopeUnits when unsorted,
+        // but still enforces listScopeUnits for sort admission when sort is present.
+        const unsortedWithoutScope = TriageListEntriesResultV1Schema.parse(await listTriageEntries({
+            v: 1,
+            sources: await selectTestkitConfiguredSources([INSTANCE_ID], collections.sourceInstances),
+            limit: 1,
+            order: 'newest',
+            includeConfiguredScope: false,
+        }, {
+            sourceInstances: collections.sourceInstances,
+            readSourceSnapshot: async () => ({ contributions: [admitted] }),
+            executeScopeUnits: async () => {
+                scopeReads += 1;
+                return scopeProjection;
+            },
+            executeScan: async () => ({ kind: 'complete', evidence: { kind: 'walkFinished' }, observations: [] }),
+            nowMs: () => 1000,
+        }));
+        expect(scopeReads).toBe(1);
+        expect(unsortedWithoutScope.configuredSources[0]?.scope).toBeUndefined();
+
+        const sortedDespiteFalse = TriageListEntriesResultV1Schema.parse(await listTriageEntries({
+            v: 1,
+            sources: await selectTestkitConfiguredSources([INSTANCE_ID], collections.sourceInstances),
+            limit: 1,
+            order: 'newest',
+            sort: { field: 'created', direction: 'desc' },
+            includeConfiguredScope: false,
+        }, {
+            sourceInstances: collections.sourceInstances,
+            readSourceSnapshot: async () => ({ contributions: [admitted] }),
+            executeScopeUnits: async () => {
+                scopeReads += 1;
+                return scopeProjection;
+            },
+            executeScan: async () => ({ kind: 'complete', evidence: { kind: 'walkFinished' }, observations: [] }),
+            nowMs: () => 1000,
+        }));
+        expect(scopeReads).toBe(2);
+        expect(sortedDespiteFalse.configuredSources[0]?.sortFields).toEqual(['created']);
+        store.dispose();
+    });
 });

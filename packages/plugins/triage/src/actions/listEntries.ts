@@ -244,10 +244,11 @@ export async function assembleTriageListPass(
         record.value.configured.instance.sourceInstanceId,
         record,
     ]));
+    const includeConfiguredScope = input.includeConfiguredScope !== false || input.sort !== undefined;
     const configuredScopes = new Map<string, NonNullable<TriageListEntriesResultV1['configuredSources'][number]['scope']>>();
     const scopeReadByInstanceId = new Map<string, Promise<void>>();
     const configuredSourcesRead = Promise.all(configuredRows.map(({ row, contribution }) => {
-        if (contribution === undefined) return Promise.resolve();
+        if (!includeConfiguredScope || contribution === undefined) return Promise.resolve();
         const sourceInstanceId = row.configured.instance.sourceInstanceId;
         const unit = contribution.descriptor.scopeUnit;
         const operation = contribution.operations.listScopeUnits;

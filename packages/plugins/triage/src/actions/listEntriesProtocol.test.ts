@@ -149,4 +149,10 @@ describe('the aggregate list source sort contract', () => {
         expect(admits(inputWith({ sort: { field: 'updated', direction: 'up' } }))).toBe(false);
         expect(admits(inputWith({ sort: { field: 'updated', direction: 'asc', extra: true } }))).toBe(false);
     });
+
+    it('accepts optional boolean includeConfiguredScope and rejects non-boolean values', () => {
+        expect(admits(inputWith({ includeConfiguredScope: true }))).toBe(true);
+        expect(admits(inputWith({ includeConfiguredScope: false }))).toBe(true);
+        expect(admits(inputWith({ includeConfiguredScope: 'false' }))).toBe(false);
+    });
 });

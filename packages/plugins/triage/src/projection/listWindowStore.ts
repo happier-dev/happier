@@ -773,7 +773,7 @@ export function createTriageListWindowStore(deps: Readonly<{
             ...(resume === undefined ? {} : { resume }),
             limit,
             order: lens.order,
-            ...(lens.sort === undefined ? {} : { sort: lens.sort }),
+            ...(lens.sort === undefined ? { includeConfiguredScope: false as const } : { sort: lens.sort }),
             smartPolicy: lens.smartPolicy,
             ...(lens.tasks === undefined ? {} : { tasks: lens.tasks }),
         };
@@ -924,13 +924,33 @@ export function createTriageListWindowStore(deps: Readonly<{
     function syncConfiguredSourceBatch(
         requestedSourceInstanceIds: readonly string[],
         nextBatch: TriageListEntriesResultV1['configuredSources'],
+        preserveScope = false,
     ): Readonly<{ acquisitionChanged: boolean; availabilityChanged: boolean }> {
         const requested = new Set(requestedSourceInstanceIds);
         const nextBySourceInstanceId = new Map(nextBatch.map((summary) => [summary.sourceInstanceId, summary]));
         const merged = configuredSources.flatMap((summary) => {
             if (!requested.has(summary.sourceInstanceId)) return [summary];
             const next = nextBySourceInstanceId.get(summary.sourceInstanceId);
-            return next === undefined ? [] : [next];
+            if (next === undefined) return [];
+            if (
+                preserveScope
+                && next.scope === undefined
+                && summary.scope !== undefined
+                && sameTriageSourceIdentity(summary.source, next.source)
+                && summary.configurationRowId === next.configurationRowId
+                && (summary.configurationRevision === undefined
+                    || next.configurationRevision === undefined
+                    || summary.configurationRevision === next.configurationRevision)
+                && summary.available === next.available
+            ) {
+                const { sortFields: _omittedSortFields, ...nextWithoutSortFields } = next;
+                return [{
+                    ...nextWithoutSortFields,
+                    scope: summary.scope,
+                    ...(summary.sortFields === undefined ? {} : { sortFields: summary.sortFields }),
+                }];
+            }
+            return [next];
         });
         for (const summary of nextBatch) {
             if (merged.some((candidate) => candidate.sourceInstanceId === summary.sourceInstanceId)) continue;
@@ -986,13 +1006,14 @@ export function createTriageListWindowStore(deps: Readonly<{
                 ...(resume ?? []).map(entry => entry.pageLimit),
             );
 
+            const scanInput = scanInputFor(sourceInstanceIds.map(id => {
+                const source = configuredBySourceInstanceId.get(id)!;
+                return { sourceInstanceId: id, configurationRowId: source.configurationRowId };
+            }), resume, batchRowBudget);
             let result: TriageListEntriesResultV1;
             try {
                 result = await deps.readEntries(
-                    scanInputFor(sourceInstanceIds.map(id => {
-                        const source = configuredBySourceInstanceId.get(id)!;
-                        return { sourceInstanceId: id, configurationRowId: source.configurationRowId };
-                    }), resume, batchRowBudget),
+                    scanInput,
                     { signal: input.signal },
                 );
             } catch (cause) {
@@ -1019,6 +1040,7 @@ export function createTriageListWindowStore(deps: Readonly<{
             const configuredSourceChange = syncConfiguredSourceBatch(
                 sourceInstanceIds,
                 result.configuredSources,
+                scanInput.includeConfiguredScope === false,
             );
             if (configuredSourceChange.acquisitionChanged) {
                 // The result itself already re-read the Collection after its

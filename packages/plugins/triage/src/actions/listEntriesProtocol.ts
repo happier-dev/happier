@@ -323,6 +323,17 @@ export const TriageListEntriesInputV1Schema = defineProtocolObject({
     // use the wider settled-value schema above because their field is required.
     query: triageText.optional(),
     filters: TriageListFilterSelectionV1Schema.optional(),
+    /**
+     * Whether configured-source scope metadata (`listScopeUnits`) should be
+     * projected on this invocation. Defaults to true; a mounted store that
+     * already enumerated configured scopes in the same cycle omits it on
+     * unsorted scan passes. Ignored when `sort` is present because admission
+     * owns selected-source sort capability.
+     */
+    includeConfiguredScope: defineProtocolUnion([
+        defineProtocolLiteral(true),
+        defineProtocolLiteral(false),
+    ]).optional(),
 }, { policy: 'closed' });
 export type TriageListEntriesInputV1 = ReturnType<typeof TriageListEntriesInputV1Schema.parse>;
 
