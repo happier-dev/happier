@@ -10746,8 +10746,11 @@ pending for the writer to finish.
 Accounting frontiers advance only past applied records. A projector exception
 returns `read_failed` without publishing a new cursor, so retrying the previous
 cursor can apply that record. Malformed or unsupported content retains explicit
-incomplete coverage. Backward history treats only a missing file (`ENOENT`) as
-empty; other filesystem failures propagate as read errors.
+incomplete coverage. An accounting reader may use the host's optional
+`changedFiles` watch evidence to read files already in its accepted frontier.
+Missing or uncertain watch evidence calls for a full scan. Backward history
+treats only a missing file (`ENOENT`) as empty. Other filesystem failures
+propagate as read errors.
 
 Advisory Codex title and Claude working-directory scans may stop at this boundary,
 with a default stderr warning, retaining metadata already read. Claude's indexed

@@ -7,7 +7,8 @@ import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { configuration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -48,8 +49,21 @@ describe('native usage daemon lifetime', () => {
             capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
                 legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
         const published: unknown[] = [];
+        let lookups = 0;
+        let ingestRequests = 0;
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-            if (new URL(url).pathname !== '/v2/usage-events') throw new Error('Unexpected capture HTTP request');
+            const path = new URL(url).pathname;
+            if (path === '/v2/sessions/lookup-by-tags') {
+                lookups++;
+                return { status: 200, data: { sessions: [], externalIdentities: [] } };
+            }
+            ingestRequests++;
+            if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                const events = (body as { events: UsageEventIngestRequest[] }).events;
+                published.push(...events);
+                return { status: 200, data: { acknowledgedCount: events.length } };
+            }
+            if (path !== '/v2/usage-events') throw new Error('Unexpected capture HTTP request');
             published.push(body);
             return { status: 200, data: { ok: true } };
         });
@@ -68,10 +82,17 @@ describe('native usage daemon lifetime', () => {
                     model: 'gpt-5.4', usage: { input_tokens: 12, output_tokens: 8, total_tokens: 20 } } },
             ].map(record => JSON.stringify(record)).join('\n') + '\n';
             await writeFile(join(native, 'rollout-retention.jsonl'), transcript);
+            const otherThread = 'qa-second-native-thread';
+            await writeFile(join(native, 'rollout-second.jsonl'), [
+                { type: 'session_meta', timestamp, payload: { id: otherThread } },
+                { type: 'token_usage_record', timestamp, payload: { thread_id: otherThread, response_id: 'qa-second-inference',
+                    model: 'gpt-5.4', usage: { input_tokens: 14, output_tokens: 8, total_tokens: 22 } } },
+            ].map(record => JSON.stringify(record)).join('\n') + '\n');
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
             runtime = createNativeUsageDaemonRuntime({ authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
                 installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-retention.test', token,
                 storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }), observation,
+                waitForExternalSessionIdentityBackfill: async () => true,
                 readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() });
             const source = (await runtime.owner.service.discover()).find(row => row.agent.pluginId === 'happier.agent.codex');
             if (!source) throw new Error('Codex source must be discoverable');
@@ -96,7 +117,7 @@ describe('native usage daemon lifetime', () => {
             } finally {
                 JSON.parse = parse;
             }
-            expect(published).toMatchObject([{ tokens: { total: 20 } }]);
+            expect(published).toMatchObject([{ tokens: { total: 20 } }, { tokens: { total: 22 } }]);
             expect((await runtime.owner.service.get(source.sourceId))[0]).toMatchObject({ status: 'ready', consent: 'enabled', pendingCount: 0 });
             expect(parsedRecords).toHaveLength(6);
             await collectAfterRead();
@@ -105,6 +126,8 @@ describe('native usage daemon lifetime', () => {
             await collectAfterRead();
             expect(parsedRecords.map(ref => ref.deref() === undefined)).toEqual(Array(6).fill(true));
             expect(parsedPayloads.map(ref => ref.deref() === undefined)).toEqual(Array(6).fill(true));
+            expect(lookups).toBe(1);
+            expect(ingestRequests).toBe(1);
         } finally {
             await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
             profile.mockRestore(); features.mockRestore(); post.mockRestore(); vi.unstubAllEnvs();
@@ -301,8 +324,11 @@ describe('native usage daemon lifetime', () => {
         const readCredentials = vi.fn(async () => ({ token: await readFile(credentialFile, 'utf8'), encryption: null }));
         const publishedBearers: string[] = [];
         const ingest = vi.spyOn(axios, 'post').mockImplementation(async (url, _body, config) => {
-            if (new URL(String(url)).pathname !== '/v2/usage-events') throw new Error('Unexpected native ingest HTTP write');
-            if (!ingestAvailable) throw new axios.AxiosError('Native ingest unavailable', undefined, undefined, undefined,
+            const path = new URL(String(url)).pathname;
+            if (path !== '/v2/usage-events' && path !== USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                throw new Error('Unexpected native ingest HTTP write');
+            }
+            if (!ingestAvailable || path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) throw new axios.AxiosError('Native ingest unavailable', undefined, undefined, undefined,
                 { status: 404, statusText: 'Not Found', data: {}, headers: {}, config: { headers: new axios.AxiosHeaders() } });
             publishedBearers.push(String(config?.headers?.Authorization));
             if (publishedBearers.length === 1) await writeFile(credentialFile,

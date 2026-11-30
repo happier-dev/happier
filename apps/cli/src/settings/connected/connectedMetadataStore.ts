@@ -157,8 +157,9 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
     if (!result.success) throw Object.assign(new Error('Connected metadata mutation outcome is unknown'), { code: 'outcome_unknown' });
     return result.data;
   };
-  const readCatalog = async (onReady?: (catalog: ConnectedMetadataCatalogV1) => void, transferSource = true) => {
-    const context = await readStorageContext('identity');
+  const readCatalog = async (onReady?: (catalog: ConnectedMetadataCatalogV1) => void, transferSource = true,
+    admittedStorage?: Awaited<ReturnType<typeof readStorageContext>>) => {
+    const context = admittedStorage ?? await readStorageContext('identity');
     const assertMode = async () => {
       const current = await readStorageContext();
       if (current.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
@@ -214,7 +215,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
   };
   return {
     assertCurrent, readCatalog: (onReady?: (catalog: ConnectedMetadataCatalogV1) => void) => readCatalog(onReady),
-    readAdmittedCatalog: () => readCatalog(undefined, false), readInventory,
+    readAdmittedCatalog: (admittedStorage?: Awaited<ReturnType<typeof readStorageContext>>) => readCatalog(undefined, false, admittedStorage), readInventory,
     prepareCleanup: async (subject: QualifiedConnectedEntityRef): Promise<PreparedCleanup> => {
       // Establish row authority before the credential/group identity can disappear.
       const catalog = await readCatalog();

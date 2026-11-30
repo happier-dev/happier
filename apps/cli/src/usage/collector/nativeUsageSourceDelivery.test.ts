@@ -45,7 +45,7 @@ describe('native source Action delivery', () => {
                 activeServerId: authority.serverId, activeServerDir: directory, signal: new AbortController().signal,
                 resolveBoundary: async () => null }),
             resolveRoot: unused, readAccounting: unused, subscribeSource: unused,
-            publisher: { publish: unused }, deleteHistory: unused,
+            publishNativeBatch: unused, deleteHistory: unused,
         });
         const handlers = new Map<string, RpcHandler>();
         registerMachineUsageSourceRpcHandlers({ ...authority, custodianAccountId: authority.accountId,

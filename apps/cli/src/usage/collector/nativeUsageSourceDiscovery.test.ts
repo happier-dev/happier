@@ -95,7 +95,7 @@ describe('native source metadata discovery', () => {
                     activeServerId: 'home', activeServerDir: directory, signal: new AbortController().signal,
                     resolveBoundary: async () => ({ catalogEntry: null, externalSessions: bounded, occurrenceId: 'current', retirementSignal: retirement.signal, isCurrent: () => true }) }),
                 resolveRoot: unavailable, readAccounting: unavailable, subscribeSource: unavailable,
-                publisher: { publish: unavailable }, deleteHistory: unavailable,
+                publishNativeBatch: unavailable, deleteHistory: unavailable,
             });
             try {
                 const discovered = await collector.discover();
@@ -182,7 +182,7 @@ describe('native source metadata discovery', () => {
                 readAccounting: async (source, signal) => bounded.readAccounting({ source: source.source, cursor: source.cursor, signal }),
                 // OS observer boundary: re-discovery below supplies the real invalidation.
                 subscribeSource: async () => ({ dispose() {} }),
-                publisher: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://home.test', emitUsageEvent: () => null, postJson: async () => { throw Object.assign(new Error('Not found'), { response: { status: 404 } }); }, }),
+                publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://home.test', emitUsageEvent: () => null, postJson: async () => { throw Object.assign(new Error('Not found'), { response: { status: 404 } }); }, }).publishNativeBatch,
                 deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             });
             const [consented] = await collector.discover();
@@ -246,13 +246,13 @@ describe('native source metadata discovery', () => {
                         changeObservation: descriptor.changeObservation, watchFileChanges: descriptor.watchFileChanges,
                         onChange: input => onChange(input.changedNativeSessionIds) });
                 },
-                publisher: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://home.test',
+                publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://home.test',
                     postJson: async request => {
                         attempted.push(request.body);
                         if (!ingestAvailable) throw Object.assign(new Error('Usage transport unavailable'), { response: { status: 503 } });
                         published.push(request.body); return { ok: true };
                     },
-                }),
+                }).publishNativeBatch,
                 deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             });
             await collector.initialize();

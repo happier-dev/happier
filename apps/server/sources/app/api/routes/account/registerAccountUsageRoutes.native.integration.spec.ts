@@ -1,3 +1,4 @@
+import type { FastifyRequest } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -5,7 +6,7 @@ import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerAccountUsageRoutes } from './registerAccountUsageRoutes';
 import { eventRouter } from '@/app/events/eventRouter';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
-import { UsageAnalyticsQueryBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageNativeEventIngestBatchResponseSchema, UsageAnalyticsQueryBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 // Event delivery is the process-external boundary; admission and SQLite storage stay real.
 vi.mock('@/utils/logging/log', () => ({ log: vi.fn() }));
@@ -60,6 +61,81 @@ describe('native usage HTTP admission', () => {
             for (const phase of expectedPhases.filter(phase => phase !== 'auth' && phase !== 'project')) {
                 expect(phases[phase]).toBeGreaterThan(0);
             }
+        });
+    });
+
+    it('acknowledges the committed native prefix and replays without double-counting', async () => {
+        const account = await db.account.create({ data: { publicKey: 'native-usage-batch-owner' } });
+        const other = await db.account.create({ data: { publicKey: 'native-usage-batch-other' } });
+        const machine = await db.machine.create({ data: { id: 'native-batch-machine', accountId: account.id, metadata: 'ciphertext' } });
+        const unowned = await db.machine.create({ data: { id: 'native-batch-unowned', accountId: other.id, metadata: 'ciphertext' } });
+        const event = (externalKey: string, machineId = machine.id) => ({
+            subject: { kind: 'native', machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, sourceRootKey: 'root', nativeSessionKey: 'thread' },
+            observedAt: 10, agentId: 'codex', source: 'codex-native', scope: 'turn_delta', externalKey, isCumulative: false,
+            tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        });
+        const keys = async () => (await db.usageEvent.findMany({ where: { accountId: account.id } })).map(row => row.externalKey).sort();
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const post = (events: unknown[]) => app.inject({ method: 'POST', url: '/v2/usage-events/batch',
+                headers: { 'x-test-user-id': account.id }, payload: { events } });
+            const first = await post([event('accepted'), event('forbidden', unowned.id), event('tail')]);
+            expect(first.statusCode).toBe(200);
+            expect(first.json()).toEqual({ acknowledgedCount: 1, failure: { status: 404, error: 'Machine not found' } });
+            expect(await keys()).toEqual(['accepted']);
+            const replay = await post([event('accepted'), event('tail')]);
+            expect(replay.json()).toEqual({ acknowledgedCount: 2 });
+            expect(await keys()).toEqual(['accepted', 'tail']);
+        });
+    });
+
+    it('keeps a newer native settlement when a delayed batch replays the same key', async () => {
+        const account = await db.account.create({ data: { publicKey: 'native-replay-order' } });
+        const machine = await db.machine.create({ data: { id: 'native-order-machine', accountId: account.id, metadata: 'ciphertext' } });
+        const original = {
+            subject: { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                sourceRootKey: 'root', nativeSessionKey: 'thread' },
+            observedAt: 10, agentId: 'codex', source: 'codex-native', scope: 'turn_delta', externalKey: 'inference', isCumulative: false,
+            tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+            accounting: { status: 'partial', asOfMs: 10 },
+        };
+        let enterBatch!: () => void;
+        let releaseBatch!: () => void;
+        const entered = new Promise<void>(resolve => { enterBatch = resolve; });
+        const held = new Promise<void>(resolve => { releaseBatch = resolve; });
+        await withAuthenticatedTestApp(app => {
+            app.addHook('preHandler', async (request: FastifyRequest) => {
+                if (request.url !== '/v2/usage-events/batch') return;
+                enterBatch();
+                await held;
+            });
+            registerAccountUsageRoutes(app);
+        }, async app => {
+            const post = (payload: unknown, url = '/v2/usage-events') => app.inject({
+                method: 'POST', url, headers: { 'x-test-user-id': account.id }, payload,
+            });
+            const delayed = post({ events: [original] }, '/v2/usage-events/batch');
+            try {
+                await Promise.race([entered, delayed.then(response => {
+                    throw new Error(`Batch completed before the gate: ${response.statusCode}`);
+                })]);
+                const replay = await post(original);
+                expect(replay.statusCode).toBe(200);
+                const settlement = await post({ ...original, tokens: { ...original.tokens, input: 8, total: 8 },
+                    cost: { ...original.cost, reportedUsd: 0.1 }, accounting: { status: 'available', asOfMs: 20 } });
+                expect(settlement.statusCode).toBe(200);
+                expect(await db.usageEvent.findMany({ where: { accountId: account.id } }))
+                    .toMatchObject([{ totalTokens: 8, reportedCostUsd: 0.1 }]);
+            } finally {
+                releaseBatch();
+                await delayed;
+            }
+            const result = await delayed;
+            expect(result.statusCode).toBe(200);
+            expect(UsageNativeEventIngestBatchResponseSchema.parse(result.json())).toEqual({ acknowledgedCount: 1 });
+            expect(await db.usageEvent.findMany({ where: { accountId: account.id } }))
+                .toMatchObject([{ totalTokens: 8, reportedCostUsd: 0.1 }]);
         });
     });
 

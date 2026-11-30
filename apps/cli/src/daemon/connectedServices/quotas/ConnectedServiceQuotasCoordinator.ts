@@ -4615,16 +4615,15 @@ export class ConnectedServiceQuotasCoordinator {
       }
     }
 
-    const switchEvaluationTargets: ActiveGroupQuotaSwitchTarget[] = [];
-    const traceByRecord = new Map<string, ScheduledQuotaRecordTrace>();
-    const captureRecordTrace = (recordId: string | null, trace: ScheduledQuotaRecordTrace) => {
+    const traceByRecord = new Map<string, { profileIndex: number; trace: ScheduledQuotaRecordTrace }>();
+    const captureRecordTrace = (recordId: string | null, trace: ScheduledQuotaRecordTrace, profileIndex: number) => {
       if (!recordId) return;
       // Credential aliases can share a usage record. Prefer the actual attempt over a skipped alias.
       const previous = traceByRecord.get(recordId);
-      if (!previous || (!previous.due && trace.due)
-        || (previous.providerOutcome === null && trace.providerOutcome !== null)
-        || (previous.writeResult !== 'written' && trace.writeResult === 'written')) {
-        traceByRecord.set(recordId, trace);
+      if (!previous || (!previous.trace.due && trace.due)
+        || (previous.trace.providerOutcome === null && trace.providerOutcome !== null)
+        || (previous.trace.writeResult !== 'written' && trace.writeResult === 'written')) {
+        traceByRecord.set(recordId, { profileIndex: previous?.profileIndex ?? profileIndex, trace });
       }
     };
     const poolSessionRunning = input.qualifiedGroupTargets.length > 0;
@@ -4644,19 +4643,22 @@ export class ConnectedServiceQuotasCoordinator {
     const summaryWorkByRecord = new Map<string, {
       throughMs: number;
       target: UsageDaySummaryTarget;
+      profileIndex: number;
       settle: Array<(retryAt: number | null) => void>;
     }>();
-    const stageDaySummaries = (recordId: string, throughMs: number, target: UsageDaySummaryTarget) => {
+    const stageDaySummaries = (recordId: string, throughMs: number, target: UsageDaySummaryTarget, profileIndex: number) => {
       const work = summaryWorkByRecord.get(recordId);
       if (work) {
         work.throughMs = Math.max(work.throughMs, throughMs);
         return work;
       }
-      const pending: NonNullable<ReturnType<typeof summaryWorkByRecord.get>> = { throughMs, target, settle: [] };
+      const pending: NonNullable<ReturnType<typeof summaryWorkByRecord.get>> = { throughMs, target, profileIndex, settle: [] };
       summaryWorkByRecord.set(recordId, pending);
       return pending;
     };
-    for (const listedProfile of profiles) {
+    const perProfileSwitchTargets = profiles.map((): ActiveGroupQuotaSwitchTarget[] => []);
+    const pollProfile = async (listedProfile: QualifiedConnectedAccountProfileV4, profileIndex: number) => {
+      const switchEvaluationTargets = perProfileSwitchTargets[profileIndex]!;
       input.signal?.throwIfAborted();
       let profile = listedProfile;
       const health = this.qualifiedHealth?.prepareScheduledQualifiedHealth(profile, input.now);
@@ -4722,9 +4724,9 @@ export class ConnectedServiceQuotasCoordinator {
         trace.nextDueDelayMs = schedule.at !== null && Number.isFinite(schedule.at) ? schedule.at - input.now : null;
         trace.reason = backoff?.nextAllowedAt != null && backoff.nextAllowedAt > input.now ? 'backoff'
           : trace.nextDueDelayMs === null ? 'parked' : 'scheduled';
-        captureRecordTrace(schedule.recordId, trace);
+        captureRecordTrace(schedule.recordId, trace, profileIndex);
         await settleHealth();
-        continue;
+        return;
       }
       let nextProbeAt: number | null = null;
       let recordId = schedule.recordId;
@@ -4736,7 +4738,7 @@ export class ConnectedServiceQuotasCoordinator {
           source: { bindingKind: 'account', ref: profile.ref },
           expectedCredentialRevision: profile.credentialRevision,
           expectedConfigurationRevision: profile.configurationRevision,
-        });
+        }, profileIndex);
         savedSummary = { work, basis: basis ?? (savedSummary?.work === work ? savedSummary.basis : undefined) };
       };
       let observationIncomplete = false;
@@ -4750,7 +4752,7 @@ export class ConnectedServiceQuotasCoordinator {
           'quota_read',
         )) {
           trace.reason = 'unavailable';
-          continue;
+          return;
         }
         const canProbe = this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll');
         const { response: existing, snapshot: existingSnapshot, localSnapshot } = await this.readQualifiedAccountQuota(profile, input.signal);
@@ -4770,7 +4772,7 @@ export class ConnectedServiceQuotasCoordinator {
           summaryMaintenance = undefined;
         }
         trace.reason = 'unavailable';
-        if (!isConnectedServiceCredentialHealthStatusUsable(profile.status)) continue;
+        if (!isConnectedServiceCredentialHealthStatusUsable(profile.status)) return;
         // Register saved Accounts as well as newly settled ones. Home Refresh is
         // source-addressed, so this must not depend on provider acquisition succeeding.
         const initializedSource = !existingSnapshot
@@ -4782,7 +4784,7 @@ export class ConnectedServiceQuotasCoordinator {
         if (failureState?.nextAllowedAt != null && input.now < failureState.nextAllowedAt && !pendingRefresh) {
           trace.reason = 'backoff';
           input.scheduleAt(failureState.nextAllowedAt);
-          continue;
+          return;
         }
         const localProbeAt = localSnapshot ? quotaObservationProbeAt({ fetchedAt: localSnapshot.fetchedAt, refreshIntervalMs: this.quotaPersistenceMinFreshnessMs,
           staleAfterMs: localSnapshot.staleAfterMs, meters: localSnapshot.meters, refreshWhenStale, refreshAtResetForNotifications }) : null;
@@ -4792,7 +4794,7 @@ export class ConnectedServiceQuotasCoordinator {
           trace.reason = 'current';
           nextProbeAt = canProbe ? localProbeAt : null;
           this.failureStateByBindingKey.delete(key);
-          continue;
+          return;
         }
         const existingProbeAt = existing && existingSnapshot ? quotaObservationProbeAt({
           refreshIntervalMs: this.quotaPersistenceMinFreshnessMs,
@@ -4838,15 +4840,15 @@ export class ConnectedServiceQuotasCoordinator {
             switchEvaluationTargets,
             emitLiveLifecycle: false,
           });
-          continue;
+          return;
         }
         if (!pendingRefresh && failureState?.nextAllowedAt === null && !refreshWhenStale
           && (failureState.nextResetAt === null || failureState.nextResetAt > input.now)) {
           trace.reason = 'parked';
-          continue;
+          return;
         }
         if (!canProbe) {
-          continue;
+          return;
         }
         trace.reason = 'poll';
         const invocation =
@@ -4868,12 +4870,12 @@ export class ConnectedServiceQuotasCoordinator {
         if (invocation && invocation.basis.isCurrent() && invocation.result === null) {
           // The trusted invoker returns null only when the optional quota leaf is absent.
           nextProbeAt = null;
-          continue;
+          return;
         }
         if (!invocation?.result || !invocation.basis.isCurrent()) {
           if (invocation?.result) trace.writeResult = 'refused';
           observationIncomplete = true;
-          continue;
+          return;
         }
         profile = invocation.profile;
         const incomingSnapshot =
@@ -4906,7 +4908,7 @@ export class ConnectedServiceQuotasCoordinator {
           stageDaySummaries: stageProfileDaySummaries,
           trace,
         });
-        if (!written) continue;
+        if (!written) return;
         await this.recordQualifiedPolledAccountUsageLocally({
           signal: input.signal,
           profile,
@@ -4933,7 +4935,7 @@ export class ConnectedServiceQuotasCoordinator {
         input.signal?.throwIfAborted();
         await settleHealth();
         const settleSchedule = () => {
-          captureRecordTrace(recordId ?? initializedRecordId ?? null, trace);
+          captureRecordTrace(recordId ?? initializedRecordId ?? null, trace, profileIndex);
           // A Refresh arriving during the async probe replaces this schedule.
           if (this.qualifiedQuotaScheduleByKey.get(key) === schedule) {
             const settledAt = this.now();
@@ -4968,9 +4970,34 @@ export class ConnectedServiceQuotasCoordinator {
           settleSchedule();
         }
       }
-    }
+    };
 
-    for (const [recordId, work] of summaryWorkByRecord) {
+    // Distinct known provider subjects cannot own the same Usage record.
+    // Unknown profiles can acquire a provider identity during the poll. Keep
+    // those profiles and aliases in the same order as the scheduled inventory.
+    let probes: Promise<void>[] = [];
+    const subjects = new Set<string>();
+    const settleProbes = async () => {
+      const settled = await Promise.allSettled(probes);
+      probes = [];
+      subjects.clear();
+      for (const result of settled) if (result.status === 'rejected') throw result.reason;
+    };
+    for (const [profileIndex, profile] of profiles.entries()) {
+      const subject = this.qualifiedProfileOrganizationContext(profile).providerAccountId;
+      if (!subject || subjects.has(subject) || probes.length === CONNECTED_SERVICE_GROUP_QUOTA_PROBE_MAX_CONCURRENCY) {
+        await settleProbes();
+      }
+      if (!subject) {
+        await pollProfile(profile, profileIndex);
+      } else {
+        subjects.add(subject);
+        probes.push(pollProfile(profile, profileIndex));
+      }
+    }
+    await settleProbes();
+
+    for (const [recordId, work] of [...summaryWorkByRecord].sort(([, left], [, right]) => left.profileIndex - right.profileIndex)) {
       input.signal?.throwIfAborted();
       const result = await this.usageDaySummaryAdmission.maintain({
         token: this.credentials.token, recordId, target: work.target, accountMode: input.accountMode, nowMs: work.throughMs,
@@ -4982,7 +5009,7 @@ export class ConnectedServiceQuotasCoordinator {
       for (const settle of work.settle) settle(retryAt);
     }
 
-    for (const [recordId, trace] of traceByRecord) {
+    for (const [recordId, { trace }] of [...traceByRecord].sort(([, left], [, right]) => left.profileIndex - right.profileIndex)) {
       logger.infoFile('[DAEMON RUN] Scheduled quota record', {
         record: createHash('sha256').update(recordId).digest('hex').slice(0, 10),
         reason: trace.due ? `due:${trace.reason}` : `not-due:${trace.reason}`,
@@ -4997,6 +5024,7 @@ export class ConnectedServiceQuotasCoordinator {
     // only after the poll's account windows have settled. Every window above is async and can
     // observe a stale world, so re-fence the accumulated targets against the registry's exact
     // current facts right before the final evaluation.
+    const switchEvaluationTargets = perProfileSwitchTargets.flat();
     if (switchEvaluationTargets.length > 0) {
       await this.maybeRequestActiveGroupSwitchForSnapshot({
         signal: input.signal,

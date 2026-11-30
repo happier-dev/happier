@@ -1,6 +1,5 @@
 import { join } from 'node:path';
 import axios from '@/api/client/credentialAxios';
-import type { Disposable } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionSource, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { UsageSourceDeleteResultV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -22,7 +21,7 @@ import { createNativeUsageCaptureStore, type NativeUsageCaptureAuthority, type N
 import { createNativeUsageCollector } from './nativeUsageCollector';
 import { discoverNativeUsageSourceMetadata, resolveNativeUsageSourceMetadata, type NativeUsageSourceBoundary } from './nativeUsageSourceDiscovery';
 import { logger } from '@/ui/logger';
-import { lookupClaimedExternalSessionIdentity } from '@/api/session/external/linking/externalSessionIdentity';
+import { lookupClaimedExternalSessionIdentities } from '@/api/session/external/linking/externalSessionIdentity';
 import { createNativeUsageProjectResolver } from './nativeUsageProjectResolver';
 
 export type NativeUsageDaemonRuntimeInput = Readonly<{
@@ -45,11 +44,13 @@ export async function readNativeUsageAccountingAtAdmission(input: Parameters<typ
     admittedSourceKey: string;
     cursor?: string;
     changedNativeSessionIds?: readonly string[];
+    changedFiles?: readonly string[];
 }>): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>> {
     const admitted = await resolveNativeUsageSourceMetadata({ ...input, includeAccountingSource: false });
     if (!admitted) return { ok: false, code: 'unavailable' };
     return await input.boundary.externalSessions.readAccounting({ source: admitted.descriptor.source, cursor: input.cursor,
-        ...(input.changedNativeSessionIds === undefined ? {} : { changedNativeSessionIds: input.changedNativeSessionIds }), signal: input.signal });
+        ...(input.changedNativeSessionIds === undefined ? {} : { changedNativeSessionIds: input.changedNativeSessionIds }),
+        ...(input.changedFiles === undefined ? {} : { changedFiles: input.changedFiles }), signal: input.signal });
 }
 
 /** Captures one authenticated Machine lifetime; finite reads keep their admitted input. */
@@ -93,7 +94,7 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             activeServerDir: input.activeServerDir, signal, ...(admittedSourceKey ? { admittedSourceKey } : {}) });
         return resolved ? { ...acquired, ...resolved } : null;
     };
-    // Native history capture has no Session socket: it uses the v2 HTTP ingest route.
+    // Native history capture uses the HTTP ingest owner.
     const publisher = createUsageObservationPublisher({ token: input.token, apiServerUrl: input.serverHttpBaseUrl,
         emitUsageEvent: () => null });
     const custodyKey = input.storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
@@ -103,16 +104,16 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
         ...(input.waitForExternalSessionIdentityBackfill ? {
             nativeSessionLinks: {
                 waitForBackfill: input.waitForExternalSessionIdentityBackfill,
-                resolve: (source, nativeSessionId, signal) => lookupClaimedExternalSessionIdentity({
+                resolve: (source, nativeSessionIds, signal) => lookupClaimedExternalSessionIdentities({
                     token: input.token, machineId: input.authority.machineId, agentId: 'codex',
-                    remoteSessionId: nativeSessionId, sourceKey: source.sourceKey, signal,
+                    remoteSessionIds: nativeSessionIds, sourceKey: source.sourceKey, signal,
                 }),
             },
         } : {}),
         onSourceSettled: () => {
             if (!lifetime.signal.aborted) input.invalidateSources?.();
         },
-        resolveProject: createNativeUsageProjectResolver({ authority: input.authority, storage: input.storage,
+        beginProjectResolution: createNativeUsageProjectResolver({ authority: input.authority, storage: input.storage,
             serverHttpBaseUrl: input.serverHttpBaseUrl, readCredentials: async () => await capturedCredentials }),
         store: createNativeUsageCaptureStore({ authority: input.authority, storage: input.storage,
             path: join(input.activeServerDir, 'usage', `${custodyKey}.sealed`) }),
@@ -149,17 +150,17 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             if (!resolved) throw new Error('usage_source_root_invalid');
             return { ...resolved.descriptor, rootKind: root === null ? 'default' as const : 'override' as const };
         },
-        readAccounting: async (source, signal, changedNativeSessionIds) => {
+        readAccounting: async (source, signal, changedNativeSessionIds, changedFiles) => {
             if (signal.aborted || lifetime.signal.aborted) return { ok: false, code: 'unavailable' };
             const acquired = await acquireBoundary(source.agent);
             if (!acquired) return { ok: false, code: 'unavailable' };
             return await readNativeUsageAccountingAtAdmission({ ...acquired, source: source.source, cursor: source.cursor,
-                ...(changedNativeSessionIds === undefined ? {} : { changedNativeSessionIds }),
+                changedNativeSessionIds, changedFiles,
                 admittedSourceKey: source.sourceKey, activeServerDir: input.activeServerDir,
                 signal: AbortSignal.any([signal, lifetime.signal]) });
         },
         subscribeSource: async (source, onChange, signal) => {
-            let demand: Disposable | null = null;
+            let demand: Awaited<ReturnType<NativeUsageDaemonRuntimeInput['observation']['registerAccountingSource']>> | null = null;
             let disposed = false;
             let refreshDemand: Promise<void> | null = null;
             let refreshRequested = false;
@@ -207,11 +208,12 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             const retirementSignal = await bind();
             return {
                 retirementSignal,
+                readObservation: () => demand?.readObservation() ?? {},
                 async dispose() { disposed = true; await refreshDemand?.catch(() => {}); await demand?.dispose(); },
             };
         },
-        publisher: { publish: async observation => !lifetime.signal.aborted
-            ? await publisher.publish(observation) : { status: 'failed' } },
+        publishNativeBatch: async (observations, signal) => await publisher.publishNativeBatch(observations,
+            signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal),
         deleteHistory: async (source, dateRange) => {
             lifetime.signal.throwIfAborted();
             const response = await axios.post(`${input.serverHttpBaseUrl}/v2/usage-events/delete-native-history`, {

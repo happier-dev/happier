@@ -373,6 +373,9 @@ export type AgentExternalSessionsReadAccountingRequest = AgentExternalSessionsIn
      * coarse reconciliation; an empty list means no observed change. Readers
      * may safely ignore this optimization and reconcile the whole source. */
     changedNativeSessionIds?: readonly string[];
+    /** Optional process-local watch facts since the cursor. File readers use
+     * them only for files they have already admitted into the frontier. */
+    changedFiles?: readonly string[];
 }>;
 
 export type AgentExternalSessionsReadAccountingResult =

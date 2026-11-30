@@ -530,6 +530,9 @@ it('polls actual group members through shared inventory without expanding every 
   const groupDemands: Array<readonly string[] | undefined> = [];
   const accountUsageStore = createProviderAccountUsageStore();
   const writeProviderAccountUsage = vi.fn(async () => ({ success: true as const }));
+  const enteredRead = Promise.withResolvers<void>();
+  const releaseReads = Promise.withResolvers<void>();
+  let probes = 0;
   const quotas = new ConnectedServiceQuotasCoordinator({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
@@ -540,7 +543,12 @@ it('polls actual group members through shared inventory without expanding every 
       resolveUsageIdentity: fixture.resolveUsageIdentity,
       listScheduledAccounts: (service, signal) => inventory.listCoordinatorAccounts(signal, service),
       listGroupQuotaTargets: input => { groupDemands.push(input.accountIds); return inventory.listGroupQuotaTargets(input); },
-      readQuota: async () => null, writeProviderAccountUsage,
+      readQuota: async () => {
+        probes++;
+        enteredRead.resolve();
+        await releaseReads.promise;
+        return null;
+      }, writeProviderAccountUsage,
     },
   });
   onTestFinished(() => quotas.disposeInBandQuotaPersistence());
@@ -553,7 +561,12 @@ it('polls actual group members through shared inventory without expanding every 
       fallbackProfileId: group.activeConnectedAccountId, generation: group.generation,
     }]) },
   });
-  await quotas.tickOnce();
+  const tick = quotas.tickOnce();
+  await enteredRead.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const overlappingProbes = probes;
+  releaseReads.resolve();
+  await tick;
   expect(groupDemands).toEqual(groups.map(() => undefined));
   expect(listAccountsForServices).toHaveBeenCalledTimes(1);
   // The registry also retains its incumbent declaration-only services, such as
@@ -569,6 +582,8 @@ it('polls actual group members through shared inventory without expanding every 
   await quotas.tickOnce();
   expect(writeProviderAccountUsage).toHaveBeenCalledTimes(writes);
   expect(listAccountsForServices).toHaveBeenCalledTimes(1);
+  expect(overlappingProbes).toBeGreaterThan(1);
+  expect(overlappingProbes).toBeLessThanOrEqual(4);
 });
 
 it.each([

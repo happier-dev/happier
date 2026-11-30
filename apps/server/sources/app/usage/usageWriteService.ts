@@ -6,12 +6,12 @@ import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agen
 import { isDeepStrictEqual } from "node:util";
 import type { UsageEventIngestRefusalCode, UsageEventIngestRequest, UsageNativeAccountingSubject, UsageNativeHistoryDeleteRequest, UsageObservationCost, UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageNativeAccountingSubjectSchema, readUsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import type { Prisma, UsageEvent } from "@prisma/client";
+import { Prisma, type UsageEvent } from "@prisma/client";
 import { buildUsageEphemeral, eventRouter } from "@/app/events/eventRouter";
 import { publishTeamCredentialUsageChangedInTx } from "./teamCredentialUsageInvalidation";
 import { usageReportWritesCounter } from "@/app/monitoring/metrics/index";
 import { afterTx, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { db } from "@/storage/db";
+import { db, isPrismaUniqueConstraintError } from "@/storage/db";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AsyncLock } from "@/utils/runtime/lock";
@@ -849,8 +849,20 @@ export async function recordUsageEvent(
                 // Its stable subject/key identifies one fact, not an append-only delta.
                 if (request.subject) {
                     const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap);
-                    if (Object.entries(next).some(([key, value]) => !isDeepStrictEqual(Reflect.get(existing, key), value))) {
-                        await tx.usageEvent.update({ where: { id: existing.id }, data: next });
+                    // Native rows share replay identity across both HTTP routes.
+                    // Order by the producer's record timestamp, then its capture frontier if both provide one.
+                    const previousAt = existing.observedAt.getTime();
+                    const previousAsOf = readUsageAccountingMetadata(existing.metadata)?.asOfMs;
+                    const incomingAsOf = request.accounting?.asOfMs;
+                    const stale = request.observedAt < previousAt || (request.observedAt === previousAt
+                        && previousAsOf !== undefined && incomingAsOf !== undefined && incomingAsOf < previousAsOf);
+                    if (!stale && Object.entries(next).some(([key, value]) => !isDeepStrictEqual(Reflect.get(existing, key), value))) {
+                        const updated = await tx.usageEvent.updateMany({
+                            where: { id: existing.id, observedAt: existing.observedAt,
+                                metadata: { equals: existing.metadata ?? Prisma.DbNull } },
+                            data: next,
+                        });
+                        if (updated.count === 0) throw new TransactionReplayRequiredError('usage-native-order-changed');
                         await refreshCounters(existing);
                         emitUsageEventAfterTransaction(tx, accountId, request, overlap);
                     }
@@ -862,13 +874,14 @@ export async function recordUsageEvent(
             }
 
             const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap);
-            const created = await tx.usageEvent.upsert({
-                where: {
-                    idempotencyKey: idempotencyKey ?? "",
-                },
-                update: request.subject ? next : {},
-                create: { ...next, executionRunId: attribution.executionRunId },
-            });
+            const create = { ...next, executionRunId: attribution.executionRunId };
+            const created = request.subject
+                ? await tx.usageEvent.create({ data: create }).catch(error => {
+                    // A concurrent first insert must go through the same settlement decision.
+                    if (isPrismaUniqueConstraintError(error)) throw new TransactionReplayRequiredError('usage-native-order-changed');
+                    throw error;
+                })
+                : await tx.usageEvent.upsert({ where: { idempotencyKey: idempotencyKey ?? "" }, update: {}, create });
             if (!request.subject) await reconcileRuntimeUsageReplayInTx(tx, created, request, attribution,
                 replay || runtimeOverlap ? subject ?? undefined : undefined, runtimeOverlap);
             // A competing first insert can win the upsert. Preserve write-once

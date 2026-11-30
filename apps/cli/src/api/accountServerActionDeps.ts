@@ -567,13 +567,15 @@ export function createAccountServerActionDeps(input: Readonly<{
     }
     return null;
   };
-  const createQuotaReader = (requirePublishedQuotaSource?: true): NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']> => async (request, context) => {
+  const createQuotaReader = (requirePublishedQuotaSource?: true, quotaAccountRead?: ReturnType<
+    typeof import('@/session/actions/connectedServiceActionDeps')['createCliConnectedServiceQuotaAccountRead']>): NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']> => async (request, context) => {
         const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
         try {
           context.signal?.throwIfAborted();
           const { createCliConnectedServiceAction } = await import('@/session/actions/connectedServiceActionDeps');
           const quotaAction = createCliConnectedServiceAction({
             ...(requirePublishedQuotaSource ? { requirePublishedQuotaSource } : {}),
+            ...(quotaAccountRead ? { quotaAccountRead } : {}),
             credentials: input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null },
             serverId, serverHttpBaseUrl,
             resolveHeaders: (caller, actionId, read) => {
@@ -600,7 +602,6 @@ export function createAccountServerActionDeps(input: Readonly<{
           return failure('usage_quota_read_failed');
         }
       };
-  const readPublishedUsageQuota = createQuotaReader(true);
   const coachSuppressions = (context: ActionExecutorContext,
     effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? 'usage.coach.dismiss'): UsageCoachSuppressionPort => {
     const open = async () => {
@@ -699,6 +700,42 @@ export function createAccountServerActionDeps(input: Readonly<{
           const environmentIds = appEnvironments(plan.query);
           return environmentIds ? [{ ...plan, environmentIds }] : [];
         });
+        const read = async (path: string) => {
+          context.signal?.throwIfAborted();
+          const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', method: 'GET', path });
+          if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
+          const result = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'GET', path,
+            signal: context.signal, sideEffectClass: 'read' });
+          context.signal?.throwIfAborted();
+          if (!result.ok) throw createActionExecuteFailureError(result);
+          const { status, data } = result.response;
+          const refusal = readUsageHomeHttpFailure(status, data);
+          if (refusal) throw createActionExecuteFailureError(refusal);
+          if (status >= 400) throw Object.assign(new Error('Usage source unavailable'), {
+            code: isAuthenticationStatus(status) ? 'denied'
+              : [404, 405, 501].includes(status) ? 'unsupported' : 'read_failed',
+            status,
+          });
+          return data;
+        };
+        const settleRead = <T>(read: Promise<T>) => read.then(value => ({ ok: true as const, value }),
+          error => ({ ok: false as const, error }));
+        const profileRequest = bindHomeDomainActionHttpRequestV1('account.profile.get', {});
+        const profileRead = settleRead(read(profileRequest.path).then(AccountProfileResponseSchema.parse));
+        const storageRead = settleRead((async () => {
+          context.signal?.throwIfAborted();
+          const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', method: 'GET', path: '/v1/account/encryption/currentness' });
+          if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
+          return await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
+            authorizationHeaders: authorization.headers, signal: context.signal });
+        })());
+        const settingsRead = settleRead(storageRead.then(async result => {
+          if (!result.ok) throw result.error;
+          return await readAccountSettingsV2Raw({ credentials, signal: context.signal, deps: {
+            resolveAccountEncryptionMode: async () => result.value.mode,
+            fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await read('/v2/account/settings')),
+          } });
+        }));
         // A selected Project asks for every key its usage may carry (owner 11-08), from one census read. Without the
         // census (an external read principal, or the read failing) the Project's anchor alone.
         let projectScopeKeys: ((projectKey: string) => Iterable<string>) | undefined;
@@ -738,24 +775,6 @@ export function createAccountServerActionDeps(input: Readonly<{
         if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
         const refusal = snapshots.find((snapshot): snapshot is ActionExecuteFailure => 'ok' in snapshot);
         if (refusal) return refusal;
-        const read = async (path: string) => {
-          context.signal?.throwIfAborted();
-          const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', method: 'GET', path });
-          if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
-          const result = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'GET', path,
-            signal: context.signal, sideEffectClass: 'read' });
-          context.signal?.throwIfAborted();
-          if (!result.ok) throw createActionExecuteFailureError(result);
-          const { status, data } = result.response;
-          const refusal = readUsageHomeHttpFailure(status, data);
-          if (refusal) throw createActionExecuteFailureError(refusal);
-          if (status >= 400) throw Object.assign(new Error('Usage source unavailable'), {
-            code: isAuthenticationStatus(status) ? 'denied'
-              : [404, 405, 501].includes(status) ? 'unsupported' : 'read_failed',
-            status,
-          });
-          return data;
-        };
         type Quota = NonNullable<Parameters<typeof resolveUsagePageAggregation>[0]['quota']>;
         let quota: Quota = { status: 'unknown' };
         let quotaByQuery: Parameters<typeof resolveUsagePageAggregation>[0]['quotaByQuery'];
@@ -767,27 +786,45 @@ export function createAccountServerActionDeps(input: Readonly<{
         let accountStorage: Awaited<ReturnType<typeof resolveCliAccountStorageContext>> | null = null;
         let accountStorageErrorCode: string | undefined;
         let accountId = context.runtimeAccountId;
+        const coachQueryKeys = new Set(request.queries
+          .filter(query => query.includeAccounting && query.includeSessionEvidence && query.includeCoach !== false)
+          .map(getUsageQueryKey));
+        const readSuppressions = () => settleRead(coachSuppressions(context, 'usage.query').read());
+        let suppressionsRead: ReturnType<typeof readSuppressions> | undefined;
         try {
-          const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', method: 'GET', path: '/v1/account/encryption/currentness' });
-          if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
-          const storage = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
-            authorizationHeaders: authorization.headers, signal: context.signal });
+          const storageResult = await storageRead;
+          if (!storageResult.ok) throw storageResult.error;
+          const storage = storageResult.value;
           accountEncryptionMode = storage.mode;
           accountStorage = storage;
           context.signal?.throwIfAborted();
-          const settings = await readAccountSettingsV2Raw({ credentials, signal: context.signal, deps: {
-            resolveAccountEncryptionMode: async () => storage.mode,
-            fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await read('/v2/account/settings')),
-          } });
+          const settingsResult = await settingsRead;
+          if (!settingsResult.ok) throw settingsResult.error;
+          const settings = settingsResult.value;
           context.signal?.throwIfAborted();
           const parsedSettings = accountSettingsParse(settings.raw);
           accountSettings = parsedSettings;
           preferences = parsedSettings.usageCoachPreferencesV1;
           pricingOverrides = parsedSettings.usageModelPriceOverridesV1;
-          const profileRequest = bindHomeDomainActionHttpRequestV1('account.profile.get', {});
-          const profile = AccountProfileResponseSchema.parse(await read(profileRequest.path));
+          if (coachQueryKeys.size > 0) suppressionsRead = readSuppressions();
+          const profileResult = await profileRead;
+          if (!profileResult.ok) throw profileResult.error;
+          const profile = profileResult.value;
           accountId = profile.id;
-          pools = await Promise.all(request.queries.filter(query => !appEnvironments(query)).map(async query => ({ query,
+          const userQueries = request.queries.filter(query => !appEnvironments(query));
+          const quotaRead = settleRead((async () => {
+            const { readCliUsageQuota } = await import('@/usage/readCliUsageQuota');
+            // A signed child spends its own Home effect authorization. An
+            // ordinary Account read uses the exact same bearer and scope.
+            const quotaAccountRead = context.externalActionCredential || context.externalActionExecutionAuthorization ? undefined
+              : (await import('@/session/actions/connectedServiceActionDeps')).createCliConnectedServiceQuotaAccountRead({
+                credentials, serverHttpBaseUrl, signal: context.signal, source: settings, settings: parsedSettings, storage,
+              });
+            return await readCliUsageQuota({ queries: userQueries, nowMs: accountingNowMs, context,
+              readQuota: createQuotaReader(true, quotaAccountRead), accounts: profile.connectedAccountsV4,
+            });
+          })());
+          pools = await Promise.all(userQueries.map(async query => ({ query,
             value: await Promise.all(profile.connectedAccountGroupsV4.map(async group => {
               const machineId = query.machines.length === 1 ? query.machines[0] : undefined;
               let selection: UsageQueryPoolSnapshot['selection'] = { status: 'unsupported', errorCode: 'machine_context_unavailable' };
@@ -822,10 +859,9 @@ export function createAccountServerActionDeps(input: Readonly<{
                 activeAccountId: group.activeConnectedAccountId, selection };
             })),
           })));
-          const { readCliUsageQuota } = await import('@/usage/readCliUsageQuota');
-          const quotaReads = await readCliUsageQuota({ queries: request.queries.filter(query => !appEnvironments(query)), nowMs: accountingNowMs, context,
-            readQuota: readPublishedUsageQuota, accounts: profile.connectedAccountsV4,
-          });
+          const quotaResult = await quotaRead;
+          if (!quotaResult.ok) throw quotaResult.error;
+          const quotaReads = quotaResult.value;
           context.signal?.throwIfAborted();
           quotaByQuery = quotaReads;
         } catch (error) {
@@ -885,15 +921,14 @@ export function createAccountServerActionDeps(input: Readonly<{
           },
         });
         context.signal?.throwIfAborted();
-        const coachQueryKeys = new Set(request.queries
-          .filter(query => query.includeAccounting && query.includeSessionEvidence && query.includeCoach !== false)
-          .map(getUsageQueryKey));
         let suppressionState: UsageCoachSuppressionStateV1 | undefined;
         let coachFailure: UsageQuerySourceState | undefined;
-        if (accountSettings && coachQueryKeys.size > 0) {
-          try {
-            suppressionState = await coachSuppressions(context, 'usage.query').read();
-          } catch (error) {
+        if (suppressionsRead) {
+          const suppressions = await suppressionsRead;
+          if (suppressions.ok) {
+            suppressionState = suppressions.value;
+          } else {
+            const error = suppressions.error;
             const refusal = parseActionExecuteFailure(error)
               ?? parseActionExecuteFailure(error instanceof Error ? error.cause : undefined);
             const code = error instanceof Error && 'code' in error && typeof error.code === 'string'

@@ -6,6 +6,7 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { createNativeUsageCaptureStore, type NativeUsageCaptureState } from './nativeUsageCaptureState';
 import { readCodexNativeAccounting } from '../../../../../packages/plugins/codex/src/agent/usage/nativeAccounting';
 import { UsageEventIngestRequestSchema } from '@happier-dev/protocol';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createUsageObservationPublisher } from '../createUsageObservationPublisher';
 import { createNativeUsageCollector } from './nativeUsageCollector';
 import { deriveNativeUsageAccountingIdentity } from './nativeUsageAccountingIdentity';
@@ -59,13 +60,13 @@ describe('native accounting capture custody', () => {
                 readAccounting: (captured, signal) => readCodexNativeAccounting({ ...request, cursor: captured.cursor, signal }, source, { CODEX_HOME: directory }),
                 // Only the OS watcher and HTTP boundary are substituted.
                 subscribeSource: async () => ({ dispose() {} }),
-                publisher: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'synthetic-token', apiServerUrl: 'https://capture.test',
+                publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'synthetic-token', apiServerUrl: 'https://capture.test',
                     postJson: async request => {
                         expect((await store.load()).sources[0]!.pending).toHaveLength(1);
                         posted.push(request.body);
                         return { ok: true };
                     },
-                }),
+                }).publishNativeBatch,
                 deleteHistory: async () => { throw new Error('No deletion requested'); },
             });
             try {
@@ -139,13 +140,18 @@ describe('native accounting capture custody', () => {
                     readAccounting: (captured, signal) => readCodexNativeAccounting({ ...request, cursor: captured.cursor, signal }, source, { CODEX_HOME: directory }),
                     // Only the OS watcher and HTTP boundary are substituted.
                     subscribeSource: async () => ({ dispose() {} }),
-                    publisher: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'synthetic-token', apiServerUrl: 'https://capture.test',
+                    publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'synthetic-token', apiServerUrl: 'https://capture.test',
                         postJson: async request => {
                             expect((await store.load()).sources[0]!.pending).toHaveLength(2);
+                            if (request.path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                                const { events } = UsageNativeEventIngestBatchRequestSchema.parse(request.body);
+                                posted.push(...events.map(event => UsageEventIngestRequestSchema.parse(event)));
+                                return { ok: true, data: { acknowledgedCount: events.length } };
+                            }
                             posted.push(UsageEventIngestRequestSchema.parse(request.body));
                             return { ok: true };
                         },
-                    }),
+                    }).publishNativeBatch,
                     deleteHistory: async () => { throw new Error('No deletion requested'); },
                 });
                 return { store, collector };

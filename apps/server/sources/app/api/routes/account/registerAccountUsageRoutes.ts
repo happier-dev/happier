@@ -1,4 +1,4 @@
-import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageEventIngestRequestSchema, UsageNativeHistoryDeleteRequestSchema, USAGE_EVENT_INGEST_REFUSALS, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageEventIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema, UsageNativeEventIngestBatchResponseSchema, UsageNativeHistoryDeleteRequestSchema, USAGE_EVENT_INGEST_REFUSALS, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { FastifyReply } from 'fastify';
 import { UsageModelPriceCatalogSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { z } from "zod/mini";
@@ -229,6 +229,28 @@ export function registerAccountUsageRoutes(app: Fastify): void {
     }, async (request, reply) => {
         const outcome = await ingestUsageEvent(request.userId, request.body);
         return reply.code(outcome.status).send(outcome.body);
+    });
+
+    app.post(USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, {
+        schema: {
+            body: UsageNativeEventIngestBatchRequestSchema,
+            response: { 200: UsageNativeEventIngestBatchResponseSchema },
+        },
+        preHandler: app.authenticate,
+    }, async (request, reply) => {
+        let acknowledgedCount = 0;
+        for (const event of request.body.events) {
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            const parsed = UsageEventIngestRequestSchema.safeParse(event);
+            const outcome = parsed.success && parsed.data.subject
+                ? await ingestUsageEvent(request.userId, parsed.data)
+                : USAGE_EVENT_INGEST_REFUSALS['invalid-params'];
+            if (outcome.status !== 200) {
+                return reply.send({ acknowledgedCount, failure: { status: outcome.status, error: outcome.body.error } });
+            }
+            acknowledgedCount++;
+        }
+        return reply.send({ acknowledgedCount });
     });
 
     app.post(accountUsageRoutePaths.nativeHistoryDelete, {

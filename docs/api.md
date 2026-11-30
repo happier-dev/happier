@@ -3496,7 +3496,19 @@ inventories before any mode change.
 - `POST /v1/account/settings`
 - `POST /v1/usage/query`
 
-In 0.3 development source, `POST /v2/usage-events` publishes numeric accounting
+In 0.3 development source, `POST /v2/usage-events/batch` accepts an ordered
+`{ events }` array for native Machine history through the same single-event
+admission. The response acknowledges the committed prefix with
+`acknowledgedCount` and carries the first refusal's status and error when a row
+fails. The unacknowledged suffix stays in Machine custody for replay. The client
+splits batches at the Home HTTP body limit and uses the singleton route when a
+batch is unsupported, rejected for size, or loses its acknowledgement in transit.
+Replays preserve each event's existing key. Both ingest routes acknowledge an
+older replay without replacing a newer same-key settlement. The writer compares
+the source record timestamp first, then the capture frontier when the timestamps
+match and both events provide one.
+
+`POST /v2/usage-events` publishes numeric accounting
 observations and `POST /v2/usage/query` reads the Account's canonical accounting
 projection. `usageQueryService` reconciles subject counters and witnessed
 inference identity before period, model, source or dimension filters. Pre-range

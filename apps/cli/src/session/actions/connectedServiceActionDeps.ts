@@ -35,7 +35,49 @@ import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTrans
 import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountRefSchema, QualifiedConnectedAccountCredentialErrorV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import type { ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+
+export function createCliConnectedServiceQuotaAccountRead(input: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  storage: Awaited<ReturnType<typeof resolveCliAccountStorageContext>>;
+  source: Awaited<ReturnType<typeof readAccountSettingsV2Raw>>;
+  settings: ReturnType<typeof accountSettingsParse>;
+  signal?: AbortSignal;
+}>) {
+  let admittedCatalog: Promise<ConnectedMetadataCatalogV1> | undefined;
+  return {
+    mode: input.storage.mode,
+    targets: input.settings.usagePacingTargetsV1,
+    async readEnteredMonthlyPrice(ref: QualifiedConnectedAccountRef,
+      boundary: Readonly<{ assertCurrent(): Promise<void>; authorizeRequest: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null }>) {
+      await boundary.assertCurrent();
+      admittedCatalog ??= (async () => {
+        const [{ createInvocationSavedSecretOperationContextV1 }, { createCliConnectedMetadataStore }, { resolveAccountSettingsScopeKey }] = await Promise.all([
+          import('@/settings/secrets/hydrateSavedSecretCatalog'), import('@/settings/connected/connectedMetadataStore'),
+          import('@/settings/accountSettings/accountSettingsScopeKey'),
+        ]);
+        const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: input.credentials,
+          serverHttpBaseUrl: input.serverHttpBaseUrl, snapshot: { source: 'network', settings: input.settings,
+            rawSettings: input.source.raw, settingsVersion: input.source.version, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+            scopeKey: resolveAccountSettingsScopeKey(input.credentials) },
+          isCurrent: async () => { try { await boundary.assertCurrent(); return true; } catch { return false; } },
+        });
+        return await createCliConnectedMetadataStore({ credentials: input.credentials, signal: input.signal, operationContext,
+          authorizeRequest: boundary.authorizeRequest, serverHttpBaseUrl: input.serverHttpBaseUrl }).readAdmittedCatalog(input.storage);
+      })();
+      const catalog = await admittedCatalog;
+      await boundary.assertCurrent();
+      const [{ readConnectedSubscriptionMonthlyPriceV1 }, { isConnectedPresentationCatalogUsableV1 }] = await Promise.all([
+        import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1'),
+        import('@happier-dev/protocol/connect/connectedAccountPresentationSchemasV1'),
+      ]);
+      return isConnectedPresentationCatalogUsableV1(catalog.presentation) ? readConnectedSubscriptionMonthlyPriceV1(catalog.presentation, ref) : undefined;
+    },
+  };
+}
 
 export function createCliConnectedServiceAction(params: Readonly<{
   credentials: StoredCredentials;
@@ -45,6 +87,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
   operationContext?: SavedSecretOperationContextV1;
   isCredentialCurrent?: () => boolean | Promise<boolean>;
   requirePublishedQuotaSource?: true;
+  quotaAccountRead?: ReturnType<typeof createCliConnectedServiceQuotaAccountRead>;
   readHomeDomainAction?(): ActionExecutorDeps['homeDomainAction'];
   resolveHeaders(context: ActionExecutorContext, actionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null;
   callMachineAction(input: Readonly<{ machineId: string; serverId?: string; method: string; request: unknown; signal?: AbortSignal; timeoutMs?: number | null;
@@ -385,44 +428,29 @@ export function createCliConnectedServiceAction(params: Readonly<{
         if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
         const { runWithServerHttpBaseUrl } = await import("@/api/client/serverHttpBaseUrl");
         const result = await runWithServerHttpBaseUrl(base, async () => {
-          const [{ resolveCliAccountStorageContext }, { readAccountSettingsV2Raw }] = await Promise.all([import("@/api/client/accountKvJsonTransport"), import("@/settings/accountSettings/updateAccountSettingsV2WithRetry")]);
-          const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: base,
-            authorizationHeaders: headers, ...(signal ? { signal } : {}) });
-          await assertReadCurrent();
-          const source = await readAccountSettingsV2Raw({ credentials: params.credentials, signal, deps: {
-            resolveAccountEncryptionMode: async () => storage.mode,
-            fetchSettings: async () => {
-              await assertReadCurrent();
-              const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
-              await assertReadCurrent();
-              return AccountSettingsV2GetResponseSchema.parse(fetched);
-            },
-          } });
+          const admitted = params.quotaAccountRead ?? await (async () => {
+            const { readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
+            const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: base,
+              authorizationHeaders: headers, signal });
+            await assertReadCurrent();
+            const source = await readAccountSettingsV2Raw({ credentials: params.credentials, signal, deps: {
+              resolveAccountEncryptionMode: async () => storage.mode,
+              fetchSettings: async () => {
+                await assertReadCurrent();
+                const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
+                await assertReadCurrent();
+                return AccountSettingsV2GetResponseSchema.parse(fetched);
+              },
+            } });
+            return createCliConnectedServiceQuotaAccountRead({ credentials: params.credentials, serverHttpBaseUrl: base,
+              storage, source, settings: accountSettingsParse(source.raw), signal });
+          })();
           await assertReadCurrent();
           return await readProviderAccountUsageQuotaV4(input, {
-            credentials: params.credentials, accountMode: storage.mode,
+            credentials: params.credentials, accountMode: admitted.mode,
             ...(params.requirePublishedQuotaSource ? { requirePublishedQuotaSource: true } : {}),
-            targets: accountSettingsParse(source.raw).usagePacingTargetsV1,
-            readEnteredMonthlyPrice: async () => {
-              const [{ createInvocationSavedSecretOperationContextV1 }, { createCliConnectedMetadataStore }] = await Promise.all([
-                import('@/settings/secrets/hydrateSavedSecretCatalog'), import('@/settings/connected/connectedMetadataStore'),
-              ]);
-              // A finite cold quota read owns its freshly admitted Account
-              // baseline; it never borrows a daemon's publication or starts cleanup.
-              const { resolveAccountSettingsScopeKey } = await import("@/settings/accountSettings/accountSettingsScopeKey");
-              const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: params.credentials,
-                serverHttpBaseUrl: base, snapshot: { source: 'network', settings: accountSettingsParse(source.raw), rawSettings: source.raw,
-                  settingsVersion: source.version, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
-                  scopeKey: resolveAccountSettingsScopeKey(params.credentials) },
-                isCurrent: async () => { try { await assertReadCurrent(); return true; } catch { return false; } },
-              });
-              const catalog = await createCliConnectedMetadataStore({ ...catalogInput, operationContext,
-                serverHttpBaseUrl: base, isCredentialCurrent: async () => operationContext.isCurrent() }).readAdmittedCatalog();
-              await assertReadCurrent();
-              const { readConnectedSubscriptionMonthlyPriceV1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
-              const { isConnectedPresentationCatalogUsableV1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationSchemasV1');
-              return isConnectedPresentationCatalogUsableV1(catalog.presentation) ? readConnectedSubscriptionMonthlyPriceV1(catalog.presentation, input.source.ref) : undefined;
-            },
+            targets: admitted.targets,
+            readEnteredMonthlyPrice: () => admitted.readEnteredMonthlyPrice(input.source.ref, { assertCurrent: assertReadCurrent, authorizeRequest }),
             authorizeRequest, authorizePendingReadRequest: authorizeRequest,
             assertCurrent: assertReadCurrent, ...(signal ? { signal } : {}),
           });

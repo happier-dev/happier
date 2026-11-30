@@ -21,39 +21,47 @@ export type NativeUsageProjectResolverInput = Readonly<{
 /** Reuses accepted checkouts read-only; native-only labels use the existing Account organization row. */
 export function createNativeUsageProjectResolver(input: NativeUsageProjectResolverInput) {
     const refusal = (code: string) => Object.assign(new Error(code), { code });
-    return async (project: NativeUsageProjectWitness, signal: AbortSignal): Promise<{ projectKey: string; workspaceId?: string }> => {
-        signal.throwIfAborted();
-        if (!isCanonicalAbsoluteObservationFilePath(project.rootPath)) throw refusal('usage_project_root_invalid');
-        const credentials = await input.readCredentials();
-        signal.throwIfAborted();
-        if (!credentials || readAccountIdFromToken(credentials.token) !== input.authority.accountId) {
-            throw refusal('usage_account_authority_unavailable');
-        }
-        return await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+    return (signal: AbortSignal) => {
+        async function readWorkspaceRefs() {
+            const credentials = await input.readCredentials();
+            signal.throwIfAborted();
+            if (!credentials || readAccountIdFromToken(credentials.token) !== input.authority.accountId) {
+                throw refusal('usage_account_authority_unavailable');
+            }
             const rowInput = { credentials, serverId: input.authority.serverId, signal,
                 ...(input.sessionCustody ? { sessionCustody: input.sessionCustody } : {}) };
             const snapshot = await readProjectAccountRows({ ...rowInput,
                 selection: { kinds: ['workspace-ref'], serverId: input.authority.serverId } });
+            return { rowInput, snapshot };
+        }
+        // All witnesses admitted by one publication use the same workspace census.
+        let workspaceRefs: ReturnType<typeof readWorkspaceRefs> | undefined;
+        return async (project: NativeUsageProjectWitness): Promise<{ projectKey: string; workspaceId?: string }> => {
             signal.throwIfAborted();
-            const workspace = resolveWorkspaceRefV1(snapshot.workspaceRefs, {
-                serverId: input.authority.serverId, machineId: input.authority.machineId, rootPath: project.rootPath,
+            if (!isCanonicalAbsoluteObservationFilePath(project.rootPath)) throw refusal('usage_project_root_invalid');
+            return await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+                const { rowInput, snapshot } = await (workspaceRefs ??= readWorkspaceRefs());
+                signal.throwIfAborted();
+                const workspace = resolveWorkspaceRefV1(snapshot.workspaceRefs, {
+                    serverId: input.authority.serverId, machineId: input.authority.machineId, rootPath: project.rootPath,
+                });
+                if (workspace.kind === 'resolved') {
+                    return { projectKey: workspace.ref.projectKey ?? workspace.ref.id, workspaceId: workspace.ref.id };
+                }
+                if (workspace.kind !== 'missing') throw refusal(`workspace_ref_${workspace.kind}`);
+                const projectKey = input.storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
+                    value: JSON.stringify(['native-project', input.authority.serverId, input.authority.accountId,
+                        input.authority.machineId, normalizeWorkspaceRootPathV1(project.rootPath)]) });
+                const label = project.label?.trim() || resolveWorkspacePathBasenameV1(project.rootPath)?.trim() || undefined;
+                const accepted = await mutateProjectAccountOrganization({ ...rowInput, projectKey,
+                    mutate: (value, mode) => ({ ...value,
+                        ...(value.label === undefined && label !== undefined && { label }),
+                        ...(mode === 'e2ee' && value.nativeUsageRootPath === undefined && { nativeUsageRootPath: project.rootPath }),
+                    }) });
+                signal.throwIfAborted();
+                if (accepted.status !== 'updated') throw refusal(`usage_project_${accepted.status}`);
+                return { projectKey };
             });
-            if (workspace.kind === 'resolved') {
-                return { projectKey: workspace.ref.projectKey ?? workspace.ref.id, workspaceId: workspace.ref.id };
-            }
-            if (workspace.kind !== 'missing') throw refusal(`workspace_ref_${workspace.kind}`);
-            const projectKey = input.storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
-                value: JSON.stringify(['native-project', input.authority.serverId, input.authority.accountId,
-                    input.authority.machineId, normalizeWorkspaceRootPathV1(project.rootPath)]) });
-            const label = project.label?.trim() || resolveWorkspacePathBasenameV1(project.rootPath)?.trim() || undefined;
-            const accepted = await mutateProjectAccountOrganization({ ...rowInput, projectKey,
-                mutate: (value, mode) => ({ ...value,
-                    ...(value.label === undefined && label !== undefined && { label }),
-                    ...(mode === 'e2ee' && value.nativeUsageRootPath === undefined && { nativeUsageRootPath: project.rootPath }),
-                }) });
-            signal.throwIfAborted();
-            if (accepted.status !== 'updated') throw refusal(`usage_project_${accepted.status}`);
-            return { projectKey };
-        });
+        };
     };
 }

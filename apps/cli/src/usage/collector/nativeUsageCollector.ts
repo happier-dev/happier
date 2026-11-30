@@ -40,20 +40,22 @@ export type NativeUsageCollectorDependencies = Readonly<{
     storage: DeviceLocalSecretStorage;
     discoverSources(signal: AbortSignal): Promise<readonly NativeUsageSourceDescriptor[]>;
     resolveRoot(source: NativeUsageCaptureSource, root: string | null): Promise<NativeUsageSourceDescriptor>;
-    resolveProject?(project: NonNullable<AgentExternalSessionAccountingObservation['project']>, signal: AbortSignal): Promise<{
+    beginProjectResolution?(signal: AbortSignal): (project: NonNullable<AgentExternalSessionAccountingObservation['project']>) => Promise<{
         projectKey: string; workspaceId?: string;
     }>;
-    readAccounting(source: NativeUsageCaptureSource, signal: AbortSignal, changedNativeSessionIds?: readonly string[]): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>>;
+    readAccounting(source: NativeUsageCaptureSource, signal: AbortSignal, changedNativeSessionIds?: readonly string[],
+        changedFiles?: readonly string[]): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>>;
     subscribeSource(source: NativeUsageCaptureSource, onChange: (changedNativeSessionIds?: readonly string[]) => void, signal: AbortSignal): Promise<{
         readonly retirementSignal?: AbortSignal;
+        readObservation?(): Readonly<{ changedFiles?: readonly string[] }>;
         dispose(): void | Promise<void>;
     }>;
-    publisher: Pick<ReturnType<typeof createUsageObservationPublisher>, 'publish'>;
+    publishNativeBatch: ReturnType<typeof createUsageObservationPublisher>['publishNativeBatch'];
     deleteHistory(source: NativeUsageCaptureSource, dateRange?: UsageSourceDateRangeV1): Promise<{ success: true; deletedEventCount: number }>;
     nativeSessionLinks?: Readonly<{
         waitForBackfill(): Promise<boolean>;
-        resolve(source: NativeUsageCaptureSource, nativeSessionId: string, signal: AbortSignal): Promise<
-            { sessionId: string; externalIdentityTag: string } | null | undefined>;
+        resolve(source: NativeUsageCaptureSource, nativeSessionIds: readonly string[], signal: AbortSignal): Promise<
+            ReadonlyMap<string, { sessionId: string; externalIdentityTag: string } | null>>;
     }>;
     budgetRegistry: ExecutionBudgetRegistry;
     /** Content-free reader wake after capture/publication or a root change settles. */
@@ -67,6 +69,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     type Lifetime = {
         sourceId: string; controller: AbortController; dirty: boolean; publish: boolean;
         changedNativeSessionIds?: Set<string>;
+        readingViewObserved?: true;
         subscription?: Awaited<ReturnType<NativeUsageCollectorDependencies['subscribeSource']>>; setup?: Promise<void>; task?: Promise<void>;
     };
     const active = new Map<string, Lifetime>();
@@ -147,9 +150,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     }
     async function publish(life: Lifetime) {
         const source = requireSource(life.sourceId);
+        const resolveProject = input.beginProjectResolution?.(life.controller.signal);
         const links = input.nativeSessionLinks;
         if (!links || resolveBundledAgentIdFromContributionIdentity(source.agent) !== 'codex') {
-            await settlePublication(life, await publishRows(life));
+            await settlePublication(life, await publishRows(life, resolveProject));
             return;
         }
         const threadLinks = { ...source.threadLinks };
@@ -159,14 +163,14 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             if (key && !Object.hasOwn(threadLinks, key)) unresolved.set(key, row.nativeSessionId);
         }
         if (!unresolved.size) {
-            await settlePublication(life, await publishRows(life));
+            await settlePublication(life, await publishRows(life, resolveProject));
             return;
         }
         // The Machine backfill gates only admission of a previously unseen
         // Codex link. Publish ready rows first, including proven absences.
         const wasWaiting = (row: NativeUsageCaptureSource['pending'][number]) =>
             unresolved.has(identity(source, row).nativeSessionKey ?? '');
-        const ready = await publishRows(life, row => !wasWaiting(row));
+        const ready = await publishRows(life, resolveProject, row => !wasWaiting(row));
         if (!isActive(life)) return;
         if (ready?.acknowledged.size) await commit(next => {
             if (isActive(life)) discardAcknowledged(next.find(candidate => candidate.sourceId === life.sourceId)!, ready.acknowledged);
@@ -177,33 +181,29 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             return;
         }
         if (!isActive(life)) return;
+        const claims = await links.resolve(source, [...unresolved.values()], life.controller.signal).catch(() => undefined);
+        if (!isActive(life)) return;
         let resolvedCount = 0;
         for (const [key, nativeSessionId] of unresolved) {
-            const link = await links.resolve(source, nativeSessionId, life.controller.signal).catch(() => undefined);
-            if (!isActive(life)) return;
+            const link = claims?.get(nativeSessionId);
             if (link === undefined) break;
             threadLinks[key] = link;
             resolvedCount++;
         }
         let linked: Publication | undefined;
         if (resolvedCount) {
-            await commit(next => {
-                if (!isActive(life)) return;
-                const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
-                current.threadLinks = threadLinks;
-                retainPendingThreadLinks(current);
-            });
-            if (!isActive(life)) return;
-            linked = await publishRows(life, row => {
+            linked = await publishRows(life, resolveProject, row => {
                 const key = identity(source, row).nativeSessionKey;
                 return !!key && unresolved.has(key) && Object.hasOwn(threadLinks, key);
-            });
+            }, threadLinks);
         }
         await settlePublication(life, linked, ready, resolvedCount !== unresolved.size);
     }
     async function publishRows(
         life: Lifetime,
+        resolveProject: ReturnType<NonNullable<NativeUsageCollectorDependencies['beginProjectResolution']>> | undefined,
         admit?: (row: NativeUsageCaptureSource['pending'][number]) => boolean,
+        threadLinks?: NativeUsageCaptureSource['threadLinks'],
     ): Promise<Publication | undefined> {
         let source = requireSource(life.sourceId);
         const pending = () => admit ? source.pending.filter(admit) : source.pending;
@@ -217,16 +217,22 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             if (!witness) continue;
             const key = JSON.stringify(witness);
             if (!projects.has(key)) projects.set(key, (async () => {
-                try { return await input.resolveProject?.(witness, life.controller.signal) ?? null; }
+                try { return await resolveProject?.(witness) ?? null; }
                 catch { return null; }
             })());
         }
-        if (projects.size) {
-            const accepted = new Map(await Promise.all([...projects].map(async ([key, result]) => [key, await result] as const)));
-            if (!isActive(life)) return;
-            if ([...accepted.values()].some(value => value !== null)) await commit(next => {
+        const accepted = new Map(await Promise.all([...projects].map(async ([key, result]) => [key, await result] as const)));
+        if (!isActive(life)) return;
+        if (threadLinks || [...accepted.values()].some(value => value !== null)) {
+            // Claims and Project witnesses must both be durable before any
+            // outward publication. Their acknowledgement is a later save.
+            await commit(next => {
                 if (!isActive(life)) return;
                 const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
+                if (threadLinks) {
+                    current.threadLinks = threadLinks;
+                    retainPendingThreadLinks(current);
+                }
                 for (const row of current.pending) {
                     if (!row.project || (admit && !admit(row))) continue;
                     const project = accepted.get(JSON.stringify(row.project));
@@ -237,17 +243,29 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             });
             source = requireSource(life.sourceId);
         }
+        const batch: Array<Parameters<NativeUsageCollectorDependencies['publishNativeBatch']>[0][number] & { externalKey: string }> = [];
+        const sendBatch = async () => {
+            const result = await input.publishNativeBatch(batch, life.controller.signal);
+            for (const row of batch.slice(0, result.acknowledgedCount)) acknowledged.add(row.externalKey);
+            if (result.failure) {
+                failure = result.failure.errorCode
+                    ?? (result.failure.status === 'unsupported' ? 'native_ingest_unsupported' : 'native_ingest_unavailable');
+            }
+            return !result.failure && result.acknowledgedCount === batch.length;
+        };
+        let retryHead = isNativeIngestError(source.error);
         for (const observation of pending()) {
             if (!isActive(life)) break;
             if (observation.project) {
                 failure = 'native_project_identity_unavailable';
+                if (retryHead) break;
                 continue;
             }
             const keys = identity(source, observation);
             if (!keys.nativeSessionKey || !keys.externalKey) { failure = 'native_inference_identity_unavailable'; break; }
             const overlap = deriveNativeUsageOverlapIdentity({ authority: input.authority, storage: input.storage,
                 agent: source.agent, nativeSessionId: observation.nativeSessionId, inferenceId: observation.inferenceId });
-            const result = await input.publisher.publish({
+            batch.push({
                 subject: { kind: 'native', machineId: input.authority.machineId, agent: source.agent,
                     sourceRootKey: source.sourceId, nativeSessionKey: keys.nativeSessionKey },
                 nativeSessionLink: source.threadLinks?.[keys.nativeSessionKey] ?? undefined,
@@ -257,14 +275,15 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     ...(source.coverage ? { historyComplete: source.coverage.complete } : {}),
                     ...(source.asOf !== undefined ? { asOfMs: source.asOf } : {}),
                     ...(observation.inferenceId ? { inferenceKey: keys.externalKey } : {}) },
-                signal: life.controller.signal,
             });
-            if (result.status === 'sent') acknowledged.add(keys.externalKey);
-            else {
-                failure = result.errorCode ?? (result.status === 'unsupported' ? 'native_ingest_unsupported' : 'native_ingest_unavailable');
-                break;
+            if (retryHead) {
+                // Acknowledging the isolated head unlocks the tail in this pass.
+                if (!await sendBatch()) return isActive(life) ? { acknowledged, failure } : undefined;
+                batch.length = 0;
+                retryHead = false;
             }
         }
+        if (batch.length && isActive(life)) await sendBatch();
         // A retired scope keeps pending even if its old in-flight request was acknowledged.
         // Replay is safe at the existing ingest idempotency owner.
         if (!isActive(life) || (!acknowledged.size && !failure)) return undefined;
@@ -272,13 +291,16 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     }
     async function capture(life: Lifetime, changedNativeSessionIds?: readonly string[]) {
         let replayReplacement = true;
+        let observedFiles = life.subscription?.readObservation?.().changedFiles;
         while (isActive(life)) {
             const source = requireSource(life.sourceId);
             // Failed source reads leave the retained cursor uncertain; the next
             // admitted invalidation reconciles it rather than skipping evidence.
-            const changes = source.error && !isNativeIngestError(source.error) && source.error !== 'native_project_identity_unavailable'
-                ? undefined : changedNativeSessionIds;
-            const result = await input.readAccounting(source, life.controller.signal, changes);
+            const uncertain = source.error && !isNativeIngestError(source.error) && source.error !== 'native_project_identity_unavailable';
+            const result = await input.readAccounting(source, life.controller.signal,
+                uncertain ? undefined : changedNativeSessionIds, uncertain ? undefined : observedFiles);
+            // A continuation or replacement replay resumes the whole frontier.
+            observedFiles = undefined;
             if (!isActive(life)) return;
             if (!result.ok) { await error(life, result.code === 'unavailable' ? 'source_unavailable' : result.code); return; }
             const value = result.value;
@@ -313,12 +335,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }
                 current.cursor = value.nextCursor;
                 if (current.coverage?.reason !== 'source_replaced' && current.coverage?.reason !== 'gap_or_cursor_expired') current.coverage = value.coverage;
-                delete current.error;
+                if (!isNativeIngestError(current.error)) delete current.error;
             });
             if (value.coverage.reason !== 'reading') return;
         }
     }
-    function queue(life: Lifetime, read: boolean, changedNativeSessionIds?: readonly string[]) {
+    function queue(life: Lifetime, read: boolean, changedNativeSessionIds?: readonly string[], beforeActivation?: UsageSourceV1) {
         if (!isActive(life)) return Promise.resolve();
         if (read) {
             // Coalesce invalidations in the existing finite job. Any uncertain
@@ -330,6 +352,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         life.dirty ||= read;
         life.publish = true;
         if (life.task) return life.task;
+        const before = input.onSourceSettled ? beforeActivation ?? projectSource(requireSource(life.sourceId), false) : undefined;
         const task = Promise.resolve().then(async () => {
             while (isActive(life) && (life.dirty || life.publish)) {
                 const readNow = life.dirty;
@@ -345,9 +368,14 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         void task.finally(() => {
             if (life.task === task) life.task = undefined;
             release();
-            // Ingest can wake readers before pending custody commits or reading ends,
-            // and a harvest without observations has no ingest wake at all.
-            if (isActive(life)) input.onSourceSettled?.();
+            const readingViewObserved = life.readingViewObserved;
+            delete life.readingViewObserved;
+            // A reader that actually saw "reading" needs the settled view too,
+            // even when the durable source projection did not change.
+            if (isActive(life) && before
+                && (readingViewObserved || !isDeepStrictEqual(before, projectSource(requireSource(life.sourceId), false)))) {
+                input.onSourceSettled?.();
+            }
         }).catch(() => {});
         return task;
     }
@@ -361,6 +389,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             void queue(life, false);
             return;
         }
+        const beforeActivation = input.onSourceSettled ? projectSource(source, false) : undefined;
         life.setup = (async () => {
             try {
                 const subscription = await input.subscribeSource(source, changes => { void queue(life, true, changes).catch(() => {}); }, life.controller.signal);
@@ -374,7 +403,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         await life.setup;
         // Consent admits demand; it must not hold the effect lock for a harvest.
         // The incumbent finite task remains reachable by Stop and flushPending.
-        void queue(life, true);
+        void queue(life, true, undefined, beforeActivation);
     }
     async function retire(sourceId: string) {
         const life = active.get(sourceId);
@@ -384,8 +413,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         await life.subscription?.dispose();
         await life.task?.catch(() => {});
     }
-    function view(source: NativeUsageCaptureSource): UsageSourceV1 {
-        const reading = !!active.get(source.sourceId)?.task;
+    function projectSource(source: NativeUsageCaptureSource, reading: boolean): UsageSourceV1 {
         const unavailable = source.error === 'source_unavailable' || source.error === 'agent_unavailable';
         return {
             serverId: input.authority.serverId, machineId: input.authority.machineId, sourceId: source.sourceId,
@@ -400,6 +428,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             pendingCount: source.pending.length, asOfMs: source.asOf ?? null,
             ...(source.error ? { errorCode: source.error } : {}),
         };
+    }
+    function view(source: NativeUsageCaptureSource): UsageSourceV1 {
+        const life = active.get(source.sourceId);
+        const result = projectSource(source, !!life?.task);
+        if (life && result.status === 'reading') life.readingViewObserved = true;
+        return result;
     }
     function sourceReadSignal(signal?: AbortSignal): AbortSignal {
         return signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;

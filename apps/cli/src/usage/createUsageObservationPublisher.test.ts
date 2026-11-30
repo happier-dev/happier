@@ -2,6 +2,7 @@ import { AxiosError, AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 
 import { UsageEventIngestRequestSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 import { createUsageObservationPublisher } from './createUsageObservationPublisher';
 import { logger } from '@/ui/logger';
@@ -41,6 +42,54 @@ describe('createUsageObservationPublisher', () => {
         expect(await publisher.publish({ subject: nativeSubject, externalKey: 'inference', observation: nativeObservation }))
             .toEqual({ status: 'failed', errorCode: 'credential_scope_denied' });
         expect(resolveToken).not.toHaveBeenCalled();
+    });
+
+    it.each([504, null])('replays native rows as singletons when a proxy cuts the batch (%s)', async status => {
+        const acceptedKeys = new Set<string | null | undefined>();
+        const singletonKeys: Array<string | null | undefined> = [];
+        const publisher = createUsageObservationPublisher({
+            token: 'token', apiServerUrl: 'https://api.example.test', emitUsageEvent: () => null,
+            postJson: async ({ path, body }) => {
+                if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                    expect(body).toMatchObject({ events: [{ externalKey: 'first' }, { externalKey: 'second' }] });
+                    // Home committed the prefix before the proxy lost the acknowledgement.
+                    acceptedKeys.add('first');
+                    const error = new Error('Proxy cut the batch');
+                    throw status === null ? error : Object.assign(error, { response: { status } });
+                }
+                const { externalKey } = UsageEventIngestRequestSchema.parse(body);
+                singletonKeys.push(externalKey);
+                acceptedKeys.add(externalKey);
+                return { ok: true };
+            },
+        });
+        const events = ['first', 'second'].map(externalKey => ({ subject: nativeSubject, externalKey, observation: nativeObservation }));
+
+        expect(await publisher.publishNativeBatch(events)).toEqual({ acknowledgedCount: 2 });
+        expect(singletonKeys).toEqual(['first', 'second']);
+        expect([...acceptedKeys]).toEqual(['first', 'second']);
+    });
+
+    it('recovers an expired bearer before committing either row of a native batch', async () => {
+        const resolveToken = vi.fn(async () => 'replacement');
+        const acceptedKeys: Array<string | null | undefined> = [];
+        const publisher = createUsageObservationPublisher({
+            token: 'expired', apiServerUrl: 'https://api.example.test', resolveToken, emitUsageEvent: () => null,
+            postJson: async ({ token, path, body }) => {
+                expect(path).toBe(USAGE_NATIVE_EVENT_INGEST_BATCH_PATH);
+                if (token === 'expired') throw Object.assign(new Error('unauthorized'), { response: { status: 401 } });
+                if (!body || typeof body !== 'object' || !('events' in body) || !Array.isArray(body.events)) {
+                    throw new Error('Expected native batch');
+                }
+                acceptedKeys.push(...body.events.map(row => UsageEventIngestRequestSchema.parse(row).externalKey));
+                return { ok: true, data: { acknowledgedCount: acceptedKeys.length } };
+            },
+        });
+        const events = ['first', 'second'].map(externalKey => ({ subject: nativeSubject, externalKey, observation: nativeObservation }));
+
+        expect(await publisher.publishNativeBatch(events)).toEqual({ acknowledgedCount: 2 });
+        expect(acceptedKeys).toEqual(['first', 'second']);
+        expect(resolveToken).toHaveBeenCalledTimes(1);
     });
 
     it('publishes prompt-cache facts and unknown child measurements as one acknowledged socket emit each, never over HTTP', async () => {

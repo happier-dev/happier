@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { createDeferred } from '@/testkit/async/deferred';
 import { readProviderAccountUsageQuotaV4 } from './readQuota';
 
 function fixture() {
@@ -15,18 +16,35 @@ describe('qualified quota read', () => {
     const { source, snapshot } = fixture();
     const { buildProviderAccountUsageDaySummaryV1 } = await import('@happier-dev/protocol/connect/providerAccountUsageDaySummary');
     const summary = buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs: 0, snapshots: [snapshot] });
-    const http = vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).includes('/sources/resolve')
-      ? { source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000 }
-      : String(url).includes('/day-summaries') ? { summaries: [{ dayStartAtMs: 0, payload: { v: 1, coverage: { observationCount: 0, frontier: null }, content: { t: 'plain', v: summary } } }], missingDays: [] }
-      : String(url).includes('/history') ? { entries: [], nextCursor: null }
-      : { content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: 250, staleAfterMs: 1000, status: 'ok' }, sources: [source] } }));
+    const enteredRecord = createDeferred();
+    const releaseRecord = createDeferred();
+    const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = String(url);
+      if (path.includes('/sources/resolve')) return { status: 200, data: {
+        source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000,
+      } };
+      if (path.includes('/day-summaries')) return { status: 200, data: { summaries: [
+        { dayStartAtMs: 0, payload: { v: 1, coverage: { observationCount: 0, frontier: null }, content: { t: 'plain', v: summary } } },
+      ], missingDays: [] } };
+      if (path.includes('/history')) return { status: 200, data: { entries: [], nextCursor: null } };
+      enteredRecord.resolve();
+      await releaseRecord.promise;
+      return { status: 200, data: { content: { t: 'plain', v: snapshot },
+        metadata: { fetchedAt: 250, staleAfterMs: 1000, status: 'ok' }, sources: [source] } };
+    });
     try {
-      const result = await readProviderAccountUsageQuotaV4({ source, history: { range: { startAtMs: 0, endAtMs: 1000 }, pageSize: 10 } },
+      const reading = readProviderAccountUsageQuotaV4({ source, history: { range: { startAtMs: 0, endAtMs: 1000 }, pageSize: 10 } },
         { credentials: { token: 'token', encryption: null }, accountMode: 'plain', nowMs: 500, includePendingWork: false });
+      await enteredRecord.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const concurrentReads = http.mock.calls.filter(([url]) => /\/(history|day-summaries)/.test(String(url))).length;
+      releaseRecord.resolve();
+      const result = await reading;
       expect(result.history?.entries).toEqual([]);
       expect(result.pageFacts?.resetWitness).toBeNull();
       expect(result.pageFacts?.dayQuotaHistory).toEqual([summary]);
-    } finally { http.mockRestore(); }
+      expect(concurrentReads).toBe(2);
+    } finally { releaseRecord.resolve(); http.mockRestore(); }
   });
   it('reads reset admission facts without unrelated Account-wide Pending work', async () => {
     const { source, snapshot } = fixture();

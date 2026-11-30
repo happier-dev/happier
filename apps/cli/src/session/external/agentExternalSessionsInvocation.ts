@@ -9,6 +9,7 @@ import { ExternalSessionCandidateThreadV1Schema, ExternalSessionCandidateMatchV1
 import { ExternalSessionToolResultMediaReferenceV1Schema, ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTerminalSourceObservationV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
 import { SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
+import { isCanonicalAbsoluteObservationFilePath } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
 import { AgentExternalSessionAccountingSourceSchema, AgentExternalSessionAccountingChangedNativeSessionIdsSchema, AgentExternalSessionsReadAccountingResultSchema } from '@happier-dev/protocol/sessions/external/accounting';
 import { MAX_EXTERNAL_SESSIONS_SOURCE_KIND_CODE_UNITS } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { MAX_PLUGIN_AGENT_EXTERNAL_SESSION_LINK_DATA_BYTES, PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
@@ -1434,6 +1435,8 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             const changes = request.changedNativeSessionIds === undefined ? undefined
                 : AgentExternalSessionAccountingChangedNativeSessionIdsSchema.safeParse(request.changedNativeSessionIds);
             if (changes && !changes.success) return invalidRequest();
+            const changedFiles = Array.isArray(request.changedFiles) && request.changedFiles.every(isCanonicalAbsoluteObservationFilePath)
+                ? request.changedFiles : undefined;
             return await invokeBounded({
                 signal: request.signal,
                 retirementSignal: params.retirementSignal,
@@ -1445,6 +1448,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         source: parsedSource,
                         ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
                         ...(changes?.success ? { changedNativeSessionIds: changes.data } : {}),
+                        ...(changedFiles ? { changedFiles } : {}),
                         signal, deadlineAtMs, maxSerializedBytes, ...invocation,
                     });
                 },

@@ -1,9 +1,14 @@
-import { appendFile, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { readAgentAccountingJsonlSource } from './accountingJsonl.js';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...filesystem, lstat: vi.fn(filesystem.lstat), stat: vi.fn(filesystem.stat) };
+});
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -14,8 +19,11 @@ async function setup(failProjection?: () => boolean) {
   const root = await mkdtemp(join(tmpdir(), 'happier-accounting-frontier-')); roots.push(root);
   const file = join(root, 'native.jsonl');
   await writeFile(file, line('first', 10));
-  const read = (cursor?: string) => readAgentAccountingJsonlSource({ roots: [root], sourceKey: root,
+  const read = (cursor?: string, changedFiles?: readonly string[]) => {
+    const observation = changedFiles === undefined ? {} : { changedFiles };
+    return readAgentAccountingJsonlSource({ roots: [root], sourceKey: root,
     invocation: {
+      ...observation,
       signal: new AbortController().signal,
       managedEndpointRead: unavailableService,
       exec: {
@@ -40,8 +48,9 @@ async function setup(failProjection?: () => boolean) {
           tokens: { input: record.total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: record.total }, cost: null,
           contextUsedTokens: null, contextWindowTokens: null } }] };
     },
-  });
-  return { file, read };
+    });
+  };
+  return { root, file, read };
 }
 it('retries a transient projection failure without acknowledging or losing an appended Usage record', async () => {
   let fail = false;
@@ -87,4 +96,26 @@ it('conserves ordinary append and a completed partial tail without replaying ret
   ] } });
   if (!appended.ok || appended.value.outcome !== 'advanced') return;
   expect(await read(appended.value.nextCursor)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+});
+it('stats only the witnessed JSONL append after an initial inventory census', async () => {
+  const { root, file, read } = await setup();
+  for (let index = 0; index < 12; index++) await writeFile(join(root, `history-${index}.jsonl`), line(`past-${index}`, 10));
+  const initial = await read();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  await appendFile(file, line('live', 20));
+  vi.mocked(stat).mockClear();
+  vi.mocked(lstat).mockClear();
+  const actual = await read(initial.value.nextCursor, [file]);
+  const hintedStats = vi.mocked(stat).mock.calls.length + vi.mocked(lstat).mock.calls.length;
+  const full = await read(initial.value.nextCursor);
+  expect(actual).toEqual(full);
+  expect(actual).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'live' }] } });
+  expect(hintedStats).toBe(2);
+
+  await rm(file);
+  const removed = await read(initial.value.nextCursor, [file]);
+  expect(removed).toEqual(await read(initial.value.nextCursor));
+  expect(removed).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: {
+    complete: false, reason: 'native_source_history_unavailable',
+  } } });
 });

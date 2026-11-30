@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { UsageEventIngestRequestSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
 import { createOpenCodeExternalSessionsContribution } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/contribution';
 import { createClaudeExternalSessionsContribution } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/contribution';
@@ -33,7 +34,7 @@ describe('consented native accounting collector', () => {
             resolveRoot: async () => { throw new Error('No source'); },
             readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
             subscribeSource: async () => ({ dispose() {} }),
-            publisher: { publish: async () => { throw new Error('No observations'); } },
+            publishNativeBatch: async () => { throw new Error('No observations'); },
             deleteHistory: async () => { throw new Error('No source'); },
         });
         const caller = new AbortController();
@@ -91,7 +92,7 @@ describe('consented native accounting collector', () => {
                 notify = () => onChange();
                 return { dispose() { notify = undefined; } };
             },
-            publisher: { publish: async () => { throw new Error('No observations'); } },
+            publishNativeBatch: async () => { throw new Error('No observations'); },
             deleteHistory: async () => { historyDeletes++; return { success: true, deletedEventCount: 0 }; },
         });
         try {
@@ -204,11 +205,16 @@ describe('consented native accounting collector', () => {
             readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
             subscribeSource: async () => ({ dispose() {} }),
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
-            nativeSessionLinks: { waitForBackfill: () => readiness, async resolve() { lookups++; return null; } },
+            nativeSessionLinks: { waitForBackfill: () => readiness, async resolve(_source, ids) { lookups++; return new Map(ids.map(id => [id, null])); } },
             onSourceSettled: () => { settledSources++; },
-            publisher: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid',
+            publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid',
                 emitUsageEvent: () => null,
-                async postJson({ body }) {
+                async postJson({ body, path }) {
+                    if (path === '/v2/usage-events/batch') {
+                        // This Home predates native batching. Its singleton
+                        // refusal and acknowledged-prefix behavior stays intact.
+                        throw Object.assign(new Error('Route not found'), { response: { status: 404 } });
+                    }
                     // The mismatched request intentionally fails the ingest schema.
                     const { agentId, tokens } = body as Pick<UsageEventIngestRequest, 'agentId' | 'tokens'>;
                     const total = tokens.total ?? 0;
@@ -226,7 +232,7 @@ describe('consented native accounting collector', () => {
                     }
                     return { ok: true };
                 },
-            }),
+            }).publishNativeBatch,
         });
         try {
             await collector.initialize();
@@ -269,6 +275,52 @@ describe('consented native accounting collector', () => {
         }
     });
 
+    it('seals a first Codex claim and its accepted Project together before publishing', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-linked-project-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const custody = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const witness = { rootPath: directory };
+        const nativeSessionId = 'thread';
+        const linked = { sessionId: 'happier-session', externalIdentityTag: `direct:v1:${'a'.repeat(64)}` };
+        const threadKey = deriveNativeUsageAccountingIdentity({ authority, storage, agent, sourceKey: 'codex-root', nativeSessionId }).nativeSessionKey!;
+        await custody.save({ v: 1, authority, sources: [{ sourceId: 'codex', sourceKey: 'codex-root', agent,
+            source: { kind: 'codexHome', home: 'user', homePath: directory }, root: directory,
+            supported: true, consented: true, pending: [{ nativeSessionId, inferenceId: 'paid', observedAt: 10, project: witness,
+                observation: { provider: 'codex', source: 'native', scope: 'turn_delta', key: 'paid', modelId: 'gpt-5.4',
+                    tokens: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+                    cost: null, contextUsedTokens: null, contextWindowTokens: null } }] }] });
+        let seals = 0;
+        let sealsBeforePublish: number | undefined;
+        const collector = createNativeUsageCollector({ authority, storage, budgetRegistry: new ExecutionBudgetRegistry(),
+            store: { load: custody.load, async save(state) { seals++; await custody.save(state); } },
+            discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },
+            readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
+            subscribeSource: async () => ({ dispose() {} }),
+            beginProjectResolution: () => async () => ({ projectKey: 'project' }),
+            nativeSessionLinks: { waitForBackfill: async () => true, resolve: async () => new Map([[nativeSessionId, linked]]) },
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+            publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid', emitUsageEvent: () => null,
+                async postJson({ body }) {
+                    const accepted = (await custody.load()).sources[0];
+                    expect(accepted).toMatchObject({ threadLinks: { [threadKey]: linked }, pending: [{ projectKey: 'project' }] });
+                    expect(accepted.pending[0]).not.toHaveProperty('project');
+                    expect(body).toMatchObject({ projectKey: 'project', nativeSessionLink: linked, tokens: { total: 5 } });
+                    sealsBeforePublish = seals;
+                    return { ok: true };
+                },
+            }).publishNativeBatch,
+        });
+        try {
+            await collector.initialize();
+            await collector.flushPending();
+            expect((await custody.load()).sources[0].pending).toEqual([]);
+            expect(sealsBeforePublish).toBe(1);
+            expect(seals).toBe(2);
+        } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
+    });
+
     it.each([
         [400, 'Invalid parameters', 'invalid-params'],
         [400, 'Native Session link not found', 'native-link-not-found'],
@@ -290,7 +342,7 @@ describe('consented native accounting collector', () => {
                             cacheRead: null, cacheWrite: null, reasoning: null },
                         cost: null, contextUsedTokens: null, contextWindowTokens: null } }] } }),
             subscribeSource: async () => ({ dispose() {} }),
-            publisher: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid',
+            publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid',
                 emitUsageEvent: () => null,
                 async postJson({ body }) {
                     expect(body).toMatchObject({ agentId: 'usage-author-fixture', subject: { agent: descriptor.agent } });
@@ -299,7 +351,7 @@ describe('consented native accounting collector', () => {
                         headers: {}, config: { headers: new AxiosHeaders() },
                     });
                 },
-            }),
+            }).publishNativeBatch,
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
         });
         try {
@@ -309,6 +361,102 @@ describe('consented native accounting collector', () => {
             expect((await collector.get(source.sourceId))[0]).toMatchObject({
                 status: 'error', errorCode: code, coverage: 'complete', pendingCount: 1,
             });
+        } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
+    });
+
+    it.each(['advancing read', 'quiet recovery', 'Codex recovery'] as const)(
+        'keeps ordered pending custody through an ingest refusal and %s', async scenario => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-head-retry-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        const codex = scenario === 'Codex recovery';
+        const descriptor = { agent: codex ? { pluginId: 'happier.agent.codex', localId: 'codex' }
+            : { pluginId: 'qa.usage-inventory-proof', localId: 'fixture' },
+            source: codex ? { kind: 'codexHome', home: 'user', homePath: directory }
+                : { kind: 'usage-author-fixture' }, sourceKey: directory, root: directory, supported: true };
+        const identity = (nativeSessionId?: string) => deriveNativeUsageAccountingIdentity({
+            authority, storage, agent: descriptor.agent, sourceKey: descriptor.sourceKey, ...(nativeSessionId ? { nativeSessionId } : {}),
+        });
+        const sourceId = identity().sourceRootKey;
+        const row = (observedAt: number, nativeSessionId = 'ready'): NativeUsageCaptureSource['pending'][number] => ({
+            nativeSessionId, inferenceId: String(observedAt), observedAt,
+            observation: { provider: codex ? 'codex' : 'fixture', source: 'native', scope: 'turn_delta',
+                key: String(observedAt), modelId: 'model', tokens: { input: 7, output: 5, total: 12,
+                    cacheRead: null, cacheWrite: null, reasoning: null },
+                cost: null, contextUsedTokens: null, contextWindowTokens: null },
+        });
+        await store.save({ v: 1, authority, sources: [{
+            ...descriptor, sourceId, consented: true, error: 'native-link-not-found',
+            pending: [row(10), row(20), row(30)],
+            ...(codex ? { threadLinks: { [identity('ready').nativeSessionKey!]: null } } : {}),
+        }] });
+        const budgetRegistry = new ExecutionBudgetRegistry();
+        const work = budgetRegistry.getLiveWorkProducer();
+        let wake!: () => void;
+        let observations: NativeUsageCaptureSource['pending'] = [];
+        const settle = async () => {
+            await Promise.all(work.read().items.map(item => item.ownerRef));
+        };
+        let refusing = true;
+        const requests: number[][] = [];
+        const collector = createNativeUsageCollector({ authority, storage, store, budgetRegistry,
+            discoverSources: async () => [descriptor], resolveRoot: async () => descriptor,
+            readAccounting: async () => ({ ok: true, value: observations.length
+                ? { outcome: 'advanced', nextCursor: 'next', observations, coverage: { complete: true } }
+                : { outcome: 'unchanged' } }),
+            subscribeSource: async (_source, onChange) => {
+                wake = onChange;
+                return { dispose() {} };
+            },
+            ...(codex ? { nativeSessionLinks: {
+                waitForBackfill: async () => true,
+                resolve: async (_source, ids) => new Map(ids.map(id => [id, null])),
+            } } : {}),
+            publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid',
+                emitUsageEvent: () => null,
+                async postJson({ body, path }) {
+                    if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                        const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+                        requests.push(events.map(row => UsageEventIngestRequestSchema.parse(row).observedAt));
+                        return { ok: true, data: refusing
+                            ? { acknowledgedCount: 0, failure: { status: 400, error: 'Native Session link not found' } }
+                            : { acknowledgedCount: events.length } };
+                    }
+                    requests.push([UsageEventIngestRequestSchema.parse(body).observedAt]);
+                    if (!refusing) return { ok: true };
+                    throw new AxiosError('Refused', undefined, undefined, undefined, {
+                        status: 400, statusText: 'Refused', data: { error: 'Native Session link not found' },
+                        headers: {}, config: { headers: new AxiosHeaders() },
+                    });
+                },
+            }).publishNativeBatch,
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        try {
+            await collector.initialize();
+            await settle();
+            expect(requests).toEqual([[10]]);
+            requests.length = 0;
+            if (scenario === 'advancing read') {
+                observations = [row(40)];
+                wake();
+                await settle();
+                expect(requests).toEqual([[10]]);
+                expect((await store.load()).sources[0]).toMatchObject({
+                    cursor: 'next', error: 'native-link-not-found',
+                    pending: [10, 20, 30, 40].map(observedAt => expect.objectContaining({ observedAt })),
+                });
+                return;
+            }
+
+            refusing = false;
+            if (codex) observations = [row(40, 'new-link'), row(50, 'new-link')];
+            wake();
+            await settle();
+            expect(requests).toEqual(codex ? [[10], [20, 30], [40], [50]] : [[10], [20, 30]]);
+            expect((await collector.get(sourceId))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
+            expect((await store.load()).sources[0].pending).toEqual([]);
         } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
 
@@ -325,7 +473,7 @@ describe('consented native accounting collector', () => {
             resolveRoot: async (_source, root) => descriptor(root ?? directory),
             readAccounting: async () => { throw new Error('Disabled source must not harvest'); },
             subscribeSource: async () => { throw new Error('Disabled source must not watch'); },
-            publisher: { publish: async () => { throw new Error('Disabled source must not publish accounting'); } },
+            publishNativeBatch: async () => { throw new Error('Disabled source must not publish accounting'); },
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             onSourceSettled: () => { observed.push(store.load()); },
         });
@@ -357,7 +505,7 @@ describe('consented native accounting collector', () => {
             resolveRoot: async () => { throw new Error('No root edit'); },
             readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
             subscribeSource: async () => ({ dispose() {} }),
-            publisher: { publish: async () => { throw new Error('No observations'); } },
+            publishNativeBatch: async () => { throw new Error('No observations'); },
             deleteHistory: async () => {
                 if (action === 'Stop') throw new Error('Stop must not delete history');
                 return { success: true, deletedEventCount: 0 };
@@ -397,7 +545,7 @@ describe('consented native accounting collector', () => {
                 const watch = { signal, disposed: false }; watches.push(watch);
                 return { retirementSignal: boundary.signal, dispose() { watch.disposed = true; } };
             },
-            publisher: { publish: async () => { throw new Error('No observations'); } },
+            publishNativeBatch: async () => { throw new Error('No observations'); },
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
         });
         try {
@@ -448,13 +596,15 @@ describe('consented native accounting collector', () => {
                 },
                 // Only the OS watcher and HTTP transport boundaries are replaced.
                 subscribeSource: async () => ({ dispose() {} }),
-                publisher: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://server.test',
+                publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://server.test',
                     postJson: async request => {
-                        published.push(request.body);
+                        const events = request.path === '/v2/usage-events/batch'
+                            ? (request.body as { events: UsageEventIngestRequest[] }).events : [request.body];
+                        published.push(...events);
                         if (failTransport) throw new Error('HTTP transport unavailable');
-                        return { ok: true };
+                        return { ok: true, data: { acknowledgedCount: events.length } };
                     },
-                }),
+                }).publishNativeBatch,
                 deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             });
             const [source] = await collector.discover();
@@ -564,9 +714,13 @@ describe('consented native accounting collector', () => {
                         onChange: change => callback(change.changedNativeSessionIds),
                     });
                 },
-                publisher: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://server.test',
-                    emitUsageEvent: () => null, postJson: async () => { if (!mode.startsWith('invalidate_')) throw Object.assign(new Error('Not found'), { response: { status: 404 } }); return { ok: true }; },
-                }),
+                publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://server.test',
+                    emitUsageEvent: () => null, postJson: async ({ body, path }) => {
+                        if (!mode.startsWith('invalidate_')) throw Object.assign(new Error('Not found'), { response: { status: 404 } });
+                        return { ok: true, data: path === '/v2/usage-events/batch'
+                            ? { acknowledgedCount: (body as { events: unknown[] }).events.length } : undefined };
+                    },
+                }).publishNativeBatch,
                 deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             });
             const [source] = await collector.discover();
@@ -662,7 +816,17 @@ describe('consented native accounting collector', () => {
             let supported = false;
             const published: unknown[] = [];
             const publisher = createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://server.test',
-                emitUsageEvent: () => null, postJson: async (request: Parameters<NonNullable<Parameters<typeof createUsageObservationPublisher>[0]['postJson']>>[0]) => { if (!(supported)) throw Object.assign(new Error('Not found'), { response: { status: 404 } }); return await (async request => { published.push(request.body); return { ok: true }; })(request); },
+                emitUsageEvent: () => null,
+                postJson: async ({ path, body }) => {
+                    if (!supported) throw Object.assign(new Error('Not found'), { response: { status: 404 } });
+                    if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                        const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+                        published.push(...events);
+                        return { ok: true, data: { acknowledgedCount: events.length } };
+                    }
+                    published.push(body);
+                    return { ok: true };
+                },
             });
             let readCount = 0;
             let demandCount = 0;
@@ -678,7 +842,7 @@ describe('consented native accounting collector', () => {
             const deps = { store: { load: store.load, save: async (state: Parameters<typeof store.save>[0]) => {
                 custodyWrites++;
                 await store.save(state);
-            } }, authority, storage, publisher,
+            } }, authority, storage, publishNativeBatch: publisher.publishNativeBatch,
                 onSourceSettled: () => { wakes++; },
                 budgetRegistry: new ExecutionBudgetRegistry(),
                 discoverSources: async () => [{ agent: { pluginId: 'happier.agent.pi', localId: 'pi' }, source: { kind: 'piAgentDir', agentDir }, sourceKey: agentDir, root: agentDir, supported: true, rootKind, discoveredFileCount,
@@ -707,6 +871,16 @@ describe('consented native accounting collector', () => {
             await collector.flushPending();
             expect((await collector.get(discovered.sourceId))[0].asOfMs).toBeNull();
             expect((await store.load()).sources[0].pending).toEqual([]);
+            const settledView = await collector.get(discovered.sourceId);
+            const beforeNoUsage = { reads: readCount, wakes };
+            for (let write = 0; write < 5; write++) {
+                await appendFile(file, JSON.stringify({ type: 'message', id: `user-${write}`, parentId: null,
+                    timestamp: '2026-01-01T00:00:01.000Z', message: { role: 'user', content: 'hello' } }) + '\n');
+                onChange();
+                await collector.flushPending();
+                expect(await collector.get(discovered.sourceId)).toEqual(settledView);
+            }
+            expect({ reads: readCount - beforeNoUsage.reads, wakes: wakes - beforeNoUsage.wakes }).toEqual({ reads: 5, wakes: 0 });
             const settledCosts = { reads: readCount, writes: custodyWrites, subscriptions, disposals, wakes };
             for (let refresh = 0; refresh < 3; refresh++) {
                 discoveredFileCount++;
@@ -812,8 +986,8 @@ describe('consented native accounting collector', () => {
                     return contribution.readAccounting({ source: source.source, cursor: source.cursor, ...createExternalSessionsInvocationFixture(signal) });
                 },
                 subscribeSource: async () => { demands++; return { dispose() { demands--; } }; },
-                publisher: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://server.test', emitUsageEvent: () => null, postJson: async (request: Parameters<NonNullable<Parameters<typeof createUsageObservationPublisher>[0]['postJson']>>[0]) => { if (!(effect === 'unavailable_pending')) throw Object.assign(new Error('Not found'), { response: { status: 404 } }); return await (async request => { published.push(request.body); return { ok: true }; })(request); },
-                }),
+                publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://server.test', emitUsageEvent: () => null, postJson: async (request: Parameters<NonNullable<Parameters<typeof createUsageObservationPublisher>[0]['postJson']>>[0]) => { if (!(effect === 'unavailable_pending')) throw Object.assign(new Error('Not found'), { response: { status: 404 } }); return await (async request => { published.push(request.body); return { ok: true }; })(request); },
+                }).publishNativeBatch,
                 deleteHistory: async (_source, range) => {
                     expect(range).toEqual({ startMs: 10, endMs: 10 });
                     // Explicit deletion retires local pending before outward HTTP success.

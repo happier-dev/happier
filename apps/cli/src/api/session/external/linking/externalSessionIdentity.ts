@@ -3,6 +3,7 @@ import {
   resolveExternalHistoryImportV1FromMetadata,
 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol';
+import { SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
 
 import { createCliAccountKvJsonTransport } from '@/api/client/accountKvJsonTransport';
 import type { StoredCredentials } from '@/persistence';
@@ -128,19 +129,32 @@ export async function resolveHostedExternalSessionIdentityTag(params: Readonly<{
 }
 
 /** Read only the indexed claim, including a proven absence. The creation tag is not a witness. */
-export async function lookupClaimedExternalSessionIdentity(params: Readonly<{
+export async function lookupClaimedExternalSessionIdentities(params: Readonly<{
   token: string;
   machineId: string;
   agentId: ExternalSessionsAgentId;
-  remoteSessionId: string;
+  remoteSessionIds: readonly string[];
   sourceKey: string;
   signal: AbortSignal;
-}>): Promise<{ sessionId: string; externalIdentityTag: string } | null | undefined> {
-  const tag = resolveExternalSessionIdentityTag(params, params.sourceKey);
-  const lookup = await lookupSessionsByTags({ token: params.token, tags: [tag], matchExternalIdentity: true, signal: params.signal });
-  if (lookup.state !== 'available' || !lookup.externalIdentities) return undefined;
-  const identity = lookup.externalIdentities.find(row => row.externalIdentityTag === tag);
-  return identity ? { sessionId: identity.sessionId, externalIdentityTag: tag } : null;
+}>): Promise<ReadonlyMap<string, { sessionId: string; externalIdentityTag: string } | null>> {
+  const ids = [...new Set(params.remoteSessionIds)];
+  const claims = new Map<string, { sessionId: string; externalIdentityTag: string } | null>();
+  for (let offset = 0; offset < ids.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2) {
+    if (params.signal.aborted) break;
+    const batch = ids.slice(offset, offset + SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2);
+    const tags = batch.map(remoteSessionId => resolveExternalSessionIdentityTag({ ...params, remoteSessionId }, params.sourceKey));
+    const lookup = await lookupSessionsByTags({ token: params.token, tags, matchExternalIdentity: true, signal: params.signal })
+      .catch(() => null);
+    // A missing claim proves absence only when the server returned the indexed claims field.
+    if (lookup?.state !== 'available' || !lookup.externalIdentities) break;
+    const byTag = new Map(lookup.externalIdentities.map(identity => [identity.externalIdentityTag, identity]));
+    batch.forEach((id, index) => {
+      const tag = tags[index];
+      const identity = byTag.get(tag);
+      claims.set(id, identity ? { sessionId: identity.sessionId, externalIdentityTag: tag } : null);
+    });
+  }
+  return claims;
 }
 
 export type ExternalSessionIdentityClaimResult =

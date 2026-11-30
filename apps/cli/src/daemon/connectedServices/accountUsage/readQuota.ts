@@ -40,33 +40,39 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
     throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported', error: 'unsupported' });
   }
   const material = options.accountMode === 'e2ee' ? requireAccountEncryptionCredentials(options.credentials).encryption : undefined;
-  const record = resolution ? await readQualifiedProviderAccountUsageRecordV4({ ...transport, recordId: resolution.recordId }) : null;
+  const recordRead = resolution ? readQualifiedProviderAccountUsageRecordV4({ ...transport, recordId: resolution.recordId }) : null;
+  const historyRead = request.history && resolution ? Promise.all([
+    readQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId: resolution.recordId, history: request.history } }),
+    readQualifiedProviderAccountUsageDaySummariesV4({ ...transport, query: { recordId: resolution.recordId, range: request.history.range } }),
+  ]).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })) : null;
+  const pendingRead = options.includePendingWork === false ? null
+    : readPendingResetStartsForSource({ token: options.credentials.token, source: request.source,
+      signal: options.signal, authorizeRequest: options.authorizePendingReadRequest })
+      .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
+  const record = await recordRead;
   await options.assertCurrent?.();
   const enteredMonthlyPrice = record ? await options.readEnteredMonthlyPrice?.() : undefined;
   await options.assertCurrent?.();
   const current = record && resolution ? openProviderAccountUsageRecordV4({ recordId: resolution.recordId, enteredMonthlyPrice, accountMode: options.accountMode, material, record }) : null;
   if (current && resolution && current.recordKey.accountSubjectId !== resolution.providerAccountId) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
-  const [page, summaryRead] = request.history && resolution ? await Promise.all([
-    readQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId: resolution.recordId, history: request.history } }),
-    readQualifiedProviderAccountUsageDaySummariesV4({ ...transport, query: { recordId: resolution.recordId, range: request.history.range } }),
-  ]) : [null, null] as const;
+  const history = await historyRead;
+  if (history?.ok === false) throw history.error;
+  const [page, summaryRead] = history?.value ?? [null, null];
   await options.assertCurrent?.();
   if (request.history && resolution && !page) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
-  const { nowMs, waitingWork } = options.includePendingWork === false
-    ? { nowMs: options.nowMs ?? Date.now(), waitingWork: undefined }
-    : await readWaitingWork(request, current, options);
+  const { nowMs, waitingWork } = pendingRead
+    ? await readWaitingWork(await pendingRead, current, options)
+    : { nowMs: options.nowMs ?? Date.now(), waitingWork: undefined };
   const daySummaries = request.history && resolution ? (summaryRead?.summaries ?? []).map(summary => openProviderAccountUsageDaySummaryV1({ recordId: resolution.recordId,
     dayStartAtMs: summary.dayStartAtMs, accountMode: options.accountMode, material, content: summary.payload.content })) : undefined;
   return projectProviderAccountUsageQuotaReadV1({ input: request, current, daySummaries, ...(request.history ? { history: page && resolution ? openProviderAccountUsageHistoryPageV4({ recordId: resolution.recordId, accountMode: options.accountMode, material, page }) : { entries: [], nextCursor: null } } : {}), nowMs, targets: options.targets, waitingWork });
 }
 
-async function readWaitingWork(input: ConnectedServiceQuotaGetInputV1, current: ProviderAccountUsageSnapshotV1 | null, options: ProviderAccountUsageReadOptions): Promise<{ nowMs: number; waitingWork: ProviderAccountUsageWaitingWorkV1 }> {
+async function readWaitingWork(pendingRead: { ok: true; value: Awaited<ReturnType<typeof readPendingResetStartsForSource>> }
+  | { ok: false; error: unknown }, current: ProviderAccountUsageSnapshotV1 | null, options: ProviderAccountUsageReadOptions): Promise<{ nowMs: number; waitingWork: ProviderAccountUsageWaitingWorkV1 }> {
   const finish = (waitingWork: ProviderAccountUsageWaitingWorkV1, nowMs = options.nowMs ?? Date.now()) => ({ nowMs, waitingWork });
-  await options.assertCurrent?.();
-  let pending;
-  try {
-    pending = await readPendingResetStartsForSource({ token: options.credentials.token, source: input.source, signal: options.signal, authorizeRequest: options.authorizePendingReadRequest });
-  } catch (error) {
+  if (!pendingRead.ok) {
+    const { error } = pendingRead;
     if (options.signal?.aborted || axios.isCancel(error)) throw error;
     await options.assertCurrent?.();
     const status = axios.isAxiosError(error) ? error.response?.status : undefined;
@@ -74,6 +80,7 @@ async function readWaitingWork(input: ConnectedServiceQuotaGetInputV1, current: 
     return finish({ status: 'unavailable', reason: status === 404 || status === 405 ? 'unsupported' : admissionUnavailable || status === 401 || status === 403 ? 'authority_unavailable' : 'read_failed' });
   }
   await options.assertCurrent?.();
+  const pending = pendingRead.value;
   const witnessedEntries = await Promise.all(pending.entries.map(async entry => {
     const witness = entry.authorityCurrent ? await readProviderAccountUsageHistoryWitnessV4({ recordId: entry.reset.recordId, witness: entry.reset.witness }, options) : null;
     return { entry, witness };

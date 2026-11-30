@@ -1,12 +1,13 @@
 /** @moduleRealm daemon */
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { opendir, realpath, stat } from 'node:fs/promises';
+import { createReadStream, type Stats } from 'node:fs';
+import { lstat, opendir, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type {
   AgentExternalSessionAccountingObservation,
   AgentExternalSessionsInvocation,
+  AgentExternalSessionsReadAccountingRequest,
   AgentExternalSessionsReadAccountingResult,
   AgentExternalSessionsResult,
 } from '../../externalSessions.js';
@@ -134,7 +135,7 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
   roots: readonly string[];
   sourceKey: string;
   cursor?: string;
-  invocation: AgentExternalSessionsInvocation;
+  invocation: AgentExternalSessionsInvocation & Pick<AgentExternalSessionsReadAccountingRequest, 'changedFiles'>;
   projectRecord: (record: unknown, state: AgentAccountingJsonlState, filePath: string, recordOffsetBytes: number,
     context: Readonly<{ readFileState(filePath: string): Promise<Readonly<{ state: AgentAccountingJsonlState; complete: boolean }> | null> }>)
     => AgentAccountingJsonlProjection | Promise<AgentAccountingJsonlProjection>;
@@ -155,25 +156,47 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
   const fits = (value: unknown) => params.invocation.maxSerializedBytes === undefined
     || Buffer.byteLength(JSON.stringify(value)) <= params.invocation.maxSerializedBytes;
   try {
-    const inventory = await discoverAgentAccountingJsonlSource(params.roots, params.invocation.signal);
-    if (!inventory.available) return ok({ outcome: 'source_unavailable' });
-    const paths = inventory.files;
-    const discovered = new Set(paths.map(hash));
-    for (const key of Object.keys(cursor.files)) {
-      if (discovered.has(key)) continue;
-      // Cleanup of one native file does not invalidate witnessed append offsets
-      // and lineage in the other files. Missing history remains explicit.
-      delete cursor.files[key];
-      changed = true;
-      cursor.incomplete = true;
-      cursor.incompleteReason = 'native_source_history_unavailable';
+    type File = { path: string; key: string; info?: Stats };
+    let files: File[] | undefined;
+    let discovered: ReadonlySet<string> | undefined;
+    if (previous && params.invocation.changedFiles?.length) {
+      const hints = [...new Set(params.invocation.changedFiles)].sort().map(path => ({ path, key: hash(path) }));
+      if (hints.every(({ key }) => Object.hasOwn(previous.files, key))) {
+        const observed = await Promise.all(hints.map(async entry => {
+          const info = await lstat(entry.path).catch((error: unknown) => {
+            if (record(error) && error.code === 'ENOENT') return null;
+            throw error;
+          });
+          return info?.isFile() ? { ...entry, info } : null;
+        }));
+        // Files removed or replaced by a directory need a fresh census to
+        // project missing history the same way as a coarse reconciliation.
+        if (observed.every(entry => entry !== null)) files = observed;
+      }
+    }
+    if (!files) {
+      const inventory = await discoverAgentAccountingJsonlSource(params.roots, params.invocation.signal);
+      if (!inventory.available) return ok({ outcome: 'source_unavailable' });
+      files = inventory.files.map(path => ({ path, key: hash(path) }));
+      discovered = new Set(files.map(({ key }) => key));
+      for (const key of Object.keys(cursor.files)) {
+        if (discovered.has(key)) continue;
+        // Cleanup of one native file does not invalidate witnessed append offsets
+        // and lineage in the other files. Missing history remains explicit.
+        delete cursor.files[key];
+        changed = true;
+        cursor.incomplete = true;
+        cursor.incompleteReason = 'native_source_history_unavailable';
+      }
     }
     const stateReads = new Map<string, Promise<Readonly<{ state: AgentAccountingJsonlState; complete: boolean }> | null>>();
     const readingStates = new Set<string>();
     const context = { async readFileState(path: string): Promise<Readonly<{ state: AgentAccountingJsonlState; complete: boolean }> | null> {
       const canonical = await realpath(path).catch(() => null);
-      if (!canonical || !discovered.has(hash(canonical)) || readingStates.has(canonical)) return null;
-      const retained = cursor.files[hash(canonical)];
+      if (!canonical || readingStates.has(canonical)) return null;
+      const key = hash(canonical);
+      if (!(discovered ? discovered.has(key) : Object.hasOwn(cursor.files, key))) return null;
+      const retained = cursor.files[key];
       const info = await stat(canonical);
       if (retained && retained.identity === identity(info) && retained.size === info.size && retained.mtime === info.mtimeMs && retained.offset === info.size) {
         return { state: retained.state, complete: true };
@@ -197,9 +220,9 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
       })();
       stateReads.set(canonical, read); return read;
     } };
-    for (const path of paths) {
+    for (const { path, key, info: observedInfo } of files) {
       const interrupted = getAgentExternalSessionsInvocationFailure(params.invocation); if (interrupted) return interrupted;
-      const key = hash(path); const info = await stat(path); const prior = cursor.files[key];
+      const info = observedInfo ?? await stat(path); const prior = cursor.files[key];
       if (prior && prior.identity !== identity(info)) return ok({ outcome: 'source_replaced' });
       if (prior && (info.size < prior.size || (info.size === prior.size && info.mtimeMs !== prior.mtime))) {
         return ok({ outcome: 'gap_or_cursor_expired' });

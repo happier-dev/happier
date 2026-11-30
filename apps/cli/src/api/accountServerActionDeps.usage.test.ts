@@ -1,3 +1,4 @@
+import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { randomBytes } from 'node:crypto';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { sealAccountSettingsV2RawContent } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
@@ -5,6 +6,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/action
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createDeferred } from '@/testkit/async/deferred';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
@@ -1189,6 +1191,12 @@ describe('CLI and MCP personal usage Account transport', () => {
     };
     let mode: 'plain' | 'e2ee' = 'plain';
     let denied = false;
+    const quotaAccountReads = { settings: 0, currentness: 0, presentation: 0, acknowledgements: 0 };
+    app.addHook('onRequest', async request => {
+      if (request.method !== 'GET') return;
+      if (request.url === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) quotaAccountReads.presentation++;
+      if (request.url === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1) quotaAccountReads.acknowledgements++;
+    });
     let includeUnavailableAccount = false;
     let includeHealthyAccount = false;
     let quotaUnavailable = false;
@@ -1206,9 +1214,14 @@ describe('CLI and MCP personal usage Account transport', () => {
     const continuationEntered = new Promise<void>(resolve => { enteredContinuation = resolve; });
     const unavailableSource = { ...source, ref: { ...source.ref, accountId: 'unavailable' } };
     const healthySource = { ...source, ref: { ...source.ref, accountId: 'healthy' } };
+    const concurrentAccounting = { entered: createDeferred(), release: createDeferred(), hold: true };
     app.addHook('preHandler', async request => { expect(request.headers.authorization).toBe('Bearer owner-token'); });
     registerAccountingRoutes(app, async request => {
       accountingRequests.push(UsageAnalyticsQueryRequestSchema.parse(request.body));
+      if (concurrentAccounting.hold) {
+        concurrentAccounting.entered.resolve();
+        await concurrentAccounting.release.promise;
+      }
       return native;
     });
     app.post(USAGE_SESSION_EVIDENCE_PATH, async request => {
@@ -1225,10 +1238,15 @@ describe('CLI and MCP personal usage Account transport', () => {
       status: 'connected', authenticationModeId: null, revisionSemantics: 'revisioned',
       credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true, configurationRevision: '1', scopes: [] }] : [])],
       connectedAccountGroupsV4: [group] }));
-    app.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1, signingKeyFingerprint: null,
-      contentKeyFingerprint: null, updatedAt: 1 }));
+    app.get('/v1/account/encryption/currentness', async () => {
+      quotaAccountReads.currentness++;
+      return { mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
+    });
     app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
-    app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: raw }, version }));
+    app.get('/v2/account/settings', async () => {
+      quotaAccountReads.settings++;
+      return { content: { t: 'plain', v: raw }, version };
+    });
     app.post('/v2/account/settings', async (request, reply) => {
       settingsWrites += 1;
       const mutation = AccountSettingsV2UpdateRequestSchema.parse(request.body);
@@ -1287,10 +1305,16 @@ describe('CLI and MCP personal usage Account transport', () => {
     };
     const snapshotRead = read();
     try {
+      await concurrentAccounting.entered.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const accountReadsDuringAccounting = quotaAccountReads.currentness;
+      concurrentAccounting.hold = false;
+      concurrentAccounting.release.resolve();
       const first = await Promise.race([
         snapshotRead.then(slice => ({ kind: 'snapshot' as const, slice })),
         continuationEntered.then(() => ({ kind: 'continuation_before_snapshot' as const })),
       ]);
+      expect.soft(accountReadsDuringAccounting).toBeGreaterThan(0);
       expect(first.kind).toBe('snapshot');
       if (first.kind !== 'snapshot') throw new Error('Usage withheld its current snapshot behind historical continuation');
       expect(first.slice.pending).toBe(false);
@@ -1310,7 +1334,13 @@ describe('CLI and MCP personal usage Account transport', () => {
       expect(ConnectedServiceQuotaGetResultV1Schema.parse(next.ok ? next.result : undefined)).toMatchObject({ source,
         current: snapshot, history: { entries: [{ id: 'next-history', snapshot: { observedAtMs: 175 } }], nextCursor: null },
         unusedCapacity: { historyStatus: 'returned_page' }, targets });
-    } finally { releaseContinuation(); await snapshotRead; pagedHistory = false; }
+    } finally {
+      concurrentAccounting.hold = false;
+      concurrentAccounting.release.resolve();
+      releaseContinuation();
+      await snapshotRead;
+      pagedHistory = false;
+    }
     const savedContent = record.content;
     record.content = { t: 'plain', v: { ...snapshot, state: 'not_loaded', observedAtMs: 0, fetchedAtMs: 0, meters: [] } };
     const savedFetchedAt = record.metadata.fetchedAt;
@@ -1350,6 +1380,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(rangeHistoryReads).toBe(beforeHead + 1);
     // A head-only sibling neither suppresses the later full clause nor widens
     // its history range (the real HTTP route above requires exactly 100–200).
+    const beforeMixed = { ...quotaAccountReads };
     const mixed = await executor.execute('usage.query', { queries: [
       normalizeUsageQuery({ ...query, period: { startMs: 0, endMs: 300 }, includeQuotaHistory: false }), query,
     ] }, { surface: 'cli', serverId: 'home' });
@@ -1357,6 +1388,12 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(UsageQueryBatchResultSchema.parse(mixed.ok ? mixed.result : undefined).results
       .find(result => result.key === slice.key)?.quota).toMatchObject([{ history: { entries: [{ id: 'history' }], nextCursor: null } }]);
     expect(rangeHistoryReads).toBe(beforeHead + 2);
+    expect.soft(quotaAccountReads.settings - beforeMixed.settings).toBe(1);
+    // Usage admits storage once, metadata confirms currentness once before
+    // disclosing its price, and the separate Coach KV owner admits its own read.
+    expect.soft(quotaAccountReads.currentness - beforeMixed.currentness).toBe(3);
+    expect.soft(quotaAccountReads.presentation - beforeMixed.presentation).toBe(1);
+    expect.soft(quotaAccountReads.acknowledgements - beforeMixed.acknowledgements).toBe(1);
     // Named All has an open accounting start; quota history still spans all
     // retained observations through its existing numeric range contract.
     try {

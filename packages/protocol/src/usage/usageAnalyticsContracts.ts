@@ -196,6 +196,21 @@ export const UsageEventIngestRequestSchema = lazyZodSchema(() => z.strictObject(
 })));
 export type UsageEventIngestRequest = z.infer<typeof UsageEventIngestRequestSchema>;
 
+export const USAGE_NATIVE_EVENT_INGEST_BATCH_PATH = '/v2/usage-events/batch';
+
+// Each row is parsed when its commit is due. A bad row must not erase or
+// prevent the acknowledgement of the valid prefix.
+export const UsageNativeEventIngestBatchRequestSchema = lazyZodSchema(() => z.strictObject({
+  events: z.array(z.unknown()).check(z.minLength(1)),
+}));
+export const UsageNativeEventIngestBatchResponseSchema = lazyZodSchema(() => z.strictObject({
+  acknowledgedCount: z.number().check(z.int(), z.minimum(0)),
+  failure: z.optional(z.strictObject({
+    status: z.union([z.literal(400), z.literal(404), z.literal(500)]),
+    error: z.string(),
+  })),
+}));
+
 /** Established replies shared by the Home HTTP and Session socket ingest transports. */
 export const USAGE_EVENT_INGEST_REFUSALS = {
   'invalid-params': { status: 400, body: { error: 'Invalid parameters' } },

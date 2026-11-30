@@ -67,10 +67,14 @@ describe('native source Machine RPC with real capture custody', () => {
       const deleteCustody: unknown[] = [];
       const publisher = createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://server.test',
         emitUsageEvent: () => null, // Authenticated HTTP is the boundary; codec, publication and custody remain real.
-        postJson: async (request: Parameters<NonNullable<Parameters<typeof createUsageObservationPublisher>[0]['postJson']>>[0]) => { if (!(supported)) throw Object.assign(new Error('Not found'), { response: { status: 404 } }); return await (async request => { published.push(request.body); return { ok: true }; })(request); },
+        postJson: async ({ body }) => {
+          if (!supported) throw Object.assign(new Error('Not found'), { response: { status: 404 } });
+          published.push(body);
+          return { ok: true };
+        },
       });
       const activeServerDir = join(directory, 'home');
-      collector = createNativeUsageCollector({ authority, storage, store, publisher,
+      collector = createNativeUsageCollector({ authority, storage, store, publishNativeBatch: publisher.publishNativeBatch,
         budgetRegistry: new ExecutionBudgetRegistry(),
         discoverSources: () => discoverNativeUsageSourceMetadata({ agents, account: { connectedServicesV2: [] },
           activeServerId: authority.serverId, activeServerDir, signal: lifetime.signal, resolveBoundary: async () => boundary }),

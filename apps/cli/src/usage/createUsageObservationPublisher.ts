@@ -1,7 +1,11 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import type { UsageEventIngestRequest, UsageNativeAccountingSubject, UsageNativeAccountingEvidence, UsageRequestAttribution } from '@happier-dev/protocol';
-import { isUsageEventIngestRefusalCode, readUsageEventIngestRefusalCode, type UsageEventIngestRefusalCode } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import {
+    isUsageEventIngestRefusalCode, readUsageEventIngestRefusalCode, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH,
+    UsageNativeEventIngestBatchResponseSchema, type UsageEventIngestRefusalCode,
+} from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { readActionCredentialScopeDeniedHttpFailureV1, type ActionCredentialScopeDeniedFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { normalizeBaseUrl } from '@/diagnostics/httpClient';
 import { isAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatusError';
@@ -12,12 +16,18 @@ import { logger } from '@/ui/logger';
 import type { UsageObservation } from './usageObservation';
 import { buildUsageEventIngestRequest } from './buildUsageEventIngestRequest';
 
-type PostJsonResult = Readonly<{ ok: true }>;
+type PostJsonResult = Readonly<{ ok: true; data?: unknown }>;
 
 /** Home's v2 usage-event ingest route; the Session-socket `usage-event` is its transport twin. */
 const USAGE_EVENT_INGEST_PATH = '/v2/usage-events';
 
 type NativeIngestRefusalCode = UsageEventIngestRefusalCode | ActionCredentialScopeDeniedFailureV1['errorCode'];
+type PostJsonAttempt = PostJsonResult | Readonly<{
+    ok: false;
+    error: unknown;
+    status: number | null;
+    errorCode?: NativeIngestRefusalCode;
+}>;
 
 export function isNativeUsageIngestRefusalCode(code: unknown): code is NativeIngestRefusalCode {
     return isUsageEventIngestRefusalCode(code) || code === 'credential_scope_denied';
@@ -35,6 +45,29 @@ export type UsageObservationPublishResult =
     | Readonly<{ status: 'sent'; transport: 'socket' | 'http' }>
     | Readonly<{ status: 'skipped' | 'failed' | 'unsupported'; errorCode?: NativeIngestRefusalCode }>;
 
+type UsageObservationPublishInput = Readonly<{
+    sessionId?: string;
+    signal?: AbortSignal;
+    subject?: UsageNativeAccountingSubject;
+    nativeSessionLink?: UsageEventIngestRequest['nativeSessionLink'];
+    accounting?: UsageNativeAccountingEvidence;
+    attribution?: UsageRequestAttribution;
+    observation: UsageObservation;
+    observedAt?: number;
+    backendMode?: string | null;
+    projectKey?: string | null;
+    workspaceId?: string | null;
+    machineId?: string | null;
+    turnId?: string | null;
+    externalKey?: string | null;
+    metadata?: Record<string, unknown>;
+}>;
+type UsageObservationPublishFailure = Exclude<UsageObservationPublishResult, { status: 'sent' }>;
+type NativeUsageBatchPublishResult = Readonly<{
+    acknowledgedCount: number;
+    failure?: UsageObservationPublishFailure;
+}>;
+
 /** The acknowledgement of the Session-socket `usage-event`, as the Home's ingest owner returns it. */
 type UsageEventSocketAck = Readonly<{ success?: unknown; error?: unknown }>;
 
@@ -49,7 +82,7 @@ async function defaultPostJson(params: Readonly<{
     body: unknown;
     signal?: AbortSignal;
 }>): Promise<PostJsonResult> {
-    await axios.post(
+    const response = await axios.post<unknown>(
         `${normalizeBaseUrl(params.serverUrl)}${params.path}`,
         params.body,
         {
@@ -61,7 +94,7 @@ async function defaultPostJson(params: Readonly<{
             ...(params.signal ? { signal: params.signal } : {}),
         },
     );
-    return { ok: true };
+    return { ok: true, data: response.data };
 }
 
 /**
@@ -87,7 +120,7 @@ export function createUsageObservationPublisher(params: Readonly<{
 }>) {
     let currentToken = params.token;
 
-    function publishFailure(error: unknown): UsageObservationPublishResult {
+    function publishFailure(error: unknown): UsageObservationPublishFailure {
         logger.warn('[USAGE] Failed to publish usage observation (non-fatal)', serializeAxiosErrorForLog(error));
         return { status: 'failed' };
     }
@@ -109,82 +142,115 @@ export function createUsageObservationPublisher(params: Readonly<{
         return publishFailure(new Error(`Usage event refused: ${typeof value?.error === 'string' ? value.error : 'unknown'}`));
     }
 
+    async function postWithBearerRecovery(
+        path: string,
+        body: unknown,
+        native: boolean,
+        signal: AbortSignal | undefined,
+    ): Promise<PostJsonAttempt> {
+        const attempt = async (): Promise<PostJsonAttempt> => {
+            try {
+                return await (params.postJson ?? defaultPostJson)({
+                    serverUrl: params.apiServerUrl, token: currentToken, path, body,
+                    ...(signal ? { signal } : {}),
+                });
+            } catch (error) {
+                const status = readHttpStatus(error);
+                return { ok: false, error, status, errorCode: native ? readNativeIngestHttpRefusal(error, status) : undefined };
+            }
+        };
+        const result = await attempt();
+        if (result.ok || result.errorCode || !isAuthenticationStatus(result.status)) return result;
+        try {
+            const token = (await params.resolveToken?.())?.trim();
+            if (!token) return result;
+            currentToken = token;
+        } catch (error) {
+            return { ok: false, error, status: null };
+        }
+        return await attempt();
+    }
+
     async function publishOverHttp(
         request: UsageEventIngestRequest,
         native: boolean,
         signal: AbortSignal | undefined,
     ): Promise<UsageObservationPublishResult> {
-        const post = () => (params.postJson ?? defaultPostJson)({
-            serverUrl: params.apiServerUrl,
-            token: currentToken,
-            path: USAGE_EVENT_INGEST_PATH,
-            body: request,
-            ...(signal ? { signal } : {}),
-        });
-        const refused = (error: unknown, status: number | null): UsageObservationPublishResult =>
-            isUnsupportedHttpStatus(status) || (native && status === 400) ? { status: 'unsupported' } : publishFailure(error);
-        try {
-            await post();
-            return { status: 'sent', transport: 'http' };
-        } catch (error) {
-            const status = readHttpStatus(error);
-            const errorCode = native ? readNativeIngestHttpRefusal(error, status) : undefined;
-            if (errorCode) return { status: 'failed', errorCode };
-            if (!isAuthenticationStatus(status)) return refused(error, status);
-            let refreshedToken: string | null;
-            try {
-                refreshedToken = (await params.resolveToken?.())?.trim() ?? null;
-            } catch (refreshError) {
-                return publishFailure(refreshError);
+        const result = await postWithBearerRecovery(USAGE_EVENT_INGEST_PATH, request, native, signal);
+        if (result.ok) return { status: 'sent', transport: 'http' };
+        if (result.errorCode) return { status: 'failed', errorCode: result.errorCode };
+        return isUnsupportedHttpStatus(result.status) || (native && result.status === 400)
+            ? { status: 'unsupported' } : publishFailure(result.error);
+    }
+
+    async function publishNativeRequests(requests: readonly UsageEventIngestRequest[], signal?: AbortSignal): Promise<NativeUsageBatchPublishResult> {
+        if (signal?.aborted) return { acknowledgedCount: 0, failure: { status: 'failed' } };
+        if (requests.length > 1) {
+            const response = await postWithBearerRecovery(USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, { events: requests }, true, signal);
+            if (response.ok) {
+                const parsed = UsageNativeEventIngestBatchResponseSchema.safeParse(response.data);
+                if (!parsed.success || (parsed.data.failure
+                    ? parsed.data.acknowledgedCount >= requests.length
+                    : parsed.data.acknowledgedCount !== requests.length)) {
+                    return { acknowledgedCount: 0, failure: publishFailure(new Error('Invalid native Usage batch acknowledgement')) };
+                }
+                const { acknowledgedCount, failure } = parsed.data;
+                if (!failure) return { acknowledgedCount };
+                const errorCode = readUsageEventIngestRefusalCode(failure.error, failure.status);
+                return { acknowledgedCount, failure: errorCode ? { status: 'failed', errorCode }
+                    : failure.status === 400 ? { status: 'unsupported' } : { status: 'failed' } };
             }
-            if (!refreshedToken) return publishFailure(error);
-            currentToken = refreshedToken;
-            try {
-                await post();
-                return { status: 'sent', transport: 'http' };
-            } catch (retryError) {
-                const retryStatus = readHttpStatus(retryError);
-                const retryCode = native ? readNativeIngestHttpRefusal(retryError, retryStatus) : undefined;
-                return retryCode ? { status: 'failed', errorCode: retryCode } : refused(retryError, retryStatus);
+            if (response.errorCode) return { acknowledgedCount: 0, failure: { status: 'failed', errorCode: response.errorCode } };
+            // Older Homes and body limits can reject a batch before ingest.
+            // A lost acknowledgement can leave a committed prefix, which is safe to replay by key.
+            if (!isUnsupportedHttpStatus(response.status) && response.status !== 413
+                && response.status !== null && response.status < 500) {
+                return { acknowledgedCount: 0, failure: publishFailure(response.error) };
             }
         }
+        let acknowledgedCount = 0;
+        for (const request of requests) {
+            if (signal?.aborted) return { acknowledgedCount, failure: { status: 'failed' } };
+            const result = await publishOverHttp(request, true, signal);
+            if (result.status !== 'sent') return { acknowledgedCount, failure: result };
+            acknowledgedCount++;
+        }
+        return { acknowledgedCount };
     }
 
     return {
-        async publish(input: Readonly<{
-            sessionId?: string;
-            signal?: AbortSignal;
-            subject?: UsageNativeAccountingSubject;
-            nativeSessionLink?: UsageEventIngestRequest['nativeSessionLink'];
-            accounting?: UsageNativeAccountingEvidence;
-            attribution?: UsageRequestAttribution;
-            observation: UsageObservation;
-            observedAt?: number;
-            backendMode?: string | null;
-            projectKey?: string | null;
-            workspaceId?: string | null;
-            machineId?: string | null;
-            turnId?: string | null;
-            externalKey?: string | null;
-            metadata?: Record<string, unknown>;
-        }>): Promise<UsageObservationPublishResult> {
+        async publishNativeBatch(inputs: readonly (UsageObservationPublishInput & { subject: UsageNativeAccountingSubject })[],
+            signal?: AbortSignal): Promise<NativeUsageBatchPublishResult> {
+            let acknowledgedCount = 0;
+            let requests: UsageEventIngestRequest[] = [];
+            let budget = createServerHttpRequestBodyItemBudgetV1({ events: [] });
+            const flush = async () => {
+                const result = await publishNativeRequests(requests, signal);
+                acknowledgedCount += result.acknowledgedCount;
+                requests = [];
+                budget = createServerHttpRequestBodyItemBudgetV1({ events: [] });
+                return result.failure;
+            };
+            for (const input of inputs) {
+                if (signal?.aborted) return { acknowledgedCount, failure: { status: 'failed' } };
+                const request = buildUsageEventIngestRequest({ ...input, observedAt: input.observedAt ?? Date.now() });
+                if (!request) {
+                    const failure = await flush();
+                    return { acknowledgedCount, failure: failure ?? { status: 'skipped' } };
+                }
+                if (!budget.tryAdmit(request)) {
+                    const failure = await flush();
+                    if (failure) return { acknowledgedCount, failure };
+                    if (!budget.tryAdmit(request)) return { acknowledgedCount, failure: { status: 'failed' } };
+                }
+                requests.push(request);
+            }
+            const failure = await flush();
+            return failure ? { acknowledgedCount, failure } : { acknowledgedCount };
+        },
+        async publish(input: UsageObservationPublishInput): Promise<UsageObservationPublishResult> {
             if (input.signal?.aborted) return { status: 'failed' };
-            const request = buildUsageEventIngestRequest({
-                sessionId: input.sessionId,
-                subject: input.subject,
-                nativeSessionLink: input.nativeSessionLink,
-                accounting: input.accounting,
-                attribution: input.attribution,
-                observedAt: input.observedAt ?? Date.now(),
-                observation: input.observation,
-                backendMode: input.backendMode,
-                projectKey: input.projectKey,
-                workspaceId: input.workspaceId,
-                machineId: input.machineId,
-                turnId: input.turnId,
-                externalKey: input.externalKey,
-                metadata: input.metadata,
-            });
+            const request = buildUsageEventIngestRequest({ ...input, observedAt: input.observedAt ?? Date.now() });
             if (!request) return { status: 'skipped' };
             const native = Boolean(input.subject);
             let ack: Promise<unknown> | null;
