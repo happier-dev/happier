@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { homeWidgetKinds, parseHomeWidgetConfigurations, projectHomeWidgetSnapshot,
     type HomeWidgetSubject, type HomeWidgetTemplateData } from './homeWidgetData';
 import { createHomeWidgetPublisher, type HomeWidgetStorage } from './homeWidgetPublisher';
-import { projectHomeWidgetFleetData } from './homeWidgetAccountData';
+import { projectHomeWidgetFleetData, projectHomeWidgetReviewQueueData, projectHomeWidgetWorkflowTitle } from './homeWidgetAccountData';
 
 const figure: HomeWidgetSubject = {
     kind: 'usage', id: 'a'.repeat(64), title: 'Spend today', subtitle: 'Today', source: 'Usage',
@@ -22,6 +22,20 @@ describe('Home Screen widget data', () => {
             { state: 'unknown', title: '1 Offline', since: 0 },
             { state: 'unknown', title: '2 Unknown', since: 0 },
         ] });
+    });
+
+    it('keeps a paged Review queue count at least the loaded count and carries owner attention', () => {
+        const rows = [{ state: 'completed' as const, updatedAt: 10, needsYou: { needsYou: true } }];
+        expect(projectHomeWidgetReviewQueueData(rows, true, 'Loaded', () => 'Completed')).toEqual({
+            template: 'list', count: { atLeast: 1, coverage: 'Loaded' },
+            rows: [{ state: 'waiting', title: 'Completed', since: 10, needsYou: true }],
+        });
+        expect(projectHomeWidgetReviewQueueData(rows, false, 'Loaded', () => 'Completed').count).toEqual({ exact: 1 });
+    });
+
+    it('keeps private Workflow names out of the status-only picker and snapshots', () => {
+        expect(projectHomeWidgetWorkflowTitle('status_only', 'Private release', 'Workflow')).toBe('Workflow');
+        expect(projectHomeWidgetWorkflowTitle('title_only', 'Private release', 'Workflow')).toBe('Private release');
     });
 
     it('rejects unsupported versions and conflicting configuration IDs', () => {

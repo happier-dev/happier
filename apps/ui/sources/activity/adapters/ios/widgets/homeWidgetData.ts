@@ -1,5 +1,6 @@
 export const homeWidgetKinds = ['workflow', 'sessions', 'triage', 'reviews', 'usage', 'status', 'metric'] as const;
 export type HomeWidgetKind = typeof homeWidgetKinds[number];
+export const homeWidgetListRowLimit = 6;
 
 const kinds: ReadonlySet<string> = new Set(homeWidgetKinds);
 const entityId = /^[a-f0-9]{64}$/;
@@ -153,7 +154,7 @@ function projectTemplate(data: HomeWidgetTemplateData): HomeWidgetTemplateData {
             return {
                 template, count: 'exact' in data.count ? { exact: numberOrZero(data.count.exact) }
                     : { atLeast: numberOrZero(data.count.atLeast), coverage: clip(data.count.coverage, 40) },
-                rows: data.rows.slice(0, 6).map(({ state, title, whisper, since, needsYou, share }) => ({
+                rows: data.rows.slice(0, homeWidgetListRowLimit).map(({ state, title, whisper, since, needsYou, share }) => ({
                     state, title: clip(title, 40), whisper: whisper === undefined ? undefined : clip(whisper, 40),
                     since: numberOrZero(since), needsYou, share: share === undefined ? undefined : numberOrZero(share),
                 })),
@@ -184,7 +185,8 @@ function projectUsualRange(priorPeriods: readonly number[]) {
 export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensitive: boolean) {
     const data = projectTemplate(subject.data);
     const { window, needsYou } = subject;
-    const value = data.template === 'figure' || data.template === 'bars' ? data.value : undefined;
+    const value = data.template === 'meter' ? data.meter.used
+        : data.template === 'figure' || data.template === 'bars' ? data.value : undefined;
     const compare = data.template === 'figure' || data.template === 'bars' ? data.compare : undefined;
     const absolute = value != null && compare ? finite(value - compare.value) : null;
     const elapsed = subject.recency - window.start;

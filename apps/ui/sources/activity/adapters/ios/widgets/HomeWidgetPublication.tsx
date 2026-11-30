@@ -49,16 +49,16 @@ export function HomeWidgetPublication(props: PublicationProps) {
 }
 
 function ActiveHomeWidgetPublication({ publisher, fingerprint, appState, read, localSettings }: PublicationProps & { publisher: Publisher }) {
-    const [pinnedUsage, setPinnedUsage] = React.useState<ReadonlySet<string>>(() => new Set());
-    const accountSubjects = useHomeWidgetAccountSubjects(pinnedUsage, localSettings);
+    const [pinned, setPinned] = React.useState<ReadonlySet<string>>(() => new Set());
+    const accountSubjects = useHomeWidgetAccountSubjects(pinned, localSettings);
     const latest = React.useRef({ read, accountSubjects });
     React.useEffect(() => { latest.current = { read, accountSubjects }; }, [read, accountSubjects]);
     const refresh = React.useCallback((periodic: boolean, isMounted: () => boolean) => {
         const current = latest.current;
         void publisher.publish([...current.read(), ...current.accountSubjects], periodic, placements => {
             if (!isMounted()) return;
-            const ids = new Set(placements.flatMap(placement => placement.kind === 'usage' ? [placement.entityId] : []));
-            setPinnedUsage(previous => previous.size === ids.size && [...ids].every(id => previous.has(id)) ? previous : ids);
+            const ids = new Set(placements.map(placement => `${placement.kind}:${placement.entityId}`));
+            setPinned(previous => previous.size === ids.size && [...ids].every(id => previous.has(id)) ? previous : ids);
         }).catch(reportPublicationFailure);
     }, [publisher]);
 

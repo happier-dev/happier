@@ -506,7 +506,7 @@ All kind strings are lower case. The seven kinds are `workflow`, `sessions`, `tr
 
 The app matches each placement with a currently authorized subject using both the kind and the opaque ID. A placement can request a refresh of a matching subject through its existing reader. The file supplies no read credentials or Action inputs. A malformed or unsupported inventory supplies no placements. The app removes snapshots for retired subjects or removed configurations and clears the catalog when widget delivery is disabled. Entity IDs are opaque and Account-qualified.
 
-The Activity reader supplies Session candidates, Workflow Runs, and Triage and Review notices. The active Account's Usage resource supplies spend for Today and the last 30 days. Usage reads start only for matching pins. The active Account's Machine presence reader supplies the fleet count. Unavailable subject sources yield no picker entities. A zero timestamp marks an observation time the owner does not supply.
+The Activity reader supplies Session candidates, Workflow Runs, and Triage and Review notices. The active Account's Workflow library supplies saved definitions and reads Run summaries for pinned definitions. The active Account's Review reader supplies the pinned Review queue. A continued Review page publishes an `atLeast` count. The active Account's Usage resource supplies spend for Today and the last 30 days when pinned. The active Account's Machine presence reader supplies the fleet count. Unavailable subject sources yield no picker entities. A zero timestamp marks an observation time the owner does not supply.
 
 ```json
 {

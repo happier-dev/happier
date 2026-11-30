@@ -13,7 +13,7 @@ const itemKinds = {
     review: { kind: 'reviews', glyph: 'checkmark.seal' },
 } as const satisfies Record<ActivitySurfaceItemViewModel['glyph'], Pick<HomeWidgetSubject, 'kind' | 'glyph'>>;
 
-function rowState(status: ActivitySurfaceItemViewModel['workStatus']): 'failed' | 'waiting' | 'running' | 'ok' {
+export function projectHomeWidgetRowState(status: ActivitySurfaceItemViewModel['workStatus']): 'failed' | 'waiting' | 'running' | 'ok' {
     if (status.tone === 'danger') return 'failed';
     if (status.bucket === 'needs_you' || status.attentionType === 'decision' || status.attentionType === 'approval') return 'waiting';
     return status.bucket === 'working' ? 'running' : 'ok';
@@ -57,7 +57,7 @@ export function projectHomeWidgetActivitySubjects(
             window: { start: since, end: view.updatedAt, label: '' },
             ...(view.askSinceMs !== undefined && { needsYou: { since: view.askSinceMs, question: view.askHeadline } }),
             data: { template: 'list', count: { exact: 1 }, rows: [{
-                title: view.title, whisper: view.askHeadline ?? undefined, since, state: rowState(candidate.workStatus),
+                title: view.title, whisper: view.askHeadline ?? undefined, since, state: projectHomeWidgetRowState(candidate.workStatus),
             }] },
         });
     }
@@ -68,7 +68,7 @@ export function projectHomeWidgetActivitySubjects(
         const kind = itemKinds[item.glyph];
         const asOf = candidate.meaningfulActivityAt;
         const since = candidate.sinceMs ?? asOf;
-        const state = rowState(item.workStatus);
+        const state = projectHomeWidgetRowState(item.workStatus);
         const needsYou = candidate.template === 'needs_you'
             ? { since, question: item.subtitle ?? undefined } : undefined;
         const data = kind.kind === 'workflow' ? projectWorkflowSteps(item) : null;
