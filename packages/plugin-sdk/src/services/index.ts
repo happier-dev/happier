@@ -373,7 +373,11 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
     readDotenv(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &
         Readonly<{ path: string; variable: string }>): Promise<string | undefined>;
     listDotenv(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'>):
-        Promise<readonly Readonly<{ path: string; variable: string; value: string }>[]>;
+        Promise<Readonly<{
+            candidates: readonly Readonly<{ path: string; variable: string; value: string }>[];
+            /** Relative filenames read by the same preparation, including files with no matching binding. */
+            filesRead: readonly string[];
+        }> | undefined>;
     /** A private local filesystem path for the admitted existing file in this exact checkout. */
     resolveExistingFile?(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &
         Readonly<{ path: string }>): Promise<string | undefined>;

@@ -32,7 +32,7 @@ export async function readTargetCatalogue(
             endpointLabel: descriptor.endpointLabel ?? null, relationCount: null,
             machineLabel: machine?.status === 'ready' ? machine.displayName : null };
     }));
-    return { targets, looked: result.looked ?? [], completeness: result.completeness };
+    return { targets, looked: result.dotenvFilesRead ?? [], completeness: result.completeness };
 }
 
 export function equivalentTargetCatalogue(previous: DatabaseTargets, next: DatabaseTargets): boolean {

@@ -39,6 +39,7 @@ export type PreparedProjectLaunchInput = Readonly<{
     portSource?: LocalServicePortSourceV1;
     originalEnvironment: ProcessEnvInput;
     provenance: readonly Readonly<{ name: string; file: string }>[];
+    dotenvFilesRead: readonly string[];
     serviceDiagnostics: ProjectServiceLaunchDiagnostics;
     /** Retained by the actual service process owner through settlement. */
     releaseServiceEnvironment?: () => Promise<void>;
@@ -179,6 +180,6 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
         }
     }
     return { kind: 'prepared', launchInput: { environment: Object.freeze(environment), originalEnvironment, ...(portSource ? { portSource } : {}),
-        provenance: privateInput.sources, serviceDiagnostics,
+        provenance: privateInput.sources, dotenvFilesRead: privateInput.filesRead, serviceDiagnostics,
         ...(releases.length ? { releaseServiceEnvironment: async () => { await Promise.all(releases.map(release => release())); } } : {}) } };
 }

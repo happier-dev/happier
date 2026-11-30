@@ -66,7 +66,8 @@ const runtime = createDatabaseRuntime({
         const manual = manualTargets(context).list({ input, requester: resolveDatabaseRequesterKindV1(context), signal: context.signal });
         // Retain the worktree discovery refusal when both paths fail.
         void manual.catch(() => {});
-        return { targets: [...(await discovered).targets, ...(await manual).targets], completeness: { complete: true } };
+        const worktree = await discovered;
+        return { ...worktree, targets: [...worktree.targets, ...(await manual).targets] };
     },
     resolve({ input, context, access }) {
         if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).resolve(input, access);

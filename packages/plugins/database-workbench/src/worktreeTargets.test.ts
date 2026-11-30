@@ -36,6 +36,19 @@ it('reports the missing host fact and recovery when discovery has no admitted Ma
     });
 });
 
+it('carries the existing dotenv scan evidence across the empty target-list Action', async () => {
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage,
+        worktreeEnvironment: {
+            async listDotenv() { return { candidates: [], filesRead: ['.env.local'] }; },
+            async readDotenv() { return undefined; },
+        },
+    } });
+    try {
+        const result = await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1), { scope }, identity);
+        expect(result).toEqual({ targets: [], completeness: { complete: true }, dotenvFilesRead: ['.env.local'] });
+    } finally { await kit.dispose(); }
+});
+
 it('starts the dotenv scan while the launched service projection is pending and preserves service precedence', async () => {
     const targets = createWorktreeDatabaseTargets();
     const projection = { projectedEnvironment: { DATABASE_URL: 'postgresql://app@localhost/launched' }, provenance: {} };
@@ -55,7 +68,9 @@ it('starts the dotenv scan while the launched service projection is pending and 
         worktreeEnvironment: {
             async listDotenv() {
                 dotenvScans++;
-                return [{ path: '.env', variable: 'DATABASE_URL', value: 'postgresql://app@localhost/dotenv' }];
+                return { filesRead: ['.env'], candidates: [
+                    { path: '.env', variable: 'DATABASE_URL', value: 'postgresql://app@localhost/dotenv' },
+                ] };
             },
             async readDotenv() { return undefined; },
         } });
@@ -207,7 +222,7 @@ it('opens only the addressed existing SQLite file through Worktree acquisition',
     const targets = createWorktreeDatabaseTargets();
     const request = { identity, storage: emptyStorage, requester: 'person' as const, access: 'read' as const,
         worktreeEnvironment: {
-            async listDotenv() { return []; },
+            async listDotenv() { return undefined; },
             async readDotenv() { return undefined; },
             async resolveExistingFile(selected) {
                 return selected.workspace.workspaceId === workspace.workspaceId && selected.projectKey === scope.projectKey
@@ -284,7 +299,7 @@ it('admits a selected network dotenv target and reuses its held demand', async (
         // The daemon's private prepared input is a system boundary for the plugin.
         worktreeEnvironment: {
             async readDotenv() { dotenvReads++; return 'postgresql://app:private-selected@localhost/selected'; },
-            async listDotenv() { return []; },
+            async listDotenv() { return undefined; },
         } };
     await expect(targets.admit(request)).resolves.toMatchObject({ agentAccess: 'readWriteAsk' });
     const heldRead = { ...request, input: { ...request.input, subscriptionId: 'held-demand' } };
@@ -305,7 +320,7 @@ it('refuses a cold dotenv file URL addressed directly outside the selected check
         const request = { identity, storage: emptyStorage, requester: 'person' as const, access: 'read' as const,
             input: { operation: 'describe' as const, target },
             // The daemon's private prepared input is a system boundary for the plugin.
-            worktreeEnvironment: { async readDotenv() { return pathToFileURL(dbPath).href; }, async listDotenv() { return []; } } };
+            worktreeEnvironment: { async readDotenv() { return pathToFileURL(dbPath).href; }, async listDotenv() { return undefined; } } };
         const [resolved, admitted] = await Promise.allSettled([
             targets.resolve(request).then(async ({ connection, descriptor }) => { await connection.close(); return descriptor; }),
             targets.admit(request),
@@ -321,7 +336,7 @@ it('returns the typed unavailable refusal for a missing env file variable', asyn
     const target = { ...scope, source: { kind: 'env_file', path: '.env.local', variable: 'MISSING_DATABASE_URL' } } as const;
     const request = { identity, storage: emptyStorage, requester: 'person' as const, access: 'read' as const,
         input: { operation: 'describe' as const, target },
-        worktreeEnvironment: { async readDotenv() { return undefined; }, async listDotenv() { return []; } } };
+        worktreeEnvironment: { async readDotenv() { return undefined; }, async listDotenv() { return undefined; } } };
     await expect(targets.admit(request)).rejects.toMatchObject({ code: 'database_target_unavailable' });
 });
 
@@ -335,12 +350,12 @@ it('lists private dotenv candidates for the selected checkout without starting a
             async readDotenv() { return undefined; },
             async listDotenv(input) {
                 reads.push(input);
-                return [
+                return { filesRead: ['.env', '.env.local'], candidates: [
                     { variable: 'DATABASE_URL', path: '.env.local', value: secret },
                     { variable: 'APP_URL', path: '.env', value: 'https://example.test' },
                     { variable: 'INVALID_URL', path: '.env', value: 'postgresql://invalid:@' },
                     { variable: 'FILE_URL', path: '.env', value: pathToFileURL(join(tmpdir(), 'outside.sqlite')).href },
-                ];
+                ] };
             },
         },
     };

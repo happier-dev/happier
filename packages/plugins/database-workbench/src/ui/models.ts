@@ -52,7 +52,7 @@ export type WorkbenchTarget = Readonly<{
 }>;
 export type DatabaseTargets = Readonly<{
     targets: readonly WorkbenchTarget[];
-    looked: readonly Readonly<{ place: string; outcome: string }>[];
+    looked: readonly string[];
     completeness: DatabaseCompletenessV1;
 }>;
 export type DatabaseRelations = Readonly<{
@@ -88,7 +88,7 @@ export type WorkbenchReview = readonly Readonly<{
 export interface WorkbenchClient {
     /** Qualified presentation from the mounted host's Machine owner; null is unknown, never an id. */
     machineDisplayName?: import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['readMachineDisplayName'];
-    targets(input: DatabaseTargetsListInputV1, signal: AbortSignal): Promise<DatabaseTargetsListResultV1 & { looked?: DatabaseTargets['looked'] }>;
+    targets(input: DatabaseTargetsListInputV1, signal: AbortSignal): Promise<DatabaseTargetsListResultV1>;
     operation(input: Exclude<DatabaseOperationInputV1, DatabaseStatementRunInputV1 | DatabaseStatementExplainInputV1 | DatabaseEditsApplyInputV1>, signal: AbortSignal): Promise<DatabaseOperationResultV1>;
     /** Let non-operation read Actions use this instance's selected connection. */
     readDemandSubscriptionId?(target: DatabaseTargetV1, signal?: AbortSignal): Promise<string | undefined>;

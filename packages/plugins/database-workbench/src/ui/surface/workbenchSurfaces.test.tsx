@@ -2293,7 +2293,7 @@ describe('Database workbench surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: { executeAction: async () => {
         if (!reachable) throw refusal;
-        return { targets: [], looked: [{ place: '.env.local', outcome: 'No database address' }], completeness: { complete: true } };
+        return { targets: [], dotenvFilesRead: ['.env.local'], completeness: { complete: true } };
       } },
     });
     try {

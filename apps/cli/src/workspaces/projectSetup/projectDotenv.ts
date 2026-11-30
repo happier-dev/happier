@@ -8,7 +8,7 @@ import { readProjectDefinitionFile, type ProjectDefinitionFileRead } from './nat
 const runtimeFiles = ['.env', '.env.development', '.env.local', '.env.development.local'] as const;
 export type ProjectDotenvDiagnostic = Readonly<{ file: string; name?: string; code: string }>;
 export type ProjectDotenvResult = Readonly<{ kind: 'ready'; environment: Readonly<Record<string, string>>;
-    originalEnvironment: ProcessEnvInput; sources: readonly Readonly<{ name: string; file: string }>[] }>
+    originalEnvironment: ProcessEnvInput; sources: readonly Readonly<{ name: string; file: string }>[]; filesRead: readonly string[] }>
     | Readonly<{ kind: 'refused'; code: 'project_environment_binding_unavailable'; diagnostics: readonly ProjectDotenvDiagnostic[] }>;
 export type ProjectDotenvEnvironmentResult = ProjectDotenvResult;
 
@@ -56,24 +56,26 @@ export function createProjectDotenvPreparation(root: string, upstreamEnvironment
     withWorkspaceSource?: <T>(read: () => Promise<T>) => Promise<T>) {
     const source = currentWorkspaceSource();
     const capturedUpstreamEnvironment = Object.freeze({ ...upstreamEnvironment });
-    let snapshot: Promise<Readonly<{ values: Record<string, string>; files: Record<string, string>; diagnostics: ProjectDotenvDiagnostic[] }>> | undefined;
+    let snapshot: Promise<Awaited<ReturnType<typeof readSnapshot>>> | undefined;
     const readSnapshot = async () => {
         const values: Record<string, string> = Object.create(null);
         const files: Record<string, string> = Object.create(null);
         const diagnostics: ProjectDotenvDiagnostic[] = [];
+        const filesRead: string[] = [];
         for (const file of runtimeFiles) {
             const read = await readProjectDefinitionFile(root, file);
             if (read.kind === 'absent') continue;
             if (read.kind === 'refused') { diagnostics.push({ file, code: read.code }); continue; }
+            filesRead.push(file);
             const parsed = parseProjectDotenv(read.content);
             if (parsed.diagnostics.length) diagnostics.push({ file, code: 'malformed_dotenv' });
             for (const [name, value] of Object.entries(parsed.values)) { values[name] = value; files[name] = file; }
         }
-        return { values, files, diagnostics };
+        return { values, files, diagnostics, filesRead };
     };
     return Object.freeze({ async read(declaredNames: readonly string[], originalEnvironment: ProcessEnvInput = capturedUpstreamEnvironment): Promise<ProjectDotenvResult> {
         const original = Object.freeze({ ...originalEnvironment });
-        if (declaredNames.length === 0) return { kind: 'ready', environment: {}, originalEnvironment: original, sources: [] };
+        if (declaredNames.length === 0) return { kind: 'ready', environment: {}, originalEnvironment: original, sources: [], filesRead: [] };
         const selected = await (snapshot ??= withWorkspaceSource ? withWorkspaceSource(readSnapshot)
             : runWithWorkspaceSource(source, readSnapshot));
         if (selected.diagnostics.length) return { kind: 'refused', code: 'project_environment_binding_unavailable', diagnostics: selected.diagnostics };
@@ -98,7 +100,7 @@ export function createProjectDotenvPreparation(root: string, upstreamEnvironment
             environment[name] = value;
             sources.push({ name, file: selected.files[name]! });
         }
-        return { kind: 'ready', environment: Object.freeze(environment), originalEnvironment: original, sources };
+        return { kind: 'ready', environment: Object.freeze(environment), originalEnvironment: original, sources, filesRead: selected.filesRead };
     } });
 }
 export type ProjectDotenvPreparation = ReturnType<typeof createProjectDotenvPreparation>;

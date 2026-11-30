@@ -153,7 +153,10 @@ export const DatabaseTargetsListInputV1Schema = z.strictObject({
     ]),
 });
 export type DatabaseTargetsListInputV1 = z.infer<typeof DatabaseTargetsListInputV1Schema>;
-export const DatabaseTargetsListResultV1Schema = z.strictObject({ targets: z.array(DatabaseDescriptorV1Schema), completeness: DatabaseCompletenessV1Schema });
+export const DatabaseTargetsListResultV1Schema = z.strictObject({
+    targets: z.array(DatabaseDescriptorV1Schema), completeness: DatabaseCompletenessV1Schema,
+    dotenvFilesRead: z.optional(z.array(name)),
+});
 export type DatabaseTargetsListResultV1 = z.infer<typeof DatabaseTargetsListResultV1Schema>;
 
 export const DatabaseRelationSummaryV1Schema = z.strictObject({

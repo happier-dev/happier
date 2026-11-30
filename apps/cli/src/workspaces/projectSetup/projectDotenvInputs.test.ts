@@ -31,7 +31,8 @@ describe('private Project dotenv inputs', () => {
         const originalEnvironment = { DATABASE_URL: 'upstream-sentinel', UNRELATED: 'kept' };
         const result = await readProjectDotenvEnvironment({ root: workspace.rootPath, declaredNames: ['DATABASE_URL'], originalEnvironment });
         expect(result).toEqual({ kind: 'ready', environment: { DATABASE_URL: 'postgres://development/app' },
-            originalEnvironment, sources: [{ name: 'DATABASE_URL', file: '.env.development.local' }] });
+            originalEnvironment, sources: [{ name: 'DATABASE_URL', file: '.env.development.local' }],
+            filesRead: ['.env', '.env.development', '.env.local', '.env.development.local'] });
         originalEnvironment.DATABASE_URL = 'changed-after-preparation';
         expect(result.kind === 'ready' && result.originalEnvironment.DATABASE_URL).toBe('upstream-sentinel');
     });
@@ -46,7 +47,7 @@ describe('private Project dotenv inputs', () => {
         const workspace = await fixture({});
         const input = { root: workspace.rootPath, declaredNames: ['VALUE'], originalEnvironment: { VALUE: 'upstream' } };
         const first = await readProjectDotenvEnvironment(input);
-        expect(first).toEqual({ kind: 'ready', environment: {}, originalEnvironment: input.originalEnvironment, sources: [] });
+        expect(first).toEqual({ kind: 'ready', environment: {}, originalEnvironment: input.originalEnvironment, sources: [], filesRead: [] });
         await writeFile(join(workspace.rootPath, '.env.local'), 'VALUE=fresh\n');
         const second = await readProjectDotenvEnvironment(input);
         expect(second.kind === 'ready' && second.environment).toEqual({ VALUE: 'fresh' });
@@ -65,6 +66,13 @@ describe('private Project dotenv inputs', () => {
         expect(reads.mock.calls.map(([path]) => basename(path)).sort()).toEqual(['.env', '.env.development', '.env.development.local', '.env.local']);
     });
 
+    it('reports read dotenv files even when none supplied the declared database address', async () => {
+        const workspace = await fixture({ '.env.local': '# EMPTY\nPRIVATE=never-returned\n', '.env.example': 'DATABASE_URL=example\n' });
+        const result = await readProjectDotenvEnvironment({ root: workspace.rootPath, declaredNames: ['DATABASE_URL'] });
+        expect(result).toMatchObject({ kind: 'ready', filesRead: ['.env.local'], environment: {}, sources: [] });
+        expect(JSON.stringify(result)).not.toContain('never-returned');
+    });
+
     it('performs no filesystem work when no names are declared', async () => {
         const workspace = await fixture({ '.env': 'malformed input is not demanded\n' });
         const source = currentWorkspaceSource();
@@ -72,7 +80,7 @@ describe('private Project dotenv inputs', () => {
         const paths = vi.fn((path: string) => source.realpath(path));
         const result = await runWithWorkspaceSource({ ...source, readFile: reads, realpath: paths }, () =>
             readProjectDotenvEnvironment({ root: workspace.rootPath, declaredNames: [], originalEnvironment: { UPSTREAM: 'preserved' } }));
-        expect(result).toEqual({ kind: 'ready', environment: {}, originalEnvironment: { UPSTREAM: 'preserved' }, sources: [] });
+        expect(result).toEqual({ kind: 'ready', environment: {}, originalEnvironment: { UPSTREAM: 'preserved' }, sources: [], filesRead: [] });
         expect(reads).not.toHaveBeenCalled();
         expect(paths).not.toHaveBeenCalled();
     });
@@ -89,8 +97,8 @@ describe('private Project dotenv inputs', () => {
         originalEnvironment.UPSTREAM = 'after';
         const results = await Promise.all([prepared.read(['A']), prepared.read(['B'])]);
         expect(results).toEqual([
-            { kind: 'ready', environment: { A: 'one' }, originalEnvironment: { UPSTREAM: 'before' }, sources: [{ name: 'A', file: '.env' }] },
-            { kind: 'ready', environment: { B: 'two' }, originalEnvironment: { UPSTREAM: 'before' }, sources: [{ name: 'B', file: '.env' }] },
+            { kind: 'ready', environment: { A: 'one' }, originalEnvironment: { UPSTREAM: 'before' }, sources: [{ name: 'A', file: '.env' }], filesRead: ['.env', '.env.development', '.env.local', '.env.development.local'] },
+            { kind: 'ready', environment: { B: 'two' }, originalEnvironment: { UPSTREAM: 'before' }, sources: [{ name: 'B', file: '.env' }], filesRead: ['.env', '.env.development', '.env.local', '.env.development.local'] },
         ]);
         const selectedUpstream = { UPSTREAM: 'selected' };
         const selected = await prepared.read(['A'], selectedUpstream);

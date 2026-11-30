@@ -9,6 +9,7 @@ export function TargetDiscoveryDisclosure({ looked }: Readonly<{ looked: Databas
   if (looked.length === 0) return null;
 
   const label = translate('plugins.database.find.looked', 'Where Happier looked');
+  const outcome = translate('plugins.database.find.noAddress', 'No database address');
   return (
     <Popover
       open={open}
@@ -20,7 +21,7 @@ export function TargetDiscoveryDisclosure({ looked }: Readonly<{ looked: Databas
       triggerAccessibilityLabel={label}
     >
       <ItemGroup surface="none">
-        {looked.map(entry => <Item key={entry.place} title={entry.place} subtitle={entry.outcome} />)}
+        {looked.map(file => <Item key={file} title={file} subtitle={outcome} />)}
       </ItemGroup>
     </Popover>
   );

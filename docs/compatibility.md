@@ -11289,6 +11289,13 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+Unreleased 0.3 Database Workbench `targets.list` accepts an optional
+`dotenvFilesRead` result field. It carries the relative filenames from the
+selected worktree's existing declared-config scan. Earlier replies can omit
+the field. The closed result requires matching daemon, SDK, bundled
+declarations and App readers on the 0.3 direct cut. The released 0.2 Workbench
+catalog has no such contract.
+
 Unreleased 0.3 Database Workbench `relations.list` searches all visible schemas
 when the request omits `schema`. Substring search uses the engine’s native case folding.
 `exactName` selects a literal relation name, which the header uses with its schema

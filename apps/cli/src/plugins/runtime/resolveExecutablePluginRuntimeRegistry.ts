@@ -4732,7 +4732,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             },
             async listDotenv(scope) {
                 const selected = await readDeclaredDotenv(scope);
-                return selected?.provenance.map(({ name, file }) => ({ path: file, variable: name, value: selected.environment[name] })) ?? [];
+                return selected ? {
+                    candidates: selected.provenance.map(({ name, file }) => ({ path: file, variable: name, value: selected.environment[name] })),
+                    filesRead: selected.dotenvFilesRead,
+                } : undefined;
             },
             async resolveExistingFile({ path, ...scope }) {
                 const selected = await readAcceptedWorkspace(scope);

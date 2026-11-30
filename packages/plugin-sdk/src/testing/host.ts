@@ -409,6 +409,7 @@ function createPluginServices(
     return Object.freeze({
         ...(fixture.machineConnectorSecrets ? { machineConnectorSecrets: fixture.machineConnectorSecrets } : {}),
         ...(fixture.deploymentDatabases ? { deploymentDatabases: fixture.deploymentDatabases } : {}),
+        ...(fixture.worktreeEnvironment ? { worktreeEnvironment: fixture.worktreeEnvironment } : {}),
         availability(serviceId: PluginServiceId) {
             return (serviceId === 'actions' && actionService !== undefined)
                 || fixtureHasService(fixture, serviceId)

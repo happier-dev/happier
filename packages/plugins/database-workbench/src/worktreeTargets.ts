@@ -185,7 +185,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                 ? entry.scope.accountId === scope.accountId && entry.scope.installationId === scope.installationId
                     && entry.scope.projectKey === scope.projectKey
                 : scopeKey(entry.scope) === scopeKey(scope));
-            const [services, candidates] = await Promise.all([
+            const [services, dotenvScan] = await Promise.all([
               Promise.all(matching.map(async entry => {
                 const projection = await entry.readEnvironment();
                 return Promise.all(entry.variables.map(variable => {
@@ -202,8 +202,8 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             ]);
             const launched = services.flat().filter(item => item !== undefined);
             const launchedVariables = new Set(launched.map(item => item.variable));
-            const dotenv = scope.kind === 'worktree' && candidates ? await Promise.all(
-                candidates.map(({ path, variable, value }) => {
+            const dotenv = scope.kind === 'worktree' && dotenvScan ? await Promise.all(
+                dotenvScan.candidates.map(({ path, variable, value }) => {
                     if (launchedVariables.has(variable)) return undefined;
                     const connectionString = selectableDotenvConnectionString(value);
                     return connectionString
@@ -212,7 +212,8 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                 }),
             ) : [];
             return { targets: [...launched.map(item => item.selected), ...dotenv.filter(item => item !== undefined)],
-                completeness: { complete: true } };
+                completeness: { complete: true },
+                ...(dotenvScan?.filesRead.length ? { dotenvFilesRead: [...dotenvScan.filesRead] } : {}) };
         },
         async admit(request) {
             const { agentAccess, target, readConnectionString } = await admitTarget(request);

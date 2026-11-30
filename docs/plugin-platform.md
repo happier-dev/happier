@@ -140,8 +140,11 @@ publication at the next Start.
 Target listing can also discover network database URLs before any service starts.
 The daemon resolves the requesting Account's accepted checkout, reads its
 effective Project definition and prepares one dotenv snapshot for the declared
-config variables. A launched service database takes precedence for the same
-variable. Opening a listed dotenv target uses the same Project preparation and
+config variables. The same snapshot carries the relative filenames it read to
+Database target listing. When discovery finds no matching database, the Project
+services and Session rail can show those files under **Where Happier looked**.
+Private dotenv values stay on the Machine. A launched service database takes
+precedence for the same variable. Opening a listed dotenv target uses the same Project preparation and
 requires the file to match the variable's winning source. The workbench refuses
 SQLite file URLs supplied as a dotenv target. The private input is available to
 Actions and daemon resource demand. The descriptor carries the
