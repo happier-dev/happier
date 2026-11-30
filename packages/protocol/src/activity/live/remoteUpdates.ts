@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { PUSH_NOTIFICATION_BUNDLED_SOUND_FILES } from '../../push/pushNotificationActions.js';
 import type { AttentionPreviewBehavior } from '../../account/settings/attentionDeliveryPolicy.js';
+import type { ActivitySurfaceItemKind } from '../../account/settings/accountSettings.js';
 import {
   readSessionPresentationStateWorkStatusV1,
   readSessionStatusLabelKeyV1,
@@ -186,6 +187,46 @@ export function fitLiveActivityContent<T extends Readonly<{
 }
 
 export type LocalActivityItemTemplate = 'status' | 'progress' | 'needs_you';
+
+/** On-device presentation facts shared by the Activity, widget and desktop adapters. */
+export type LocalActivityPresentationFacts = Readonly<{
+  askHeadline?: string;
+  askSinceMs?: number;
+  decisionsAllowed?: boolean;
+  otherItems?: readonly Readonly<{
+    kind: 'session' | LocalActivityItemDescriptor['kind'];
+    glyph: ActivitySurfaceItemKind | 'execution_run';
+    form: LocalActivityItemTemplate;
+  }>[];
+}>;
+
+export type LocalActivityItemForm = Readonly<{
+  workflow?: Readonly<{
+    /** Array positions and indices use the Run summary's zero-based step order. */
+    stepNames?: readonly (string | null)[];
+    currentStepIndex?: number;
+    heldStepIndex?: number;
+    failedStepIndex?: number;
+  }>;
+  review?: Readonly<{
+    findingsBySeverity?: Readonly<Partial<Record<'info' | 'warning' | 'error' | 'critical', number>>>;
+    blockingCount?: number;
+    verdictOwed: boolean;
+  }>;
+  triage?: Readonly<{
+    outstandingCount?: number;
+    blockingCount?: number;
+    sourceLabel?: string;
+  }>;
+  executionRun?: Readonly<{
+    parent: Readonly<{ kind: 'session' | 'execution_run' | 'workflow_run'; id: string; serverId: string }>;
+    subagentCount?: number;
+    waiting?: boolean;
+    stalled?: boolean;
+    lastProgressAt?: number;
+  }>;
+}>;
+
 export type LocalActivityItemDescriptor = Readonly<{
   kind: 'workflow_run' | 'execution_run' | 'account_notice';
   template: LocalActivityItemTemplate;
@@ -193,7 +234,7 @@ export type LocalActivityItemDescriptor = Readonly<{
   /** When the owning Run or notice began, in epoch milliseconds. */
   sinceMs?: number;
   progress?: Readonly<{ completed: number; total: number }>;
-}>;
+}> & LocalActivityItemForm;
 
 /** Only the two presentation fields owned by the item source can enter a work-item preview. */
 export function projectActivityItemPreview(

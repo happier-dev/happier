@@ -9,6 +9,8 @@ import {
   projectActivityItemPreview,
   projectHappierFocusLiveActivityContent,
   projectLocalActivityItemContent,
+  type LocalActivityItemDescriptor,
+  type LocalActivityPresentationFacts,
 } from './remoteUpdates.js';
 
 it.each(['workflow', 'review', 'triage'])('projects only %s display fields through each ceiling', (kind) => {
@@ -24,15 +26,23 @@ it('preserves local activity item identity and counts within the actual Activity
   const interactionTarget = 'open-activity-item:' + 'a'.repeat(64);
   const item = { kind: 'workflow_run', template: 'progress', openTarget: interactionTarget,
     sinceMs: Number.MAX_SAFE_INTEGER,
-    progress: { completed: Number.MAX_SAFE_INTEGER - 1, total: Number.MAX_SAFE_INTEGER } } as const;
+    progress: { completed: Number.MAX_SAFE_INTEGER - 1, total: Number.MAX_SAFE_INTEGER },
+    workflow: { stepNames: ['Test', 'Deploy'], currentStepIndex: 1, heldStepIndex: 1 },
+  } satisfies LocalActivityItemDescriptor;
+  const forms = {
+    askSinceMs: 1_762_000_000_000,
+    decisionsAllowed: false,
+    otherItems: [{ kind: 'account_notice', glyph: 'review', form: 'needs_you' }],
+  } satisfies LocalActivityPresentationFacts;
   const longText = '😀"\\\n'.repeat(4096);
   const content = {
     ...createContentState({ sessionId: null, defaultTarget: interactionTarget, sessionTarget: interactionTarget }),
-    item, title: longText, subtitle: longText, previewText: null, statusText: longText,
+    ...forms, item, title: longText, subtitle: longText, previewText: null, statusText: longText,
   };
   const fitted = projectLocalActivityItemContent(content);
   expect(fitted).not.toBeNull();
   expect(fitted?.item).toEqual(item);
+  expect(fitted?.otherItems).toEqual(forms.otherItems);
   expect(fitted?.title.endsWith('…')).toBe(true);
   expect(countLiveActivityContentBytes(encodeHappierFocusLiveActivityContent(fitted))).toBeLessThanOrEqual(LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES);
 });
