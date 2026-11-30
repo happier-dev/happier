@@ -203,7 +203,9 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
         const appConfigSource = readFileSync(join(process.cwd(), 'app.config.js'), 'utf8');
 
         expect(androidModuleSource).toContain('Name("HappierHardwareKeyboardShortcuts")');
-        expect(androidModuleSource).toContain('Events("hardwareKey")');
+        const declaredEvents = androidModuleSource.match(/\bEvents\(([^)]*)\)/)?.[1];
+        expect(declaredEvents).toContain('"hardwareKey"');
+        expect(declaredEvents).toContain('"hardwareKeyboardPresenceChanged"');
         expect(androidModuleSource).toContain('AsyncFunction("setHardwareKeyEventsEnabled")');
         expect(androidBridgeSource).toContain('dispatchKeyEvent(event: KeyEvent, focusedView: View?)');
         expect(androidBridgeSource).toContain('KeyCharacterMap.VIRTUAL_KEYBOARD');
