@@ -55,7 +55,7 @@ import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resou
 export { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
 import type { ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { projectSourceDeploymentContentStoredKinds, type ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
+import { projectSourceDeploymentRecipientCandidates, type ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { mayAdmitReviewExternalGrantInTx } from '@/app/reviews/reviewCreationPolicy';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
@@ -1098,7 +1098,7 @@ type AccessResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; 
  */
 async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: string, cursor: string | null) {
     const candidates = await tx.artifact.findMany({ where: { accountId: actorAccountId, ...artifactVisibleWhere,
-        OR: [{ grants: { some: {} } }, { kind: { in: [...projectSourceDeploymentContentStoredKinds] } }],
+        OR: [{ grants: { some: {} } }, projectSourceDeploymentRecipientCandidates],
         ...(cursor === null ? {} : { id: { gt: cursor } }) }, orderBy: { id: 'asc' }, take: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, select: { id: true } });
     const rows = await readArtifactAudienceRowsInTx(tx, candidates.map(candidate => candidate.id));
     const audiences = new Map(rows.map(row => [row.id, resolveArtifactAudienceFromFacts(row)]));

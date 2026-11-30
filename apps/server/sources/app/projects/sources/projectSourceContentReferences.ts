@@ -3,6 +3,7 @@ import {
     DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1,
 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
 import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -81,12 +82,18 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
     return references;
 }
 
-export const projectSourceDeploymentContentStoredKinds: readonly string[] = [
+const projectSourceDeploymentContentStoredKinds: readonly string[] = [
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
 ];
 
+/** Source audience repair delivers the receipt selected by a Link. History keeps its existing direct grants. */
+export const projectSourceDeploymentRecipientCandidates = { OR: [
+    { kind: { in: [...projectSourceDeploymentContentStoredKinds] } },
+    { kind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, deployments: { some: { uniformForLinks: { some: {} } } } },
+] } satisfies Prisma.ArtifactWhereInput;
+
 export function isProjectSourceContentStoredKind(kind: string | null): boolean {
-    return kind !== null && (kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 || projectSourceDeploymentContentStoredKinds.includes(kind));
+    return kind !== null && (kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 || kind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
+        || projectSourceDeploymentContentStoredKinds.includes(kind));
 }
