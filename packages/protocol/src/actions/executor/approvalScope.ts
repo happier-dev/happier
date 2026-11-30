@@ -1,7 +1,6 @@
 import type { ActionId } from '../actionIds.js';
 import { consumeApprovedEnvironmentApprovalScopeV1, readExplicitActionApprovalPreferenceV1,
-  type ActionApprovalPolicyScopeV1, type ActionEnvironmentApprovalScopeAdmissionV1 } from '../actionApprovalPolicy.js';
-import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
+  type ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
 import type { ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import type { ActionsSettingsV1 } from '../actionSettings.js';
 import type { ActionSpec } from '../actionSpecs.js';
@@ -23,18 +22,11 @@ export type ActionApprovalScopeAdmissionV1 = Readonly<{
   automationSubjects?: readonly AutomationSubjectContextV1[];
 }>;
 
-export function bindBuiltInEnvironmentApprovalScopeV1(actionId: ActionId, requestInputDigest: string,
+export function projectBuiltInEnvironmentApprovalScopeV1(
   admission: Pick<ActionApprovalScopeAdmissionV1, 'approvalScope' | 'globalEnvironmentScope'>,
 ): ApprovalRequestV2['environmentApprovalScope'] {
-  const scope = admission.approvalScope?.kind === 'environment' ? admission.approvalScope
-    : admission.globalEnvironmentScope ? null : undefined;
-  return scope === undefined ? undefined : { scope,
-    inputBinding: environmentScopeBinding(actionId, requestInputDigest, scope) };
-}
-
-function environmentScopeBinding(actionId: ActionId, requestInputDigest: string,
-  scope: ActionEnvironmentApprovalScopeAdmissionV1['scope']): string {
-  return computeActionInputApprovalDigestV1(actionId, { requestInputDigest, environmentApprovalScope: scope });
+  if (admission.approvalScope?.kind === 'environment') return admission.approvalScope;
+  return admission.globalEnvironmentScope ? null : undefined;
 }
 
 /** Exact scope comes from the admitted owner, never caller context or a policy snapshot. */
@@ -60,10 +52,9 @@ export async function readActionApprovalScopeAdmissionV1(args: Readonly<{
     || actionId === 'deployments.environments.create' && readRecord(input).purpose === 'preview';
   if (args.phase === 'replay' && (environmentScoped || context.approvedActionReplay?.environmentApproval)) {
     const retained = context.approvedActionReplay?.environmentApproval;
-    const approvedScope = retained?.scope.scope;
-    const matchesBinding = retained?.actionId === actionId
-      && retained.scope.inputBinding === environmentScopeBinding(actionId, retained.requestInputDigest, retained.scope.scope);
-    const admission = consumeApprovedEnvironmentApprovalScopeV1(environmentScoped, matchesBinding ? approvedScope : undefined);
+    const admission = consumeApprovedEnvironmentApprovalScopeV1(
+      environmentScoped, retained?.actionId === actionId ? retained.scope : undefined,
+    );
     if (admission && 'ok' in admission) return admission;
     return { ...operandFacts, ...(admission?.scope ? { approvalScope: admission.scope } : {}) };
   }
@@ -94,7 +85,7 @@ export async function readActionApprovalScopeAdmissionV1(args: Readonly<{
     if (!resolved) return { ok: false, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' };
     return 'ok' in resolved ? resolved : { approvalScope: resolved };
   }
-  if (environmentScoped) {
+  if (environmentScoped && args.phase !== 'replay') {
     const admittedScope = readHostReviewedChildEnvironmentApprovalScopeV1(context, actionId, input);
     if (admittedScope) return { ...operandFacts, approvalScope: admittedScope };
     if (!deps.resolveEnvironmentApprovalScope) return unavailable();

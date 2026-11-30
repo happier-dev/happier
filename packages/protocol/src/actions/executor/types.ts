@@ -1203,9 +1203,9 @@ export type ActionExecutorContext = Readonly<{
     deploymentReview?: import('../../json/strictJsonValue.js').JsonValue;
     /** Original compact operands for operation matching. The prepared actionArgs still drive execution. */
     deploymentRolloutIdentity?: Readonly<{ actionId: ActionId; input: unknown }>;
-    /** Bound Environment selection from the private approval body. */
-    environmentApproval?: Readonly<{ actionId: ActionId; requestInputDigest: string;
-      scope: NonNullable<import('../../approvals/approvalRequestV1.js').ApprovalRequestV2['environmentApprovalScope']> }>;
+    /** Admitted Environment selection from the immutable approval subject. */
+    environmentApproval?: Readonly<{ actionId: ActionId;
+      scope: import('../actionApprovalPolicy.js').ActionEnvironmentApprovalScopeAdmissionV1['scope'] }>;
     /** Exact demanded children recovered from this parent's approved preview. */
     hostReviewedChildren?: HostReviewedChildrenPlanV1;
     origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;
@@ -2466,7 +2466,7 @@ export type ActionExecutorDeps = Readonly<{
     actionId: ActionId | QualifiedPluginActionId;
     input: unknown;
     context: ActionExecutorContext;
-    phase: 'prepare' | 'dispatch' | 'replay';
+    phase: 'prepare' | 'dispatch';
   }>) => Promise<import('../actionApprovalPolicy.js').ActionEnvironmentApprovalScopeAdmissionV1 | ActionExecuteFailure>;
   /** Exact Workflow data-result custody is prepared by the installed teardown owner. */
   prepareDeploymentTeardown?: (request: Readonly<{

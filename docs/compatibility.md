@@ -10335,12 +10335,13 @@ The optional private V2 `requestInputDigest` binds original operands when the
 stored review projection omits live-only secrets. It is never clear lookup
 metadata. Durable built-in and contributed Actions with an Environment approval
 scope store the admitted scope in the private `environmentApprovalScope` field.
-A null scope denotes admitted global scope. Replay consumes the stored scope and
-checks its binding to the approved operands. Existing development receipts without the
-field remain readable and require a fresh approval for Environment-scoped
-replay. Built-in and contributed Action writers share this creation owner;
-historical V1 and origin-less target requests keep their existing reader and
-creation behavior. New deterministic approval ids use the UUID8/variant-a
+A null scope denotes admitted global scope. The approval transition owner keeps
+the scope in the immutable approval subject, and built-in replay consumes it
+only for the matching Action id. Earlier development receipts without the field
+remain readable and require a fresh approval for Environment-scoped replay.
+Built-in and contributed Action writers share this creation owner. Historical V1
+and origin-less target requests keep their existing reader and creation behavior.
+New deterministic approval ids use the UUID8/variant-a
 Account-scoped namespace. The create-only `idScope: { v: 1, sourceId }` contains
 only the previous public structural id. The canonical Artifact transaction
 recomputes the new id with the authenticated Account and refuses missing or

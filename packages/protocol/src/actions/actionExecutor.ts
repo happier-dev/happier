@@ -113,7 +113,7 @@ import { MachineServiceLogsReadInputV1Schema, MachineServiceActionIdSchema,
   MACHINE_SERVICE_ACTION_INPUT_SCHEMAS, MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS } from './specs/machine/services.js';
 import { isWorkflowTriggerMutationActionId } from './workflowTriggerActionIds.js';
 import { ManagedServiceNativeLogResultV1Schema } from '../local/services/nativeLogsV1.js';
-import { bindBuiltInEnvironmentApprovalScopeV1, readActionApprovalScopeAdmissionV1 } from './executor/approvalScope.js';
+import { projectBuiltInEnvironmentApprovalScopeV1, readActionApprovalScopeAdmissionV1 } from './executor/approvalScope.js';
 import { isDeploymentActionIdV1, isDeploymentBackupActionIdV1, DeploymentActionInputSchemasV1 } from '../deployments/deploymentActionsV1.js';
 import { isProjectReadinessActionIdV1 } from './projectReadinessActionIdsV1.js';
 import { isMachineSetupPlanOrApplyActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -1018,7 +1018,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const automaticChecks = automaticChecksFor(ctx, args.humanApprovalRequired !== false);
     const { deciderRequirement } = args;
     const requestInputDigest = computeActionInputApprovalDigestV1(actionId, input);
-    const environmentApprovalScope = bindBuiltInEnvironmentApprovalScopeV1(actionId, requestInputDigest, args);
+    const environmentApprovalScope = projectBuiltInEnvironmentApprovalScopeV1(args);
     let proposedRequest: ApprovalRequestV2 = {
       v: 2, status: 'open', createdAtMs: now, updatedAtMs: now,
       ...(deciderRequirement ? { deciderRequirement } : {}),
@@ -1026,7 +1026,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(requestingSessionId ? { sessionId: requestingSessionId } : {}) },
       ...(requestedSurface ? { requestedSurface } : {}), ...(approvalOrigin ? { origin: approvalOrigin } : {}),
       executionOriginV1, requestInputDigest,
-      ...(environmentApprovalScope ? { environmentApprovalScope } : {}),
+      ...(environmentApprovalScope !== undefined ? { environmentApprovalScope } : {}),
       ...(requesterConfirmation ? { requesterConfirmation } : {}),
       ...(args.discussionDraftReview ? { discussionDraftReview: true as const } : {}),
       ...(args.sessionCreationDirectoryApproval ? { sessionCreationDirectoryApproval: args.sessionCreationDirectoryApproval } : {}),
@@ -2461,8 +2461,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(origin?.success && originIsCurrent && request.v === 2
         && request.status === 'approved' && isApprovalRequestExecutionApproved(request)
         ? { approvedActionReplay: { artifactId: args.artifactId,
-          ...(actionId && request.requestInputDigest && request.environmentApprovalScope ? {
-            environmentApproval: { actionId, requestInputDigest: request.requestInputDigest, scope: request.environmentApprovalScope },
+          ...(actionId && request.environmentApprovalScope !== undefined ? {
+            environmentApproval: { actionId, scope: request.environmentApprovalScope },
           } : {}),
           ...(approvedPluginInstallReview ? { pluginInstallReview: approvedPluginInstallReview } : {}), origin: {
             surface: origin.data.surface, caller: origin.data.caller,
@@ -8116,7 +8116,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           deciderRequirement: creatorDeciderRequirement,
         });
         const requestInputDigest = computeActionInputApprovalDigestV1(targetActionId, targetArgs);
-        const environmentApprovalScope = bindBuiltInEnvironmentApprovalScopeV1(targetActionId, requestInputDigest, targetScope);
+        const environmentApprovalScope = projectBuiltInEnvironmentApprovalScopeV1(targetScope);
         const request: ApprovalRequestV2 = {
           v: 2,
           status: 'open',
@@ -8127,7 +8127,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(approvalOrigin ? { origin: approvalOrigin } : {}),
           executionOriginV1,
           requestInputDigest,
-          ...(environmentApprovalScope ? { environmentApprovalScope } : {}),
+          ...(environmentApprovalScope !== undefined ? { environmentApprovalScope } : {}),
           ...(approvalRouting.deciderRequirement ? { deciderRequirement: approvalRouting.deciderRequirement } : {}),
           ...(requesterConfirmation ? { requesterConfirmation } : {}),
           approval: { flow: approvalRouting.flow, result: approvalRouting.result },

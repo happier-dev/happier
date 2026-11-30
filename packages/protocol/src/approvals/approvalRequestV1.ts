@@ -761,10 +761,7 @@ export const ApprovalRequestV1Schema = lazyZodSchema(() => z.looseObject({
 })));
 export type ApprovalRequestV1 = z.infer<typeof ApprovalRequestV1Schema>;
 
-const BuiltInEnvironmentApprovalScopeV1Schema = lazyZodSchema(() => z.strictObject({
-  scope: z.nullable(AdmittedActionEnvironmentApprovalScopeV1Schema),
-  inputBinding: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
-}));
+const BuiltInEnvironmentApprovalScopeV1Schema = lazyZodSchema(() => z.nullable(AdmittedActionEnvironmentApprovalScopeV1Schema));
 
 /** Current durable replay format. V1 remains readable history but carries no replay authority. */
 export const ApprovalRequestV2Schema: z.ZodMiniObject<{
@@ -807,7 +804,7 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   executionOriginV1: ApprovalExecutionOriginV1Schema,
   /** Private binding of the original admitted input, including live-only operands. */
   requestInputDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
-  /** Immutable private scope bound to the admitted Action and its original operands. */
+  /** Private admitted scope in the immutable approval subject. Null denotes admitted global scope. */
   environmentApprovalScope: z.optional(BuiltInEnvironmentApprovalScopeV1Schema),
   requesterConfirmation: z.optional(ApprovalRequesterConfirmationV1Schema),
   /** Immutable private presentation fact; it grants no publication or decision authority. */
