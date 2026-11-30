@@ -258,11 +258,18 @@ describe('sendSessionMessage', () => {
             return { id: `msg-${seq}`, seq, localId, createdAt: seq * 10, updatedAt: seq * 10, content: { t: 'plain', v: value } };
         }
 
-        function observed(seq: number, localId: string, text: string) {
-            return row(seq, localId, { role: 'user', content: { type: 'text', text }, meta: { providerObservedUserPrompt: true } });
+        function observed(seq: number, localId: string, text: string, handoffLocalId?: string | null) {
+            return row(seq, localId, {
+                role: 'user',
+                content: { type: 'text', text },
+                meta: {
+                    providerObservedUserPrompt: true,
+                    ...(handoffLocalId === undefined ? {} : { providerObservedUserPromptHandoff: { v: 1, localId: handoffLocalId } }),
+                },
+            });
         }
 
-        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number | null; lateDuplicate?: boolean; scanErrors?: unknown[]; exactResults?: unknown[]; timeoutMs?: number; lookupError?: unknown; pendingErrors?: unknown[] } = {}) {
+        async function send(options: { observedText?: string; observedHandoff?: string | null; lateHandoff?: string | null; pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number | null; lateDuplicate?: boolean; scanErrors?: unknown[]; exactResults?: unknown[]; timeoutMs?: number; lookupError?: unknown; pendingErrors?: unknown[] } = {}) {
             const scanErrors = [...(options.scanErrors ?? [])];
             const pendingErrors = [...(options.pendingErrors ?? [])];
             const exactResults = [...(options.exactResults ?? [])];
@@ -272,10 +279,10 @@ describe('sendSessionMessage', () => {
                 observed(11, 'terminal', 'different prompt'),
                 row(12, null, rawLifecycle('task_complete')),
                 row(13, 'unmarked', { role: 'user', content: { type: 'text', text: 'hello\nworld' } }),
-                ...(options.noMatch ? [] : [observed(14, observedLocalId, 'hello\nworld')]),
+                ...(options.noMatch ? [] : [observed(14, observedLocalId, options.observedText ?? 'hello\nworld', options.observedHandoff)]),
                 row(15, null, { ...rawAcpMessage('reply'), meta: { happierStreamSegmentV1: { v: 1, segmentId: 'stream' } } }),
                 ...(options.commitRace ? [exactRow] : []),
-                ...(options.lateDuplicate ? [observed(16, 'provider-user-prompt:late', 'hello\nworld')] : []),
+                ...(options.lateDuplicate ? [observed(16, 'provider-user-prompt:late', 'hello\nworld', options.lateHandoff)] : []),
                 ...(options.noCompletion ? [] : [row(17, null, rawLifecycle('task_complete'))]),
             ];
             const fetchEncryptedTranscriptPageAfterSeq = vi.fn(async ({ afterSeq, limit }: { afterSeq: number; limit: number }) => {
@@ -327,7 +334,7 @@ describe('sendSessionMessage', () => {
                 idOrPrefix: sessionId,
                 message: ' hello\r\nworld ',
                 wait: true,
-                timeoutMs: options.timeoutMs ?? (options.pending || options.noMatch || options.unknownSeq || options.noCompletion || options.pendingCreatedAt === null ? 80 : 1_000),
+                timeoutMs: options.timeoutMs ?? (options.pending || options.noMatch || options.unknownSeq || options.noCompletion || options.pendingCreatedAt === null || options.observedHandoff === null ? 80 : 1_000),
                 localId,
             });
             return { result, fetchEncryptedTranscriptPageAfterSeq, readPendingQueueV2DeliveryByLocalIdFromServer, waitForTranscriptEncryptedMessageByLocalId, findTranscriptEncryptedMessageByLocalIdV2, waitForIdleViaSocket, infoFile };
@@ -444,6 +451,35 @@ describe('sendSessionMessage', () => {
             expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
             expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 15, limit: 20 }));
             expect(fetchEncryptedTranscriptPageAfterSeq).not.toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 13, limit: 20 }));
+        });
+
+        it('binds the row the runner attributed to this send even when Pi rewrote its text', async () => {
+            const { result, fetchEncryptedTranscriptPageAfterSeq, waitForIdleViaSocket } = await send({
+                observedText: 'Expanded template body',
+                observedHandoff: localId,
+            });
+            expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
+            expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 13, limit: 20 }));
+            expect(waitForIdleViaSocket).toHaveBeenCalledOnce();
+        });
+
+        it('skips an identical row attributed to another send and binds the later row attributed to this one', async () => {
+            const { result, fetchEncryptedTranscriptPageAfterSeq } = await send({
+                observedHandoff: 'another-send',
+                lateDuplicate: true,
+                lateHandoff: localId,
+            });
+            expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
+            // Turn activity is anchored at the attributed row (seq 16), not at the identical row 14.
+            expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 15, limit: 20 }));
+            expect(fetchEncryptedTranscriptPageAfterSeq).not.toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 13, limit: 20 }));
+        });
+
+        it('never binds an identical row the runner attributed to no handoff', async () => {
+            const { result, fetchEncryptedTranscriptPageAfterSeq, waitForIdleViaSocket } = await send({ observedHandoff: null });
+            expect(result).toEqual({ ok: false, code: 'timeout' });
+            expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 10 }));
+            expect(waitForIdleViaSocket).not.toHaveBeenCalled();
         });
 
         it('accepts handoff completion proof when the final transcript read crosses the deadline', async () => {

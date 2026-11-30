@@ -37,7 +37,10 @@ import {
 } from '@/session/query/detectSessionTurnInFlight';
 import { commitSessionStoredMessage, fetchSessionById, fetchSessionTurnsProjection, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
-import { PROVIDER_OBSERVED_USER_PROMPT_META_KEY } from '@/session/shared/providerObservedUserPrompt';
+import {
+  PROVIDER_OBSERVED_USER_PROMPT_META_KEY,
+  readProviderObservedUserPromptHandoff,
+} from '@/session/shared/providerObservedUserPrompt';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { waitForIdleViaSocket } from '@/session/transport/socket/sessionSocketAgentState';
 import {
@@ -338,6 +341,7 @@ function normalizePromptText(text: string): string {
 async function waitForObservedUserTurn(params: Readonly<{
   token: string;
   sessionId: string;
+  localId: string;
   ctx: SessionEncryptionContext;
   afterSeq: number;
   admittedAtMs: number;
@@ -347,9 +351,14 @@ async function waitForObservedUserTurn(params: Readonly<{
 }>): Promise<CurrentUserTurn | null> {
   let afterSeq = params.afterSeq;
   const limit = 100;
-  // Prompt templates and input transforms can rewrite provider text. Without an exact normalized match we time out.
-  // Without a handoff identity, an identical prompt that ran while this send sat in Pending can still be bound;
-  // the idle and failure checks after the bound row cover this send's own turn once it is published.
+  // A row the runner attributed to a handoff binds by that identity alone: ours iff it names the sent
+  // localId, whatever its text (templates may rewrite it); a null attribution never binds. The bridge
+  // attributes only on unambiguous evidence, so rewritten prompts read as null and time out. Residual
+  // risk: an identical terminal prompt that starts its run while ours is in Pi's preparation drops
+  // ours (an upstream race) and can carry our attribution.
+  // Rows without an attribution (older runners) bind by exact normalized text, so an identical prompt
+  // that ran while this send sat in Pending can still be bound there; the idle and failure checks
+  // after the bound row cover this send's own turn once it is published.
   // Rows must follow both the pre-admission seq and the admission time (both server clock).
   // The caller binds only when both are known; servers that support the handoff report the admission time.
   const expectedText = normalizePromptText(params.text);
@@ -374,6 +383,11 @@ async function waitForObservedUserTurn(params: Readonly<{
       if (row.createdAt <= params.admittedAtMs) continue;
       const value = asRecord(decryptTranscriptRowContent({ content: row.content, ctx: params.ctx }));
       if (value?.role !== 'user' || asRecord(value.meta)?.[PROVIDER_OBSERVED_USER_PROMPT_META_KEY] !== true) continue;
+      const handoff = readProviderObservedUserPromptHandoff(value.meta);
+      if (handoff) {
+        if (handoff.localId === params.localId) return { localId: row.localId, seq: row.seq, createdAt: row.createdAt };
+        continue;
+      }
       const content = asRecord(value.content);
       if (content?.type === 'text' && typeof content.text === 'string' && normalizePromptText(content.text) === expectedText) {
         return { localId: row.localId, seq: row.seq, createdAt: row.createdAt };
