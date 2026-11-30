@@ -9,7 +9,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { resolveDiscussionContextInTx, resolveDiscussionContextsInTx, discussionCandidateWhere, discussionCandidateSql,
     isDiscussionRecipientKeyPreparationRequiredInTx, isDiscussionCredentialCurrentInTx, readDiscussionTeamScopedIdsInTx, type DiscussionContext } from './access';
 import { buildDiscussionListCursorPredicate, decodeDiscussionListCursorV1, encodeDiscussionListCursorV1 } from './pagination';
-import { DISCUSSION_MESSAGE_SELECT, DISCUSSION_SELECT, loadDiscussionViewerFactsInTx, projectDiscussionAccountActorsInTx, projectDiscussionCapabilitiesV1, projectDiscussionMessageV1, projectDiscussionSummaryV1, validateDiscussionStoredContent, admitDiscussionStoredContent, admitDiscussionStoredMessage, type AdmittedDiscussionMessageRow, type DiscussionRow, type DiscussionMessageRow } from './projection';
+import { DISCUSSION_MESSAGE_SELECT, DISCUSSION_SELECT, loadDiscussionViewerFactsInTx, projectDiscussionAccountActorsInTx, projectDiscussionCapabilitiesV1, projectDiscussionMessageV1, projectDiscussionSummaryV1, validateDiscussionStoredContent, admitDiscussionStoredContent, admitDiscussionStoredMessage, type AdmittedDiscussionMessageRow, type DiscussionRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 import { projectDiscussionMessageDeliveriesInTx } from './deliveryProjection';
 import { prismaRuntime as sql } from '@/storage/prisma';
@@ -55,6 +55,7 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     messageAdmissions?: Map<string, AdmittedDiscussionMessageRow>;
     recipientKeyPreparationRequiredByDiscussionId?: ReadonlyMap<string, boolean>;
     messages?: readonly DiscussionMessageRow[];
+    messageActors?: Map<string, DiscussionMessageActors>;
 }>): Promise<DiscussionResult<DiscussionSummaryV1[]>> {
     const firstMessages = new Map<string, DiscussionMessageV1 | null>();
     const unavailableLatestContent = new Set<string>();
@@ -121,8 +122,16 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     const actorAudiences = new Map([...input.contexts].flatMap(([discussionId, context]) => context.audienceAccountIds
         ? [[discussionId, context.audienceAccountIds] as const] : []));
     const participantSubjects = input.discussions.flatMap(row => facts.get(row.id)!.participantAccountSubjects);
-    const actors = await projectDiscussionAccountActorsInTx(tx,
-        input.discussions.map(row => messageAdmissions.get(facts.get(row.id)!.latestMessage.id)!), participantSubjects, actorAudiences);
+    const latestRows = input.discussions.map(row => messageAdmissions.get(facts.get(row.id)!.latestMessage.id)!);
+    const actorRows = new Map(latestRows.map(row => [row.id, row]));
+    if (input.messageActors) {
+        for (const row of input.messages ?? []) actorRows.set(row.id, messageAdmissions.get(row.id)!);
+    }
+    const actors = await projectDiscussionAccountActorsInTx(tx, [...actorRows.values()], participantSubjects, actorAudiences);
+    if (input.messageActors) {
+        const messageActors = input.messageActors;
+        [...actorRows.keys()].forEach((id, index) => messageActors.set(id, actors.messages[index]!));
+    }
     const participantActorsByDiscussion = new Map<string, Map<string, NonNullable<(typeof actors.participants)[number]>>>();
     participantSubjects.forEach((subject, index) => {
         const actor = actors.participants[index];
@@ -177,6 +186,7 @@ export async function projectReadableMessageGroupsInTx(tx: Tx, input: Reader & R
     groups: readonly ReadableDiscussionMessageGroup[]; unavailableDocSources?: 'omit';
     docSourceAdmissions?: DiscussionDocSourceAdmissions;
     messageAdmissions?: Map<string, AdmittedDiscussionMessageRow>;
+    messageActors?: ReadonlyMap<string, DiscussionMessageActors>;
 }>): Promise<DiscussionResult<ReadonlyMap<string, ReadableDiscussionMessages>>> {
     const destination = contentDestination(input.authentication);
     const sourcesByDiscussion = new Map<string, ReadonlyMap<string, DiscussionDocSource | null>>();
@@ -201,11 +211,13 @@ export async function projectReadableMessageGroupsInTx(tx: Tx, input: Reader & R
     if (firstFailure && (destination || input.unavailableDocSources !== 'omit')) return discussionFailure(firstFailure);
     const readable = input.groups.flatMap(group => group.rows
         .filter(row => !failures.has(row.id)).map(row => messageAdmissions.get(row.id)!));
-    const actorAudiences = new Map(input.groups.flatMap(group => group.context.audienceAccountIds
-        ? [[group.discussionId, group.context.audienceAccountIds] as const] : []));
-    const actors = await projectDiscussionAccountActorsInTx(tx, readable, [], actorAudiences);
+    const messageActors = input.messageActors;
+    const actors = messageActors
+        ? readable.map(row => messageActors.get(row.id))
+        : (await projectDiscussionAccountActorsInTx(tx, readable, [], new Map(input.groups.flatMap(group => group.context.audienceAccountIds
+            ? [[group.discussionId, group.context.audienceAccountIds] as const] : [])))).messages;
     const messages = readable.map((row, index) => projectDiscussionMessageV1(row, input.actorAccountId,
-        actors.messages[index]?.accountActor ?? null, actors.messages[index]?.requesterAccountActor ?? null));
+        actors[index]?.accountActor ?? null, actors[index]?.requesterAccountActor ?? null));
     const projected = await projectDiscussionMessageDeliveriesInTx(tx, messages);
     const byDiscussion = new Map<string, ReadableDiscussionMessages>(input.groups.map(group => [group.discussionId,
         { docSources: sourcesByDiscussion.get(group.discussionId)!, messages: [] }]));

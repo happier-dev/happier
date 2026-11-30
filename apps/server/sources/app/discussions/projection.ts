@@ -15,6 +15,9 @@ import type { Prisma } from '@prisma/client';
 import { projectAuthenticatedAccountActorsById } from '@/app/session/messages/projectSessionMessageAccountActors';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
+import type { DiscussionRow } from './discussionRow';
+
+export { DISCUSSION_SELECT, type DiscussionRow } from './discussionRow';
 
 export type DiscussionStoredContentFailure =
     | "discussion_encryption_mode_mismatch"
@@ -58,23 +61,6 @@ export function admitDiscussionStoredContent(
     return { ok: true, value: parsed.data };
 }
 
-export const DISCUSSION_SELECT = {
-    id: true,
-    ownerAccountId: true,
-    encryptionMode: true,
-    dataEncryptionKey: true,
-    anchorV1: true,
-    roundOutcomeV1: true,
-    openCommentCount: true,
-    anchorSessionId: true,
-    creationLocalId: true,
-    createdByAccountId: true,
-    titleContent: true,
-    messageSeq: true,
-    lastMessageAt: true,
-    archivedAt: true,
-} as const;
-
 export const DISCUSSION_MESSAGE_SELECT = {
     id: true,
     discussionId: true,
@@ -90,23 +76,6 @@ export const DISCUSSION_MESSAGE_SELECT = {
     mentions: { select: { accountId: true }, orderBy: { accountId: "asc" } },
     attachments: { where: { removedByAccountId: { not: null } }, select: { blobId: true, removedByAccountId: true } },
 } as const;
-
-export type DiscussionRow = Readonly<{
-    id: string;
-    ownerAccountId: string;
-    encryptionMode: string;
-    dataEncryptionKey: Uint8Array;
-    anchorV1: unknown;
-    roundOutcomeV1: unknown;
-    openCommentCount: number;
-    anchorSessionId: string | null;
-    creationLocalId: string;
-    createdByAccountId: string | null;
-    titleContent: unknown;
-    messageSeq: number;
-    lastMessageAt: Date;
-    archivedAt: Date | null;
-}>;
 
 export type DiscussionMessageRow = Readonly<{
     id: string;
@@ -166,6 +135,10 @@ function admitDiscussionStoredProducer(value: unknown) {
 }
 
 export type DiscussionAccountActorSubject = Readonly<{ discussionId: string; accountId: string; serverId?: string }>;
+export type DiscussionMessageActors = Readonly<{
+    accountActor: SessionMessageAccountActorV1 | null;
+    requesterAccountActor: SessionMessageAccountActorV1 | null;
+}>;
 
 function addDiscussionAccountActorSubject(bucket: Map<string, DiscussionAccountActorSubject>, subject: DiscussionAccountActorSubject): void {
     const existing = bucket.get(subject.accountId);
@@ -176,7 +149,7 @@ function addDiscussionAccountActorSubject(bucket: Map<string, DiscussionAccountA
 /** One sanitized, batched projection for admitted message rows and their explicit roster. */
 export async function projectDiscussionAccountActorsInTx(tx: Tx, rows: readonly AdmittedDiscussionMessageRow[], participants: readonly DiscussionAccountActorSubject[] = [],
     admittedAudiences?: ReadonlyMap<string, readonly string[]>): Promise<{
-    messages: { accountActor: SessionMessageAccountActorV1 | null; requesterAccountActor: SessionMessageAccountActorV1 | null }[];
+    messages: DiscussionMessageActors[];
     participants: (SessionMessageAccountActorV1 | null)[];
 }> {
     const discussionIds = [...new Set([...rows.map(row => row.discussionId), ...participants.map(participant => participant.discussionId)])];
@@ -447,16 +420,10 @@ export function discussionUnreadMessagesWhere(params: Readonly<{
     }] };
 }
 
-/** Correlated equivalent of the cursor predicate for demand-bounded attention.
- * The cheap author predicate precedes cursor demand; own human posts need no
- * read-state join. m is the message in the calling attention query.
- */
-export function discussionUnreadMessageSql(viewerAccountId: string): Prisma.Sql {
-    return sql.sql`((m.${name('authorAccountId')} <> ${viewerAccountId} OR m.${name('authorAccountId')} IS NULL
-            OR m.${name('producerV1')} IS NOT NULL)
-        AND EXISTS (SELECT 1 FROM ${name('DiscussionReadState')} c
-            WHERE c.${name('discussionId')} = m.${name('discussionId')} AND c.${name('accountId')} = ${viewerAccountId}
-                AND c.${name('lastReadSeq')} < m.${name('seq')}))`;
+/** Author arm of unread attention. The query joins the viewer's cursor and sequence range separately. */
+export function discussionUnreadMessageAuthorSql(viewerAccountId: string): Prisma.Sql {
+    return sql.sql`(m.${name('authorAccountId')} <> ${viewerAccountId} OR m.${name('authorAccountId')} IS NULL
+        OR m.${name('producerV1')} IS NOT NULL)`;
 }
 
 export async function countUnreadMessagesInTx(tx: Tx, params: Readonly<{

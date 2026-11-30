@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { db } from '@/storage/db';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import * as storage from '@/storage/prisma';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -33,6 +34,7 @@ import { admitDiscussionQuoteSourcesInTx, discussionQuoteSourceKey, resolveDiscu
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionResult } from './serviceTypes';
+import { observeDiscussionAttentionSql } from './discussionAttentionReadProfile.testkit';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const body = { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text: 'Message' }] } };
@@ -112,6 +114,8 @@ async function seedDiscussions(ownerAccountId: string, count: number, extra: Rea
 
 /** Same deciding owner contracts run against disposable PostgreSQL and SQLite. */
 export function discussionReadCostContracts() {
+    const sqlProfile = observeDiscussionAttentionSql();
+    afterAll(() => sqlProfile.restore());
     afterEach(async () => {
         const ids = fixtureAccountIds.splice(0);
         await db.artifact.deleteMany({ where: { accountId: { in: ids } } });
@@ -119,6 +123,76 @@ export function discussionReadCostContracts() {
         await db.session.deleteMany({ where: { accountId: { in: ids } } });
         await db.account.deleteMany({ where: { id: { in: ids } } });
     });
+    it('bounds attention SQL across revoked candidate windows on a populated server', async () => {
+        const viewer = await account(), author = await account(), stranger = await account(), encryptedOwner = await account();
+        const team = await db.team.create({ data: { name: 'Attention fixture' } });
+        try {
+            const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: 'member', status: 'suspended' } });
+            const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Attention group') } });
+            await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: member.id, nativeContribution: true } });
+            const [teamId, groupId, ordinaryId, archivedId] = await seedDiscussions(author.id, 4);
+            const personal = await seedDiscussions(viewer.id, 120);
+            const unrelated = await seedDiscussions(stranger.id, 2_500);
+            const [keylessId] = await seedDiscussions(encryptedOwner.id, 1);
+            const keys = tweetnacl.box.keyPair();
+            await db.account.update({ where: { id: encryptedOwner.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+            await db.discussion.update({ where: { id: keylessId }, data: { encryptionMode: 'e2ee', dataEncryptionKey: new Uint8Array([1]),
+                titleContent: { t: 'encrypted', c: 'AA==' } } });
+            await db.discussion.update({ where: { id: archivedId }, data: { archivedAt: new Date(2_000) } });
+            await db.discussionGrant.createMany({ data: [
+                { discussionId: teamId, principalKind: 'team', teamId: team.id, createdByAccountId: author.id, accessLevel: 'view' },
+                { discussionId: groupId, principalKind: 'group', teamGroupId: group.id, createdByAccountId: author.id, accessLevel: 'view' },
+                { discussionId: ordinaryId, principalKind: 'account', accountId: viewer.id, createdByAccountId: author.id, accessLevel: 'view' },
+                { discussionId: archivedId, principalKind: 'account', accountId: viewer.id, createdByAccountId: author.id, accessLevel: 'view' },
+                { discussionId: keylessId, principalKind: 'account', accountId: viewer.id, createdByAccountId: encryptedOwner.id, accessLevel: 'view' },
+            ] });
+            const post = (discussionId: string, count: number, offset: number) => Array.from({ length: count }, (_, index) => {
+                const id = randomUUID();
+                return { id, discussionId, localId: id, seq: index + 1, createdAt: new Date(offset + index),
+                    authorAccountId: author.id, content: discussionId === keylessId ? { t: 'encrypted' as const, c: 'AA==' } : body,
+                    requestEqualityEvidenceV1: evidence };
+            });
+            for (let index = 0; index < unrelated.length; index += 100) {
+                await db.discussionMessage.createMany({ data: unrelated.slice(index, index + 100).flatMap(id => post(id, 12, 5_000)) });
+            }
+            const visible = post(ordinaryId, 8, 1_000);
+            await db.discussionMessage.createMany({ data: [...visible, ...post(teamId, 28, 3_000), ...post(groupId, 28, 4_000),
+                ...post(archivedId, 8, 5_000), ...post(keylessId, 8, 6_000), ...personal.flatMap(id => post(id, 1, 1_000))] });
+            await db.discussion.update({ where: { id: ordinaryId }, data: { messageSeq: 8 } });
+            await db.discussion.updateMany({ where: { id: { in: [teamId, groupId] } }, data: { messageSeq: 28 } });
+            await db.discussionReadState.createMany({ data: [ordinaryId, teamId, groupId, archivedId, keylessId, unrelated[0]!, ...personal]
+                .map(discussionId => ({ discussionId, accountId: viewer.id, lastReadSeq: personal.includes(discussionId) ? 1 : 0 })) });
+            if (process.env.HAPPIER_PROFILE_DISCUSSION_ATTENTION === '1') await db.$executeRawUnsafe('ANALYZE');
+            const read = () => readDiscussionAttention({ actorAccountId: viewer.id, authentication, limit: 6 });
+            const expected = visible.slice(2).reverse().map(row => row.id);
+            const occurrences = (result: Awaited<ReturnType<typeof read>>) => {
+                if (!result.ok) throw new Error(result.error);
+                return result.value.discussions.flatMap(entry => entry.occurrences.map(occurrence => occurrence.message.id));
+            };
+            const warm = await read();
+            expect(occurrences(warm)).toEqual(expected);
+            const profile = await sqlProfile.measure(read);
+            expect(profile.result).toEqual(warm);
+            expect(profile.result).toMatchObject({ ok: true, value: { incomplete: true, nextCursor: expect.any(String) } });
+            if (process.env.HAPPIER_PROFILE_DISCUSSION_ATTENTION === '1') {
+                console.info('DISCUSSION_ATTENTION_PROFILE', JSON.stringify({ ms: profile.ms, statements: profile.statements }));
+            }
+            await db.teamMembership.update({ where: { id: member.id }, data: { status: 'active' } });
+            // The current Group grant now admits the newest messages. Restoring
+            // membership must change results immediately on the next snapshot.
+            const granted = await read();
+            expect(granted).toMatchObject({ ok: true, value: { discussions: [{ discussion: { id: groupId } }] } });
+            expect(occurrences(granted)).toHaveLength(6);
+            expect(profile.statements.length).toBeGreaterThan(0);
+            expect(profile.statements.length).toBeLessThanOrEqual(55);
+            expect(profile.statements.filter(statement => statement.sql.includes('candidate_discussions AS'))).toHaveLength(1);
+            // The summary roster and page messages share one Account-profile read.
+            expect(profile.statements.filter(statement => /FROM\s+["`](?:public|main)["`]\.["`]Account["`]/i.test(statement.sql)
+                && statement.sql.includes('avatar'))).toHaveLength(1);
+        } finally {
+            await db.team.delete({ where: { id: team.id } });
+        }
+    }, 120_000);
     it('rechecks mixed source quotes in batches without multiplying reads by source or message count', async () => {
         const owner = await account();
         const sources: DiscussionQuoteSource[] = [];
@@ -563,7 +637,7 @@ export function discussionReadCostContracts() {
         // Content admission batches every exact source; public-link state does
         // not decide whether an authenticated reader may open its contents.
         expect.soft(counts(list.reads)).toEqual({ artifacts: 1, publications: 0, actors: sourceCount === 1 ? 2 : 1 });
-        expect.soft(counts(attention.reads)).toEqual({ artifacts: 1, publications: 0, actors: 2 });
+        expect.soft(counts(attention.reads)).toEqual({ artifacts: 1, publications: 0, actors: 1 });
 
         // A later request must re-admit the source, including full mode/key validation.
         const deniedId = docs[0]!.ref.artifactId;

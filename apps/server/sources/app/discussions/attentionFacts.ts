@@ -8,15 +8,15 @@ import { countUnreadMentionsInTx, countUnreadMessagesInTx, type DiscussionCursor
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, type DiscussionAttentionQueryV1,
     type DiscussionAttentionResponseV1 } from '@happier-dev/protocol/discussions/api';
-import { discussionCandidateWhere, discussionCandidateSql, resolveDiscussionContextsInTx, hasDiscussionWithUnavailableKeyInTx } from './access';
-import { DISCUSSION_SELECT, DISCUSSION_MESSAGE_SELECT, discussionUnreadMessageSql, type AdmittedDiscussionMessageRow, type DiscussionMessageRow, type DiscussionRow } from './projection';
+import { discussionCandidateIdsSql, readDiscussionAttentionAccessInTx } from './access';
+import { DISCUSSION_MESSAGE_SELECT, discussionUnreadMessageAuthorSql, type AdmittedDiscussionMessageRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import { projectDiscussionsForViewerInTx, projectReadableMessageGroupsInTx } from './queries';
 import { decodeDiscussionListCursorV1, encodeDiscussionListCursorV1 } from './pagination';
 import { admitArtifactEditProposalDecisionDocInTx } from '@/app/artifacts/artifactEditProposalService';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 import { prismaRuntime as sql, getDbProviderFromEnv } from '@/storage/prisma';
 import { discussionSqlName as name, discussionSqlTimestamp } from './readSql';
-import type { DiscussionContext } from './access';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
 
 /**
  * One Home/Account attention page over original messages, private read cursors and
@@ -32,64 +32,101 @@ export async function readDiscussionAttention(input: Readonly<{
         return discussionFailure('discussion_invalid_content');
     }
     return inReadSnapshot(async tx => {
-        let incomplete = await hasDiscussionWithUnavailableKeyInTx(tx, { accountId: input.actorAccountId,
+        const access = await readDiscussionAttentionAccessInTx(tx, { accountId: input.actorAccountId,
             authentication: input.authentication, discussionId: input.discussionId });
+        if (!access) return discussionSuccess({ discussions: [], nextCursor: null, incomplete: false });
+        const { contexts, discussions } = access;
+        let { incomplete } = access;
         const take = Math.min(input.limit ?? DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1);
-        const contexts = new Map<string, DiscussionContext>();
-        const discussionsById = new Map<string, DiscussionRow>();
-        const rows: DiscussionMessageRow[] = [];
+        const disposition = sql.sql`m.${name('docEditProposalDispositionV1')}`;
+        const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+        const openState = JSON.stringify({ state: 'open' });
+        const open = provider === 'sqlite' ? sql.sql`json(${disposition}) = ${openState}`
+            : provider === 'mysql' ? sql.sql`${disposition} = CAST(${openState} AS JSON)`
+            : sql.sql`${disposition} = ${openState}::jsonb`;
+        const candidateDiscussions = discussionCandidateIdsSql(input.actorAccountId, true, input.discussionId);
+        const available = access.keylessDiscussionIds.length
+            ? sql.sql`AND ids.id NOT IN (${sql.join(access.keylessDiscussionIds)})` : sql.empty;
+        const fields = sql.sql`m.${name('id')} AS id, m.${name('discussionId')} AS ${name('discussionId')},
+            m.${name('createdAt')} AS ${name('createdAt')}`;
+        type Candidate = { id: string; discussionId: string; createdAt: Date | bigint | number };
+        const rows: Candidate[] = [];
+        const discussionOrder = new Set<string>();
         let frontier = cursor;
-        // Storage answers unread/open demand before any context/cursor census.
-        // Denied or keyless candidates still pass through the live admission owner.
         for (;;) {
-            const disposition = sql.sql`m.${name('docEditProposalDispositionV1')}`;
-            const provider = getDbProviderFromEnv(process.env, 'postgres');
-            const open = provider === 'sqlite' ? sql.sql`json(${disposition}) = ${JSON.stringify({ state: 'open' })}`
-                : provider === 'mysql' ? sql.sql`${disposition} = CAST(${JSON.stringify({ state: 'open' })} AS JSON)`
-                : sql.sql`${disposition} = ${JSON.stringify({ state: 'open' })}::jsonb`;
             const position = frontier ? discussionSqlTimestamp(new Date(frontier.at)) : sql.empty;
             const oldestPosition = afterCursor ? discussionSqlTimestamp(new Date(afterCursor.at)) : sql.empty;
-            const ids: { id: string }[] = await tx.$queryRaw(sql.sql`SELECT m.${name('id')} AS id FROM ${name('DiscussionMessage')} m
-                JOIN ${name('Discussion')} d ON d.${name('id')} = m.${name('discussionId')}
-                WHERE ${discussionCandidateSql(input.actorAccountId, true)} AND d.${name('archivedAt')} IS NULL
-                ${input.discussionId === undefined ? sql.empty : sql.sql`AND d.${name('id')} = ${input.discussionId}`}
-                AND (${open} OR ${discussionUnreadMessageSql(input.actorAccountId)})
+            const window = sql.sql`
                 ${afterCursor ? sql.sql`AND (m.${name('createdAt')} > ${oldestPosition} OR (m.${name('createdAt')} = ${oldestPosition} AND m.${name('id')} >= ${afterCursor.id}))` : sql.empty}
-                ${frontier ? sql.sql`AND (m.${name('createdAt')} < ${position} OR (m.${name('createdAt')} = ${position} AND m.${name('id')} < ${frontier.id}))` : sql.empty}
-                ORDER BY m.${name('createdAt')} DESC, m.${name('id')} DESC LIMIT ${take + 1 - rows.length}`);
-            if (!ids.length) break;
-            const messages = await tx.discussionMessage.findMany({ where: { id: { in: ids.map(row => row.id) } },
-                select: DISCUSSION_MESSAGE_SELECT, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
-            const discussionIds = [...new Set(messages.map(row => row.discussionId))];
-            const candidates = await tx.discussion.findMany({ where: { id: { in: discussionIds } }, select: DISCUSSION_SELECT });
-            const current = await resolveDiscussionContextsInTx(tx, { discussionIds,
-                accountId: input.actorAccountId, authentication: input.authentication, includeActorAudience: true });
+                ${frontier ? sql.sql`AND (m.${name('createdAt')} < ${position} OR (m.${name('createdAt')} = ${position} AND m.${name('id')} < ${frontier.id}))` : sql.empty}`;
+            const demand = take + 1 - rows.length;
+            // Unread starts at the private cursor and uses the message sequence
+            // range. Open proposals are a separate arm because they need no cursor.
+            const unread = sql.sql`SELECT ${fields} FROM ${name('DiscussionMessage')} m
+                WHERE m.${name('discussionId')} = d.id AND m.${name('seq')} > c.${name('lastReadSeq')}
+                AND ${discussionUnreadMessageAuthorSql(input.actorAccountId)} AND (${open}) IS NOT TRUE ${window}`;
+            const proposals = sql.sql`SELECT ${fields} FROM ${name('DiscussionMessage')} m
+                WHERE m.${name('discussionId')} = d.id AND ${open} ${window}`;
+            const order = sql.sql`ORDER BY ${name('createdAt')} DESC, id DESC LIMIT ${demand}`;
+            // A Discussion can contribute at most this much of the global page.
+            // Use that bound to keep PostgreSQL on per-Discussion index ranges.
+            const matching = provider === 'postgres'
+                ? sql.sql`SELECT candidates.* FROM candidate_discussions d
+                    LEFT JOIN ${name('DiscussionReadState')} c ON c.${name('discussionId')} = d.id AND c.${name('accountId')} = ${input.actorAccountId}
+                    CROSS JOIN LATERAL (${unread} UNION ALL ${proposals} ${order}) candidates`
+                : sql.sql`SELECT ${fields} FROM candidate_discussions d
+                    JOIN ${name('DiscussionReadState')} c ON c.${name('discussionId')} = d.id AND c.${name('accountId')} = ${input.actorAccountId}
+                    JOIN ${name('DiscussionMessage')} m ON m.${name('discussionId')} = c.${name('discussionId')} AND m.${name('seq')} > c.${name('lastReadSeq')}
+                    WHERE ${discussionUnreadMessageAuthorSql(input.actorAccountId)} AND (${open}) IS NOT TRUE ${window}
+                    UNION ALL
+                    SELECT ${fields} FROM candidate_discussions d
+                    JOIN ${name('DiscussionMessage')} m ON m.${name('discussionId')} = d.id
+                    WHERE ${open} ${window}`;
+            const candidates = await tx.$queryRaw<Candidate[]>(sql.sql`
+                WITH candidate_discussions AS (
+                    SELECT ids.id FROM (${candidateDiscussions}) ids
+                    WHERE (SELECT d.${name('archivedAt')} IS NULL FROM ${name('Discussion')} d
+                        WHERE d.${name('id')} = ids.id) ${available}
+                )
+                ${matching} ${order}`);
+            if (!candidates.length) break;
+            const ids = new Set(candidates.map(row => row.discussionId));
+            await access.resolve([...ids]);
+            // Retain the Discussion order within each admission window.
+            for (const id of discussions.keys()) if (ids.has(id)) discussionOrder.add(id);
             for (const row of candidates) {
-                const context = current.get(row.id);
-                if (context?.keyReadiness) { discussionsById.set(row.id, row); contexts.set(row.id, context); }
+                const context = contexts.get(row.discussionId);
+                if (context?.keyReadiness) rows.push(row);
                 else if (context) incomplete = true;
             }
-            rows.push(...messages.filter(row => contexts.has(row.discussionId)));
-            if (rows.length > take) break;
-            const last = messages.at(-1)!;
-            frontier = { v: 1, at: last.createdAt.getTime(), id: last.id };
+            if (rows.length > take || candidates.length < demand) break;
+            const last = candidates.at(-1)!;
+            frontier = { v: 1, at: Number(last.createdAt), id: last.id };
         }
-        const discussions = [...discussionsById.values()];
-        if (!discussions.length) return discussionSuccess({ discussions: [], nextCursor: null, incomplete });
-        const selected = rows.slice(0, take);
+        const page = rows.slice(0, take);
+        if (page.length === 0) return discussionSuccess({ discussions: [], nextCursor: null, incomplete });
+        const selected = await tx.discussionMessage.findMany({ where: { id: { in: page.map(row => row.id) } },
+            select: DISCUSSION_MESSAGE_SELECT, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+        const selectedByDiscussion = new Map<string, DiscussionMessageRow[]>();
+        for (const row of selected) {
+            const group = selectedByDiscussion.get(row.discussionId) ?? [];
+            group.push(row);
+            selectedByDiscussion.set(row.discussionId, group);
+        }
         const entries: DiscussionAttentionResponseV1['discussions'] = [];
-        const active = discussions.filter(row => selected.some(message => message.discussionId === row.id));
+        const active = [...discussionOrder].filter(id => selectedByDiscussion.has(id)).map(id => discussions.get(id)!);
         const docSourceAdmissions = new Map<string, DiscussionResult<void>>();
         const messageAdmissions = new Map<string, AdmittedDiscussionMessageRow>();
+        const messageActors = new Map<string, DiscussionMessageActors>();
         const summaries = await projectDiscussionsForViewerInTx(tx, { discussions: active, contexts, docSourceAdmissions, messageAdmissions,
-            viewerAccountId: input.actorAccountId, authentication: input.authentication, messages: selected });
+            viewerAccountId: input.actorAccountId, authentication: input.authentication, messages: selected, messageActors });
         if (!summaries.ok) return summaries;
-        const readableGroups = await projectReadableMessageGroupsInTx(tx, { ...input, docSourceAdmissions, messageAdmissions,
+        const readableGroups = await projectReadableMessageGroupsInTx(tx, { ...input, docSourceAdmissions, messageAdmissions, messageActors,
             groups: summaries.value.map(discussion => ({ discussionId: discussion.id, context: contexts.get(discussion.id)!,
-                rows: selected.filter(row => row.discussionId === discussion.id), discussion: discussionsById.get(discussion.id)! })), unavailableDocSources: 'omit' });
+                rows: selectedByDiscussion.get(discussion.id)!, discussion: discussions.get(discussion.id)! })), unavailableDocSources: 'omit' });
         if (!readableGroups.ok) return readableGroups;
         for (const discussion of summaries.value) {
-            const sourceRows = selected.filter(row => row.discussionId === discussion.id);
+            const sourceRows = selectedByDiscussion.get(discussion.id)!;
             const readable = readableGroups.value.get(discussion.id)!;
             incomplete ||= readable.messages.length !== sourceRows.length;
             const decisions = new Map<string, Promise<boolean>>();
