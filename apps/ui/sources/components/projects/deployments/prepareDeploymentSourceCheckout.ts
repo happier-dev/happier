@@ -1,6 +1,10 @@
 import type { DeploymentEnvironmentDetailV1, DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
-import { OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { projectDeploymentCheckoutDestinationOccupiedV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -79,8 +83,26 @@ export async function openDeploymentFolderWorkspace(
   return opened.workspace.workspaceId;
 }
 
-async function openThroughProjectOpen(lifetime: ServerAccountScopeLifetime, input: OpenProjectInputV1) {
-  const executed = await createFrontDoorActionExecute()('projects.open', input, {
+/** Use the controller's recovery operands and let Projects Open carry its own review back to the wizard. */
+export async function openDeploymentSourceCheckoutAfterRefusal(
+  lifetime: ServerAccountScopeLifetime,
+  failure: ActionExecuteFailure,
+  controllerMachineId: string,
+  presentUserActionConfirmation: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>,
+): Promise<boolean> {
+  if (failure.errorCode !== 'deployment_source_checkout_required' || failure.effectAttempted === true) return false;
+  const action = readRecord(readRecord(failure.details).nextAction);
+  if (action.kind !== 'action' || typeof action.actionId !== 'string' || !isProjectWorkspaceSyncOpenActionV1(action.actionId)) return false;
+  const parsed = OpenProjectInputV1Schema.safeParse(action.input);
+  if (!parsed.success || parsed.data.machineId !== controllerMachineId
+    || parsed.data.source.kind !== 'source' || parsed.data.materialization.kind !== 'clone') return false;
+  await openThroughProjectOpen(lifetime, parsed.data, presentUserActionConfirmation);
+  return true;
+}
+
+async function openThroughProjectOpen(lifetime: ServerAccountScopeLifetime, input: OpenProjectInputV1,
+  presentUserActionConfirmation?: ActionExecutorDeps['presentUserActionConfirmation']) {
+  const executed = await createFrontDoorActionExecute(undefined, { presentUserActionConfirmation })('projects.open', input, {
     surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
   });
   const refused = OpenProjectRefusalV1Schema.safeParse(executed.ok ? executed.result : executed.details);

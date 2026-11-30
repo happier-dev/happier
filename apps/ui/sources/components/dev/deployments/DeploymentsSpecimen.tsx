@@ -22,6 +22,7 @@ import { deploymentSheetStyles, showDeploymentSheet } from '@/components/project
 import { DeploymentPreparationRecognized } from '@/components/projects/deployments/DeploymentPreparationRecognized';
 import { DeploymentRailpackFields, EMPTY_RAILPACK_FIELDS } from '@/components/projects/deployments/DeploymentRailpackFields';
 import { DeploymentAddServiceMatches } from '@/components/approvals/DeploymentAddPortsFacts';
+import { ActionConfirmationReviewFacts } from '@/components/approvals/ActionConfirmationReview';
 import { OperationsOutcomeGroup } from '@/components/workflows/run/OperationsOutcomeGroup';
 import { createInvestigationOutcomeFixture } from '@/dev/testkit/fixtures/investigationOutcomeFixture';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
@@ -43,6 +44,7 @@ import { createDeploymentMysqlRestoreFixture } from '@/dev/testkit/fixtures/depl
 import { DeploymentPartialProgress } from '@/components/projects/deployments/DeploymentPartialProgress';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
 import { projectDeploymentCheckoutDestinationOccupiedV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 
 /**
  * Dev-only specimen of Project → Deployments (lab d1/d3) drawn through the real page over a fixture network
@@ -970,23 +972,34 @@ const SPECIMEN_LIFETIME = {
   onRetire: () => ({ dispose: () => {} }),
 } as const;
 
+type WizardRecoveryState = 'wizard-public-branch' | 'wizard-compose-missing' | 'wizard-checkout-review' | 'wizard-checkout-occupied';
+
 /** First-deploy recovery and the public-repository Branch field, through their regular presenters. */
-function WizardRecoverySpecimen({ state }: Readonly<{ state: 'wizard-public-branch' | 'wizard-compose-missing' | 'wizard-checkout-occupied' }>) {
+function WizardRecoverySpecimen({ state }: Readonly<{ state: WizardRecoveryState }>) {
   const [ref, setRef] = React.useState<string | null>(null);
   if (state === 'wizard-public-branch') return <ItemGroup>
     <ProjectRefSelect testID="specimen.wizard.branch" title={t('projects.deployments.branch')}
       value={ref} onChange={setRef} defaultLabel={t('projects.deployments.branchDefault', { ref: 'main' })} placeholder="main" />
   </ItemGroup>;
-  const compose = state === 'wizard-compose-missing';
-  const errorCode = compose ? 'deployment_source_unavailable' : 'destination_exists';
-  const details = compose ? undefined : projectDeploymentCheckoutDestinationOccupiedV1({
+  const checkout: OpenProjectInputV1 = {
     serverId: getActiveServerId(), machineId: 'build-machine', ref: 'main',
     source: { kind: 'source', id: 'store-source', revision: 1, selector: {
       provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'example/store' }, protocol: 'https',
     } },
     materialization: { kind: 'clone', destinationParentPath: '/work', destinationDirectoryName: 'store' },
-  }, { kind: 'refused', code: 'destination_exists', effectAttempted: false });
+  };
+  if (state === 'wizard-checkout-review') {
+    const summary = 'Clone example/store into /work/store on Build Machine';
+    return <ItemGroup title={t('projects.open.title')} description={summary}>
+      <ActionConfirmationReviewFacts actionId="projects.open" actionArgs={checkout} serverId={checkout.serverId}
+        preview={{ summary }} summaryPlacement="host" testID="specimen.wizard.confirmation" />
+    </ItemGroup>;
+  }
+  const compose = state === 'wizard-compose-missing';
+  const errorCode = compose ? 'deployment_source_unavailable' : 'destination_exists';
+  const details = compose ? undefined : projectDeploymentCheckoutDestinationOccupiedV1(checkout,
+    { kind: 'refused', code: 'destination_exists', effectAttempted: false });
   return <DeploymentPartialProgress testID="specimen.wizard.progress"
     progress={{ kind: 'partial', phase: 'deploy', environmentId: 'store-production', savedSecrets: [], errorCode }}
     failure={{ errorCode, error: errorCode, details, ...(compose ? {
@@ -1088,7 +1101,8 @@ export function DeploymentsSpecimen(
   const telemetryInvoke = React.useMemo(() => props.telemetry
     ? createTelemetryCaptureFixtureInvoke(props.telemetry === 'offline' || props.telemetry === 'waiting' ? props.telemetry : 'populated')
     : null, [props.telemetry]);
-  if (props.state === 'wizard-public-branch' || props.state === 'wizard-compose-missing' || props.state === 'wizard-checkout-occupied') {
+  if (props.state === 'wizard-public-branch' || props.state === 'wizard-compose-missing'
+    || props.state === 'wizard-checkout-review' || props.state === 'wizard-checkout-occupied') {
     return <ListPresentationProvider value="page" pageInsets="contained">
       <WizardRecoverySpecimen state={props.state} />
     </ListPresentationProvider>;

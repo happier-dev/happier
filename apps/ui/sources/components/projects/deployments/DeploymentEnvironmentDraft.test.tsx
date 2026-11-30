@@ -1636,7 +1636,8 @@ describe('Environment draft Machine Home', () => {
     press: (testID: string) => Promise<void> }>;
   async function refusePlatformCreateAfterSave(host: string, failureCause: PlatformRefusalCause,
     check: (screen: PlatformRefusalScreen) => Promise<void>,
-    refusal: { code: string; details?: unknown } = { code: 'provider_request_failed' }) {
+    refusal: { code: string; details?: unknown } = { code: 'provider_request_failed' },
+    checkout?: 'approve' | 'decline') {
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -1644,8 +1645,16 @@ describe('Environment draft Machine Home', () => {
     const saved: Array<[string, unknown]> = [];
     const frames: DeploymentDraftFrame[] = [];
     let links = 0;
+    let creates = 0;
+    const attempts: string[] = [];
+    const openInput = { serverId, machineId: 'runtime', ref: 'main',
+      source: { kind: 'source', id: 'source-app', revision: 3, selector: repository },
+      materialization: { kind: 'clone', destinationParentPath: '/work', destinationDirectoryName: 'app' },
+    } as const;
     const pluginId = 'com.example.draft-platform-taken';
-    const authoredPlugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: true });
+    const authoredPlugin = createDeploymentTargetsTestPlugin(pluginId, undefined, {
+      create: true, ...(checkout ? { createSourceMethod: 'gitIntegration' } : {}),
+    });
     const installed = await installPortableAccountPluginReleaseForTest({ manifest: authoredPlugin.manifest,
       activate: api => authoredPlugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
       accountLifetime: account.accountLifetime, publishProjection: true });
@@ -1668,6 +1677,7 @@ describe('Environment draft Machine Home', () => {
             creationDefaultsBasis: { projectSourceId: 'source-app', sourceRevision: 3, projectDefaultsRevision: 0, content: null } } });
           }
           DeploymentEnvironmentCreateInputV1Schema.parse(input);
+          creates++;
           return { ok: true, environmentId: 'created-environment', revision: 1 };
         } });
       const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
@@ -1678,10 +1688,39 @@ describe('Environment draft Machine Home', () => {
         body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
       // The provider refuses to create its resource after the Home has saved the Environment.
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
-        actionId: 'deployments.targets.link', tokenEpoch: 0, execute: () => { links++; return { refused: true }; },
+        actionId: 'deployments.targets.link', tokenEpoch: 0, execute: () => {
+          links++;
+          return checkout ? { ok: true, targetLinkId: 'railway-link', targetLinkRevision: 1, environmentId: 'created-environment', revision: 2 }
+            : { refused: true };
+        },
         failure: result => typeof result === 'object' && result !== null && 'refused' in result
           ? { errorCode: refusal.code, error: refusal.code, effectAttempted: true,
             details: refusal.details, failureCause } : null });
+      if (checkout) await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'runtime', installationId: 'runtime-installation', actionId: 'projects.open', tokenEpoch: 0, requesterInvocation: 'optional',
+        failure: result => typeof result === 'object' && result !== null && 'reviewRequired' in result
+          ? { errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+            details: { review: { actionArgs: result.reviewRequired, preview: { summary: 'Clone /work/app on runtime' } },
+              reviewDigest: 'R'.repeat(43) } } : null,
+        execute: (input, context) => {
+          const { serverId: _serverId, ...expectedCheckout } = openInput;
+          expect(input).toMatchObject(expectedCheckout);
+          if (context.invocation?.presentUserConfirmation?.reviewDigest !== 'R'.repeat(43)) return { reviewRequired: input };
+          attempts.push('open');
+          return { kind: 'opened', directory: '/work/app', setup: 'notRequired',
+            workspace: { serverId, machineId: 'runtime', workspaceId: 'checkout', rootPath: '/work/app' } };
+        },
+      });
+      const realActions = createDeploymentActions(account.accountLifetime, 'source-app');
+      const { projectDeploymentSourceCheckoutRequiredV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
+      const actions = checkout ? { ...realActions, deploy: async (input: Parameters<typeof realActions.deploy>[0]) => {
+        expect(input).toMatchObject({ environmentId: 'created-environment', targetLinkId: 'railway-link', sourceMethod: 'gitIntegration' });
+        attempts.push('deploy');
+        if (attempts.length === 1) return { ok: false as const, error: 'deployment_source_checkout_required',
+          details: projectDeploymentSourceCheckoutRequiredV1(openInput), effectAttempted: false };
+        return { ok: true as const, environmentId: input.environmentId, revision: 2,
+          deploymentId: 'receipt', deploymentRevision: 1, state: 'succeeded' as const };
+      } } : realActions;
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
@@ -1689,7 +1728,7 @@ describe('Environment draft Machine Home', () => {
       const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
       const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
         <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
-          phone={false} platformAvailable actions={createDeploymentActions(account.accountLifetime, 'source-app')} steps={steps}
+          phone={false} platformAvailable actions={actions} steps={steps}
           onApprovalRequested={() => {}} onSaved={(id, next) => saved.push([id, next])} onDiscard={() => {}} />
       </InjectedAuthProvider>);
       const frame = () => frames[frames.length - 1]!;
@@ -1733,6 +1772,24 @@ describe('Environment draft Machine Home', () => {
       await act(async () => frame().press());
       await settle(() => expect(links, screen.getTextContent()).toBe(1));
       expect(frame().step).toBe('configure');
+      if (checkout) {
+        await settle(() => expect(attempts).toEqual(['deploy']));
+        await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
+        expect(screen.getTextContent()).toContain('/work');
+        expect(attempts).toEqual(['deploy']);
+        await act(async () => checkout === 'approve' ? frame().press() : frame().back());
+        if (checkout === 'approve') {
+          await settle(() => expect(frame().step).toBe('deploying'));
+          expect(attempts).toEqual(['deploy', 'open', 'deploy']);
+        } else {
+          await settle(() => expect(frame().primary.title).toBe(t('projects.deployments.openEnvironment')));
+          expect(attempts).toEqual(['deploy']);
+        }
+        expect(creates).toBe(1);
+        expect(links).toBe(1);
+        await screen.unmount();
+        return;
+      }
       const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
       // The Environment exists now; Setup says what refused it (its banner, or the platform's own Git grant).
       await settle(() => expect(frame().created, screen.getTextContent()).toBe(true));
@@ -1749,6 +1806,11 @@ describe('Environment draft Machine Home', () => {
       await screen.unmount();
     } finally { standardCleanup(); await receiver.dispose(); await installed.dispose(); account.dispose(); storage.setState(previous); }
   }
+
+  it.each(['approve', 'decline'] as const)('can %s the checkout review inline after creating the platform service', async checkout => {
+    await refusePlatformCreateAfterSave('draft-platform-checkout-' + checkout,
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, checkout);
+  });
 
   it('a platform that refuses to create its project after the Environment is saved says the name is taken and what was saved', async () => {
     const { t } = await import('@/text');

@@ -133,8 +133,10 @@ deployment receipt begins only after Deploy is admitted.
 When a direct deploy Action needs a checkout, its refusal returns the complete
 `projects.open` input for that Source and Machine. Deploy skips old checkout
 records whose directory or repository is gone and can use a replacement
-checkout registered for the same Source revision. Projects Open runs with its
-own review before the person retries the deploy.
+checkout registered for the same Source revision. The Deploy an app wizard
+shows the Projects Open review in Setup. After Open succeeds, it resumes Deploy
+for the saved Environment and runtime link. From the Environment page, the
+person can run Projects Open and then retry Deploy.
 
 ## Declared platform plans (0.3 development)
 

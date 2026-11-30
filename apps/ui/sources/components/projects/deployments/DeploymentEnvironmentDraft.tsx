@@ -5,6 +5,7 @@ import { deploymentRecommendationDescription } from './deploymentRecommendationD
 import { projectDeploymentConfigurePreflightV1 } from './deploymentPreflightWarnings';
 import * as React from 'react';
 import { MachineCreationContinuation, type MachineCreationContinuationDraft } from '@/components/machines/add/MachineCreationContinuation';
+import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ActionConfirmationReviewFacts } from '@/components/approvals/ActionConfirmationReview';
@@ -73,7 +74,7 @@ import { presentSavedSecretReferencePicker } from '@/components/ui/forms/valueRe
 import { deploymentActionRefusalRemedy, deploymentDefinitionLabel, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
 import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
-import { openDeploymentFolderWorkspace, prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
+import { openDeploymentFolderWorkspace, openDeploymentSourceCheckoutAfterRefusal, prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
@@ -116,6 +117,7 @@ import {
 import {
   readDeploymentActionError,
   readDeploymentActionResult,
+  runDeploymentAction,
   deploymentPartialRecoveryTab,
   type DeploymentActionOutcome,
 } from './deploymentActionOutcome';
@@ -155,6 +157,7 @@ async function deployCreatedEnvironment(input: Readonly<{
   controllerMachineId: string;
   platform: boolean;
   sourceMethod: DeploymentSourceMethodV1 | undefined;
+  confirmCheckout: Parameters<typeof openDeploymentSourceCheckoutAfterRefusal>[3];
 }>): Promise<DeploymentActionOutcome> {
   try {
     await prepareDeploymentSourceCheckout(input.lifetime, {
@@ -163,10 +166,19 @@ async function deployCreatedEnvironment(input: Readonly<{
       targetLinks: [{ targetLink: { id: input.targetLinkId, source: { kind: input.platform ? 'plugin' : 'host' } },
         content: input.sourceMethod ? { sourceMethod: input.sourceMethod } : null }],
     }, input.resolveSource, input.sourceMethod);
-    return readDeploymentActionResult(await input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId,
-      ...(input.sourceMethod ? { sourceMethod: input.sourceMethod } : {}) }));
   } catch (error) {
     return readDeploymentActionError(error);
+  }
+  const deploy = () => input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId,
+    ...(input.sourceMethod ? { sourceMethod: input.sourceMethod } : {}) });
+  const first = await runDeploymentAction(deploy);
+  if (first.kind !== 'refused' || !first.failure) return first;
+  try {
+    const opened = await openDeploymentSourceCheckoutAfterRefusal(input.lifetime, first.failure, input.controllerMachineId,
+      input.confirmCheckout);
+    return opened ? await runDeploymentAction(deploy) : first;
+  } catch (error) {
+    return isActionApprovalDeclinedErrorCode((error as { code?: unknown } | null)?.code) ? first : readDeploymentActionError(error);
   }
 }
 
@@ -336,6 +348,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const stepConfirmation = useInStepActionConfirmation();
     const { answer: answerStepConfirmation, confirm: stepConfirm } = stepConfirmation;
     const stepReview = stepConfirmation.pending;
+    const reviewingCheckout = isProjectWorkspaceSyncOpenActionV1(stepReview?.actionId);
     // Stepped (Deploy an app), Setup is the person's review and its named press is the answer: the controller's
     // confirmation counts that press, unless it carries facts of its own, which open under the result before the next
     // press counts (lab deploy-target-step-1129 dt8: no Confirm step).
@@ -619,7 +632,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId,
             ref: !storedDefinition && !props.catalogApp && !props.copyFrom ? branch : null,
-            controllerMachineId: chosen.id, platform: onPlatform, sourceMethod });
+            controllerMachineId: chosen.id, platform: onPlatform, sourceMethod, confirmCheckout: stepConfirm });
           if (deployed.kind === 'approval') { onApprovalRequested(deployed.artifactId); return; }
           if (deployed.kind === 'refused') { setRefusal(refusedDeploy(deployed, createdEnvironment)); return; }
         }
@@ -803,7 +816,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       ? { title: t('common.continue'), disabled: !whereReady, loading: false, testID: 'project-deployments.draft.continue' }
       : draftStep === 'configure'
         // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
-        ? { title: createOutcomeUnknown || partial ? saveAction.title
+        ? { title: reviewingCheckout ? t('projects.open.submit') : createOutcomeUnknown || partial ? saveAction.title
             : onPlatform && platformProvider?.kind === 'create'
               ? newResourceNoun ? t('newApp.deploy.createResourceAndDeploy', { resource: newResourceNoun }) : t('newApp.deploy.createAndDeploy')
               : t('newApp.deploy.deploy'),
@@ -1570,7 +1583,9 @@ export const DeploymentEnvironmentDraft = React.memo(
         {stepResult}
         {platformNotice}
         {/* The controller's own facts, when it carries any, open under the result; the next press answers them. */}
-        {stepReview ? reviewFacts : null}
+        {reviewingCheckout && stepReview
+          ? <ItemGroup title={t('projects.open.title')} description={stepReview.summary ?? undefined}>{reviewFacts}</ItemGroup>
+          : stepReview ? reviewFacts : null}
         {moreOpen ? <>
           <ItemGroup title={t('newApp.deploy.moreSettings')}>
             <Item testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"
