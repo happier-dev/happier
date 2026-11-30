@@ -137,7 +137,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     const revenueCat = revenueCatConfig ? createRevenueCatClient(revenueCatConfig.secret, deps.fetchImpl) : null;
     registerPolarSessions(app, env, polar);
     registerStarAskRoutes(app, env);
-    registerSupporterRoutes(app, { billingConfigured: polar !== null || revenueCat !== null });
+    registerSupporterRoutes(app, { billingConfigured: polar !== null || revenueCat !== null, env });
     if (!polar && !revenueCat) return;
     registerSupporterDiscordLinks(app, env, deps.fetchImpl);
     registerSupporterPerkRoutes(app, env);

@@ -90,6 +90,7 @@
     "expo-server-sdk": "^3.15.0",
     "fastify": "^5.12.7",
     "fastify-type-provider-zod": "6.1.0",
+    "fflate": "0.8.2",
     "ioredis": "^5.6.1",
     "jsonwebtoken": "^9.0.2",
     "minio": "^8.0.7",

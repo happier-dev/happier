@@ -64,6 +64,7 @@ model Account {
     supporterRing Boolean     @default(false)
 
     SupporterRecord        SupporterRecord?
+    ContributorRecord      ContributorRecord?
     Session                Session[]
     SessionSystemRecord    SessionSystemRecord[]
     AccountPushToken       AccountPushToken[]
@@ -119,9 +120,10 @@ model SupporterRecord {
     number          Int?      @unique
     accountId       String?   @unique
     account         Account?  @relation(fields: [accountId], references: [id], onDelete: SetNull)
-    /// supporter_once | supporter_monthly | plan | github_sponsor | contributor; null while pending.
+    /// supporter_once | supporter_monthly | plan | github_sponsor; null while pending.
+    /// Historical rows may still carry the retired contributor kind.
     kind            String?
-    /// A verified merged-PR grant survives changes in paid status.
+    /// Legacy contributor flag retained for old detached-code lookups.
     contributor     Boolean   @default(false)
     grantedAt       DateTime?
     recurringActive Boolean   @default(false)
@@ -135,6 +137,16 @@ model SupporterRecord {
     discordUserId   String?   @unique
     createdAt       DateTime  @default(now())
     updatedAt       DateTime  @updatedAt
+}
+
+/// A permanent merged-PR grant, numbered independently from financial support.
+model ContributorRecord {
+    number      Int      @id @default(autoincrement())
+    accountId   String   @unique
+    account     Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    githubLogin String?
+    createdAt   DateTime @default(now())
+    updatedAt   DateTime @updatedAt
 }
 
 model AccountSettingsSnapshot {

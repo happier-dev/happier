@@ -7,14 +7,17 @@ import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
 import { buildPlanLadder, cheapestPackPlan, formatMinorAmount, formatPinLimit, formatPlanDate, formatPrice, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, joinPlanNames, billedByLabel, monthlyPrice, nextPlanUp } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
+import { showSupporterCodeSheet } from '@/components/plans/offer/SupporterCodeSheet';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
 import { PlanTextLink } from '@/components/plans/PlanTextLink';
 import { TickRibbon } from '@/components/plans/TickRibbon';
 import { fetchSessionRetentionSummary, type SessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
 import { SUPPORTER_PACK_PERKS, SupporterOfferBlock } from '@/components/plans/offer/SupporterOfferBlock';
-import { SupporterPass } from '@/components/plans/pass/SupporterPass';
+import { useSupporterNumberPreview } from '@/components/plans/offer/useSupporterNumberPreview';
+import { SupporterPass, type SupporterPassCard, type SupporterPassIdentity } from '@/components/plans/pass/SupporterPass';
 import { SupporterPassStylePicker } from '@/components/plans/pass/SupporterPassStylePicker';
+import { PassExportActions, type PassWalletAvailability } from '@/components/plans/pass/PassExportActions';
 import { SupporterCreditsRow } from './SupporterCreditsRow';
 import { showExportSheet } from '@/components/sessions/export/ExportSheet';
 import { showKeepOrLetGoSheet } from '@/components/sessions/keepOrLetGo/KeepOrLetGoSheet';
@@ -31,12 +34,14 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { ITEM_GROUP_CONTAINER_HORIZONTAL_PADDING_PX } from '@/components/ui/lists/itemGroupSpacing';
-import { putSupporterRing } from '@/sync/api/account/apiAccountPlan';
+import { postSupporterCode, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { checkPurchaseAgain, openBillingManage, openPlanCheckout, restoreStorePurchases, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { storage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t, type TranslationKeyNoParams } from '@/text';
+import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 
 import { planSurfaceTitle, usePlanSurfacePresentation } from './usePlanSurfaceVisibility';
 
@@ -106,6 +111,7 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     const historyLimited = entry.data ? entry.data.limits.sessionRetentionDays !== null : false;
     const showHistory = props.plans && (isCloudServer || historyLimited);
     const summaryState = useRetentionSummaryOnOpen(showHistory);
+    const previewNumber = useSupporterNumberPreview();
     const [ribbonWidth, setRibbonWidth] = React.useState(0);
 
     const data = entry.data;
@@ -248,16 +254,19 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     const isSupporter = data.supporter.active && data.supporter.number !== null;
     const supporterOffer = props.supporter ? offers?.supporter ?? null : null;
     const canSupportAgain = Boolean(supporterOffer && canPurchaseSupporterOffer(supporterOffer));
-    // A pass earned by a merged pull request prints its own edition.
-    const supporterEdition = data.supporterKind === 'contributor'
-        ? t('planSurface.passContributorEdition')
-        : t('planSurface.passSupporterEdition');
+    // Contributor passes are their own card (`contributor`), so this pass is always the Supporter edition.
+    const supporterEdition = t('planSurface.passSupporterEdition');
     const packPlan = cloudPlans && accountBilling && offers ? cheapestPackPlan(offers.plans) : null;
     const packPlanPrice = packPlan ? monthlyPrice(packPlan) : null;
     const identity = isSupporter
         ? { number: data.supporter.number!, name: firstName ?? null, sinceMs: data.supporter.since }
         : null;
     const supporterTenure = identity ? formatSupporterTenure(data.supporter) : null;
+    // A Contributor pass has its own number, beside (never instead of) a financial supporter's.
+    const contributorIdentity = data.contributor
+        ? { number: data.contributor.number, name: firstName ?? null, sinceMs: parseSinceMs(data.contributor.since) }
+        : null;
+    const passWidth = compact ? 220 : 230;
     const sessionsPeriod = data.limits.sessionRetentionDays;
     const paidPlanNames = joinPlanNames(ladder.filter((column) => column.price).map((column) => column.name));
 
@@ -352,10 +361,15 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
             {isMember && data.plan ? (
                 <ItemGroup title={t('planSurface.memberTitle')}>
                     <View style={[styles.offerRow, compact ? styles.offerRowCompact : null]} testID="plan-member-block">
-                        <View style={[styles.passColumn, compact ? styles.centerSelf : null]}>
-                            <SupporterPass editionLabel={data.plan.name} identity={identity} width={compact ? 220 : 230} />
-                            {supporterTenure ? <Text style={styles.supporterTenure}>{supporterTenure}</Text> : null}
-                        </View>
+                        <PassColumn
+                            compact={compact}
+                            width={passWidth}
+                            card="supporter"
+                            editionLabel={data.plan.name}
+                            identity={identity}
+                            tenure={supporterTenure}
+                            walletAvailable={data.walletAvailable}
+                        />
                         <View style={styles.memberContent}>
                             {/* The plan leads the column by name, with where it stands right under it. */}
                             <View style={styles.planHeading} testID="plan-member-name">
@@ -411,11 +425,16 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
 
             {!isMember && isSupporter && identity ? (
                 <ItemGroup title={supporterEdition}>
-                    <View style={[styles.offerRow, compact ? styles.offerRowCompact : null]}>
-                        <View style={[styles.passColumn, compact ? styles.centerSelf : null]}>
-                            <SupporterPass editionLabel={supporterEdition} identity={identity} width={compact ? 220 : 230} />
-                            {supporterTenure ? <Text style={styles.supporterTenure}>{supporterTenure}</Text> : null}
-                        </View>
+                    <View style={[styles.offerRow, compact ? styles.offerRowCompact : null]} testID="plan-supporter-block">
+                        <PassColumn
+                            compact={compact}
+                            width={passWidth}
+                            card="supporter"
+                            editionLabel={supporterEdition}
+                            identity={identity}
+                            tenure={supporterTenure}
+                            walletAvailable={data.walletAvailable}
+                        />
                         <View style={styles.memberContent}>
                             <Text style={styles.headline}>
                                 {firstName ? t('planSurface.thankYouName', { name: firstName }) : t('planSurface.thankYou')}
@@ -428,6 +447,41 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                                 </View>
                             ) : null}
                             <SupporterPassStylePicker />
+                        </View>
+                    </View>
+                </ItemGroup>
+            ) : null}
+
+            {/* A Contributor pass is its own block, beside a Supporter or plan pass when someone holds both. */}
+            {contributorIdentity ? (
+                <ItemGroup title={t('planSurface.passContributorEdition')}>
+                    {/*
+                      * Under a Supporter or plan block the wide layout mirrors, so the two passes zigzag
+                      * (Supporter left, Contributor right); a narrow screen keeps the pass on top.
+                      */}
+                    <View
+                        style={[styles.offerRow, compact ? styles.offerRowCompact : (isMember || isSupporter ? styles.offerRowMirrored : null)]}
+                        testID="plan-contributor-block"
+                    >
+                        <PassColumn
+                            compact={compact}
+                            width={passWidth}
+                            card="contributor"
+                            editionLabel={t('planSurface.passContributorEdition')}
+                            identity={contributorIdentity}
+                            tenure={null}
+                            walletAvailable={data.walletAvailable}
+                        />
+                        <View style={styles.memberContent}>
+                            {/* The block above already says thank you, and its picker styles both passes. */}
+                            {isMember || isSupporter ? null : (
+                                <Text style={styles.headline}>
+                                    {firstName ? t('planSurface.thankYouName', { name: firstName }) : t('planSurface.thankYou')}
+                                </Text>
+                            )}
+                            <Text style={styles.body}>{t('planSurface.contributorThanksBody', { number: formatSupporterNumber(contributorIdentity.number) })}</Text>
+                            <View style={styles.grow} />
+                            {isMember || isSupporter ? null : <SupporterPassStylePicker />}
                         </View>
                     </View>
                 </ItemGroup>
@@ -482,7 +536,7 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                 </ItemGroup>
             ) : null}
 
-            {props.supporter && isSupporter ? (
+            {props.supporter && hasSupporterPerks(data) ? (
                 <ItemGroup>
                     <Item
                         testID="plan-supporter-ring"
@@ -492,7 +546,10 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                         showChevron={false}
                         rightElement={<Switch value={data.supporterRing} onValueChange={setRing} accessibilityLabel={t('planSurface.ringTitle')} />}
                     />
+                    {/* The wall lists financial supporters; contributors are credited on /contributors. */}
                     {identity && accountBilling ? <SupporterCreditsRow number={identity.number} /> : null}
+                    {/* Web and desktop only: on iOS and Android a copyable code reads as a licence key to store review. */}
+                    {identity && isCloudServer && Platform.OS === 'web' ? <SupporterCodeCopyRow /> : null}
                     {/* Only where the server has a Discord app set up; elsewhere the link cannot work. */}
                     {data.discordAvailable === true ? <SupporterDiscordLinkRow /> : null}
                 </ItemGroup>
@@ -502,6 +559,7 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                 <ItemGroup title={t('planSurface.supportTitle')}>
                     <SupporterOfferBlock
                         compact={compact}
+                        previewNumber={previewNumber}
                         primary={!cloudPlans}
                         fromLabel={t('planSurface.fromAmount', { amount: formatMinorAmount(supporterOffer.minimumMinor, supporterOffer.currency) })}
                         cloudPlanLine={packPlan && packPlanPrice
@@ -510,6 +568,28 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                         onSupport={canPurchaseSupporterOffer(supporterOffer) ? () => openSupporterSheet(null) : null}
                     />
                 </ItemGroup>
+            ) : null}
+
+            {/*
+              * Ways in for someone who already supports, without the purchase sheet. Web and desktop
+              * only: on iOS and Android a code or an outside claim reads as a licence key to store review.
+              */}
+            {/* GitHub can still earn whichever pass is missing; the group shows while one is. */}
+            {Platform.OS === 'web' && props.supporter && (!isSupporter || !contributorIdentity) ? (
+                <View testID="plan-already-supporter">
+                    <ItemGroup title={t('planSurface.alreadySupporterTitle')}>
+                        {/* A self-hosted server settles supporter codes; Cloud bills the account itself. */}
+                        {!isSupporter && !accountBilling ? (
+                            <Item
+                                testID="plan-already-paste-code"
+                                title={t('planSurface.pasteSupporterCodeRow')}
+                                icon={<Icon name="key" size={22} color={theme.colors.text.secondary} />}
+                                onPress={showSupporterCodeSheet}
+                            />
+                        ) : null}
+                        <SupporterGitHubClaimRow />
+                    </ItemGroup>
+                </View>
             ) : null}
 
             <ItemGroup title={t('planSurface.yourHistoryTitle')}>
@@ -531,6 +611,116 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
         </ItemList>
     );
 });
+
+function parseSinceMs(since: string): number | null {
+    const ms = Date.parse(since);
+    return Number.isFinite(ms) ? ms : null;
+}
+
+/** The pass beside a block, its tenure line, and the row that saves it or adds it to a wallet. */
+function PassColumn(props: Readonly<{
+    compact: boolean;
+    width: number;
+    card: SupporterPassCard;
+    editionLabel: string;
+    identity: SupporterPassIdentity | null;
+    tenure: string | null;
+    walletAvailable: PassWalletAvailability;
+}>) {
+    const passRef = React.useRef<View>(null);
+    return (
+        <View style={[styles.passColumn, props.compact ? styles.centerSelf : null]}>
+            <View ref={passRef} collapsable={false}>
+                <SupporterPass card={props.card} editionLabel={props.editionLabel} identity={props.identity} width={props.width} />
+            </View>
+            {props.tenure ? <Text style={styles.supporterTenure}>{props.tenure}</Text> : null}
+            {props.identity ? (
+                <PassExportActions
+                    card={props.card}
+                    editionLabel={props.editionLabel}
+                    identity={props.identity}
+                    captureTarget={passRef}
+                    walletAvailable={props.walletAvailable}
+                    width={props.width}
+                />
+            ) : null}
+        </View>
+    );
+}
+
+/** A GitHub sponsorship or a merged pull request earns a pass; the claim runs in the browser. */
+function SupporterGitHubClaimRow() {
+    const { theme } = useUnistyles();
+    const actions = React.useMemo(() => createDefaultActionExecutor(), []);
+    const [status, setStatus] = React.useState<'idle' | 'loading' | 'error'>('idle');
+    const claim = React.useCallback(async () => {
+        setStatus('loading');
+        try {
+            const result = await actions.execute('supporter.github.link', {}, { surface: 'ui_button' });
+            setStatus(result.ok ? 'idle' : 'error');
+        } catch {
+            setStatus('error');
+        }
+    }, [actions]);
+
+    return (
+        <>
+            <Item
+                testID="plan-already-github"
+                title={t('planSurface.claimGitHubSponsor')}
+                icon={<Icon name="github-logo" size={22} color={theme.colors.text.secondary} />}
+                loading={status === 'loading'}
+                onPress={status === 'loading' ? undefined : claim}
+            />
+            {status === 'error' ? (
+                <Text style={styles.inlineError} accessibilityRole="alert" testID="plan-already-github-error">
+                    {t('planSurface.checkFailed')}
+                </Text>
+            ) : null}
+        </>
+    );
+}
+
+/** How long "Copied" stays beside the row before it reads as the action again. */
+const COPIED_FEEDBACK_MS = 2000;
+
+function SupporterCodeCopyRow() {
+    const { theme } = useUnistyles();
+    const [status, setStatus] = React.useState<'idle' | 'loading' | 'copied' | 'error'>('idle');
+    React.useEffect(() => {
+        if (status !== 'copied') return undefined;
+        const reset = setTimeout(() => setStatus('idle'), COPIED_FEEDBACK_MS);
+        return () => clearTimeout(reset);
+    }, [status]);
+    const copy = React.useCallback(async () => {
+        setStatus('loading');
+        try {
+            const copied = await setClipboardStringSafe(await postSupporterCode());
+            setStatus(copied ? 'copied' : 'error');
+        } catch {
+            setStatus('error');
+        }
+    }, []);
+
+    return (
+        <>
+            <Item
+                testID="plan-supporter-copy-code"
+                title={t('planSurface.copySupporterCode')}
+                icon={<Icon name="copy" size={22} color={theme.colors.text.secondary} />}
+                detail={status === 'copied' ? t('planSurface.supporterCodeCopied') : undefined}
+                loading={status === 'loading'}
+                showChevron={false}
+                onPress={status === 'loading' ? undefined : copy}
+            />
+            {status === 'error' ? (
+                <Text style={styles.inlineError} accessibilityRole="alert" testID="plan-supporter-copy-code-error">
+                    {t('planSurface.supporterCodeCopyFailed')}
+                </Text>
+            ) : null}
+        </>
+    );
+}
 
 function SupporterDiscordLinkRow() {
     const { theme } = useUnistyles();
@@ -890,6 +1080,9 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         gap: 36,
         padding: 28,
+    },
+    offerRowMirrored: {
+        flexDirection: 'row-reverse',
     },
     offerRowCompact: {
         flexDirection: 'column',

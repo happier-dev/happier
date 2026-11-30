@@ -160,7 +160,6 @@ describe("Polar billing end to end on a real database", () => {
 
     it.each([
         { kind: "supporter_once", number: 701 },
-        { kind: "contributor", number: 702 },
         { kind: "plan", number: 703 },
     ])("keeps the original number when a $kind supporter buys another pack", async ({ kind, number }) => {
         const polar = createFakePolar();
@@ -168,7 +167,7 @@ describe("Polar billing end to end on a real database", () => {
         try {
             const { accountId } = await createAccountWithSessions(0);
             const original = await db.supporterRecord.create({
-                data: { accountId, code: randomUUID().replaceAll("-", ""), grantedAt: new Date(), kind, number, contributor: kind === "contributor" },
+                data: { accountId, code: randomUUID().replaceAll("-", ""), grantedAt: new Date(), kind, number },
             });
             polar.state.orders.push(order(accountId, "supporter", "paid"));
             const refresh = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": accountId } });
@@ -318,6 +317,47 @@ describe("Polar billing end to end on a real database", () => {
         await app.close();
     });
 
+    it("returns the authenticated supporter's existing code and looks up only the supporter grant", async () => {
+        const app = await buildApp(CLOUD_ENV, createFakePolar().fetchImpl);
+        try {
+            const { accountId } = await createAccountWithSessions(0);
+            await db.account.update({ where: { id: accountId }, data: { plan: "plus", planSource: "polar" } });
+            const url = "/v1/supporter/code";
+            const headers = { "x-test-user-id": accountId };
+            const getCode = () => app.inject({ method: "POST", url, headers });
+
+            expect((await app.inject({ method: "POST", url })).statusCode).toBe(401);
+            const missing = await getCode();
+            expect(missing.statusCode).toBe(404);
+            expect(missing.json()).toEqual({ error: "not_found" });
+            const code = randomUUID().replaceAll("-", "");
+            const record = await db.supporterRecord.create({ data: { accountId, code } });
+            expect((await getCode()).statusCode).toBe(404);
+
+            const grantedAt = new Date();
+            await db.supporterRecord.update({
+                where: { id: record.id },
+                data: { number: 200, kind: "plan", grantedAt, recurringActive: true, recurringSince: grantedAt },
+            });
+            for (const response of [await getCode(), await getCode()]) {
+                expect(response.statusCode).toBe(200);
+                expect(response.headers["cache-control"]).toBe("no-store");
+                expect(response.json()).toEqual({ code });
+            }
+            const lookup = await app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } });
+            expect(lookup.statusCode).toBe(200);
+            expect(lookup.json()).toEqual({
+                number: 200, kind: "plan", grantedAt: grantedAt.getTime(), recurringActive: true,
+                recurringSince: grantedAt.getTime(), revokedAt: null,
+            });
+
+            await db.supporterRecord.update({ where: { id: record.id }, data: { revokedAt: new Date() } });
+            expect((await getCode()).statusCode).toBe(404);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("a cross-server Supporter gets a number, and a gift grants neither a ring nor billing access", async () => {
         const polar = createFakePolar();
         const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
@@ -366,10 +406,11 @@ describe("Polar billing end to end on a real database", () => {
         });
         expect(settled.statusCode).toBe(200);
         const plan = AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json());
-        expect(plan.supporter).toMatchObject({ active: true, number: 42 });
-        expect(plan.supporterKind).toBe("contributor");
+        expect(plan.supporter).toMatchObject({ active: false, number: null });
+        expect(plan.contributor).toMatchObject({ number: expect.any(Number) });
+        expect(plan.supporterKind).toBeNull();
         const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json()).supporter;
-        const grantedAt = plan.supporter.since;
+        const grantedAt = Date.now();
         const monthlyFacts = { number: 42, kind: "supporter_monthly", grantedAt, recurringActive: true, revokedAt: null };
         const start = Date.UTC(2026, 2, 1);
         const apply = (facts: Record<string, unknown>) => app.inject({ method: "PUT", url: "/v1/account/supporter", headers, payload: { code, facts } });

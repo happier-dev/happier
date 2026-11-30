@@ -26,6 +26,8 @@ export const SUPPORTER_PACK_PERKS: ReadonlyArray<Readonly<{
 
 export type SupporterOfferBlockProps = Readonly<{
     compact: boolean;
+    /** The Supporter number joining now would give (`nextSupporterNumber`); null previews a blank one. */
+    previewNumber?: number | null;
     /** Primary on a page whose only offer this is (Support Happier); secondary beside plans. */
     primary: boolean;
     /** "From $3, monthly or once", formatted from the server's minimum. */
@@ -57,7 +59,11 @@ export const SupporterOfferBlock = React.memo(function SupporterOfferBlock(props
     return (
         <View style={[styles.block, props.compact ? styles.blockCompact : null]} testID="supporter-offer-block">
             <View style={[styles.passColumn, props.compact ? styles.passCompact : null]}>
-                <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} width={passWidth} />
+                {/* The caption sits tight under the card, so the pass reads as a preview, not as theirs. */}
+                <View style={styles.previewPass}>
+                    <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={props.previewNumber} width={passWidth} />
+                    <Text style={[styles.previewCaption, { maxWidth: passWidth }]}>{t('planSurface.passPreviewCaption')}</Text>
+                </View>
                 {props.compact ? <SupporterPassStylePicker /> : null}
             </View>
             <View style={styles.content}>
@@ -107,6 +113,17 @@ const styles = StyleSheet.create((theme) => ({
     },
     passCompact: {
         alignSelf: 'center',
+    },
+    previewPass: {
+        alignItems: 'center',
+        gap: 8,
+    },
+    previewCaption: {
+        ...Typography.default(),
+        fontSize: 12,
+        lineHeight: 16,
+        color: theme.colors.text.secondary,
+        textAlign: 'center',
     },
     content: {
         flex: 1,

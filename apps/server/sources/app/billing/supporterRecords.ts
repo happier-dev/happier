@@ -7,15 +7,16 @@ import {
     type SupporterRecordFactsV1,
 } from "@happier-dev/protocol";
 
+import { grantContributorInTx } from "@/app/supporter/contributorRecords";
 import type { Tx } from "@/storage/inTx";
 
 /**
  * Owner of `SupporterRecord`, the one supporter fact (plans-and-support PROGRAM, State).
  *
- * On Happier Cloud the sources are billing reconciliation and verified GitHub claims. On other servers the writer is the
- * Account's own `PUT /v1/account/supporter`. `supporter.active` = a record with `number` set and
- * `revokedAt` null. A lapse never revokes; a refund leaving nothing paid does, and a later paid
- * purchase clears it with the same number.
+ * On Happier Cloud the sources are billing reconciliation and verified GitHub sponsorships. Other
+ * servers accept relayed facts from the Account's own `PUT /v1/account/supporter`. An active financial
+ * grant has a number, a financial kind, and no revocation. A refund can revoke it while preserving
+ * its number for a later purchase.
  */
 
 type SupporterRecordRow = Readonly<{
@@ -40,6 +41,13 @@ export const SUPPORTER_RECORD_SELECT = {
     revokedAt: true,
 } as const;
 
+/** The same financial eligibility applies to the wall, the plan and perk routes. */
+export const ACTIVE_FINANCIAL_SUPPORTER = {
+    kind: { in: SupporterKindV1Schema.options },
+    number: { not: null },
+    revokedAt: null,
+};
+
 /** 128 random bits, 32 lowercase hex characters (`SupporterCodeV1Schema`). */
 export function generateSupporterCode(): string {
     return randomBytes(16).toString("hex");
@@ -54,16 +62,16 @@ export async function transferSupporterRecordInTx(tx: Tx, from: string, to: stri
     const sourceWhere = isSupporterCode(from) ? { code: from } : { accountId: from };
     const targetWhere = isSupporterCode(to) ? { code: to } : { accountId: to };
     const [source, target] = await Promise.all([
-        tx.supporterRecord.findUnique({ where: sourceWhere, select: { id: true, number: true, contributor: true } }),
+        tx.supporterRecord.findUnique({ where: sourceWhere, select: { id: true, number: true, kind: true } }),
         tx.supporterRecord.findUnique({ where: targetWhere, select: { id: true, number: true } }),
     ]);
-    if (!source || source.contributor || source.number === null || (target && target.number !== null)) return false;
+    if (!source || source.kind === "contributor" || source.number === null || (target && target.number !== null)) return false;
     const toCode = isSupporterCode(to);
     if (!toCode && !await tx.account.findUnique({ where: { id: to }, select: { id: true } })) return false;
     if (target) await tx.supporterRecord.delete({ where: { id: target.id } });
     await tx.supporterRecord.update({
         where: { id: source.id },
-        data: { accountId: toCode ? null : to, ...(toCode ? { code: to } : {}) },
+        data: { accountId: toCode ? null : to, contributor: false, ...(toCode ? { code: to } : {}) },
     });
     return true;
 }
@@ -72,8 +80,8 @@ export function toSupporterFactsV1(record: SupporterRecordRow): SupporterRecordF
     const kind = SupporterKindV1Schema.safeParse(record.kind);
     return {
         number: record.number,
-        kind: kind.success && kind.data !== "contributor" ? kind.data : null,
-        ...(record.contributor && { contributor: true as const }),
+        kind: kind.data ?? null,
+        ...((record.contributor || record.kind === "contributor") && { contributor: true as const }),
         grantedAt: record.grantedAt?.getTime() ?? null,
         recurringActive: record.recurringActive,
         recurringSince: record.recurringSince?.getTime() ?? null,
@@ -81,8 +89,8 @@ export function toSupporterFactsV1(record: SupporterRecordRow): SupporterRecordF
     };
 }
 
-/** Next permanent number. A concurrent first payment conflicts on the unique index; the caller retries once. */
-async function allocateSupporterNumberInTx(tx: Tx): Promise<number> {
+/** Previews the next permanent number. Billing reserves it only when it writes the grant. */
+export async function readNextSupporterNumberInTx(tx: Tx): Promise<number> {
     const max = await tx.supporterRecord.aggregate({ _max: { number: true } });
     return (max._max.number ?? 0) + 1;
 }
@@ -102,7 +110,7 @@ export type SupporterPurchaseFacts = Readonly<{
 
 /**
  * Applies reconciled provider facts or a verified GitHub grant to one record (Cloud only).
- * Assigns its number once and retains a permanent contributor grant through purchase refunds.
+ * Assigns its financial number once and preserves verified GitHub sponsorships through billing refreshes.
  * Returns whether anything was written.
  */
 export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
@@ -120,28 +128,23 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     // A refunded purchase still reserves its number, shown again if paid later.
     const hasEvidence = facts.earned || facts.revoked;
     if (!existing && !hasEvidence) return { changed: false, revokedNow: false };
-    const contributorGrant = facts.kind === "contributor" && facts.earned;
-    const contributor = contributorGrant || existing?.contributor === true;
-    // An empty provider read cannot restore a refunded purchase. Keep its revocation until
-    // there is positive purchase evidence again.
+    const sponsorClaim = facts.kind === "github_sponsor";
+    const kind = sponsorClaim || existing?.kind === "github_sponsor" ? "github_sponsor" : facts.kind;
+    // An empty provider read cannot restore a refunded purchase. Sponsorship is separate evidence.
     let revokedAt = existing?.revokedAt ?? null;
-    if (contributor || facts.earned) revokedAt = null;
+    if (kind === "github_sponsor" || facts.earned) revokedAt = null;
     else if (facts.revoked) revokedAt ??= params.now;
-    let kind: string = facts.kind;
-    if (contributorGrant && existing && !existing.revokedAt) kind = existing.kind ?? kind;
-    if (facts.revoked && contributor) kind = existing?.kind === "github_sponsor" ? "github_sponsor" : "contributor";
     const grantedAt = facts.firstPurchaseAt ?? params.now;
-    const recurringActive = (contributorGrant ? existing?.recurringActive === true : facts.recurringActive) && revokedAt === null;
-    const recurringSince = recurringActive ? (contributorGrant ? existing?.recurringSince : facts.latestRecurringPurchaseAt) ?? null : null;
+    const recurringActive = revokedAt === null && (sponsorClaim ? existing?.recurringActive === true : facts.recurringActive);
+    const recurringSince = recurringActive ? (sponsorClaim ? existing?.recurringSince : facts.latestRecurringPurchaseAt) ?? null : null;
 
     if (!existing) {
         await tx.supporterRecord.create({
             data: {
                 code: params.code ?? generateSupporterCode(),
                 accountId: params.accountId,
-                number: await allocateSupporterNumberInTx(tx),
+                number: await readNextSupporterNumberInTx(tx),
                 kind,
-                contributor,
                 grantedAt,
                 recurringActive,
                 recurringSince,
@@ -154,16 +157,19 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     const data: {
         number?: number;
         kind?: string;
-        contributor?: boolean;
+        contributor?: false;
         grantedAt?: Date;
         recurringActive?: boolean;
         recurringSince?: Date | null;
         revokedAt?: Date | null;
     } = {};
-    if (hasEvidence && existing.number === null) data.number = await allocateSupporterNumberInTx(tx);
+    // The old contributor-only number was never a financial grant.
+    if (hasEvidence && (existing.number === null || existing.kind === "contributor")) {
+        data.number = await readNextSupporterNumberInTx(tx);
+    }
     if (hasEvidence && existing.kind !== kind) data.kind = kind;
-    if (contributor !== existing.contributor) data.contributor = contributor;
-    if (hasEvidence && existing.grantedAt === null) data.grantedAt = grantedAt;
+    if (hasEvidence && existing.kind === "contributor" && existing.contributor) data.contributor = false;
+    if (hasEvidence && (existing.grantedAt === null || existing.kind === "contributor")) data.grantedAt = grantedAt;
     if (existing.recurringActive !== recurringActive) {
         data.recurringActive = recurringActive;
         data.recurringSince = recurringSince;
@@ -177,7 +183,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
 
 /**
  * Self-hosted write from the Account's own app: a freshly minted code (pending) or the facts the app
- * read from Happier Cloud's lookup for that code. Touches the supporter row only, never the plan.
+ * read from Happier Cloud's lookup for that code. Translate older contributor facts at this boundary.
  */
 export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
     accountId: string;
@@ -187,6 +193,12 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
     const existing = await tx.supporterRecord.findUnique({ where: { accountId: params.accountId }, select: { id: true, ...SUPPORTER_RECORD_SELECT } });
     // A code without facts is pending; re-sending the stored code keeps what it already settled.
     if (!params.facts && existing?.code === params.code) return { changed: false };
+    const legacyContributor = params.facts?.contributor === true && params.facts.number !== null;
+    const contributorGranted = legacyContributor && await grantContributorInTx(tx, {
+        accountId: params.accountId,
+        since: params.facts?.grantedAt != null ? new Date(params.facts.grantedAt) : new Date(),
+    });
+    if (legacyContributor && params.facts?.kind === null) return { changed: contributorGranted };
     const facts = params.facts;
     const recurringActive = facts?.recurringActive === true && facts.revokedAt === null;
     let recurringSince: Date | null = null;
@@ -195,19 +207,17 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
         if (facts.recurringSince === undefined && existing?.code === params.code) recurringSince = existing.recurringSince;
         else if (facts.recurringSince != null) recurringSince = new Date(facts.recurringSince);
     }
-    const sameCode = existing?.code === params.code;
-    const contributor = facts?.contributor === true || (sameCode && existing.contributor);
     const next = {
         code: params.code,
         number: facts?.number ?? null,
-        kind: facts?.kind ?? (contributor ? "contributor" : null),
-        contributor,
+        kind: facts?.kind ?? null,
+        contributor: false,
         grantedAt: facts?.grantedAt != null ? new Date(facts.grantedAt) : null,
         recurringActive,
         recurringSince,
         revokedAt: facts?.revokedAt != null ? new Date(facts.revokedAt) : null,
     };
-    if (existing && sameSupporterRow(existing, next)) return { changed: false };
+    if (existing && sameSupporterRow(existing, next)) return { changed: contributorGranted };
     if (existing) {
         await tx.supporterRecord.update({ where: { id: existing.id }, data: next });
     } else {

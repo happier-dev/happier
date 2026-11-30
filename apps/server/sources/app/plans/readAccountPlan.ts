@@ -2,8 +2,10 @@ import { PlanDefinitionV1Schema, SupporterKindV1Schema, SupporterOfferV1Schema, 
 
 import { readPolarConfig } from "@/app/billing/polarClient";
 import { readRevenueCatConfig } from "@/app/billing/revenueCatClient";
+import { ACTIVE_FINANCIAL_SUPPORTER, readNextSupporterNumberInTx } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
 import { readDiscordConfig } from "@/app/supporter/supporterDiscord";
+import { readWalletConfig } from "@/app/supporter/wallet/walletConfig";
 import type { Tx } from "@/storage/inTx";
 
 import { resolveAccountPlan, resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
@@ -12,9 +14,9 @@ import { defaultSupporterOffer, PUBLIC_SUPPORTER_PORTAL_URL } from "./plansConfi
 export type PlanDisplayBits = Readonly<{ plans: boolean; supporter: boolean }>;
 
 /**
- * Builds `GET /v1/account/plan` for one Account: 1 Account read, 1 pin count, 1 supporter-record
- * read. Offers follow the display bits: plan offers only with `plans`, the Supporter offer only with
- * `supporter` (falling back to public defaults on a server with no configured offer).
+ * Builds `GET /v1/account/plan` with one Account read, one pin count, and one read per grant.
+ * Billing servers also preview the next number when no active financial number is shown.
+ * Plan and Supporter offers follow their display bits. The Supporter offer falls back to public defaults.
  */
 export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     accountId: string;
@@ -23,15 +25,19 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     now?: Date;
 }>): Promise<AccountPlanResponseV1 | null> {
     const now = params.now ?? new Date();
-    const [account, pinnedSessions, record] = await Promise.all([
+    const [account, pinnedSessions, record, contributor] = await Promise.all([
         tx.account.findUnique({
             where: { id: params.accountId },
             select: { plan: true, planSource: true, planEndsAt: true, planRenews: true, supporterRing: true },
         }),
         countAccountPinsInTx(tx, params.accountId),
         tx.supporterRecord.findUnique({
+            where: { accountId: params.accountId, AND: ACTIVE_FINANCIAL_SUPPORTER },
+            select: { number: true, kind: true, grantedAt: true, recurringSince: true },
+        }),
+        tx.contributorRecord.findUnique({
             where: { accountId: params.accountId },
-            select: { number: true, kind: true, grantedAt: true, revokedAt: true, recurringSince: true },
+            select: { number: true, createdAt: true },
         }),
     ]);
     if (!account) return null;
@@ -39,13 +45,13 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const table = resolveLimitTable(params.env);
     const resolved = resolveAccountPlan({ account, table, now });
     const endsAt = account.planEndsAt?.getTime() ?? null;
-    const supporterActive = record !== null && record.number !== null && record.revokedAt === null;
     const config = table.ok ? table.config : null;
     const billingReference = readPolarConfig(params.env) || readRevenueCatConfig(params.env) ? "account" : "supporter_code";
     const publicSupporterCheckout = billingReference === "supporter_code" && !config?.supporter;
     const supporterOffer = params.bits.supporter
         ? config?.supporter ?? defaultSupporterOffer(publicSupporterCheckout)
         : null;
+    const wallet = readWalletConfig(params.env);
 
     return {
         plan: resolved.plan
@@ -64,14 +70,19 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         limits: table.ok ? resolved.limits : UNLIMITED_ACCOUNT_LIMITS,
         usage: { pinnedSessions, artifactStorageBytes: null },
         supporter: {
-            active: supporterActive,
-            since: supporterActive ? record.grantedAt?.getTime() ?? null : null,
-            number: supporterActive ? record.number : null,
-            recurringSince: supporterActive ? record.recurringSince?.getTime() ?? null : null,
+            active: record !== null,
+            since: record?.grantedAt?.getTime() ?? null,
+            number: record?.number ?? null,
+            recurringSince: record?.recurringSince?.getTime() ?? null,
         },
+        ...(billingReference === "account" && record?.number == null && {
+            nextSupporterNumber: await readNextSupporterNumberInTx(tx),
+        }),
         supporterRing: account.supporterRing,
-        supporterKind: supporterActive ? SupporterKindV1Schema.safeParse(record.kind).data ?? null : null,
+        contributor: contributor ? { number: contributor.number, since: contributor.createdAt.toISOString() } : null,
+        supporterKind: SupporterKindV1Schema.safeParse(record?.kind).data ?? null,
         discordAvailable: readDiscordConfig(params.env) !== null,
+        walletAvailable: { apple: wallet.apple !== null, google: wallet.google !== null },
         offers: {
             baseLimits: params.bits.plans && table.ok ? table.base : null,
             graceDays: table.ok ? table.graceDays : 0,

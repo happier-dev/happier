@@ -25,6 +25,9 @@ import {
     type PassPalette,
 } from './passArt';
 import { passArtKey, passArtSpec, type PassArtGradient, type PassArtLayer, type PassPaint } from './passArtStyles';
+import { PASS_WORDMARK, passLink, passMetrics, type SupporterPassCard } from './passFace';
+
+export type { SupporterPassCard } from './passFace';
 
 export type SupporterPassIdentity = Readonly<{
     number: number;
@@ -33,38 +36,19 @@ export type SupporterPassIdentity = Readonly<{
 }>;
 
 export type SupporterPassProps = Readonly<{
-    /** The edition's printed name: the plan name from the server, or "Supporter". */
+    /** The edition's printed name: the plan name from the server, "Supporter" or "Contributor". */
     editionLabel: string;
-    /** Null draws the blank pass someone sees before joining: no number and no code. */
+    /** Defaults to the Supporter card. */
+    card?: SupporterPassCard;
+    /** Null draws the blank pass someone sees before joining: no code, and no number unless previewed. */
     identity: SupporterPassIdentity | null;
+    /**
+     * On a pass with no identity: the number it would carry if they joined now, printed in the number
+     * slot so they see the card they would receive. No code is drawn until the number is theirs.
+     */
+    previewNumber?: number | null;
     width: number;
 }>;
-
-/** The wordmark is the product's logotype, printed on the object like the mark beside it. */
-const WORDMARK = 'happier';
-const PASS_ASPECT_RATIO = 0.72;
-const SUPPORTER_PAGE_ORIGIN = 'https://happier.dev/s/';
-
-
-/** Every size on the pass is a fraction of its width, so it aligns at 120 px and at 360 px. */
-function passMetrics(width: number) {
-    return {
-        height: width / PASS_ASPECT_RATIO,
-        radius: width * 0.069,
-        inset: width * 0.077,
-        rowGap: width * 0.062,
-        mark: width * 0.077,
-        headerGap: width * 0.031,
-        wordmark: width * 0.058,
-        label: width * 0.034,
-        number: width * 0.154,
-        field: width * 0.05,
-        qr: width * 0.3,
-        qrPad: width * 0.023,
-        url: width * 0.031,
-        bareMark: width * 0.16,
-    };
-}
 
 const PassMark = React.memo(function PassMark(props: Readonly<{ size: number; palette: PassPalette; opacity?: number }>) {
     return (
@@ -194,13 +178,16 @@ const ART_STYLE = { position: 'absolute', left: 0, top: 0 } as const;
 
 function PassFace(props: Readonly<{
     palette: PassPalette;
+    card: SupporterPassCard;
     editionLabel: string;
     identity: SupporterPassIdentity | null;
+    previewNumber: number | null;
     width: number;
 }>) {
     const m = passMetrics(props.width);
     const { palette, identity } = props;
     const number = identity ? formatSupporterNumber(identity.number) : null;
+    const link = number ? passLink(props.card, number) : null;
     const labelStyle = {
         ...Typography.mono(),
         fontSize: m.label,
@@ -221,13 +208,13 @@ function PassFace(props: Readonly<{
             <View style={{ flexDirection: 'row', alignItems: 'center', height: m.mark, gap: m.headerGap }}>
                 <PassMark size={m.mark} palette={palette} />
                 <Text allowFontScaling={false} style={{ ...Typography.default('semiBold'), fontSize: m.wordmark, lineHeight: m.wordmark, letterSpacing: -m.wordmark * 0.02, color: palette.foreground }}>
-                    {WORDMARK}
+                    {PASS_WORDMARK}
                 </Text>
                 <View style={{ flex: 1 }} />
                 <Text allowFontScaling={false} style={[labelStyle, { opacity: 0.7 }]}>{props.editionLabel}</Text>
             </View>
             <View>
-                <Text allowFontScaling={false} style={labelStyle}>{t('planSurface.passSupporterNo')}</Text>
+                <Text allowFontScaling={false} style={labelStyle}>{t(props.card === 'contributor' ? 'planSurface.passContributorNo' : 'planSurface.passSupporterNo')}</Text>
                 <Text
                     allowFontScaling={false}
                     style={{
@@ -237,39 +224,39 @@ function PassFace(props: Readonly<{
                         letterSpacing: -m.number * 0.035,
                         fontVariant: ['tabular-nums'],
                         color: palette.foreground,
-                        marginTop: props.width * 0.015,
+                        marginTop: m.numberGap,
                     }}
                 >
-                    {number ?? '····'}
+                    {number ?? (props.previewNumber ? formatSupporterNumber(props.previewNumber) : '····')}
                 </Text>
             </View>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: props.width * 0.06 }}>
-                <View style={{ flexShrink: 1, gap: props.width * 0.015 }}>
+                <View style={{ flexShrink: 1, gap: m.fieldGap }}>
                     <Text allowFontScaling={false} style={labelStyle}>{t('planSurface.passName')}</Text>
                     <Text allowFontScaling={false} numberOfLines={1} style={valueStyle}>
                         {identity?.name ?? t('planSurface.passYou')}
                     </Text>
                 </View>
-                <View style={{ alignItems: 'flex-end', gap: props.width * 0.015 }}>
+                <View style={{ alignItems: 'flex-end', gap: m.fieldGap }}>
                     <Text allowFontScaling={false} style={labelStyle}>{t('planSurface.passSince')}</Text>
                     <Text allowFontScaling={false} style={valueStyle}>
                         {identity?.sinceMs ? formatMonthYear(identity.sinceMs) : t('planSurface.passToday')}
                     </Text>
                 </View>
             </View>
-            <View style={{ flex: 1, justifyContent: 'flex-end', alignItems: 'center', gap: props.width * 0.02 }}>
-                {number ? (
+            <View style={{ flex: 1, justifyContent: 'flex-end', alignItems: 'center', gap: m.qrGap }}>
+                {link ? (
                     <>
                         <View style={{ width: m.qr, height: m.qr, padding: m.qrPad, borderRadius: m.qrPad, backgroundColor: palette.qrBackground }}>
                             <QRCode
-                                data={`${SUPPORTER_PAGE_ORIGIN}${number}`}
+                                data={link.url}
                                 size={m.qr - m.qrPad * 2}
                                 foregroundColor={palette.qrForeground}
                                 backgroundColor={palette.qrBackground}
                             />
                         </View>
                         <Text allowFontScaling={false} style={{ ...Typography.mono(), fontSize: m.url, color: palette.foreground, opacity: 0.55 }}>
-                            {`happier.dev/s/${number}`}
+                            {link.label}
                         </Text>
                     </>
                 ) : (
@@ -367,8 +354,15 @@ export const SupporterPass = React.memo(function SupporterPass(props: SupporterP
             ]}
         >
             <View style={frame} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-                <PassArt style={style} material={material} number={shownIdentity?.number ?? null} width={props.width} height={m.height} />
-                <PassFace palette={palette} editionLabel={props.editionLabel} identity={shownIdentity} width={props.width} />
+                <PassArt style={style} material={material} number={shownIdentity?.number ?? props.previewNumber ?? null} width={props.width} height={m.height} />
+                <PassFace
+                    palette={palette}
+                    card={props.card ?? 'supporter'}
+                    editionLabel={props.editionLabel}
+                    identity={shownIdentity}
+                    previewNumber={shownIdentity ? null : props.previewNumber ?? null}
+                    width={props.width}
+                />
             </View>
         </Animated.View>
     );

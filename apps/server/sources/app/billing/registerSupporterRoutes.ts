@@ -1,6 +1,7 @@
 import {
     AccountSupporterPutRequestV1Schema,
     AccountSupporterResponseV1Schema,
+    SupporterCodeV1Schema,
     SupporterLookupRequestV1Schema,
     SupporterLookupResponseV1Schema,
 } from "@happier-dev/protocol";
@@ -10,17 +11,19 @@ import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx } from "@/app/plans/accountPlanState";
+import { registerSupporterWalletRoutes } from "@/app/supporter/wallet/registerSupporterWalletRoutes";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
-import { SUPPORTER_RECORD_SELECT, toSupporterFactsV1, writeAccountSupporterRecordInTx } from "./supporterRecords";
+import { ACTIVE_FINANCIAL_SUPPORTER, SUPPORTER_RECORD_SELECT, toSupporterFactsV1, writeAccountSupporterRecordInTx } from "./supporterRecords";
 
 /**
  * Supporter identity routes (plan 03 M9, M10). Proof rule: a session for the Account's own record,
  * or the random code in a request body (never a URL, since request URLs are logged).
  */
-export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billingConfigured: boolean }>): void {
+export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billingConfigured: boolean; env: NodeJS.ProcessEnv }>): void {
     const gated = createServerFeatureGatedRouteApp(app, "supporter");
+    registerSupporterWalletRoutes(gated, params.env);
 
     // The session's own record, with its code (the app carries it to another server). Not an Action.
     gated.get("/v1/account/supporter", {
@@ -29,6 +32,24 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
     }, async (request, reply) => {
         const record = await db.supporterRecord.findUnique({ where: { accountId: request.userId }, select: { ...SUPPORTER_RECORD_SELECT, publicName: true } });
         return reply.send({ record: record ? { ...toSupporterFactsV1(record), code: record.code, publicName: record.publicName } : null });
+    });
+
+    // Export the existing bearer code for the signed-in account's active financial grant.
+    gated.post("/v1/supporter/code", {
+        preHandler: app.authenticate,
+        schema: {
+            response: {
+                200: z.object({ code: SupporterCodeV1Schema }),
+                404: z.object({ error: z.literal("not_found") }),
+            },
+        },
+    }, async (request, reply) => {
+        const record = await db.supporterRecord.findUnique({
+            where: { accountId: request.userId, AND: ACTIVE_FINANCIAL_SUPPORTER },
+            select: { code: true },
+        });
+        if (!record) return reply.code(404).send({ error: "not_found" });
+        return reply.header("cache-control", "no-store").send(record);
     });
 
     // Self-hosted only: the app stores a minted code, then the facts Happier Cloud's lookup returned.
@@ -65,7 +86,7 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
     });
 
     // `supporter.ring.set`: the person's own consent to show the ring to others. Only their own
-    // session writes true (a purchase never does, so a gift marks nobody), and only while a supporter.
+    // session writes true (a purchase never does, so a gift marks nobody), and only with a Supporter or Contributor pass.
     gated.put("/v1/account/supporter/ring", {
         preHandler: app.authenticate,
         schema: {
@@ -79,8 +100,12 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
         const { visible } = request.body as { visible: boolean };
         const result = await inTx(async (tx) => {
             if (visible) {
-                const record = await tx.supporterRecord.findUnique({ where: { accountId: request.userId }, select: { number: true, revokedAt: true } });
-                if (!record || record.number === null || record.revokedAt !== null) return "not_a_supporter" as const;
+                const accountId = request.userId;
+                const [supporter, contributor] = await Promise.all([
+                    tx.supporterRecord.findUnique({ where: { accountId, AND: ACTIVE_FINANCIAL_SUPPORTER }, select: { id: true } }),
+                    tx.contributorRecord.findUnique({ where: { accountId }, select: { number: true } }),
+                ]);
+                if (!supporter && !contributor) return "not_a_supporter" as const;
             }
             await writeAccountPlanStateInTx(tx, request.userId, { supporterRing: visible });
             return "ok" as const;

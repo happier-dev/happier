@@ -24,6 +24,8 @@ import { SupporterPassStylePicker } from '../pass/SupporterPassStylePicker';
 import { SupporterThanksForAccount } from './SupporterThanks';
 import { AmountPicker, resolveAmountMinor, type AmountChoice } from './AmountPicker';
 import { SupporterPackPerkGrid } from './SupporterOfferBlock';
+import { supporterCodeErrorMessage } from './SupporterCodeSheet';
+import { useSupporterNumberPreview } from './useSupporterNumberPreview';
 
 type Interval = 'monthly' | 'once';
 
@@ -98,6 +100,8 @@ export function OfferSheet(props: OfferSheetProps) {
     }, [hosted, offer, props.accountId]);
 
     const supporter = useAccountPlanValue(selectSupporterIdentity);
+    // The preview pass carries the number this purchase would give, when the server can say.
+    const nextNumber = useSupporterNumberPreview();
     const joined = supporter?.active === true && supporter.number !== null;
     // Set only by this sheet's own purchase: a checkout it opened or a code it applied.
     const [purchaseStarted, setPurchaseStarted] = React.useState(false);
@@ -153,10 +157,7 @@ export function OfferSheet(props: OfferSheetProps) {
         const result = await applySupporterCode(code);
         setBusy(false);
         if (result === 'applied') setPurchaseStarted(true);
-        if (result === 'invalid') setError(t('planSurface.codeInvalid'));
-        else if (result === 'not_found') setError(t('planSurface.codeNotFound'));
-        else if (result === 'conflict') setError(t('planSurface.codeConflict'));
-        else if (result === 'failed') setError(t('planSurface.checkFailed'));
+        else setError(supporterCodeErrorMessage(result));
     }, [code]);
 
     // The thank-you is a full-screen moment with its own stage, so it drops the card frame.
@@ -191,7 +192,7 @@ export function OfferSheet(props: OfferSheetProps) {
         return (
             <View style={styles.body} testID="supporter-pending">
                 <View style={styles.passRow}>
-                    <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} width={180} />
+                    <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={nextNumber} width={180} />
                 </View>
                 {error ? <Text style={styles.error}>{error}</Text> : null}
                 <View style={styles.actions}>
@@ -206,7 +207,7 @@ export function OfferSheet(props: OfferSheetProps) {
         <View style={styles.body} testID="supporter-choose">
             <View style={[styles.hero, wide ? styles.heroWide : null]} testID="supporter-offer-hero">
                 <View style={styles.heroPass}>
-                    <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} width={wide ? 210 : 180} />
+                    <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={nextNumber} width={wide ? 210 : 180} />
                     {wide ? null : <SupporterPassStylePicker />}
                 </View>
                 <View style={[styles.heroText, wide ? styles.heroTextWide : null]}>

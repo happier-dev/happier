@@ -37,8 +37,8 @@ function nativeModule(current: string | null = null) {
     };
 }
 
-const SUPPORTER = { supporterActive: true, supporterIconsOffered: true };
-const FREE = { supporterActive: false, supporterIconsOffered: true };
+const SUPPORTER = { supporterPerks: true, supporterIconsOffered: true };
+const FREE = { supporterPerks: false, supporterIconsOffered: true };
 
 afterEach(() => {
     nativeModules.current = null;
@@ -83,11 +83,11 @@ describe('app icon choice', () => {
     it('shows only the two free icons where the server offers no Supporter pack', async () => {
         nativeModules.current = nativeModule('Gold');
         const { listAppIcons, setAppIcon } = await load('android');
-        const listed = await listAppIcons({ supporterActive: false, supporterIconsOffered: false });
+        const listed = await listAppIcons({ supporterPerks: false, supporterIconsOffered: false });
         expect(listed.icons.map((icon) => icon.id)).toEqual(['default', 'night']);
         // The icon already on the device stays as it is (accepted imperfection 2).
         expect(listed.currentIconId).toBe('gold');
-        expect(await setAppIcon('gold', { supporterActive: false, supporterIconsOffered: false }))
+        expect(await setAppIcon('gold', { supporterPerks: false, supporterIconsOffered: false }))
             .toEqual({ ok: false, errorCode: 'supporter_required' });
     });
 

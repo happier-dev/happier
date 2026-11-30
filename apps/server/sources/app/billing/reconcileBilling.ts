@@ -199,7 +199,10 @@ async function readAndApplyBillingFacts(refs: readonly string[], deps: Reconcile
             changed ||= supporter.changed;
             if (!account) continue;
             const planColumns = nextPlanColumns(account, facts.plan, now);
-            const clearRing = supporter.revokedNow || id === movedFrom;
+            const lostSupporter = supporter.revokedNow || id === movedFrom;
+            const clearRing = lostSupporter && !await tx.contributorRecord.findUnique({
+                where: { accountId: account.id }, select: { number: true },
+            });
             const plan = await writeAccountPlanStateInTx(tx, account.id, {
                 ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
             });

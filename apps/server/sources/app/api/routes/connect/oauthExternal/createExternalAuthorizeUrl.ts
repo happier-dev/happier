@@ -42,7 +42,7 @@ type ExternalAuthorizeFlowParams =
           provider: Pick<OAuthFlowProvider, "resolveAuthorizeUrl">;
           env: NodeJS.ProcessEnv;
           scope: string;
-          supporterDiscord: { id: string; accountId: string | null; codeDigest: string | null } | null;
+          supporterDiscord: { id: string | null; accountId: string | null; codeDigest: string | null } | null;
       }>;
 
 export async function createExternalAuthorizeUrl(params: ExternalAuthorizeFlowParams): Promise<string | null> {

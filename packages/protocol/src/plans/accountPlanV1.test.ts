@@ -18,6 +18,15 @@ const legacyResponse = {
 };
 
 describe('AccountPlanResponseV1Schema', () => {
+  it('accepts an optional positive integer next supporter number', () => {
+    expect(AccountPlanResponseV1Schema.parse(legacyResponse)).toEqual(legacyResponse);
+    const response = { ...legacyResponse, nextSupporterNumber: 3 };
+    expect(AccountPlanResponseV1Schema.parse(response)).toEqual(response);
+    for (const nextSupporterNumber of [0, -1, 1.5]) {
+      expect(AccountPlanResponseV1Schema.safeParse({ ...legacyResponse, nextSupporterNumber }).success).toBe(false);
+    }
+  });
+
   it('preserves Discord availability while accepting legacy responses without it', () => {
     expect(AccountPlanResponseV1Schema.parse(legacyResponse)).toEqual(legacyResponse);
     for (const discordAvailable of [false, true]) {
@@ -26,9 +35,17 @@ describe('AccountPlanResponseV1Schema', () => {
     }
   });
 
-  it('preserves the Contributor edition and the backward-compatible detached-code facts', () => {
-    const response = { ...legacyResponse, supporterKind: 'contributor' };
+  it('accepts older responses and requires a boolean for each Wallet provider when advertised', () => {
+    expect(AccountPlanResponseV1Schema.parse(legacyResponse)).toEqual(legacyResponse);
+    const response = { ...legacyResponse, walletAvailable: { apple: true, google: false } };
     expect(AccountPlanResponseV1Schema.parse(response)).toEqual(response);
+    expect(AccountPlanResponseV1Schema.safeParse({ ...response, walletAvailable: { apple: true } }).success).toBe(false);
+  });
+
+  it('preserves an independent Contributor pass and accepts legacy detached-code facts', () => {
+    const response = { ...legacyResponse, supporterKind: null, contributor: { number: 1, since: '2026-11-29T00:00:00.000Z' } };
+    expect(AccountPlanResponseV1Schema.parse(response)).toEqual(response);
+    expect(AccountPlanResponseV1Schema.parse({ ...legacyResponse, supporterKind: 'contributor' }).supporterKind).toBeNull();
     const facts = { number: 42, kind: null, grantedAt: 1, recurringActive: false, revokedAt: null };
     expect(SupporterRecordFactsV1Schema.parse(facts)).toEqual(facts);
     expect(SupporterRecordFactsV1Schema.parse({ ...facts, contributor: true })).toEqual({ ...facts, contributor: true });

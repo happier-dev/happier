@@ -69,6 +69,35 @@ describe("Account plan state on a real database", () => {
         return response;
     }
 
+    it("previews the next financial supporter number on a billing server until the account has one", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
+        expect(await db.supporterRecord.count()).toBe(0);
+        delete process.env.POLAR_ACCESS_TOKEN;
+        delete process.env.REVENUECAT_SECRET_KEY;
+        const readPlan = async () => {
+            const response = await getPlan(account.id);
+            expect(response.statusCode).toBe(200);
+            return AccountPlanResponseV1Schema.parse(response.json());
+        };
+        expect(await readPlan()).not.toHaveProperty("nextSupporterNumber");
+
+        process.env.POLAR_ACCESS_TOKEN = "test-sandbox-token";
+        process.env.POLAR_SERVER = "sandbox";
+        expect((await readPlan()).nextSupporterNumber).toBe(1);
+
+        await db.supporterRecord.create({
+            data: { code: randomUUID().replaceAll("-", ""), number: 80, kind: "supporter_once", revokedAt: new Date() },
+        });
+        expect((await readPlan()).nextSupporterNumber).toBe(81);
+
+        await db.supporterRecord.create({
+            data: { accountId: account.id, code: randomUUID().replaceAll("-", ""), number: 81, kind: "supporter_once" },
+        });
+        const plan = await readPlan();
+        expect(plan.supporter.number).toBe(81);
+        expect(plan).not.toHaveProperty("nextSupporterNumber");
+    });
+
     it("writes a real change once and a replay writes and publishes nothing", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const next = { plan: "plus", planSource: "polar" as const, planEndsAt: new Date(Date.now() + 30 * DAY_MS), planRenews: true };

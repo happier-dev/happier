@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { ACTIVE_FINANCIAL_SUPPORTER } from "@/app/billing/supporterRecords";
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 
@@ -21,9 +22,9 @@ export async function readSupporterProof(
 }
 
 /** A code can address only a detached Cloud record. An attached record requires its own session. */
-export async function findPerkRecord(tx: Tx, proof: SupporterProof) {
-    if (proof.accountId) return tx.supporterRecord.findUnique({ where: { accountId: proof.accountId } });
-    if (proof.code) return tx.supporterRecord.findFirst({ where: { code: proof.code, accountId: null } });
+export async function findPerkRecord(tx: Tx, proof: SupporterProof, eligibility?: typeof ACTIVE_FINANCIAL_SUPPORTER) {
+    if (proof.accountId) return tx.supporterRecord.findUnique({ where: { accountId: proof.accountId, AND: eligibility } });
+    if (proof.code) return tx.supporterRecord.findFirst({ where: { ...eligibility, code: proof.code, accountId: null } });
     return null;
 }
 
@@ -52,8 +53,8 @@ export function registerSupporterPerkRoutes(app: Fastify, env: NodeJS.ProcessEnv
         const proof = await readSupporterProof(() => app.authenticate(request, reply), () => request.userId, code);
         if (!proof || reply.sent) return;
         const updated = await inTx(async (tx) => {
-            const row = await findPerkRecord(tx, proof);
-            if (!row || row.number === null || row.revokedAt !== null) return false;
+            const row = await findPerkRecord(tx, proof, ACTIVE_FINANCIAL_SUPPORTER);
+            if (!row) return false;
             const data = {
                 ...(patch.publicName !== undefined && (patch.publicName !== row.publicName || row.publicNameSource !== "manual")
                     ? { publicName: patch.publicName, publicNameSource: "manual" } : {}),
@@ -72,7 +73,7 @@ export function registerSupporterPerkRoutes(app: Fastify, env: NodeJS.ProcessEnv
         },
     }, async (_request, reply) => {
         const rows = await db.supporterRecord.findMany({
-            where: { number: { not: null }, revokedAt: null },
+            where: ACTIVE_FINANCIAL_SUPPORTER,
             orderBy: { number: "asc" },
             select: { number: true, publicName: true, githubLogin: true },
         });

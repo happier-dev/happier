@@ -19,15 +19,14 @@ export const SupporterKindV1Schema = lazySchema(() => z.enum([
   'supporter_monthly',
   'plan',
   'github_sponsor',
-  'contributor',
 ]));
 export type SupporterKindV1 = z.infer<typeof SupporterKindV1Schema>;
 
 /** Public facts about a supporter record. `number` null = pending (code minted, nothing paid yet). */
 export const SupporterRecordFactsV1Schema = lazySchema(() => z.object({
   number: z.number().int().min(1).nullable(),
-  // Older clients parse this field as a closed enum. Carry contributor grants beside it.
-  kind: SupporterKindV1Schema.exclude(['contributor']).nullable(),
+  kind: SupporterKindV1Schema.nullable(),
+  /** Legacy detached-code grants sent by older servers. */
   contributor: z.literal(true).optional(),
   grantedAt: z.number().int().nullable(),
   recurringActive: z.boolean(),

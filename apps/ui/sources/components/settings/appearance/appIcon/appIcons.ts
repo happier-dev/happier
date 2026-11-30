@@ -38,8 +38,8 @@ export function findAppIconByNativeName(nativeName: string | null): AppIconDefin
 export type AppIconAvailability = Readonly<{ icon: AppIconDefinition; locked: boolean }>;
 
 export type AppIconEntitlement = Readonly<{
-    /** `supporter.active` from the account plan read; false when unknown. */
-    supporterActive: boolean;
+    /** The Supporter perks (`hasSupporterPerks`) from the account plan read; false when unknown. */
+    supporterPerks: boolean;
     /** The Supporter offer exists on this server (`plans` or `supporter` bit). Off: the six are not shown. */
     supporterIconsOffered: boolean;
 }>;
@@ -51,5 +51,5 @@ export type AppIconEntitlement = Readonly<{
 export function resolveAppIconAvailability(entitlement: AppIconEntitlement): readonly AppIconAvailability[] {
     return APP_ICONS
         .filter((icon) => icon.access === 'everyone' || entitlement.supporterIconsOffered)
-        .map((icon) => ({ icon, locked: icon.access === 'supporter' && !entitlement.supporterActive }));
+        .map((icon) => ({ icon, locked: icon.access === 'supporter' && !entitlement.supporterPerks }));
 }

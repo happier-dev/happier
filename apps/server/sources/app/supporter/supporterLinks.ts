@@ -5,12 +5,13 @@ import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { readPolarConfig } from "@/app/billing/polarClient";
 import { readRevenueCatConfig } from "@/app/billing/revenueCatClient";
-import { applySupporterPurchaseFactsInTx } from "@/app/billing/supporterRecords";
+import { ACTIVE_FINANCIAL_SUPPORTER, applySupporterPurchaseFactsInTx } from "@/app/billing/supporterRecords";
 import { githubOAuthProvider } from "@/app/oauth/providers/github";
 import { markAccountChangedForPlanInTx } from "@/app/plans/accountPlanState";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
+import { grantContributorInTx } from "./contributorRecords";
 import { readGitHubContributor } from "./readGitHubContributor";
 import { DEFAULT_PLAN_RETURN_URL, supporterOAuthStartSchema } from "./supporterOAuthReturn";
 import { findPerkRecord, readSupporterProof, type SupporterProof } from "./supporterPerks";
@@ -23,6 +24,8 @@ const sponsorshipQuery = `
             login
             sponsorshipsAsSponsor(activeOnly: false, maintainerLogins: $maintainers, first: 100, after: $after) {
                 nodes {
+                    isActive
+                    isOneTimePayment
                     privacyLevel
                     sponsorable {
                         ... on Organization { login }
@@ -40,6 +43,8 @@ const githubResponse = z.object({
             login: z.string().regex(/^[a-zA-Z\d-]{1,39}$/),
             sponsorshipsAsSponsor: z.object({
                 nodes: z.array(z.object({
+                    isActive: z.boolean(),
+                    isOneTimePayment: z.boolean(),
                     privacyLevel: z.enum(["PRIVATE", "PUBLIC"]),
                     sponsorable: z.object({ login: z.string() }),
                 }).nullable()),
@@ -68,7 +73,7 @@ async function readGitHubSponsorship(accessToken: string): Promise<{ login: stri
         if (errors?.length) throw new Error("GitHub sponsorship could not be read");
         const { login, sponsorshipsAsSponsor: { nodes, pageInfo } } = data.viewer;
         for (const node of nodes) {
-            if (!node || !sponsorRecipients.includes(node.sponsorable.login.toLowerCase())) continue;
+            if (!node || (!node.isActive && !node.isOneTimePayment) || !sponsorRecipients.includes(node.sponsorable.login.toLowerCase())) continue;
             if (node.privacyLevel === "PRIVATE") return { login, privacy: "PRIVATE" };
             privacy = "PUBLIC";
         }
@@ -82,10 +87,12 @@ export function supporterPerksConfigured(env: NodeJS.ProcessEnv): boolean {
     return Boolean(readPolarConfig(env) || readRevenueCatConfig(env));
 }
 
-export function supporterGitHubResult(linked: "sponsor" | "supporter" | "none" | "error", returnUrl?: string): string {
+type GitHubClaimResult = "sponsor" | "supporter" | "contributor" | "none";
+
+export function supporterGitHubResult(linked: GitHubClaimResult | "error", returnUrl?: string): string {
     const url = new URL(returnUrl ?? "https://happier.dev/supporters");
     url.searchParams.set("linked", linked);
-    if (returnUrl) url.searchParams.set("github", linked === "sponsor" || linked === "supporter" ? "claimed" : linked);
+    if (returnUrl) url.searchParams.set("github", linked === "none" || linked === "error" ? linked : "claimed");
     return url.href;
 }
 
@@ -103,8 +110,7 @@ export function registerSupporterGitHubStart(app: Fastify, env: NodeJS.ProcessEn
         const { code, publishGitHubLogin, returnUrl = DEFAULT_PLAN_RETURN_URL } = request.body;
         const proof = await readSupporterProof(() => app.authenticate(request, reply), () => request.userId, code);
         if (!proof || reply.sent) return;
-        const record = await findPerkRecord(db, proof);
-        if (record?.revokedAt || (code && !record && await db.supporterRecord.findUnique({ where: { code }, select: { id: true } }))) {
+        if (code && !await findPerkRecord(db, proof) && await db.supporterRecord.findUnique({ where: { code }, select: { id: true } })) {
             return reply.code(404).send({ error: "not_found" });
         }
         const url = await createExternalAuthorizeUrl({
@@ -116,51 +122,52 @@ export function registerSupporterGitHubStart(app: Fastify, env: NodeJS.ProcessEn
     });
 }
 
-/** Verify sponsorship or merged pull requests for the authorized GitHub user, then settle the grant. */
+/** Verify both GitHub sources and settle the account grants in the same transaction. */
 export async function claimGitHubSupporter(
     proof: SupporterProof & { publishGitHubLogin: boolean },
     accessToken: string,
-): Promise<"sponsor" | "supporter" | "none"> {
+): Promise<GitHubClaimResult> {
     const { login, privacy } = await readGitHubSponsorship(accessToken);
-    const sponsoring = privacy !== null;
-    const contributor = sponsoring ? false : await readGitHubContributor(login);
-    if (contributor === null) throw new Error("GitHub contributions could not be read");
-    const apply = () => inTx(async (tx) => {
+    const contribution = proof.accountId ? await readGitHubContributor(login) : false;
+    if (contribution === null) throw new Error("GitHub contributions could not be read");
+    const githubLogin = login.toLowerCase();
+    const apply = () => inTx(async (tx): Promise<GitHubClaimResult> => {
         const record = await findPerkRecord(tx, proof);
-        if (record?.revokedAt) return "none" as const;
-        if (!record?.number && !sponsoring && !contributor) return "none" as const;
         if (!record && proof.code && await tx.supporterRecord.findUnique({ where: { code: proof.code }, select: { id: true } })) {
-            return "none" as const;
+            return "none";
         }
-        if (!record?.number || (contributor && !record.contributor) || (sponsoring && record.kind === "contributor")) {
-            const now = new Date();
-            await applySupporterPurchaseFactsInTx(tx, {
-                ...proof,
-                facts: {
-                    earned: true,
-                    revoked: false,
-                    recurringActive: false,
-                    kind: sponsoring ? "github_sponsor" : "contributor",
-                    firstPurchaseAt: now,
-                },
-                now,
-            });
-            if (proof.accountId) await markAccountChangedForPlanInTx(tx, proof.accountId);
+        const now = new Date();
+        const contributorGranted = contribution && proof.accountId
+            ? await grantContributorInTx(tx, { accountId: proof.accountId, githubLogin, since: now })
+            : false;
+
+        if (!privacy) {
+            if (proof.accountId && contributorGranted) await markAccountChangedForPlanInTx(tx, proof.accountId);
+            if (contribution) return "contributor";
+            return await findPerkRecord(tx, proof, ACTIVE_FINANCIAL_SUPPORTER) ? "supporter" : "none";
         }
-        const granted = record?.number ? record : await findPerkRecord(tx, proof);
+
+        const supporter = await applySupporterPurchaseFactsInTx(tx, {
+            ...proof,
+            facts: {
+                earned: true, revoked: false, recurringActive: false, kind: "github_sponsor", firstPurchaseAt: now,
+            },
+            now,
+        });
+        if (proof.accountId && (contributorGranted || supporter.changed)) await markAccountChangedForPlanInTx(tx, proof.accountId);
+        const granted = record ?? await findPerkRecord(tx, proof);
         if (granted) {
-            const githubLogin = login.toLowerCase();
             const data = {
                 ...(privacy === "PUBLIC" && granted.publicName === null && granted.publicNameSource === null
                     ? { publicName: login, publicNameSource: "github" } : {}),
                 ...(privacy === "PRIVATE" && granted.publicNameSource === "github" && granted.publicName?.toLowerCase() === githubLogin
                     ? { publicName: null, publicNameSource: null } : {}),
                 ...(privacy === "PRIVATE" && granted.githubLogin === githubLogin ? { githubLogin: null } : {}),
-                ...(privacy !== "PRIVATE" && proof.publishGitHubLogin && granted.githubLogin !== githubLogin ? { githubLogin } : {}),
+                ...(privacy === "PUBLIC" && proof.publishGitHubLogin && granted.githubLogin !== githubLogin ? { githubLogin } : {}),
             };
             if (Object.keys(data).length) await tx.supporterRecord.update({ where: { id: granted.id }, data });
         }
-        return sponsoring ? "sponsor" as const : "supporter" as const;
+        return "sponsor";
     });
     try {
         return await apply();

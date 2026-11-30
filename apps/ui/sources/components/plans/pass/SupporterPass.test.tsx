@@ -39,6 +39,33 @@ describe('SupporterPass', () => {
         expect(image.props.accessibilityLabel).toContain('0042');
     });
 
+    it('previews the next Supporter number on the unowned pass, without a code for a page that does not exist yet', async () => {
+        const { SupporterPass } = await import('./SupporterPass');
+        const printed = (root: { findAll: (predicate: (node: { type: unknown }) => boolean) => Array<{ props: { children?: unknown } }> }) =>
+            root.findAll((node) => (node.type as unknown) === 'Text').map((node) => node.props.children).flat().join(' | ');
+
+        const preview = await renderScreen(<SupporterPass editionLabel="Supporter" identity={null} previewNumber={4} width={240} />);
+        expect(printed(preview.root as never)).toContain('Supporter No.');
+        expect(printed(preview.root as never)).toContain('0004');
+        expect(preview.root.findAll((node) => (node.type as unknown) === 'QRCode')).toHaveLength(0);
+
+        const blank = await renderScreen(<SupporterPass editionLabel="Supporter" identity={null} width={240} />);
+        expect(printed(blank.root as never)).toContain('····');
+    });
+
+    it('prints a Contributor card with its own number line and the contributors page', async () => {
+        const { SupporterPass } = await import('./SupporterPass');
+        const card = await renderScreen(
+            <SupporterPass card="contributor" editionLabel="Contributor" identity={{ number: 1, name: null, sinceMs: null }} width={240} />,
+        );
+        expect(card.root.findAll((node) => (node.type as unknown) === 'QRCode').map((node) => node.props.data)).toEqual(['https://happier.dev/contributors']);
+        const printed = card.root.findAll((node) => (node.type as unknown) === 'Text').map((node) => node.props.children).flat().join(' | ');
+        expect(printed).toContain('Contributor No.');
+        expect(printed).toContain('happier.dev/contributors');
+        expect(printed).not.toContain('Supporter No.');
+        expect(card.root.find((node) => node.props.accessibilityRole === 'image').props.accessibilityLabel).toContain('0001');
+    });
+
     it('turns over to the number when it arrives while the pass is on screen', async () => {
         const { SupporterPass } = await import('./SupporterPass');
         function Joining() {

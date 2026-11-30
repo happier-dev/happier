@@ -989,6 +989,20 @@ That reconciliation is an operator/development action, not a shipped compatibili
 
 Keep PostgreSQL, SQLite, and MySQL migrations aligned by intent. Before publication, validate both a clean migration from the published baseline and the approved reconciliation path for any retained development database. After publication, preserve the exact migration history and test upgrades append-only.
 
+### Contributor grants (0.2 development)
+
+The migration creates a separate, database-assigned Contributor sequence and backfills attached legacy grants in grant-date order. For a legacy row that also carried a financial grant, the date comes from the original grant timestamp shared by that row. The migration keeps the historical Supporter rows and their numbers. The plan and public wall count active financial kinds only.
+
+GitHub grants a Contributor pass to an authenticated account after verifying a merged PR in `happier-dev/happier`. Detached codes continue to carry financial sponsorships. A self-hosted server that receives legacy contributor facts from a detached-code lookup assigns the local account its own Contributor number. Billing reconciliation changes financial facts independently and keeps an enabled avatar ring while the account has a Contributor pass.
+
+`GET /v1/account/plan` adds an optional `contributor` object with its number and ISO 8601 grant date. Updated readers accept the retired `supporterKind` value from older servers and normalize that value to null.
+
+### Wallet export (0.2 development)
+
+`GET /v1/account/plan` includes an optional `walletAvailable` object with boolean `apple` and `google` fields based on that server's credential configuration. Clients can hide both export controls on older servers that omit the field.
+
+With the Supporter feature enabled, authenticated `GET /v1/supporter/wallet/apple.pkpass` and `POST /v1/supporter/wallet/google` issue a signed export for the account's explicit `card` selection. The GET accepts the selection as a query parameter and the POST accepts it in a JSON body. An omitted selection prefers an active financial Supporter grant and falls back to a Contributor grant. Missing provider configuration returns `503 wallet_unavailable`. A missing grant returns `404 pass_not_found`. The exports carry the account's profile name and public QR destination. Google Wallet object IDs are scoped to the holder, so a grant transfer produces a new object. Saved passes are snapshots of the issued card.
+
 ### Unistyles native bindings (development)
 
 The development UI upgrades Unistyles from 3.2.4 to 3.5.3 and Nitro Modules

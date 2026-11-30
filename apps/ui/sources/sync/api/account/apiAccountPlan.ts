@@ -1,6 +1,7 @@
 import {
     AccountPlanResponseV1Schema,
     AccountSupporterResponseV1Schema,
+    SupporterCodeV1Schema,
     SupporterLookupResponseV1Schema,
     type AccountPlanResponseV1,
     type AccountSupporterPutRequestV1,
@@ -173,4 +174,37 @@ export async function postSupporterLookup(cloudServerUrl: string, code: string):
     if (response.status === 404) return null;
     if (!response.ok) throw new PlanSurfaceRequestError('/v1/supporter/lookup', response.status, await readErrorCode(response));
     return SupporterLookupResponseV1Schema.parse(await response.json());
+}
+
+export type SupporterWalletCard = 'supporter' | 'contributor';
+
+/** The signed Apple Wallet pass for the Account's own card, as bytes for the platform's file handoff. */
+export async function fetchSupporterApplePass(card: SupporterWalletCard): Promise<Uint8Array> {
+    const path = `/v1/supporter/wallet/apple.pkpass?card=${card}`;
+    const response = await serverFetch(path, { method: 'GET' });
+    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
+    return new Uint8Array(await response.arrayBuffer());
+}
+
+/** Issues the Google Wallet pass for the Account's own card and returns Google's save link. */
+export async function postSupporterGooglePass(card: SupporterWalletCard): Promise<string> {
+    const path = '/v1/supporter/wallet/google';
+    const response = await serverFetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ card }),
+    });
+    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
+    return z.object({ saveUrl: z.url({ protocol: /^https$/, hostname: /^pay\.google\.com$/ }) }).parse(await response.json()).saveUrl;
+}
+
+/**
+ * The signed-in supporter's own code, to paste into another server's Plans & Supporter. Offered on
+ * the web and desktop only: a copyable code reads as a licence key to the mobile app stores.
+ */
+export async function postSupporterCode(): Promise<string> {
+    const path = '/v1/supporter/code';
+    const response = await serverFetch(path, { method: 'POST' });
+    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
+    return z.object({ code: SupporterCodeV1Schema }).parse(await response.json()).code;
 }
