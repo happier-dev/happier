@@ -143,6 +143,40 @@ afterEach(async () => {
 });
 
 describe('DaemonTtsController', () => {
+    it.each(['resolved', 'rejected'] as const)('finishes a delivered single segment before its trailing remote ack (%s)', async outcome => {
+        const ackEntered = createDeferred<void>();
+        const ackReleased = createDeferred<void>();
+        const cancel = vi.fn(async () => {});
+        const controller = new DaemonTtsController({
+            client: createDaemonClientAtRpcBoundary({ startSegmentedTts: async () => ({
+                streamId: 'single-ack', generation: 0, segmentCount: 1,
+                next: async () => ({ type: 'segment', streamId: 'single-ack', generation: 0,
+                    segmentId: 'single-ack:0', segmentIndex: 0, segmentCount: 1,
+                    bytes: new Uint8Array([1]), output: { codec: 'wav', mimeType: 'audio/wav' }, isLastSegment: true }),
+                ackSegment: async () => { ackEntered.resolve(); await ackReleased.promise; },
+                cancel,
+            }) }),
+            playAudioBytesWithStopper: async () => {},
+        });
+        let finished = false;
+        const speaking = controller.speak({ text: 'Hello.', packId: 'pack', voiceId: null, speed: 1,
+            registerPlaybackStopper: () => () => {}, onSpeaking: () => {} }).then(() => { finished = true; });
+        try {
+            await ackEntered.promise;
+            // Drain the local queue while the network ACK stays deliberately held.
+            for (let i = 0; i < 50; i++) await Promise.resolve();
+            expect(finished).toBe(true);
+            if (outcome === 'rejected') {
+                ackReleased.reject(new Error('trailing confirmation unavailable'));
+                await network.waitForRpcRequest(request => request.method === 'daemon.voiceInference.tts.stream.cancel');
+                await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+            }
+        } finally {
+            ackReleased.resolve();
+            await speaking;
+        }
+    });
+
     it('traces one daemon request and one playback start for a multi-segment reply', async () => {
         const { daemonSpeechStreamDiagnostics } = await import('./daemonSpeechStreamDiagnostics');
         const events: Array<{ phase: string; monotonicMs: number; streamId?: string }> = [];

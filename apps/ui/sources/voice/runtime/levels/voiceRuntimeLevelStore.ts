@@ -33,6 +33,7 @@ export type VoiceRuntimeLevelStore = Readonly<{
   open(args: Readonly<{ channel: VoiceRuntimeLevelChannel; sourceId: string }>): VoiceRuntimeLevelWriter;
   getSnapshot(): VoiceRuntimeLevelSnapshot;
   getSourceActivitySnapshot(): VoiceRuntimeLevelSourceActivity;
+  hasSubscribers(channel: VoiceRuntimeLevelChannel): boolean;
   subscribe(channel: VoiceRuntimeLevelChannel, listener: (snapshot: VoiceRuntimeLevelChannelSnapshot) => void): () => void;
   subscribeSourceActivity(listener: (snapshot: VoiceRuntimeLevelSourceActivity) => void): () => void;
 }>;
@@ -162,6 +163,7 @@ export function createVoiceRuntimeLevelStore(
     },
     getSnapshot: () => snapshot,
     getSourceActivitySnapshot: () => sourceActivitySnapshot,
+    hasSubscribers: (channel) => listeners[channel].size > 0,
     subscribe: (channel, listener) => {
       listeners[channel].add(listener);
       return () => listeners[channel].delete(listener);

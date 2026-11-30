@@ -108,6 +108,7 @@ export async function playAudioBytesWithStopper(opts: {
           const publishCurrentWindow = (): void => {
             const audioBuffer = decodedBuffer;
             if (!audioBuffer || settled || candidatePaused || !source) return;
+            if (!voiceRuntimeLevelStore.hasSubscribers('output')) return;
             const playbackSeconds = Math.max(0, (Number(ctx.currentTime) || 0) - sourceStartedAtSeconds);
             outputLevelWriter?.write(computeAudioBufferWindowRms(audioBuffer, playbackSeconds));
           };

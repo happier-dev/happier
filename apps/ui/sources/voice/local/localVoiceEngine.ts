@@ -1029,13 +1029,20 @@ async function runVoiceTurnWithSendFailureHandling(
       && isVoiceBargeInEnabled(admission.captureAttempt.settings)
       && ttsSettings?.autoSpeakReplies !== false
       && !localVoiceCaptureOwner.isCaptureActive(sessionId);
-    if (admission && captureAttempt && startsPlaybackCapture) {
-      await startCaptureForAdmission(admission, captureAttempt, admission.captureAbortController.signal);
-      if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
-    }
+    // Rearm duplex input alongside the submitted turn: microphone readiness
+    // must not delay dispatch. Observe startup immediately, including failures
+    // which settle after End has retired this admission.
+    const playbackCapture = admission && captureAttempt && startsPlaybackCapture
+      ? startCaptureForAdmission(admission, captureAttempt, admission.captureAbortController.signal).catch(error => {
+        if (!isCaptureAttemptCurrent(admission, captureAttempt) || isAbortedVoiceTurnError(error)) return;
+        throw error;
+      })
+      : Promise.resolve();
     const binding = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: sessionId });
     try {
-      await runAbortableVoiceTurn(sessionId, runner);
+      await runAbortableVoiceTurn(sessionId, async signal => {
+        await Promise.all([playbackCapture, runner(signal)]);
+      });
     } catch (error) {
       const code = readSafeVoiceRuntimeFailureCode(error);
       const responseInput = readCaptureAdmission(sessionId) ? activeNativePermissionInput : permissionInput;
@@ -1079,10 +1086,13 @@ async function surfaceLocalVoiceTurnFailure(
     closeInputLevel();
     releaseCaptureAdmission(sessionId);
   }
+  const microphoneFailureKind = isMicPermissionDeniedError(error)
+    ? 'mic_permission_denied'
+    : isMicrophoneUnavailableError(error) ? 'mic_unavailable' : undefined;
   transitionVoiceRuntimeToIdle({
     controlSessionId: sessionId,
-    reason: readSafeVoiceRuntimeFailureCode(error) ?? 'send_failed',
-    ...(error instanceof VoiceMachineFailure ? { kind: error.kind } : {}),
+    reason: readSafeVoiceRuntimeFailureCode(error) ?? microphoneFailureKind ?? 'send_failed',
+    ...(error instanceof VoiceMachineFailure ? { kind: error.kind } : microphoneFailureKind ? { kind: microphoneFailureKind } : {}),
     cause: error,
   });
 }
@@ -1423,6 +1433,11 @@ async function runAbortableVoiceTurn(sessionId: string, runner: (signal: AbortSi
   activeTurnAbortSessionId = sessionId;
   try {
     await runner(controller.signal);
+  } catch (error) {
+    // A concurrent capture failure retires the submitted turn's response wait
+    // and playback as well as surfacing the original capture error.
+    controller.abort();
+    throw error;
   } finally {
     if (activeTurnAbortController === controller) {
       activeTurnAbortController = null;

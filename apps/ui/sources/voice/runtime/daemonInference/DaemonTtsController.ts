@@ -269,7 +269,17 @@ export class DaemonTtsController {
                 if (this.speakEpoch !== epoch || abortObserved || params.abortController.signal.aborted) {
                     return;
                 }
-                await stream?.ackSegment(chunk.segment);
+                const deliveredStream = stream;
+                if (deliveredStream?.segmentCount === 1) {
+                    // The complete sentence is already heard. A trailing RPC
+                    // must not delay the next sentence; the client still owns
+                    // ACK completion and detaches its stream abort listener.
+                    void deliveredStream.ackSegment(chunk.segment)
+                        .catch(() => deliveredStream.cancel())
+                        .catch(() => {});
+                    return;
+                }
+                await deliveredStream?.ackSegment(chunk.segment);
             },
             onPlaybackError: async (_chunk, error) => {
                 terminateProducer();

@@ -165,11 +165,17 @@ describe('playAudioBytesWithStopper (web)', () => {
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:audio-construction-failure');
   });
 
-  it('meters the currently playing WebAudio window instead of repeating whole-buffer RMS', async () => {
+  it('scans the currently playing WebAudio window only while output levels have subscribers', async () => {
     vi.useFakeTimers();
+    const sourceActivity = vi.fn();
+    const unsubscribeActivity = voiceRuntimeLevelStore.subscribeSourceActivity(sourceActivity);
+    const unsubscribeInput = voiceRuntimeLevelStore.subscribe('input', () => {});
+    let unsubscribeOutput = () => {};
+    const playbackStopper: { current: (() => void) | null } = { current: null };
     try {
       const samples = new Float32Array(400);
       samples.fill(1, 0, 100);
+      const getChannelData = vi.fn(() => samples);
       let currentTime = 0;
       let endedHandler: (() => void) | null = null;
       class WindowedMeterAudioContext {
@@ -182,7 +188,7 @@ describe('playAudioBytesWithStopper (web)', () => {
             length: samples.length,
             numberOfChannels: 1,
             sampleRate: 1_000,
-            getChannelData: () => samples,
+            getChannelData,
           } as unknown as AudioBuffer;
         }
         createBufferSource() {
@@ -197,28 +203,46 @@ describe('playAudioBytesWithStopper (web)', () => {
           } as unknown as AudioBufferSourceNode;
         }
       }
-      (globalThis as any).AudioContext = WindowedMeterAudioContext;
-      let registeredStopper: (() => void) | null = null;
-
+      (globalThis as unknown as { AudioContext?: unknown }).AudioContext = WindowedMeterAudioContext;
       const playback = playAudioBytesWithStopper({
         bytes: new ArrayBuffer(4),
         format: 'wav',
         registerPlaybackStopper: (stopper) => {
-          registeredStopper = stopper;
+          playbackStopper.current = stopper;
           return () => {};
         },
       });
       await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(getChannelData).not.toHaveBeenCalled();
+      expect(voiceRuntimeLevelStore.getSnapshot()).toMatchObject({ outputLevel: 0, outputSourceActive: true });
+      expect(sourceActivity).toHaveBeenCalledExactlyOnceWith({ inputSourceActive: false, outputSourceActive: true });
+
+      unsubscribeOutput = voiceRuntimeLevelStore.subscribe('output', () => {});
+      expect(getChannelData).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getChannelData).toHaveBeenCalledTimes(1);
       expect(voiceRuntimeLevelStore.getSnapshot().outputLevel).toBeGreaterThan(0);
 
       currentTime = 0.15;
       await vi.advanceTimersByTimeAsync(100);
+      expect(getChannelData).toHaveBeenCalledTimes(2);
       expect(voiceRuntimeLevelStore.getSnapshot().outputLevel).toBe(0);
 
-      if (!registeredStopper) throw new Error('Expected playback stopper');
-      (registeredStopper as () => void)();
+      unsubscribeOutput();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(getChannelData).toHaveBeenCalledTimes(2);
+      expect(sourceActivity).toHaveBeenCalledTimes(1);
+
+      if (!playbackStopper.current) throw new Error('Expected playback stopper');
+      playbackStopper.current();
       await playback;
+      expect(sourceActivity).toHaveBeenLastCalledWith({ inputSourceActive: false, outputSourceActive: false });
     } finally {
+      playbackStopper.current?.();
+      unsubscribeOutput();
+      unsubscribeInput();
+      unsubscribeActivity();
       vi.useRealTimers();
     }
   });
@@ -296,7 +320,7 @@ describe('playAudioBytesWithStopper (web)', () => {
     expect(audioCtor).not.toHaveBeenCalled();
 
     await waitForTestEvent(notify => voiceRuntimeLevelStore.subscribe('output', notify), voiceRuntimeLevelStore.getSnapshot,
-      snapshot => snapshot.outputSourceActive);
+      snapshot => snapshot.outputLevel > 0);
     expect(onPlaybackStarted).toHaveBeenCalledTimes(1);
     expect(voiceRuntimeLevelStore.getSnapshot()).toMatchObject({ outputSourceActive: true });
     expect(voiceRuntimeLevelStore.getSnapshot().outputLevel).toBeGreaterThan(0);

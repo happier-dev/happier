@@ -360,30 +360,65 @@ describe('local voice engine device STT (experimental)', () => {
         }
     }, 180_000);
 
-    it('does not submit a late turn when End Voice cancels playback capture startup', async () => {
-        const storage = await configureDuplexDeviceSpeech(false);
-        let resolvePermission!: (result: { granted: boolean; canAskAgain: boolean }) => void;
-        const delayedPermission = new Promise<{ granted: boolean; canAskAgain: boolean }>((resolve) => { resolvePermission = resolve; });
+    it.each(['resolves', 'rejects'] as const)('dispatches while playback capture rearms and ignores permission that %s after End Voice', async outcome => {
+        // W4A-02: microphone rearm must not serialize the submitted turn.
+        await configureDuplexDeviceSpeech(false);
+        const permission = createDeferred<{ granted: boolean; canAskAgain: boolean }>();
         nativeMicRequestPermissionsAsync.mockResolvedValueOnce({ granted: true, canAskAgain: true });
         const permissionEntered = createDeferred<void>();
-        nativeMicRequestPermissionsAsync.mockImplementationOnce(() => { permissionEntered.resolve(); return delayedPermission; });
+        nativeMicRequestPermissionsAsync.mockImplementationOnce(() => { permissionEntered.resolve(); return permission.promise; });
         speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
-        expoSpeechSpeak.mockImplementation((_text, options) => options.onDone?.());
-        localVoicePendingEnqueue.mockImplementationOnce(async request => {
-            await publishLocalVoiceAssistantMessage({ sessionId: 's1', id: 'late-reply', text: 'This should not be sent.' });
-            return acknowledgeLocalVoicePendingEnqueue(request);
-        });
         const engine = await loadLocalVoiceEngineWithCompatState();
-        await engine.toggleLocalVoiceTurn('s1');
-        emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'explain the forecast', confidence: 0.9 }] });
-        const turn = engine.toggleLocalVoiceTurn('s1');
-        await permissionEntered.promise;
-        expect(nativeMicRequestPermissionsAsync.mock.calls.length).toBeGreaterThanOrEqual(2);
-        const end = engine.stopLocalVoiceSession();
-        resolvePermission({ granted: true, canAskAgain: true });
-        await Promise.all([turn, end]);
-        expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
-        expect(engine.getLocalVoiceState().status).toBe('idle');
+        let turn: Promise<void> | undefined;
+        try {
+            await engine.toggleLocalVoiceTurn('s1');
+            emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'explain the forecast', confidence: 0.9 }] });
+            turn = engine.toggleLocalVoiceTurn('s1');
+            await permissionEntered.promise;
+            await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1));
+            await engine.stopLocalVoiceSession();
+            if (outcome === 'rejects') permission.reject(new Error('retired microphone failure'));
+            else permission.resolve({ granted: true, canAskAgain: true });
+            await turn;
+            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'idle', error: null });
+            expect(speechRecStart).toHaveBeenCalledTimes(1);
+            expect(expoSpeechSpeak).not.toHaveBeenCalled();
+        } finally {
+            permission.resolve({ granted: true, canAskAgain: true });
+            await engine.stopLocalVoiceSession();
+            await turn;
+        }
+    }, 180_000);
+
+    it('surfaces playback capture rearm failure while the submitted turn is pending and permits fresh capture', async () => {
+        await configureDuplexDeviceSpeech(false);
+        const permission = createDeferred<{ granted: boolean; canAskAgain: boolean }>();
+        nativeMicRequestPermissionsAsync.mockResolvedValueOnce({ granted: true, canAskAgain: true });
+        const permissionEntered = createDeferred<void>();
+        nativeMicRequestPermissionsAsync.mockImplementationOnce(() => { permissionEntered.resolve(); return permission.promise; });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const engine = await loadLocalVoiceEngineWithCompatState();
+        try {
+            await engine.toggleLocalVoiceTurn('s1');
+            emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'explain the forecast', confidence: 0.9 }] });
+            const turn = engine.toggleLocalVoiceTurn('s1');
+            const failedTurn = expect(turn).rejects.toThrow('mic_permission_denied');
+            await permissionEntered.promise;
+            await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1));
+            permission.resolve({ granted: false, canAskAgain: false });
+            await failedTurn;
+            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'error', error: 'mic_permission_denied' });
+            expect(expoSpeechSpeak).not.toHaveBeenCalled();
+            await engine.toggleLocalVoiceTurn('s1');
+            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'recording', sessionId: 's1' });
+            await publishLocalVoiceAssistantMessage({ sessionId: 's1', id: 'retired-turn-reply', text: 'The submitted turn eventually replied.' });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(expoSpeechSpeak).not.toHaveBeenCalled();
+            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'recording', sessionId: 's1' });
+        } finally {
+            permission.resolve({ granted: true, canAskAgain: true });
+            await engine.stopLocalVoiceSession();
+        }
     }, 180_000);
 
     afterEach(() => {
