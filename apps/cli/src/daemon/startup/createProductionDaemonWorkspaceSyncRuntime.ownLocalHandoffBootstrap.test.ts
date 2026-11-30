@@ -34,6 +34,9 @@ import { createPrivateWorkspaceSyncSourceSeedPreparation } from './workspaceSync
 import { createWorkspaceSyncExecutionRegistry } from '@/workspaces/sync/workspaceSyncExecutionRegistry';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { getActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { mockProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { createWorkspaceSyncRelationshipOwner } from '@/workspaces/sync/workspaceSyncRelationshipOwner';
 
 const SERVER_ID = 'srv_' + 'a'.repeat(32);
 
@@ -73,6 +76,34 @@ function makeHandoffRoot(overrides?: Partial<{
 }
 
 describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', () => {
+  it('publishes newly materialized installed copy endpoints before a Home wake', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-handoff-copy-rows-'));
+    withdrawActiveProjectAccountRowsSnapshot();
+    const transport = mockProjectAccountRowsHttpBoundary([]);
+    onTestFinished(async () => {
+      vi.restoreAllMocks();
+      withdrawActiveProjectAccountRowsSnapshot();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    });
+    let mutate!: Parameters<typeof createWorkspaceSyncRelationshipOwner>[0]['mutateProjectSnapshot'];
+    const runtime = await createProductionDaemonWorkspaceSyncRuntime({
+      happyHomeDir, activeServerDir: happyHomeDir, activeServerId: SERVER_ID,
+      localMachineId: 'source-own-local', credentials: { token: 'requester-token', encryption: null },
+    }, {
+      createRelationshipOwner: options => {
+        mutate = options.mutateProjectSnapshot;
+        return createWorkspaceSyncRelationshipOwner(options);
+      },
+    });
+    onTestFinished(() => runtime.stop());
+    const source = { id: 'new-source-ref', serverId: SERVER_ID, machineId: 'source-own-local',
+      rootPath: join(happyHomeDir, 'new-source'), createdAtMs: 1 };
+    expect(await mutate(snapshot => ({ ...snapshot, workspaceRefs: [...snapshot.workspaceRefs, source] })))
+      .toMatchObject({ status: 'applied' });
+    expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([source]);
+    expect(transport.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual(['list', 'mutate']);
+  });
+
   it('passes Home-minted session.handoff source root into workspaceSyncContext when ownLocal has no foreign requester', async () => {
     const root = makeHandoffRoot({ sourceMachineId: 'target-guest-1', targetMachineId: 'target-guest-1' });
     const server = createServer((req, res) => {
@@ -649,6 +680,9 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       callerInputAuthorization: root,
     }, boundary);
     expect(p05Prepare).toMatchObject({ ok: true, workspaceSyncPrivateExecution: expect.objectContaining({ input: expect.objectContaining({ operationId: handoffOpId }) }) });
+    if (!p05Prepare.ok) throw new Error('Expected P05 bootstrap admission');
+    await p05Prepare.workspaceSyncPrivateExecution?.bindRelationship?.(relId);
+    expect(registry.findByRelationshipId(relId)?.input.operationId).toBe(handoffOpId);
   });
 
   it('uses Bearer token (not external-action headers) for GET /v1/machines/:targetMachineId codec read on session.handoff source root target bootstrap (BL221b)', async () => {

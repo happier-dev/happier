@@ -189,7 +189,7 @@ export function createWorkspaceSyncExecutionRegistry(): WorkspaceSyncExecutionRe
       if (!entry || (relationshipId !== undefined && entry.relationshipId !== relationshipId)) return null;
       return withBinder(entry);
     },
-    list: () => [...byOperationId.values()],
+    list: () => [...byOperationId.values()].map(withBinder),
     resolveWorkspaceRef(workspaceRefId, serverId) {
       const endpoints = new Set<string>();
       const unique: WorkspaceRefV1[] = [];

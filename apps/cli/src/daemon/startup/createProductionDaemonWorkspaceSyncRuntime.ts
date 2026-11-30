@@ -2117,7 +2117,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       : refreshInstalledProjectRows;
     const baseMutate = createProjectAccountSnapshotMutation(capture
       ? { credentials: capture.credentials, sessionCustody: capture.accountRowsCustody, serverId: semanticServerId }
-      : { credentials: input.credentials, serverId: localProfileId });
+      : { credentials: input.credentials, serverId: localProfileId, publication: 'installed' });
     const releaseTarget = async (
       relationship: WorkspaceSyncRelationshipV1, reason: 'abort' | 'relationship_committed',
       holder: RetainedWorkspaceSyncPrivateExecution | undefined = retained, requesterTarget?: WorkspaceSyncRequesterTarget,
