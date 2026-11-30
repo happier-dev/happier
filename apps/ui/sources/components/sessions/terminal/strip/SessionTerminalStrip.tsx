@@ -149,6 +149,7 @@ export const SessionTerminalStrip = React.memo(function SessionTerminalStrip(pro
                     interactiveTargetEdgesPx={NEW_EDGES_PX}
                     accessibilityLabel={t('terminalWorkspace.actions.newShell')}
                     tooltip={t('terminalWorkspace.actions.newShell')}
+                    shortcutCommandId="terminal.newShell"
                     tooltipPlacement="top"
                     onPress={props.onNewShell}
                 />
@@ -191,6 +192,7 @@ export const SessionTerminalStrip = React.memo(function SessionTerminalStrip(pro
                 interactiveTargetGapPx={STRIP_GAP_PX}
                 accessibilityLabel={t('terminalWorkspace.actions.split')}
                 tooltip={t('terminalWorkspace.actions.split')}
+                shortcutCommandId="terminal.split"
                 tooltipPlacement="top"
                 disabled={!props.canSplit}
                 onPress={props.onSplit}
@@ -234,6 +236,7 @@ export const SessionTerminalStrip = React.memo(function SessionTerminalStrip(pro
                 interactiveTargetEdgesPx={HIDE_EDGES_PX}
                 accessibilityLabel={t('terminalWorkspace.actions.hide')}
                 tooltip={t('terminalWorkspace.actions.hide')}
+                shortcutCommandId="terminal.toggle"
                 tooltipPlacement="top"
                 onPress={props.onHide}
             />
