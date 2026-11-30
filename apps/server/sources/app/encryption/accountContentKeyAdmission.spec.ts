@@ -1,4 +1,3 @@
-import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import * as bindingCrypto from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -18,7 +17,7 @@ function createBinding() {
             Buffer.from(signing.publicKey).toString("hex"),
         contentPublicKey: new Uint8Array(content.publicKey),
         contentPublicKeySignature: new Uint8Array(
-            signAccountContentKeyBindingV1({
+            bindingCrypto.signAccountContentKeyBindingV1({
                 accountSigningSecretKey: signing.secretKey,
                 contentPublicKey: content.publicKey,
             }),
@@ -73,33 +72,37 @@ function createAccountClient(params: Readonly<{
 }
 
 describe("accountContentKeyAdmission", () => {
-    it("reuses only the exact last verified public binding across fresh currentness derivations", () => {
-        const binding = createBinding();
-        // Transparent instrumentation: the real Protocol verifier and crypto run.
+    it("verifies each distinct recipient binding only on the first read", () => {
+        const rows = Array.from({ length: 24 }, () => {
+            const binding = createBinding();
+            return {
+                encryptionMode: "e2ee",
+                publicKey: binding.accountPublicKeyHex,
+                contentPublicKey: binding.contentPublicKey,
+                contentPublicKeySig: binding.contentPublicKeySignature,
+            };
+        });
+        // Every real V1 verifier call for these valid bindings invokes Ed25519 once.
         const verify = vi.spyOn(bindingCrypto, "verifyAccountContentKeyBindingV1");
         try {
-            for (let read = 0; read < 25; read += 1) {
-                expect(deriveAccountEncryptionCurrentnessFromRow({
-                    encryptionMode: "e2ee",
-                    publicKey: binding.accountPublicKeyHex,
-                    contentPublicKey: new Uint8Array(binding.contentPublicKey),
-                    contentPublicKeySig: new Uint8Array(binding.contentPublicKeySignature),
-                }).status).toBe("ready");
+            const counts = [];
+            const milliseconds = [];
+            for (let read = 0; read < 2; read += 1) {
+                const start = performance.now();
+                for (const row of rows) {
+                    expect(deriveAccountEncryptionCurrentnessFromRow(structuredClone(row)).status).toBe("ready");
+                }
+                counts.push(verify.mock.calls.length);
+                milliseconds.push(performance.now() - start);
             }
-            expect(verify).toHaveBeenCalledTimes(1);
+            console.info("recipient-binding-verification-counts", { counts, milliseconds });
             expect(deriveAccountEncryptionCurrentnessFromRow({
+                ...rows[0]!,
                 encryptionMode: "unknown",
-                publicKey: binding.accountPublicKeyHex,
-                contentPublicKey: binding.contentPublicKey,
-                contentPublicKeySig: binding.contentPublicKeySignature,
             })).toEqual({ status: "inconsistent", reason: "invalid_encryption_mode" });
-            const plain = deriveAccountEncryptionCurrentnessFromRow({
-                encryptionMode: "plain",
-                publicKey: binding.accountPublicKeyHex,
-                contentPublicKey: binding.contentPublicKey,
-                contentPublicKeySig: binding.contentPublicKeySignature,
-            });
+            const plain = deriveAccountEncryptionCurrentnessFromRow({ ...rows[0]!, encryptionMode: "plain" });
             expect(plain.status === "ready" && plain.currentness.encryptionMode).toBe("plain");
+            expect(counts).toEqual([rows.length, rows.length]);
         } finally {
             verify.mockRestore();
         }
@@ -117,9 +120,11 @@ describe("accountContentKeyAdmission", () => {
             const changed = new Uint8Array(params[field]);
             changed[0] ^= 1;
             expect(verifyAccountContentKeyBinding({ ...params, [field]: changed })).toBeNull();
-            params[field][0] ^= 1;
-            expect(verifyAccountContentKeyBinding(params)).toBeNull();
-            params[field][0] ^= 1;
+            for (let index = 0; index < params[field].length; index += 1) {
+                params[field][index] ^= 1;
+                expect(verifyAccountContentKeyBinding(params), `${field} byte ${index}`).toBeNull();
+                params[field][index] ^= 1;
+            }
         }
         const verified = verifyAccountContentKeyBinding(params);
         expect(verified).not.toBeNull();

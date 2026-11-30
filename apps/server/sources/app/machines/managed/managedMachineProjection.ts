@@ -1,3 +1,7 @@
+import * as z from 'zod/mini';
+
+import { LRUTtlMap } from '@/utils/collections/lru';
+import { lazyDefinition } from '@happier-dev/protocol/lazyZodSchema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ManagedMachineFullV1Schema, ManagedOpaqueMachineSetupStateV1Schema, ManagedOpaquePresetMachineV1Schema,
     type ManagedMachineV1, type ManagedMachineFullV1, type ManagedOpaquePresetMachineV1, type ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -126,6 +130,43 @@ function projectManagedMachineStructural(row: StoredManagedMachine) {
     return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment };
 }
 
+// Retain at most 2 MiB of declaration text (including the parsed projection).
+// Larger declarations still use the same stored reader on every call.
+const reviewedProvisioners = new LRUTtlMap<string, string>({ maxSize: 16 });
+const maxReviewedProvisionerEntryCodeUnits = 64 * 1024;
+
+const managedMachineFullReadSchema = lazyDefinition(() => {
+    const reviewedFacts = ManagedMachineFullV1Schema.shape.reviewedFacts.def.innerType;
+    const provisioner = createStoredReadSchema(reviewedFacts.shape.provisioner.def.innerType);
+    return createStoredReadSchema(z.safeExtend(ManagedMachineFullV1Schema, {
+        reviewedFacts: z.optional(z.safeExtend(reviewedFacts, {
+            provisioner: z.optional(z.transform((value: z.input<typeof provisioner>, context) => {
+                // These declarations come from a Prisma JSON column. The exact
+                // text retains member order and is independent of row identity.
+                let key: string | undefined;
+                try { key = JSON.stringify(value); } catch { /* Use the canonical parser. */ }
+                const cached = key === undefined ? undefined : reviewedProvisioners.get(key);
+                if (cached !== undefined) return JSON.parse(cached) as z.output<typeof provisioner>;
+
+                const parsed = provisioner.safeParse(value);
+                if (!parsed.success) {
+                    for (const issue of parsed.error.issues) {
+                        context.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue);
+                    }
+                    return z.NEVER;
+                }
+                if (key !== undefined && key.length < maxReviewedProvisionerEntryCodeUnits) {
+                    const projection = JSON.stringify(parsed.data);
+                    if (key.length + projection.length <= maxReviewedProvisionerEntryCodeUnits) {
+                        reviewedProvisioners.set(key, projection);
+                    }
+                }
+                return parsed.data;
+            })),
+        })),
+    }));
+});
+
 /** Compose a raw snapshot. The owning Account's admitted one-off inventory can use it directly. */
 export function projectManagedMachineFull(row: StoredManagedMachine, admission?: 'owned-inventory'): ManagedMachineFullV1 {
     const { structural, enrollmentIdentity, workspaceAttachment } = projectManagedMachineStructural(row);
@@ -155,7 +196,7 @@ export function projectManagedMachineFull(row: StoredManagedMachine, admission?:
         ...(row.machineSetup !== null ? { machineSetup: row.machineSetup } : {}),
     };
     return admission === 'owned-inventory' ? projection as ManagedMachineFullV1
-        : createStoredReadSchema(ManagedMachineFullV1Schema).parse(projection);
+        : managedMachineFullReadSchema.parse(projection);
 }
 
 /** Project an already selected opaque row without opening its private content. */

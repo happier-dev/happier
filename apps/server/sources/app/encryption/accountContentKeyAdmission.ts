@@ -1,11 +1,16 @@
 import { timingSafeEqual } from "node:crypto";
 
+import {
+    ACCOUNT_CONTENT_KEY_BINDING_SIGNATURE_BYTES_V1,
+    ACCOUNT_CONTENT_PUBLIC_KEY_BYTES_V1,
+    ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1,
+} from '@happier-dev/protocol/crypto/accountContentKeyBindingFormatV1';
 import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { type ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import tweetnacl from "tweetnacl";
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import type { Tx } from "@/storage/inTx";
+import { LRUTtlMap } from "@/utils/collections/lru";
 import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
 import {
     acquireAccountSessionOwnerMetadataFenceInTx,
@@ -75,7 +80,7 @@ function decodeAccountSigningPublicKey(
 ): Uint8Array<ArrayBuffer> | null {
     if (
         typeof publicKeyHex !== "string"
-        || publicKeyHex.length !== tweetnacl.sign.publicKeyLength * 2
+        || publicKeyHex.length !== ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1 * 2
         || !/^[0-9a-f]+$/iu.test(publicKeyHex)
     ) {
         return null;
@@ -83,22 +88,9 @@ function decodeAccountSigningPublicKey(
     return copyBytes(Buffer.from(publicKeyHex, "hex"));
 }
 
-// Repeated admissions often carry the same public proof. Keep only the last
-// successful tuple, with owned bytes: its cryptographic relationship cannot
-// expire, while Account mode, current binding and access remain fresh decisions
-// at their existing owners. A different tuple still uses the Protocol verifier.
-let lastVerifiedBinding: Readonly<{
-    accountSigningPublicKey: Uint8Array;
-    binding: VerifiedAccountContentKeyBinding;
-}> | null = null;
-
-function copyVerifiedBinding(binding: VerifiedAccountContentKeyBinding): VerifiedAccountContentKeyBinding {
-    return {
-        contentPublicKey: copyBytes(binding.contentPublicKey),
-        contentPublicKeySignature: copyBytes(binding.contentPublicKeySignature),
-        contentPublicKeyFingerprint: binding.contentPublicKeyFingerprint,
-    };
-}
+// This cache belongs to the V1 verifier and its fixed signing domain. It
+// holds one 110-recipient census (plus headroom) with fixed-size public inputs.
+const verifiedBindingsV1 = new LRUTtlMap<string, ContentPublicKeyFingerprint>({ maxSize: 128 });
 
 /**
  * Server-side adapter over the canonical Protocol binding verifier. Protocol
@@ -112,27 +104,32 @@ export function verifyAccountContentKeyBinding(params: Readonly<{
     contentPublicKeySignature: Uint8Array;
 }>): VerifiedAccountContentKeyBinding | null {
     if (
-        lastVerifiedBinding
-        && bytesEqual(lastVerifiedBinding.accountSigningPublicKey, params.accountSigningPublicKey)
-        && bytesEqual(lastVerifiedBinding.binding.contentPublicKey, params.contentPublicKey)
-        && bytesEqual(lastVerifiedBinding.binding.contentPublicKeySignature, params.contentPublicKeySignature)
-    ) {
-        return copyVerifiedBinding(lastVerifiedBinding.binding);
+        params.accountSigningPublicKey.byteLength !== ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1
+        || params.contentPublicKey.byteLength !== ACCOUNT_CONTENT_PUBLIC_KEY_BYTES_V1
+        || params.contentPublicKeySignature.byteLength !== ACCOUNT_CONTENT_KEY_BINDING_SIGNATURE_BYTES_V1
+    ) return null;
+
+    // Snapshot once so the bytes used as the key are the bytes verified.
+    const accountSigningPublicKey = Buffer.from(params.accountSigningPublicKey);
+    const contentPublicKey = copyBytes(params.contentPublicKey);
+    const signature = copyBytes(params.contentPublicKeySignature);
+    const key = accountSigningPublicKey.toString('hex')
+        + Buffer.from(contentPublicKey.buffer).toString('hex')
+        + Buffer.from(signature.buffer).toString('hex');
+    const cachedFingerprint = verifiedBindingsV1.get(key);
+    if (cachedFingerprint) {
+        return { contentPublicKey, contentPublicKeySignature: signature, contentPublicKeyFingerprint: cachedFingerprint };
     }
-    const accountSigningPublicKey = copyBytes(params.accountSigningPublicKey);
-    const verified = verifyAccountContentKeyBindingV1({
-        accountSigningPublicKey,
-        contentPublicKey: params.contentPublicKey,
-        signature: params.contentPublicKeySignature,
-    });
+
+    const verified = verifyAccountContentKeyBindingV1({ accountSigningPublicKey, contentPublicKey, signature });
     if (!verified) return null;
     const binding = {
         contentPublicKey: verified.contentPublicKey,
         contentPublicKeySignature: verified.signature,
         contentPublicKeyFingerprint: verified.contentPublicKeyFingerprint,
     };
-    lastVerifiedBinding = { accountSigningPublicKey, binding };
-    return copyVerifiedBinding(binding);
+    verifiedBindingsV1.set(key, binding.contentPublicKeyFingerprint);
+    return binding;
 }
 
 export function verifyAccountContentKeyBindingForAccountPublicKey(

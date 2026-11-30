@@ -1,6 +1,7 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as bindingCrypto from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from 'privacy-kit';
 import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -105,6 +106,42 @@ describe.skipIf(provider === 'mysql')('Machine recipient work (real provider)', 
         }));
         expect(reads).not.toContain('machine.findUnique');
         expect(reads).toHaveLength(3);
+    });
+
+    it('reuses only cryptographic verification across recipient work reads', async () => {
+        const { owner, machine } = await fixture();
+        const team = await db.team.create({ data: { name: 'Recipient verification reuse' } });
+        const recipients = await Promise.all([account(), account(), account()]);
+        const memberships = [];
+        for (const recipient of recipients) {
+            memberships.push(await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } }));
+        }
+        await db.machineGrant.create({ data: { principalKind: 'team', machineId: machine.id, teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const read = () => inTx(async tx => (await readMachineRecipientWorkInTx(tx, {
+            actorAccountId: owner.id, ownerFingerprints: new Map([[machine.id, null]]),
+        })).get(machine.id)!.recipients);
+        const verify = vi.spyOn(bindingCrypto, 'verifyAccountContentKeyBindingV1');
+        try {
+            const first = await read();
+            const cold = verify.mock.calls.length;
+            const second = await read();
+            const warm = verify.mock.calls.length - cold;
+            expect(first).toHaveLength(recipients.length);
+            expect(first.every(recipient => recipient.contentKey.status === 'available')).toBe(true);
+            expect(second).toEqual(first);
+            await db.teamMembership.update({ where: { id: memberships[0]!.id }, data: { status: 'suspended' } });
+            await db.account.update({ where: { id: recipients[1]!.id }, data: { encryptionMode: 'plain' } });
+            const changed = await read();
+            expect(changed.map(recipient => recipient.recipientAccountId)).not.toContain(recipients[0]!.id);
+            expect(changed.find(recipient => recipient.recipientAccountId === recipients[1]!.id)?.contentKey)
+                .toEqual({ status: 'unavailable', reason: 'plain_account' });
+            expect(changed.find(recipient => recipient.recipientAccountId === recipients[2]!.id)?.contentKey.status).toBe('available');
+            console.info('recipient-work-verification-counts', { cold, warm });
+            expect({ cold, warm }).toEqual({ cold: recipients.length, warm: 0 });
+        } finally {
+            verify.mockRestore();
+        }
     });
 
     it('uses a set read for encrypted Team readiness on grant save, roster and publication', async () => {
