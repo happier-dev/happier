@@ -128,7 +128,7 @@ it('routes a source-only Account change through the installed private rule cache
       connect: (options: typeof connectOptions) => { connectOptions = options; },
       registerMachineAccessLossReceiver: () => {}, registerLocalServicesRoutes: () => {}, registerSimulatorPreviewRoutes: () => {},
       updateDaemonState: async () => 'published' as const, updateMachineMetadata: async () => 'published' as const,
-      emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(), sendTransferRelayV2Envelope: vi.fn(),
+      emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
       sendMachineLiveStreamRelayEnvelope: vi.fn(),
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
     };
@@ -423,7 +423,7 @@ it.each([
       setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: vi.fn(),
       connect: () => {}, registerLocalServicesRoutes: () => {}, registerSimulatorPreviewRoutes: () => {},
       updateDaemonState: async () => 'published' as const, updateMachineMetadata: async () => 'published' as const,
-      emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(), sendTransferRelayV2Envelope: vi.fn(),
+      emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
       sendMachineLiveStreamRelayEnvelope: vi.fn(),
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
     };

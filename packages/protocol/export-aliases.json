@@ -43,7 +43,6 @@
   "./changes": "./src/changes/index.ts",
   "./home/governance": "./src/home/governance/index.ts",
   "./teams": "./src/teams/index.ts",
-  "./transferRelayV2": "./src/transfers/relay/v2/index.ts",
   "./transferSessions": "./src/transfers/sessions/index.ts",
   "./updates": "./src/updates/index.ts",
   "./workspaces": "./src/workspaces/index.ts",

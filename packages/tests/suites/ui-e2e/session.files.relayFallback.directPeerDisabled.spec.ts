@@ -1,4 +1,5 @@
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createHash } from 'node:crypto';
 import { mkdir, open, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ import { openRepositoryTreeRowMenuAndSelectItem } from '../../src/testkit/uiE2e/
 import { spawnSessionFromDaemon } from '../../src/testkit/uiE2e/spawnSessionFromDaemon';
 import { toTestIdSafeValue } from '../../src/testkit/uiE2e/testIdSafeValue';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
-import { collectTransferRelayV2Traffic } from '../../src/testkit/uiE2e/transferRelayV2TrafficCapture';
+import { observeBrowserMachineRpcCalls } from '../../src/testkit/uiE2e/browserMachineRpcObservation';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 const CANCELED_UPLOAD_BYTES = 40 * 1024 * 1024;
@@ -78,30 +79,6 @@ function collectDirectPeerRequests(page: Page): ReadonlyArray<string> {
   return directPeerRequests;
 }
 
-function collectTransferNetworkDiagnostics(page: Page): ReadonlyArray<string> {
-  const records: string[] = [];
-  page.context().on('request', (request) => {
-    const url = request.url();
-    if (
-      url.includes('/socket.io/')
-      || url.includes('/v1/updates/')
-      || url.includes('/machine-transfers/')
-      || url.includes('/rpc')
-      || url.includes('/transfer')
-    ) {
-      pushLimited(records, `${request.method()} ${url}`, 300);
-    }
-  });
-  return records;
-}
-
-function pushLimited(list: string[], value: string, maxEntries = 200): void {
-  list.push(value);
-  if (list.length > maxEntries) {
-    list.shift();
-  }
-}
-
 async function createDeterministicLargeFile(path: string, sizeBytes: number): Promise<string> {
   const chunk = Buffer.allocUnsafe(LARGE_FILE_CHUNK_BYTES);
   for (let index = 0; index < chunk.byteLength; index += 1) {
@@ -147,12 +124,6 @@ async function readDaemonUploadPartials(daemonPid: number): Promise<DaemonUpload
   return partials;
 }
 
-async function readDaemonLog(daemon: StartedDaemon): Promise<string> {
-  const logPath = daemon.state.daemonLogPath;
-  if (!logPath) return '';
-  return await readFile(logPath, 'utf8').catch(() => '');
-}
-
 test.describe('ui e2e: relay fallback when direct peer is disabled', () => {
   test.describe.configure({ mode: 'serial' });
 
@@ -189,6 +160,7 @@ test.describe('ui e2e: relay fallback when direct peer is disabled', () => {
       extraEnv: {
         HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
         HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__ENABLED: '1',
+        HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED: '0',
         HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
         HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
         HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE: '1',
@@ -213,8 +185,7 @@ test.describe('ui e2e: relay fallback when direct peer is disabled', () => {
     if (!server || !uiBaseUrl) throw new Error('missing server/ui fixtures');
 
     const directPeerRequests = collectDirectPeerRequests(page);
-    const networkDiagnostics = collectTransferNetworkDiagnostics(page);
-    const relayTraffic = collectTransferRelayV2Traffic(page, { captureBulkTransfer: true });
+    const homeRpcMethods = observeBrowserMachineRpcCalls(page);
 
     const testDir = resolve(join(suiteDir, 't1-relay-fallback'));
     await mkdir(testDir, { recursive: true });
@@ -321,48 +292,14 @@ test.describe('ui e2e: relay fallback when direct peer is disabled', () => {
       await expect.poll(async () => await readFile(fileDownloadPath, 'utf8')).toBe('hello relay\n');
     }
 
-    // Gate: direct-peer HTTP stays disabled and download uses relay-v2, never the
-    // legacy bulk download fallback.
     expect(directPeerRequests.length).toBe(0);
-    try {
-      await expect.poll(async () => relayTraffic.sawRelayV2EventName(), { timeout: 60_000 }).toBe(true);
-      await expect.poll(async () => relayTraffic.sawChunkEnvelope(), { timeout: 60_000 }).toBe(true);
-      const relayEvidence = [...relayTraffic.frames, ...relayTraffic.updateBodies].join('\n\n---\n\n');
-      expect(relayEvidence.includes('daemon.transfer.download.chunk')).toBe(false);
-    } catch (error) {
-      await testInfo.attach('relay-v2-ws-frames', {
-        body: relayTraffic.frames.join('\n\n---\n\n'),
-        contentType: 'text/plain',
-      });
-      await testInfo.attach('relay-v2-update-bodies', {
-        body: relayTraffic.updateBodies.join('\n\n---\n\n'),
-        contentType: 'text/plain',
-      });
-      await testInfo.attach('transfer-network-diagnostics', {
-        body: networkDiagnostics.join('\n'),
-        contentType: 'text/plain',
-      });
-      await writeFile(
-        resolve(join(testDir, 'relay-v2-ws-frames.txt')),
-        relayTraffic.frames.join('\n\n---\n\n'),
-        'utf8',
-      ).catch(() => {});
-      await writeFile(
-        resolve(join(testDir, 'relay-v2-update-bodies.txt')),
-        relayTraffic.updateBodies.join('\n\n---\n\n'),
-        'utf8',
-      ).catch(() => {});
-      await writeFile(
-        resolve(join(testDir, 'relay-v2-network-diagnostics.txt')),
-        networkDiagnostics.join('\n'),
-        'utf8',
-      ).catch(() => {});
-      throw error;
-    }
+    expect(homeRpcMethods).toEqual(expect.arrayContaining([
+      RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
+      RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK,
+      RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE,
+    ]));
 
-    // Upload a complete workspace file with the same direct-disabled daemon. The daemon log is
-    // the authoritative composed-boundary record for the relay RPC lifecycle; browser requests
-    // independently prove that no direct import endpoint was used.
+    // Complete a workspace upload through the same Home RPC carrier.
     const uploadInput = rightPane.getByTestId('repository-tree-upload-input-files');
     await expect(uploadInput).toHaveCount(1, { timeout: 60_000 });
     const uploadedFileName = 'relay-upload.txt';
@@ -371,37 +308,33 @@ test.describe('ui e2e: relay fallback when direct peer is disabled', () => {
     const uploadedDestinationPath = resolve(join(workspaceDir, uploadedFileName));
     const uploadedSha256 = createHash('sha256').update(uploadedContent).digest('hex');
     await writeFile(uploadedSourcePath, uploadedContent, 'utf8');
-    const completedUploadLogOffset = (await readDaemonLog(runDaemon)).length;
+    homeRpcMethods.length = 0;
     await uploadInput.setInputFiles(uploadedSourcePath);
     await expect
       .poll(async () => await readFile(uploadedDestinationPath, 'utf8').catch(() => null), { timeout: 120_000 })
       .toBe(uploadedContent);
     await expect(rightPane.getByTestId('repository-tree-upload-status')).toHaveCount(0, { timeout: 60_000 });
-    await expect.poll(async () => {
-      const phaseLog = (await readDaemonLog(runDaemon)).slice(completedUploadLogOffset);
-      return [
-        'daemon.bulkTransfer.upload.init',
-        'daemon.bulkTransfer.upload.chunk',
-        'daemon.bulkTransfer.upload.finalize',
-      ].every((marker) => phaseLog.includes(marker));
-    }, { timeout: 60_000 }).toBe(true);
+    await expect.poll(() => homeRpcMethods).toEqual(expect.arrayContaining([
+      RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
+      RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE,
+    ]));
     expect(directPeerRequests.length).toBe(0);
     expect(createHash('sha256').update(await readFile(uploadedDestinationPath)).digest('hex')).toBe(uploadedSha256);
 
-    // Cancel only after the daemon has admitted and persisted at least one encrypted relay chunk.
+    // Cancel only after the daemon has admitted and acknowledged at least one uploaded chunk.
     // This distinguishes cleanup from a preflight-only cancellation.
     const canceledFileName = 'relay-upload-canceled.bin';
     const canceledSourcePath = resolve(join(testDir, canceledFileName));
     const canceledDestinationPath = resolve(join(workspaceDir, canceledFileName));
     const canceledSourceSha256 = await createDeterministicLargeFile(canceledSourcePath, CANCELED_UPLOAD_BYTES);
-    const cancellationLogOffset = (await readDaemonLog(runDaemon)).length;
+    homeRpcMethods.length = 0;
     await uploadInput.setInputFiles(canceledSourcePath);
-    let admittedPartials: DaemonUploadPartial[] = [];
-    await expect.poll(async () => {
-      admittedPartials = (await readDaemonUploadPartials(runDaemon.state.pid))
-        .filter((partial) => partial.sizeBytes > 0);
-      return admittedPartials.length;
-    }, { timeout: 120_000, intervals: [10, 20, 50, 100] }).toBeGreaterThan(0);
+    const uploadProgress = rightPane.getByTestId('repository-tree-upload-status').getByRole('progressbar');
+    await expect.poll(async () => Number(await uploadProgress.getAttribute('aria-valuenow')), {
+      timeout: 120_000,
+    }).toBeGreaterThan(0);
+    const admittedPartials = (await readDaemonUploadPartials(runDaemon.state.pid))
+      .filter((partial) => partial.sizeBytes > 0);
     await expect(rightPane.getByTestId('repository-tree-upload-cancel')).toHaveCount(1, { timeout: 60_000 });
     await rightPane.getByTestId('repository-tree-upload-cancel').click();
     await expect(rightPane.getByTestId('repository-tree-upload-status')).toHaveCount(0, { timeout: 60_000 });
@@ -411,20 +344,16 @@ test.describe('ui e2e: relay fallback when direct peer is disabled', () => {
     await expect.poll(async () => (await readDaemonUploadPartials(runDaemon.state.pid)).length, {
       timeout: 60_000,
     }).toBe(0);
-    await expect.poll(async () => {
-      const phaseLog = (await readDaemonLog(runDaemon)).slice(cancellationLogOffset);
-      return [
-        'daemon.bulkTransfer.upload.init',
-        'daemon.bulkTransfer.upload.chunk',
-        'daemon.bulkTransfer.upload.abort',
-      ].every((marker) => phaseLog.includes(marker));
-    }, { timeout: 60_000 }).toBe(true);
+    await expect.poll(() => homeRpcMethods).toEqual(expect.arrayContaining([
+      RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
+      RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT,
+    ]));
     expect(directPeerRequests.length).toBe(0);
 
     await testInfo.attach('upload-fallback-live-evidence', {
       body: JSON.stringify({
         daemonPid: runDaemon.state.pid,
-        route: 'server-mediated bulkTransfer upload fallback',
+        route: 'browser Home RPC',
         directPeerRequestCount: directPeerRequests.length,
         completedUpload: {
           name: uploadedFileName,

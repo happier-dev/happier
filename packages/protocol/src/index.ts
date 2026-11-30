@@ -2391,16 +2391,6 @@ export {
 } from './transfers/sessions/index.js';
 
 export {
-  TRANSFER_RELAY_V2_SOCKET_EVENT,
-  TransferRelayV2RecipientSchema,
-  TransferRelayV2SendEnvelopeSchema,
-  TransferRelayV2SenderSchema,
-  type TransferRelayV2Recipient,
-  type TransferRelayV2SendEnvelope,
-  type TransferRelayV2Sender,
-} from './transfers/relay/v2/index.js';
-
-export {
   isExpoPushNotificationChannelEnabled,
   AvatarStyleSchema,
   COORDINATOR_KEEP_DEFAULT_VALUES,

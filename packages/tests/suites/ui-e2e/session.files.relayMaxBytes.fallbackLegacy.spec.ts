@@ -1,5 +1,6 @@
-import { test, expect, type Locator, type Page } from '@playwright/test';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { test, expect, type Page } from '@playwright/test';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -15,7 +16,7 @@ import { openRepositoryTreeRowMenuAndSelectItem } from '../../src/testkit/uiE2e/
 import { spawnSessionFromDaemon } from '../../src/testkit/uiE2e/spawnSessionFromDaemon';
 import { toTestIdSafeValue } from '../../src/testkit/uiE2e/testIdSafeValue';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
-import { collectTransferRelayV2Traffic } from '../../src/testkit/uiE2e/transferRelayV2TrafficCapture';
+import { observeBrowserMachineRpcCalls } from '../../src/testkit/uiE2e/browserMachineRpcObservation';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
@@ -74,7 +75,7 @@ function collectDirectPeerRequests(page: Page): ReadonlyArray<string> {
   return directPeerRequests;
 }
 
-test.describe('ui e2e: relay max-bytes abort falls back safely', () => {
+test.describe('ui e2e: browser Home RPC with a small socket relay budget', () => {
   test.describe.configure({ mode: 'serial' });
 
   const suiteDir = run.testDir('session-files-relay-max-bytes-suite');
@@ -111,10 +112,11 @@ test.describe('ui e2e: relay max-bytes abort falls back safely', () => {
         HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
         HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
         HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__ENABLED: '1',
+        HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED: '0',
         HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
         HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE: '1',
         HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1',
-        // Force the relay-v2 max-bytes abort path.
+        // The V1 socket relay byte limit applies to a different transfer path.
         HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_BYTES: '512',
       },
     });
@@ -131,12 +133,12 @@ test.describe('ui e2e: relay max-bytes abort falls back safely', () => {
     await server?.stop().catch(() => {});
   });
 
-  test('downloads still succeed (legacy fallback) and relay max-bytes abort is observable', async ({ page }) => {
-    test.setTimeout(420_000);
+  test('downloads above the V1 relay byte budget over Home RPC before and after a daemon restart', async ({ page }) => {
+    test.setTimeout(540_000);
     if (!server || !uiBaseUrl) throw new Error('missing server/ui fixtures');
 
     const directPeerRequests = collectDirectPeerRequests(page);
-    const relayTraffic = collectTransferRelayV2Traffic(page, { captureBulkTransfer: true });
+    const homeRpcMethods = observeBrowserMachineRpcCalls(page);
 
     const testDir = resolve(join(suiteDir, 't1-relay-max-bytes'));
     await mkdir(testDir, { recursive: true });
@@ -175,7 +177,7 @@ test.describe('ui e2e: relay max-bytes abort falls back safely', () => {
     const fakeClaudeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
     const fakeClaudePath = fakeClaudeFixturePath();
 
-    const runDaemon = await startTestDaemon({
+    const daemonOptions = {
       testDir,
       happyHomeDir: cliHomeDir,
       env: {
@@ -195,16 +197,17 @@ test.describe('ui e2e: relay max-bytes abort falls back safely', () => {
         HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: `fake-claude-invocation-${run.runId}`,
         HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED: '0',
       },
-    });
-    daemon = runDaemon;
+    };
+    daemon = await startTestDaemon(daemonOptions);
 
     const workspaceDir = resolve(join(testDir, 'workspace'));
     await mkdir(workspaceDir, { recursive: true });
 
     const fileName = 'relay-max-bytes.txt';
-    await writeFile(resolve(join(workspaceDir, fileName)), 'x'.repeat(4096), 'utf8');
+    const workspaceFile = resolve(join(workspaceDir, fileName));
+    await writeFile(workspaceFile, 'x'.repeat(4096), 'utf8');
 
-    const sessionId = await spawnSessionFromDaemon({ daemon: runDaemon, directory: workspaceDir });
+    const sessionId = await spawnSessionFromDaemon({ daemon, directory: workspaceDir });
     await page.goto(`${uiBaseUrl}/session/${sessionId}?right=files`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('session-composer-input')).toHaveCount(1, { timeout: 180_000 });
 
@@ -218,30 +221,35 @@ test.describe('ui e2e: relay max-bytes abort falls back safely', () => {
     });
     await expect(rightPane.getByTestId('session-rightpanel-surface-files')).toHaveCount(1, { timeout: 120_000 });
 
-    const [fileDownload] = await Promise.all([
-      page.waitForEvent('download', { timeout: 180_000 }),
-      openRepositoryTreeRowMenuAndSelectItem({
-        page,
-        scope: rightPane,
-        path: fileName,
-        itemId: 'repository-tree-menuitem-download',
-        timeoutMs: 120_000,
-      }),
-    ]);
+    const downloadOverHome = async (expectedContent: string) => {
+      homeRpcMethods.length = 0;
+      const [fileDownload] = await Promise.all([
+        page.waitForEvent('download', { timeout: 180_000 }),
+        openRepositoryTreeRowMenuAndSelectItem({
+          page,
+          scope: rightPane,
+          path: fileName,
+          itemId: 'repository-tree-menuitem-download',
+          timeoutMs: 120_000,
+        }),
+      ]);
 
-    const fileDownloadPath = await fileDownload.path();
-    expect(fileDownloadPath).not.toBeNull();
-    if (fileDownloadPath) {
-      const fileStats = await stat(fileDownloadPath);
-      expect(fileStats.size).toBeGreaterThan(0);
-      await expect.poll(async () => (await readFile(fileDownloadPath, 'utf8')).length).toBeGreaterThan(0);
-    }
+      const fileDownloadPath = await fileDownload.path();
+      if (!fileDownloadPath) throw new Error('Missing browser download');
+      expect(await readFile(fileDownloadPath, 'utf8')).toBe(expectedContent);
 
-    expect(directPeerRequests.length).toBe(0);
-    const relayEvidence = [...relayTraffic.frames, ...relayTraffic.updateBodies].join('\n\n---\n\n');
-    expect(relayTraffic.sawAbort()).toBe(true);
-    expect(relayEvidence).toContain('Server-relayed transfer exceeds the configured max-bytes limit');
-    // After relay-v2 abort, bridge-state must fall back to legacy bulk transfer chunk RPCs.
-    expect(relayEvidence.includes('daemon.transfer.download.chunk')).toBe(true);
+      expect(directPeerRequests.length).toBe(0);
+      await expect.poll(() => homeRpcMethods).toEqual(expect.arrayContaining([
+        RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
+        RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK,
+        RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE,
+      ]));
+    };
+
+    await downloadOverHome('x'.repeat(4096));
+    await daemon.stop();
+    daemon = await startTestDaemon({ ...daemonOptions, requireMachineControlReady: true });
+    await writeFile(workspaceFile, 'y'.repeat(4096), 'utf8');
+    await downloadOverHome('y'.repeat(4096));
   });
 });

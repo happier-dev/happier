@@ -1,4 +1,4 @@
-type TransferRelayNamespace = 'machine-transfer-v1' | 'transfer-relay-v2';
+type TransferRelayNamespace = 'machine-transfer-v1';
 
 export type TransferRelayLogicalIdentity = Readonly<{
   namespace: TransferRelayNamespace;

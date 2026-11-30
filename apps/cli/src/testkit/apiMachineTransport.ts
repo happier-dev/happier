@@ -73,7 +73,6 @@ export function createApiMachineTransportFixture() {
         onSessionArchivedStateChange: vi.fn<ApiMachineClient['onSessionArchivedStateChange']>(() => () => {}),
         onConnectionStateChange: vi.fn<ApiMachineClient['onConnectionStateChange']>(() => () => {}),
         onMachineTransferEnvelope: vi.fn<ApiMachineClient['onMachineTransferEnvelope']>(() => () => {}),
-        onTransferRelayV2Envelope: vi.fn<ApiMachineClient['onTransferRelayV2Envelope']>(() => () => {}),
         onMachineLiveStreamRelayEnvelope: vi.fn<ApiMachineClient['onMachineLiveStreamRelayEnvelope']>(() => () => {}),
         onPeerTcpTunnelRelayEnvelope: vi.fn<ApiMachineClient['onPeerTcpTunnelRelayEnvelope']>(() => () => {}),
         shutdown: vi.fn<ApiMachineClient['shutdown']>(async () => {}),

@@ -872,7 +872,6 @@
   "apps/server/sources/app/api/socket.ephemeralRunnerRevocation.redisAdapter.integration.spec.ts": 2,
   "apps/server/sources/app/api/socket.redisAdapter.integration.spec.ts": 2,
   "apps/server/sources/app/api/socket.redisStreamsAdapterConsumers.integration.spec.ts": 1,
-  "apps/server/sources/app/api/socket.transferRelayV2.registration.integration.spec.ts": 14,
   "apps/server/sources/app/api/socket/accessKeyHandler.spec.ts": 2,
   "apps/server/sources/app/api/socket/artifactUpdateHandler.changes.integration.spec.ts": 7,
   "apps/server/sources/app/api/socket/externalActionCarrier.composed.integration.spec.ts": 1,

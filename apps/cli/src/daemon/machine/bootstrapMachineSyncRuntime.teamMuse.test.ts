@@ -69,7 +69,7 @@ it('reads custodian Muse models for a Team member without impersonating requeste
   const apiMachine = { ...createApiMachineTransportFixture(),
     setRPCHandlers: () => ({ hostCapabilities }), registerLiveStreamRelayRoutes: () => {}, connect: () => {},
     updateDaemonState: async () => {}, updateMachineMetadata: async () => {}, emitExternalSessionTranscriptUpdate: () => {},
-    sendMachineTransferEnvelope: () => {}, sendTransferRelayV2Envelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
+    sendMachineTransferEnvelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
     getPeerMediationMachineRpcHandlerManager: () => rpc,
   } as unknown as ApiMachineClient;
   let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;

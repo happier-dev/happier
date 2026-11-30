@@ -126,7 +126,7 @@ it('waits for the existing online feature refresh before the one-shot Workflow r
     setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: () => {}, connect,
     updateDaemonState: async () => {}, updateMachineMetadata: async () => {},
     emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
-    sendTransferRelayV2Envelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
+    sendMachineLiveStreamRelayEnvelope: () => {},
     getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
   } as unknown as ApiMachineClient;
   const machine: Machine = { id: machineId, encryptionMode: 'plain', metadata: null,
@@ -210,7 +210,6 @@ it('applies Agent Account settings after startup and reconnect, and retires its 
     updateMachineMetadata: async () => {},
     emitExternalSessionTranscriptUpdate: () => {},
     sendMachineTransferEnvelope: () => {},
-    sendTransferRelayV2Envelope: () => {},
     sendMachineLiveStreamRelayEnvelope: () => {},
     getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
   } as unknown as ApiMachineClient;

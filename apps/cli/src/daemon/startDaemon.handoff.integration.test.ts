@@ -106,8 +106,6 @@ const harness = vi.hoisted(() => {
         shutdown: vi.fn(),
         onMachineTransferEnvelope: vi.fn(() => () => {}),
         sendMachineTransferEnvelope: vi.fn(),
-        onTransferRelayV2Envelope: vi.fn(() => () => {}),
-        sendTransferRelayV2Envelope: vi.fn(),
         onPeerTcpTunnelRelayEnvelope: vi.fn(() => () => {}),
         sendPeerTcpTunnelRelayEnvelope: vi.fn(),
         onMachineLiveStreamRelayEnvelope: vi.fn(() => () => {}),
@@ -889,7 +887,6 @@ describe('startDaemon session handoff wiring (integration)', () => {
         });
         const { ApiMachineClient: ProductionApiMachineClient } = await import('@/api/apiMachine');
         const legacyMachineTransferSend = vi.spyOn(ProductionApiMachineClient.prototype, 'sendMachineTransferEnvelope');
-        const userSocketRelaySend = vi.spyOn(ProductionApiMachineClient.prototype, 'sendTransferRelayV2Envelope');
         harness.setMachineClientFactory((machine, ownershipMetadata, lifecycleDependencies) => {
             const machineRecord = machine as Readonly<Record<string, unknown>>;
             let client: ApiMachineClient;
@@ -1135,7 +1132,6 @@ describe('startDaemon session handoff wiring (integration)', () => {
             ).t)).toEqual(expect.arrayContaining(['list', 'create', 'resume', 'flush']));
             expect(harness.apiMachine.setRPCHandlers).not.toHaveBeenCalled();
             expect(legacyMachineTransferSend).not.toHaveBeenCalled();
-            expect(userSocketRelaySend).not.toHaveBeenCalled();
         } finally {
             delete process.env.HAPPIER_E2E_FAKE_CLAUDE_LOG;
             await rm(sourcePath, { recursive: true, force: true });

@@ -181,7 +181,7 @@ describe('requester pending reconnect through protected custody and the Home net
       updateMachineMetadata: async () => 'published' as const,
       requestSessionMessageReplyRecoveryForSession: async () => {},
       emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
-      sendTransferRelayV2Envelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
+      sendMachineLiveStreamRelayEnvelope: () => {},
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
     };
     const machineRuntime = await runWithServerHttpBaseUrl(origin, () => bootstrapMachineSyncRuntime({

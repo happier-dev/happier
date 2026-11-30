@@ -78,7 +78,7 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
       setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: vi.fn(),
       connect: (options: typeof connectOptions) => { connectOptions = options; },
       updateDaemonState: async () => 'published' as const, updateMachineMetadata: async () => 'published' as const,
-      emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(), sendTransferRelayV2Envelope: vi.fn(),
+      emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
       sendMachineLiveStreamRelayEnvelope: vi.fn(),
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
     };

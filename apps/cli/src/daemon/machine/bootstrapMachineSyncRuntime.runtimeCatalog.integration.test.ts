@@ -293,7 +293,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 connect: (options: typeof connectOptions) => { connectOptions = options; },
                 updateDaemonState: async () => 'published' as const, updateMachineMetadata: async () => 'published' as const,
                 emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
-                sendTransferRelayV2Envelope: vi.fn(), sendMachineLiveStreamRelayEnvelope: vi.fn(),
+                sendMachineLiveStreamRelayEnvelope: vi.fn(),
                 getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
                 requestSessionMessageReplyRecoveryForSession: async (sessionId: string) => {
                     effects.push(`requester:${sessionId}`);
@@ -419,7 +419,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 setRPCHandlers: vi.fn(emptyMachineRpcLifecycleRegistration), registerLiveStreamRelayRoutes: vi.fn(),
                 connect: vi.fn((options: { onConnect?: () => Promise<void> | void }) => { connectOptions = options; }),
                 updateDaemonState: vi.fn(async () => 'published' as const), updateMachineMetadata: vi.fn(async () => 'published' as const),
-                emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(), sendTransferRelayV2Envelope: vi.fn(),
+                emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
                 sendMachineLiveStreamRelayEnvelope: vi.fn(), enqueueSessionPendingByMachine: enqueue,
                 getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({ invokeLocal: async () => ({ ok: true }) })),
             };
@@ -611,7 +611,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                             return () => { stop(); followChanged = undefined; };
                         }),
                         emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
-                        sendTransferRelayV2Envelope: vi.fn(), sendMachineLiveStreamRelayEnvelope: vi.fn(),
+                        sendMachineLiveStreamRelayEnvelope: vi.fn(),
                         getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({ invokeLocal: async () => ({ ok: true }) })),
                     };
                     // Machine socket and process spawn are external boundaries; scan, admission,
@@ -838,7 +838,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -1365,7 +1364,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
             })),
@@ -1523,7 +1521,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -1711,7 +1708,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata,
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -1984,7 +1980,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
             })),
@@ -2183,7 +2178,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             onMachineLiveStreamRelayEnvelope: vi.fn((listener: (payload: MachineLiveStreamRelayEnvelopeV1) => void) => {
                 liveStreamRelayListener = listener;
                 return () => {
@@ -2375,7 +2369,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             onPeerTcpTunnelRelayEnvelope: vi.fn((listener: (payload: PeerTcpTunnelRelayEnvelope) => void | Promise<void>) => {
                 tcpTunnelRelayListener.current = listener;
@@ -2608,7 +2601,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
             })),
@@ -2915,7 +2907,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata: vi.fn(async () => {}),
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
             })),
@@ -3032,7 +3023,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata,
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -3125,7 +3115,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata,
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),
@@ -3296,7 +3285,6 @@ describe('bootstrapMachineSyncRuntime', () => {
             updateMachineMetadata,
             emitExternalSessionTranscriptUpdate: vi.fn(),
             sendMachineTransferEnvelope: vi.fn(),
-            sendTransferRelayV2Envelope: vi.fn(),
             sendMachineLiveStreamRelayEnvelope: vi.fn(),
             getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
                 invokeLocal: async () => ({ ok: true }),

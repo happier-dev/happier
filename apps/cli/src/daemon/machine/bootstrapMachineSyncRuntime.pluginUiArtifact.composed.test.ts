@@ -50,7 +50,7 @@ describe('production Machine Plugin UI Artifact export composition', () => {
         // source admission, prepared HTTP handler and encryption stay composed.
         const transport = { ...createApiMachineTransportFixture(), connect() {},
             updateDaemonState: async () => {}, updateMachineMetadata: async () => {},
-            emitExternalSessionTranscriptUpdate() {}, sendMachineTransferEnvelope() {}, sendTransferRelayV2Envelope() {},
+            emitExternalSessionTranscriptUpdate() {}, sendMachineTransferEnvelope() {},
             setRPCHandlers: ((handlers, deps) => {
                 registration = registerMachineRpcHandlers({ rpcHandlerManager: manager, handlers, deps });
                 return registration;

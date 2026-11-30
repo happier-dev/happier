@@ -597,11 +597,6 @@
       "types": "./dist/tools/v2/index.d.ts",
       "default": "./dist/tools/v2/index.js"
     },
-    "./transferRelayV2": {
-      "happier-source": "./src/transfers/relay/v2/index.ts",
-      "types": "./dist/transfers/relay/v2/index.d.ts",
-      "default": "./dist/transfers/relay/v2/index.js"
-    },
     "./transferSessions": {
       "happier-source": "./src/transfers/sessions/index.ts",
       "types": "./dist/transfers/sessions/index.d.ts",

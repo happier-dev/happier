@@ -293,8 +293,7 @@ import { EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1 } from '@happier-dev/protoco
 import { EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
-import { TRANSFER_RELAY_V2_SOCKET_EVENT } from '@happier-dev/protocol/transfers/relay/v2/socketEvents';
-import type { ExternalSessionTranscriptInvalidationV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamRelayEnvelopeV1, MachineTransferReceiveEnvelope, MachineTransferSendEnvelope, PeerTcpTunnelRelayEnvelope, ExactSessionTurnEndMutationV1, TransferRelayV2SendEnvelope } from '@happier-dev/protocol';
+import type { ExternalSessionTranscriptInvalidationV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamRelayEnvelopeV1, MachineTransferReceiveEnvelope, MachineTransferSendEnvelope, PeerTcpTunnelRelayEnvelope, ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
 import { fetchChanges, fetchChangesAccountId } from './changes';
 import { hasUsablePushedChangesPage, MACHINE_ACCOUNT_CHANGE_KINDS, takePushedChangesPage, type QueuedPushedChangesPage } from './machine/machineAccountChangePages';
 import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowChangeHintV1Schema, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -413,10 +412,8 @@ import {
     resolveFilesystemAccessPolicy,
     type FilesystemAccessPolicy,
 } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
-import { createTransferSessionLifecycle } from '@happier-dev/transfers/node';
 import { addressesManagedBrowseDirectory, isAgentInventoryRead, assertFilesystemEffectCurrent, createFilesystemEffectAdmission, createFilesystemEffectRpcRegistrar, readFilesystemEffectRequesterAccountId } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createActiveDaemonComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
-import type { TransferRelayV2DownloadSessionOwner } from '@/machines/transfer/transferRelayV2DownloadSessionTransport';
 import type { Socket } from 'socket.io-client';
 import {
     createManagedConnectionSupervisor,
@@ -784,7 +781,6 @@ export class ApiMachineClient {
     ) => void | Promise<void>>();
     private connectedServicesProjectionListener: ((notification: ConnectedServicesProjectionNotification) => void | Promise<void>) | null = null;
     private machineTransferListeners = new Set<(payload: MachineTransferReceiveEnvelope) => void>();
-    private transferRelayV2Listeners = new Set<(payload: TransferRelayV2SendEnvelope) => void>();
     private peerTcpTunnelRelayListeners = new Set<(payload: PeerTcpTunnelRelayEnvelope) => void>();
     private machineLiveStreamRelayListeners = new Set<(payload: MachineLiveStreamRelayEnvelopeV1) => void>();
     private liveStreamRelayRoutes: DaemonLiveStreamRelayRoutes | null = null;
@@ -804,7 +800,7 @@ export class ApiMachineClient {
     private additionalAllowedReadDirs: string[] = [];
     private additionalAllowedWriteDirs: string[] = [];
     private readonly transientSessionMediaReadAllowance = createTransientSessionMediaReadAllowance();
-    private readonly fileSystemTransferRelayOwner: TransferRelayV2DownloadSessionOwner;
+    private readonly fileSystemTransferSessionStore: ReturnType<typeof registerFileSystemHandlers>['transferSessionStore'];
     private readonly hostLocalUploadRpc: import('./rpc/types').RpcHandlerInvoker;
     private readonly rawTransferHandlers: ReturnType<typeof registerFileSystemHandlers>['rawTransferHandlers'];
     private readonly rpcLifecycleRegistrations: MachineRpcLifecycleRegistration[] = [];
@@ -1412,7 +1408,7 @@ export class ApiMachineClient {
         context: import('@happier-dev/protocol').ActionExecutorContext) {
         const accountId = context.externalActionExecutionAuthorization?.binding.accountId ?? context.runtimeAccountId;
         if (!accountId) return null;
-        return acquireDeploymentRestoreUpload(this.fileSystemTransferRelayOwner.store, { ...input, accountId });
+        return acquireDeploymentRestoreUpload(this.fileSystemTransferSessionStore, { ...input, accountId });
     }
 
     /** Installed content transport facts, independent of the invoking Account's mode. */
@@ -2375,13 +2371,7 @@ export class ApiMachineClient {
         });
         this.hostLocalUploadRpc = fileSystemHandlers.localUploadRpc;
         this.rawTransferHandlers = fileSystemHandlers.rawTransferHandlers;
-        this.fileSystemTransferRelayOwner = {
-            store: fileSystemHandlers.transferSessionStore,
-            lifecycle: createTransferSessionLifecycle({
-                store: fileSystemHandlers.transferSessionStore,
-                chunkSizeBytes: configuration.filesTransferChunkBytes,
-            }),
-        };
+        this.fileSystemTransferSessionStore = fileSystemHandlers.transferSessionStore;
         registerMachineFileBrowserHandlers({
             rpcHandlerManager: this.rpcHandlerManager,
             effectAdmission: this.filesystemEffectAdmission,
@@ -2470,7 +2460,6 @@ export class ApiMachineClient {
         memory,
         daemonServerWorkScheduler,
         machineTransferChannel,
-        transferRelayV2Channel,
         clearHandoffExport,
         directTransferImport,
         directTransferExport,
@@ -2609,7 +2598,6 @@ export class ApiMachineClient {
                 ...(memory ? { memory } : {}),
                 ...(daemonServerWorkScheduler ? { daemonServerWorkScheduler } : {}),
                 ...(machineTransferChannel ? { machineTransferChannel } : {}),
-                ...(transferRelayV2Channel ? { transferRelayV2Channel } : {}),
                 ...(clearHandoffExport ? { clearHandoffExport } : {}),
                 ...(directTransferImport ? { directTransferImport } : {}),
                 ...(directTransferExport ? { directTransferExport } : {}),
@@ -2909,10 +2897,6 @@ export class ApiMachineClient {
                 filesystemAccessPolicy: deps?.filesystemAccessPolicy ?? this.filesystemAccessPolicy,
                 getAdditionalAllowedWriteDirs: deps?.getAdditionalAllowedWriteDirs ?? (() => this.additionalAllowedWriteDirs),
                 transientMediaReadAllowance: deps?.transientMediaReadAllowance ?? this.transientSessionMediaReadAllowance,
-                extraTransferRelayV2DownloadOwners: [
-                    this.fileSystemTransferRelayOwner,
-                    ...(deps?.extraTransferRelayV2DownloadOwners ?? []),
-                ],
             },
         });
         this.rpcLifecycleRegistrations.push(machineRpcLifecycleRegistration);
@@ -4417,13 +4401,6 @@ export class ApiMachineClient {
         };
     }
 
-    onTransferRelayV2Envelope(listener: (payload: TransferRelayV2SendEnvelope) => void): () => void {
-        this.transferRelayV2Listeners.add(listener);
-        return () => {
-            this.transferRelayV2Listeners.delete(listener);
-        };
-    }
-
     onPeerTcpTunnelRelayEnvelope(listener: (payload: PeerTcpTunnelRelayEnvelope) => void): () => void {
         this.peerTcpTunnelRelayListeners.add(listener);
         return () => {
@@ -4488,11 +4465,6 @@ export class ApiMachineClient {
             });
         }
         return available;
-    }
-
-    sendTransferRelayV2Envelope(payload: TransferRelayV2SendEnvelope): void {
-        if (!this.socket) return;
-        this.socket.emit(TRANSFER_RELAY_V2_SOCKET_EVENT, payload);
     }
 
     sendPeerTcpTunnelRelayEnvelope(payload: PeerTcpTunnelRelayEnvelope): void {
@@ -6767,18 +6739,6 @@ export class ApiMachineClient {
             }
         });
 
-        socket.on(TRANSFER_RELAY_V2_SOCKET_EVENT, (data: TransferRelayV2SendEnvelope) => {
-            for (const listener of this.transferRelayV2Listeners) {
-                try {
-                    listener(data);
-                } catch (error) {
-                    logger.warn('[API MACHINE] Transfer relay v2 listener threw (ignored)', {
-                        message: error instanceof Error ? error.message : String(error),
-                    });
-                }
-            }
-        });
-
         socket.on(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, (data: PeerTcpTunnelRelayEnvelope) => {
             for (const listener of this.peerTcpTunnelRelayListeners) {
                 try {
@@ -7064,7 +7024,7 @@ export class ApiMachineClient {
         await this.connectedServicesProjectionRetry.waitForIdle();
         await this.rpcHandlerManager.waitForIdle();
         await this.disposeRpcLifecycleRegistrations();
-        await this.fileSystemTransferRelayOwner.store.dispose();
+        await this.fileSystemTransferSessionStore.dispose();
         const daemonTerminalOutboxes = Array.from(this.daemonTerminalSessionMutationOutboxes.values());
         this.daemonTerminalSessionMutationOutboxes.clear();
         await Promise.all(daemonTerminalOutboxes.map(async ({ outbox }) => {

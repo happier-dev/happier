@@ -87,7 +87,6 @@ describe('startDaemonMachineRegistration', () => {
         emitExternalSessionTranscriptUpdate: vi.fn(),
         executeExternalSessionHistoricalImportCommand: vi.fn(async () => ({ ok: true })),
         sendMachineTransferEnvelope: vi.fn(),
-        sendTransferRelayV2Envelope: vi.fn(),
         sendPeerTcpTunnelRelayEnvelope: vi.fn(),
         sendMachineLiveStreamRelayEnvelope: vi.fn(),
         getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
@@ -289,7 +288,6 @@ describe('startDaemonMachineRegistration', () => {
         emitExternalSessionTranscriptUpdate: vi.fn(),
         executeExternalSessionHistoricalImportCommand: vi.fn(async () => ({ ok: true })),
         sendMachineTransferEnvelope: vi.fn(),
-        sendTransferRelayV2Envelope: vi.fn(),
         sendPeerTcpTunnelRelayEnvelope: vi.fn(),
         sendMachineLiveStreamRelayEnvelope: vi.fn(),
         getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({

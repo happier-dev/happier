@@ -215,16 +215,12 @@ describe('detached execution-run Machine composition', () => {
     )).resolves.toBeNull();
   });
 
-  it.each([false, true])('detaches the original Run operation owner when Machine registration is disposed (transport cleanup fails: %s)', async cleanupFails => {
+  it('detaches the original Run operation owner when Machine registration is disposed', async () => {
     const actionOperations = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'requester' });
     let runOwner: ActionOperationDomainOwner | undefined;
     const registration = registerMachineRpcHandlers({
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' }),
       handlers: { spawnSession: async () => ({ type: 'success', sessionId: 'unused' }), stopSession: async () => true, requestShutdown() {},
-        ...(cleanupFails ? { transferRelayV2Channel: { machineId: 'machine',
-          // A transport's unsubscribe is a genuine external-system boundary.
-          onEnvelope: () => () => { throw new Error('fixture_transport_cleanup_failed'); }, sendEnvelope() {},
-        } } : {}),
       },
       deps: { currentMachineId: 'machine', actionOperations: { ...actionOperations,
         attachOwner(owner) {
@@ -239,8 +235,7 @@ describe('detached execution-run Machine composition', () => {
     const attachedRunOwner = runOwner;
     if (!attachedRunOwner) throw new Error('The Machine constructor did not attach its Run operation owner');
     expect(() => actionOperations.attachOwner(attachedRunOwner)).toThrow('action_operation_domain_owner_already_attached');
-    if (cleanupFails) await expect(registration.dispose()).rejects.toThrow('fixture_transport_cleanup_failed');
-    else await registration.dispose();
+    await registration.dispose();
     const detach = actionOperations.attachOwner(attachedRunOwner);
     detach();
   });

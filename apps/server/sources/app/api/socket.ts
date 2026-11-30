@@ -54,7 +54,6 @@ import { registerPresenceDeadlineNotifications } from '@/app/presence/presenceDe
 import { machineTransferHandler } from "./socket/machineTransferHandler";
 import { machineLiveStreamRelayHandler } from "./socket/machineLiveStreamRelayHandler";
 import { externalSessionStatusDemandHandler } from "./socket/externalSessionStatusDemandHandler";
-import { transferRelayV2Handler } from "./socket/transferRelayV2Handler";
 import { registerPeerTcpTunnelRelaySocketHandler } from "./socket/peer/mediation/tunnel/registerRelay";
 import { createPeerTcpTunnelRelayBridge } from "./socket/peer/mediation/tunnel/relayBridge";
 import { createPeerTcpTunnelRelayCoordinator } from "./socket/peer/mediation/tunnel/relayCoordinator";
@@ -1288,12 +1287,6 @@ export function startSocket(app: Fastify): () => Promise<void> {
                     observability: peerMediationObservabilityEmitter,
                 });
             }
-            transferRelayV2Handler(userId, socket, {
-                io,
-                serverRelayTransferEnabled: serverRoutedTransferEnabled,
-                serverRelayTransferMaxBytes: machineTransferFeatureEnv.serverRoutedMaxBytes,
-                serverRelayTransferMaxActiveTransfersPerSocket: machineTransferFeatureEnv.serverRoutedMaxActiveTransfersPerSocket,
-            });
             registerPeerMediationObservabilitySocketRoutes(socket, {
                 store: peerMediationObservabilityStore,
                 principal: resolvePeerMediationObservabilityPrincipal({

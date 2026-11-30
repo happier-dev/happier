@@ -3733,7 +3733,6 @@
     "sources/sync/runtime/nativeLoopbackTunnels/index.ts",
     "sources/sync/runtime/orchestration/externalSessions/collectExternalSessionStatusDemandViewportEntries.ts",
     "sources/sync/runtime/orchestration/serverScopedRpc/normalizeServerId.ts",
-    "sources/sync/runtime/orchestration/serverScopedRpc/serverScopedTransferRelaySocket.ts",
     "sources/sync/state/bridge.ts",
     "sources/sync/store/home/governance/homeAccountRosterSnapshots.ts",
     "sources/sync/store/home/governance/homeSettingsSnapshots.ts",

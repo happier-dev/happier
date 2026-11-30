@@ -1529,7 +1529,6 @@
     "src/machines/transfer/preparedFilesystemTransferScope.ts",
     "src/machines/transfer/serverRoutedTransport.ts",
     "src/machines/transfer/tailscaleTransferServeLifecycle.ts",
-    "src/machines/transfer/transferRelayV2DownloadSessionTransport.ts",
     "src/mcp/createExternalMcpServer.ts",
     "src/mcp/createHappierMcpServer.ts",
     "src/mcp/oauth/mcpSignInRuntime.ts",

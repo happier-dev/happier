@@ -114,7 +114,8 @@ vi.mock('@/sync/domains/machines/peer/mediation/stream/productionRouteHttp', () 
 vi.mock('@/sync/api/capabilities/getReadyServerFeatures', () => ({
     getReadyServerFeatures: (...args: unknown[]) => boundaries.getReadyServerFeatures(...args),
 }));
-vi.mock('@/sync/domains/scope/activeServerAccountScope', () => ({
+vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/scope/activeServerAccountScope')>(),
     getActiveServerAccountScope: () => ({ serverId: 'server-a', accountId: 'account-a' }),
 }));
 vi.mock('@/sync/runtime/orchestration/connectionManager', () => ({

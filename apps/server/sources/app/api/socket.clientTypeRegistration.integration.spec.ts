@@ -96,6 +96,7 @@ describe('Socket listener registration and Session consumption retention', () =>
                 expect(server.listenerCount('ping')).toBe(1);
                 expect(server.listenerCount('access-key-get')).toBe(1);
                 expect(server.listenerCount('artifact-read')).toBe(1);
+                expect(server.listenerCount('transfer.relay.v2')).toBe(0);
             }
 
             expect(machineSocket.server.listenerCount('machine-alive')).toBe(1);

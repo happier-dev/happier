@@ -151,8 +151,6 @@ import { MACHINE_SESSION_STOP_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcReg
 import { registerSubagentRpcHandlers } from '@/rpc/handlers/subagents';
 import { createMachineSessionStopLifecycleActionExecutor } from '@/session/actions/sessionLifecycleActions';
 import type { SessionLifecycleMachineDeps } from '@/session/actions/lifecycle/sessionLifecycleTypes';
-import { registerTransferRelayV2DownloadSessionResponder } from '@/machines/transfer/transferRelayV2DownloadSessionTransport';
-import type { TransferRelayV2DownloadSessionOwner } from '@/machines/transfer/transferRelayV2DownloadSessionTransport';
 import type { runReplaySummaryForDialog } from '@/session/replay/summary/runReplaySummaryForDialog';
 import { configuration } from '@/configuration';
 import type { TransientSessionMediaReadAllowance } from '@/session/media/readAllowance';
@@ -167,7 +165,6 @@ import type {
   MachineTransferReceiveEnvelope,
   MachineTransferSendEnvelope,
   TransferEndpointCandidate,
-  TransferRelayV2SendEnvelope,
   SessionConnectedServiceAuthSwitchRpcParams,
   SessionRunnerStatusGetRequestV1,
   SessionRunnerRuntimeStateV1,
@@ -185,7 +182,6 @@ import {
   type ExternalSessionOperationExclusionOwner,
 } from '@/session/external/operationExclusion';
 import type { DirectTransferImportOpenRequest } from '@/machines/transfer/directTransferImportSession';
-import { createTransferSessionLifecycle } from '@happier-dev/transfers/node';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { TerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
 import {
@@ -218,7 +214,6 @@ import { createProjectFiniteActionExecutor, registerProjectFiniteRpcHandlers } f
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 
-const transferRelayV2DownloadResponderCleanupByManager = new WeakMap<RpcHandlerManager, () => void>();
 const MACHINE_RPC_HANDLER_OWNER = 'machine-rpc-surface';
 
 function parseSessionConnectedServiceAuthSwitchRpcParams(
@@ -261,11 +256,6 @@ export type MachineRpcHandlers = {
   machineTransferChannel?: Readonly<{
     onEnvelope: (listener: (payload: MachineTransferReceiveEnvelope) => void) => () => void;
     sendEnvelope: (payload: MachineTransferSendEnvelope) => void;
-  }>;
-  transferRelayV2Channel?: Readonly<{
-    machineId: string;
-    onEnvelope: (listener: (payload: TransferRelayV2SendEnvelope) => void) => () => void;
-    sendEnvelope: (payload: TransferRelayV2SendEnvelope) => void;
   }>;
   clearHandoffExport?: (transferId: string) => void;
   directTransferImport?: Readonly<{
@@ -393,7 +383,6 @@ export type MachineRpcHandlerDeps = Readonly<{
   terminalRegistry?: TerminalProcessRegistry;
   getAdditionalAllowedWriteDirs?: () => ReadonlyArray<string>;
   transientMediaReadAllowance?: TransientSessionMediaReadAllowance;
-  extraTransferRelayV2DownloadOwners?: readonly TransferRelayV2DownloadSessionOwner[];
   emitExternalSessionTranscriptUpdate?: (payload: ExternalSessionTranscriptInvalidationV1) => void | Promise<void>;
   emitExternalSessionSourceUnavailableOccurrence?: (payload: import('@happier-dev/protocol').ExternalSessionSourceUnavailableOccurrenceV1) => void | Promise<void>;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
@@ -506,7 +495,6 @@ export type MachineRpcLifecycleRegistration = Readonly<{
     pause(): void | Promise<void>;
     resume(): void | Promise<void>;
   }>[];
-  transferRelayV2DownloadOwners: readonly TransferRelayV2DownloadSessionOwner[];
   promptAssetTransfers: MachinePromptAssetTransferRpcRegistration;
   registryTransfers: MachineRegistryTransferRpcRegistration;
   voiceSpeech: MachineVoiceSpeechRpcRegistration;
@@ -538,8 +526,6 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   const filesystemEffectAdmission = params.deps?.filesystemEffectAdmission
     ?? createFilesystemEffectAdmission({ resolveHostIdentity: async () => null });
   if (handlers.preparedMachineTransfer) registerMachinePreparedTransferRpcHandlers({ rpcHandlerManager, ...handlers.preparedMachineTransfer });
-  transferRelayV2DownloadResponderCleanupByManager.get(rpcHandlerManager)?.();
-  transferRelayV2DownloadResponderCleanupByManager.delete(rpcHandlerManager);
   const { spawnSession, stopSession, requestShutdown } = handlers;
   if (params.deps?.machineWorkSummary) registerMachineWorkSummaryRpcHandlers({ rpcHandlerManager, ...params.deps.machineWorkSummary });
   if (params.deps?.managedActivity) registerManagedActivityRpcHandlers({
@@ -552,7 +538,6 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       activeServerDir: configuration.activeServerDir,
       ownerId: `cli-daemon:${process.pid}:session-operations:${randomUUID()}`,
     });
-  let transferRelayV2ResponderCleanup: (() => void) | null = null;
 
   if (params.deps?.actionOperations) {
     registerActionOperationRpcHandlers(rpcHandlerManager, params.deps.actionOperations.handlers);
@@ -892,38 +877,6 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     rpcHandlerManager,
     createHost: params.deps?.createRegistryHost,
   });
-  const transferRelayV2DownloadOwners: readonly TransferRelayV2DownloadSessionOwner[] = [
-    ...(params.deps?.extraTransferRelayV2DownloadOwners ?? []),
-    {
-      store: promptAssetTransfers.downloadStore,
-      lifecycle: createTransferSessionLifecycle({
-        store: promptAssetTransfers.downloadStore,
-        chunkSizeBytes: configuration.filesTransferChunkBytes,
-      }),
-    },
-    {
-      store: registryTransfers.downloadStore,
-      lifecycle: createTransferSessionLifecycle({
-        store: registryTransfers.downloadStore,
-        chunkSizeBytes: configuration.filesTransferChunkBytes,
-      }),
-    },
-  ];
-  if (handlers.transferRelayV2Channel) {
-    transferRelayV2ResponderCleanup = registerTransferRelayV2DownloadSessionResponder({
-      machineId: handlers.transferRelayV2Channel.machineId,
-      transferRelayChannel: handlers.transferRelayV2Channel,
-      resolveSessionOwner: (transferId) => {
-        for (const owner of transferRelayV2DownloadOwners) {
-          if (owner.store.getDownloadSession(transferId) || owner.store.hasNativeSession('download', transferId)) {
-            return owner;
-          }
-        }
-        return null;
-      },
-    });
-    transferRelayV2DownloadResponderCleanupByManager.set(rpcHandlerManager, transferRelayV2ResponderCleanup);
-  }
   const externalSessionsRegistration = registerMachineExternalSessionsRpcHandlers({
     ...(memoryWorker ? { memoryWorker } : {}),
     ...(params.deps?.nativeUsage && params.deps.executionBudgetRegistry
@@ -1308,7 +1261,6 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     connectivityResources: externalSessionsRegistration.connectivityResource
       ? [externalSessionsRegistration.connectivityResource]
       : [],
-    transferRelayV2DownloadOwners,
     promptAssetTransfers,
     registryTransfers,
     voiceSpeech: voiceSpeechRegistration,
@@ -1317,14 +1269,8 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     dispose: async () => {
       try {
         await retireFiniteExecution();
-        const cleanup = transferRelayV2ResponderCleanup;
-        transferRelayV2ResponderCleanup = null;
         const executionRunManager = detachedExecutionRunManager;
         detachedExecutionRunManager = null;
-        cleanup?.();
-        if (cleanup && transferRelayV2DownloadResponderCleanupByManager.get(rpcHandlerManager) === cleanup) {
-          transferRelayV2DownloadResponderCleanupByManager.delete(rpcHandlerManager);
-        }
         await Promise.all([
           ...(executionRunManager ? [executionRunManager.dispose()] : []),
           Promise.resolve(terminalRegistration.dispose()),

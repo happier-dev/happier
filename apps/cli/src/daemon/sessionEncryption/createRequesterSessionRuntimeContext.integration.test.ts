@@ -1459,7 +1459,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           return () => { if (followChanged === listener) followChanged = undefined; };
         },
         onPendingSessionActivationHint: (listener: NonNullable<typeof activatePending>) => { activatePending = listener; return () => { activatePending = undefined; }; },
-        emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(), sendTransferRelayV2Envelope: vi.fn(),
+        emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
         sendMachineLiveStreamRelayEnvelope: vi.fn(),
         getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
       };

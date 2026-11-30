@@ -69,7 +69,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
         },
         updateMachineMetadata: async () => 'published' as const,
         emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
-        sendTransferRelayV2Envelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
+        sendMachineLiveStreamRelayEnvelope: () => {},
         getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
       };
       let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
@@ -209,7 +209,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
           return 'published' as const;
         },
         emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
-        sendTransferRelayV2Envelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
+        sendMachineLiveStreamRelayEnvelope: () => {},
         getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
       };
       let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
@@ -321,7 +321,6 @@ describe('Pending recovery after Machine endpoint publication', () => {
         updateMachineMetadata: async () => 'published' as const,
         emitExternalSessionTranscriptUpdate: () => {},
         sendMachineTransferEnvelope: () => {},
-        sendTransferRelayV2Envelope: () => {},
         sendMachineLiveStreamRelayEnvelope: () => {},
         getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
       };

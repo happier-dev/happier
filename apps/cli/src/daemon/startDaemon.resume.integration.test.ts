@@ -114,8 +114,6 @@ const harness = vi.hoisted(() => {
     shutdown: vi.fn(),
     onMachineTransferEnvelope: vi.fn(() => () => {}),
     sendMachineTransferEnvelope: vi.fn(),
-    onTransferRelayV2Envelope: vi.fn(() => () => {}),
-    sendTransferRelayV2Envelope: vi.fn(),
     onPeerTcpTunnelRelayEnvelope: vi.fn(() => () => {}),
     sendPeerTcpTunnelRelayEnvelope: vi.fn(),
     onMachineLiveStreamRelayEnvelope: vi.fn(() => () => {}),

@@ -29,9 +29,7 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { observeServerTimestamp } from '@/sync/runtime/time';
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT, type MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
-import { TRANSFER_RELAY_V2_SOCKET_EVENT } from '@happier-dev/protocol/transfers/relay/v2/socketEvents';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilitySocketAuthV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import type { TransferRelayV2SendEnvelope } from '@happier-dev/protocol/transfers/relay/v2/transferRelayEnvelopeSchema';
 import { uiBrowserAutomationDispatchMethod } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema, type SessionTransferRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import {
@@ -759,14 +757,6 @@ class ApiSocket {
         if (handlers.size === 0) {
             this.messageHandlers.delete(event);
         }
-    }
-
-    onTransferRelayV2Envelope(handler: (payload: TransferRelayV2SendEnvelope) => void | Promise<unknown>) {
-        return this.onMessage(TRANSFER_RELAY_V2_SOCKET_EVENT, handler);
-    }
-
-    sendTransferRelayV2Envelope(payload: TransferRelayV2SendEnvelope) {
-        this.send(TRANSFER_RELAY_V2_SOCKET_EVENT, payload);
     }
 
     onMachineLiveStreamRelayEnvelope(handler: (payload: MachineLiveStreamRelayEnvelopeV1) => void | Promise<unknown>) {

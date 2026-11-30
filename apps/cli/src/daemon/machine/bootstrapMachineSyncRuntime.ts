@@ -1370,11 +1370,6 @@ export async function bootstrapMachineSyncRuntime(
         memory: roleRuntime.memoryExternalObservation,
         daemonServerWorkScheduler: params.daemonServerWorkScheduler,
         machineTransferChannel,
-        transferRelayV2Channel: {
-          machineId: params.machineId,
-          onEnvelope: (listener) => connectedApiMachine.onTransferRelayV2Envelope(listener),
-          sendEnvelope: (payload) => connectedApiMachine.sendTransferRelayV2Envelope(payload),
-        },
         ...(directPeerServerLifecycle
           ? {
               clearHandoffExport: directPeerServerLifecycle.clearPublishedTransfer,
