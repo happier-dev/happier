@@ -489,3 +489,51 @@ it('selects a portaled dropdown option inside BaseModal without dismissing the m
         container.remove();
     }
 });
+
+it('forwards testID and disabled accessibility state onto the itemTrigger control when itemProps omits its own testID', async () => {
+    const onOpenChange = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => {
+            root.render(<>
+                <DropdownMenu
+                    testID="subject-picker-disabled"
+                    open={false}
+                    onOpenChange={onOpenChange}
+                    items={[{ id: 'a', title: 'Alpha' }]}
+                    onSelect={() => {}}
+                    itemTrigger={{ title: 'Choose', itemProps: { disabled: true } }}
+                />
+                <DropdownMenu
+                    testID="subject-picker-outer"
+                    open={false}
+                    onOpenChange={onOpenChange}
+                    items={[{ id: 'a', title: 'Alpha' }]}
+                    onSelect={() => {}}
+                    itemTrigger={{ title: 'Choose', itemProps: { testID: 'subject-picker-inner', disabled: true } }}
+                />
+            </>);
+        });
+
+        const directTriggers = document.querySelectorAll<HTMLElement>('[data-testid="subject-picker-disabled"]');
+        expect(directTriggers).toHaveLength(1);
+        const directTrigger = directTriggers[0]!;
+        expect(directTrigger.getAttribute('role')).toBe('button');
+        expect(directTrigger.getAttribute('aria-disabled')).toBe('true');
+        expect(directTrigger.getAttribute('aria-expanded')).toBe('false');
+        await act(async () => { directTrigger.click(); });
+        expect(onOpenChange).not.toHaveBeenCalled();
+
+        const outerWrappers = document.querySelectorAll<HTMLElement>('[data-testid="subject-picker-outer"]');
+        const innerTriggers = document.querySelectorAll<HTMLElement>('[data-testid="subject-picker-inner"]');
+        expect(outerWrappers).toHaveLength(1);
+        expect(innerTriggers).toHaveLength(1);
+        expect(outerWrappers[0]!.getAttribute('role')).toBeNull();
+        expect(innerTriggers[0]!.getAttribute('aria-disabled')).toBe('true');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

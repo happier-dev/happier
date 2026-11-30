@@ -516,7 +516,7 @@ export function WorkspaceProvider(props: Readonly<{
     React.useLayoutEffect(() => {
         // During Account restore Expo can serialize its index before the tab owner
         // is ready. The admitted browser entry survives that mirror and its later echoes.
-        if (ownsRoute) return runtime.browser?.retainCurrentHref();
+        if (ownsRoute && !runtime.initialized) return runtime.browser?.retainCurrentHref();
     }, [ownsRoute, runtime]);
 
     React.useLayoutEffect(() => {

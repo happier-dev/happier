@@ -590,6 +590,8 @@ export function DropdownMenu(props: DropdownMenuProps) {
     }, [activeSubmenu, props.open]);
 
     const fieldInvalid = props.itemTrigger?.field?.invalid === true;
+    const itemTriggerTestId = props.itemTrigger ? (props.itemTrigger.itemProps?.testID ?? props.testID) : undefined;
+    const triggerWrapperTestId = props.itemTrigger && !props.itemTrigger.itemProps?.testID ? undefined : props.testID;
     const fieldColors = React.useMemo(
         () => (pageTrigger === 'field' ? resolveFieldBoxColors(theme, fieldInvalid ? 'invalid' : 'idle') : undefined),
         [fieldInvalid, pageTrigger, theme],
@@ -650,6 +652,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                     showChevron={false}
                     selected={false}
                     {...(cfg.itemProps ?? {})}
+                    {...(itemTriggerTestId !== undefined ? { testID: itemTriggerTestId } : {})}
                     accessibilityExpanded={props.open}
                     webRole={cfg.itemProps?.webRole ?? 'button'}
                     density={resolvedTriggerDensity}
@@ -667,7 +670,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
             }), props.open);
         }
         return withExpandedTriggerState(props.trigger, props.open);
-    }, [closeMenu, fieldAnchored, fieldColors, openMenu, pageSelectedItem, pageTrigger, props.itemTrigger, props.open, props.trigger, resolvedTriggerDensity, selectedItemForTrigger, theme.colors.input.placeholder, theme.colors.text.secondary, theme.colors.text.tertiary, toggle, triggerPrompt]);
+    }, [closeMenu, fieldAnchored, fieldColors, itemTriggerTestId, openMenu, pageSelectedItem, pageTrigger, props.itemTrigger, props.open, props.trigger, resolvedTriggerDensity, selectedItemForTrigger, theme.colors.input.placeholder, theme.colors.text.secondary, theme.colors.text.tertiary, toggle, triggerPrompt]);
 
     const resultsRef = React.useRef<SelectableMenuResultsHandle>(null);
     // The highlighted row scrolls into view only when the keyboard moves it (or on opening its current choice):
@@ -910,7 +913,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
     return (
         <View
             ref={anchorRef}
-            testID={props.testID}
+            testID={triggerWrapperTestId}
             // Ensure this wrapper exists in the native hierarchy so `measureInWindow` is reliable.
             // Without this, RN can "collapse" the View and measurement can return 0x0, causing
             // dropdowns to overlap their trigger (notably on iOS).

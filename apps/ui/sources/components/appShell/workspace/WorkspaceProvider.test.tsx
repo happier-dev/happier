@@ -3134,6 +3134,61 @@ describe('consumed workspace navigation owner', () => {
         expect(currentHref()).toBe('/session/A1?serverId=home-a');
         expect(disposals).toBe(1);
     });
+    it.each(['screen', 'modal'] as const)('adopts a created Session route when returning from /new in an initialized web workspace (mode=%s)', async mode => {
+        boundary.platform = 'web';
+        boundary.pathname = '/machines/M1';
+        boundary.params = { id: 'M1', serverId: 'home-a' };
+        boundary.dataReady = true;
+        storage.getState().applySettingsLocal({ newSessionPresentationModeV1: mode });
+        const location = { pathname: '/machines/M1', search: '?serverId=home-a', hash: '' };
+        const history = { state: null as unknown,
+            replaceState: (state: unknown, _unused: string, href?: string | URL | null) => {
+                history.state = state;
+                if (!href) return;
+                const next = new URL(href, 'https://happier.test');
+                location.pathname = next.pathname; location.search = next.search; location.hash = next.hash;
+            },
+            pushState: (state: unknown, unused: string, href: string) => history.replaceState(state, unused, href), go: () => {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const element = () => <WorkspaceProvider enabled catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>;
+        const screen = await renderScreen(element());
+        try {
+            const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+            const activeTab = () => {
+                const { state } = navigation();
+                return state.tabs[state.groups[state.focusedGroupId].activeTabId];
+            };
+            expect(activeTab().target.kind).toBe('machines');
+            expect(navigation().active).toBe(true);
+
+            await act(async () => {
+                history.pushState(history.state, '', '/new?machineId=M1');
+                boundary.pathname = '/new';
+                boundary.params = { machineId: 'M1' };
+                await screen.update(element());
+            });
+            expect(navigation().ownsRoute).toBe(false);
+            expect(navigation().active).toBe(mode === 'modal');
+            expect(navigation().overlayActive).toBe(mode === 'modal');
+
+            await act(async () => {
+                history.replaceState(history.state, '', '/session/S1?serverId=home-a');
+                boundary.pathname = '/session/S1';
+                boundary.params = { id: 'S1', serverId: 'home-a' };
+                await screen.update(element());
+            });
+            expect(navigation().active).toBe(true);
+            expect(navigation().overlayActive).toBe(false);
+            expect(activeTab().target).toEqual({ kind: 'session', params: { id: 'S1', serverId: 'home-a' } });
+            expect(location.pathname + location.search).toBe('/session/S1?serverId=home-a');
+        } finally { await screen.unmount(); }
+    });
     it('releases a pending Account URL when sign-out withdraws workspace hosting', async () => {
         boundary.platform = 'web';
         boundary.pathname = '/';
