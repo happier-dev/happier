@@ -40,4 +40,22 @@ describe('parseMarkdownSpans (auto-link)', () => {
       { text: 'https://example.com', url: null, styles: ['code'] },
     ]);
   });
+
+  it('auto-links bare URLs inside bold and italic spans', () => {
+    expect(plainSpanTexts(parseMarkdownSpans('Open **http://100.70.22.127:8766**.', false))).toEqual([
+      { text: 'Open ', url: null, styles: [] },
+      { text: 'http://100.70.22.127:8766', url: 'http://100.70.22.127:8766', styles: ['bold'] },
+      { text: '.', url: null, styles: [] },
+    ]);
+
+    expect(plainSpanTexts(parseMarkdownSpans('*https://example.com*', false))).toEqual([
+      { text: 'https://example.com', url: 'https://example.com', styles: ['italic'] },
+    ]);
+  });
+
+  it('does not auto-link URLs inside inline code wrapped in bold', () => {
+    expect(plainSpanTexts(parseMarkdownSpans('**`https://example.com`**', false))).toEqual([
+      { text: '`https://example.com`', url: null, styles: ['bold'] },
+    ]);
+  });
 });
