@@ -945,6 +945,21 @@ describe('initializeBackendRunSession', () => {
     expect(reportToDaemon.mock.calls[0]?.[0]).toMatchObject({ sessionId: 'real-session' })
   })
 
+  it('keeps a deferred admission successful when the completed startup fails', async () => {
+    const { swapSession, commit, reportToDaemon } = await startOfflineWithFirstInput()
+    reportToDaemon.mockRejectedValueOnce(new Error('daemon report failed'))
+    const enqueueOnline = vi.fn<ApiSessionClient['enqueueSessionUserMessage']>()
+      .mockRejectedValueOnce(new Error('temporary Pending failure'))
+      .mockResolvedValueOnce(undefined)
+    const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+
+    await swapSession(onlineSession)
+    await expect(commit(new AbortController().signal)).resolves.toBeUndefined()
+
+    expect(reportToDaemon).toHaveBeenCalledTimes(1)
+    expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined()
+  })
+
   it('shares one enqueue between an in-flight swap and the runtime-ready callback', async () => {
     const { firstInput, enqueueOffline, swapSession, commit } = await startOfflineWithFirstInput()
     const enqueueStarted = createDeferred()
