@@ -9,6 +9,60 @@ const envScope = createEnvKeyScope(['HOME', 'HAPPIER_HOME_DIR', 'HAPPIER_RELEASE
 
 const argvSnapshot = [...process.argv];
 
+describe('first-run release ring endpoints', () => {
+  const cloud = 'https://api.happier.dev';
+  const cloudWebapp = 'https://cloud.happier.dev';
+  const alpha = 'https://api-alpha.happier.dev';
+  const alphaWebapp = 'https://alpha.happier.dev';
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    process.argv = [...argvSnapshot];
+    vi.resetModules();
+  });
+
+  it.each([
+    ['halpha', undefined, alpha, alphaWebapp],
+    ['happier', 'alpha', alpha, alphaWebapp],
+    ['happier', 'stable', cloud, cloudWebapp],
+    ['hprev', 'preview', cloud, cloudWebapp],
+    ['hdev', 'dev', cloud, cloudWebapp],
+  ] as const)('selects the correct fresh Home when invoked as %s with release channel %s', async (invoker, channel, serverUrl, webappUrl) => {
+    const homeDir = createTempDirSync('happier-release-home-');
+    try {
+      for (const key of ['HAPPIER_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
+        'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_RELEASE_RING', 'HAPPIER_RELEASE_CHANNEL',
+        'EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON']) {
+        vi.stubEnv(key, undefined);
+      }
+      vi.stubEnv('HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ home: { url: cloud, webappUrl: cloudWebapp } }));
+      vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+      vi.stubEnv('HAPPIER_PUBLIC_RELEASE_CHANNEL', channel);
+      process.argv = ['node', join(homeDir, invoker), 'status'];
+
+      const { configuration, reloadConfiguration } = await import('./configuration');
+      expect(configuration).toMatchObject({ serverUrl, apiServerUrl: serverUrl, webappUrl });
+      const { readSettings, writeSettings } = await import('./persistence');
+      const settings = await readSettings();
+      expect(settings.servers?.[settings.activeServerId ?? '']).toMatchObject({ serverUrl, webappUrl });
+      await writeSettings(settings);
+      reloadConfiguration();
+      expect(configuration).toMatchObject({ serverUrl, webappUrl });
+      if (serverUrl === alpha) {
+        vi.stubEnv('HAPPIER_SERVER_URL', 'https://another-home.example.test');
+        vi.stubEnv('HAPPIER_WEBAPP_URL', 'https://another-app.example.test');
+        reloadConfiguration();
+        expect(configuration).toMatchObject({
+          serverUrl: 'https://another-home.example.test',
+          webappUrl: 'https://another-app.example.test',
+        });
+      }
+    } finally {
+      removeTempDirSync(homeDir);
+    }
+  });
+});
+
 describe('configuration daemon ownership paths', () => {
   afterEach(() => {
     envScope.restore();

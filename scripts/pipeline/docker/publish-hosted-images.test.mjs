@@ -28,7 +28,11 @@ for (const [channel, pushLatest] of [['preview', 'true'], ['stable', 'false'], [
       assert.ok(stdout.includes(`--tag ghcr.io/happier-dev/${name}:${channel}`));
       assert.ok(stdout.includes(`--tag happierdev/${name}:${channel}`));
       if (channel === 'alpha') assert.ok(invocation.includes(`--tag ghcr.io/happier-dev/${name}:alpha-${sha.slice(0, 12)}`));
-      if (service !== 'ui') assert.match(invocation, /HAPPIER_RELAY_SERVER_VERSION=/);
+      if (service === 'ui') {
+        assert.ok(invocation.includes(`--build-arg EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL=${channel}`));
+      } else {
+        assert.match(invocation, /HAPPIER_RELAY_SERVER_VERSION=/);
+      }
     }
     assert.equal(images.api, images.worker);
     assert.equal(stdout.split('\n').filter((line) => line.includes('--target relay-server ')).length, 2, 'one generic build per registry, shared by both roles');

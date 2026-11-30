@@ -5,6 +5,23 @@ import { BuildDefaultProfileError, DEFAULT_HAPPIER_CLOUD_SERVER_URL, resolveBuil
 afterEach(() => vi.unstubAllEnvs());
 
 describe('build default profile', () => {
+  it.each(['alpha', 'stable', 'preview', 'dev'])('selects the official UI defaults for the %s build channel', (channel) => {
+    const cloud = {
+      accountService: { url: 'https://api.happier.dev' },
+      home: { url: 'https://api.happier.dev', webappUrl: 'https://cloud.happier.dev' },
+      personalHome: { value: 'offer' },
+    };
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify(cloud));
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', channel);
+    const expected = channel === 'alpha' ? {
+      accountService: { url: 'https://api-alpha.happier.dev' },
+      home: { url: 'https://api-alpha.happier.dev', webappUrl: 'https://alpha.happier.dev' },
+      personalHome: { value: 'offer' },
+    } : cloud;
+    expect(resolveBuildDefaultProfile()).toEqual(expected);
+    expect(resolveDefaultWebappUrl(expected.home.url)).toBe(expected.home.webappUrl);
+  });
+
   it('has no hosted defaults in unconfigured source builds', () => {
     expect(DEFAULT_HAPPIER_CLOUD_SERVER_URL).toBe('');
     expect(resolveBuildDefaultProfile('')).toEqual({});

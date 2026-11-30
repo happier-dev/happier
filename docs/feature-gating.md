@@ -45,7 +45,12 @@ Expo inlines `EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON`. The CLI-common bu
 its staged runtime output. Missing configuration produces an empty profile; malformed present
 configuration throws `BuildDefaultProfileError` with a field path and issue code, without raw values.
 Official EAS, desktop, CLI/npm and Docker workflows supply the Cloud Account service and Home,
-the Cloud web client, and `personalHome.value:'offer'`. Source builds supply no Cloud defaults.
+the Cloud web client, and `personalHome.value:'offer'`. In 0.3 alpha, the release profile points
+both Account service and Home at `https://api-alpha.happier.dev` and the web client at
+`https://alpha.happier.dev`. Expo builds receive the release channel through
+`EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL`. The CLI uses its resolved release ring. A Docker
+`HAPPIER_WEBAPP_SERVER_URL` still takes precedence for Home selection. Unconfigured source
+builds supply no Cloud defaults.
 Web retains same-origin Home selection; native/CLI first run asks for a service or Home.
 The historical CLI v4→v5 migration retains its original Cloud credential audience independently
 of current build defaults, so changing a build cannot retarget existing credentials.

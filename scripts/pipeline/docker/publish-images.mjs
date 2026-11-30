@@ -839,6 +839,7 @@ async function main() {
       cacheScope: hosted.target,
       captureDigest: true,
       extraArgs: ['--build-arg', `HAPPIER_EMBEDDED_POLICY_ENV=${policyEnv}`,
+        ...(hosted.target === 'webapp' ? ['--build-arg', `EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL=${channel}`] : []),
         ...resolveOptionalDockerBuildArgs(process.env, { defaultSentryRelease: sha })],
     });
     if (digest) hosted.image += `@${digest}`;

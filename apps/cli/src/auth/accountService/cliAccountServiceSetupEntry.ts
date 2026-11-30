@@ -61,7 +61,6 @@ import {
   parseCliAccountServiceRecoveryKey,
 } from './cliAccountServiceAuth';
 import { configuration } from '@/configuration';
-import { resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { fetchCliHomeAuthEntry } from './cliAuthEntryClient';
 
@@ -402,7 +401,7 @@ export async function runCliAccountServiceSetupEntry(
     ? await session.readSelection()
     : null;
   const context = input.context ?? { kind: 'none' };
-  const defaultAccountService = policyAccountService ?? resolveBuildDefaultProfile().accountService;
+  const defaultAccountService = policyAccountService ?? configuration.buildDefaultProfile.accountService;
   const builtInNoTargetDefault = policyAccountService
     ? { endpoint: policyAccountService.url }
     : input.builtInNoTargetDefault ?? (defaultAccountService ? { endpoint: defaultAccountService.url } : undefined);

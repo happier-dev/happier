@@ -208,7 +208,8 @@
       "distribution": "store",
       "channel": "alpha",
       "env": {
-        "APP_ENV": "alpha"
+        "APP_ENV": "alpha",
+        "EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL": "alpha"
       }
     },
     "alpha-apk": {

@@ -19,12 +19,23 @@ function readBuildDefaultProfileEnv(): string | undefined {
   return process.env.EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON ?? process.env.HAPPIER_BUILD_DEFAULT_PROFILE_JSON;
 }
 
-export function resolveBuildDefaultProfile(raw: string | undefined =
-  readBuildDefaultProfileEnv() ?? BAKED_BUILD_DEFAULT_PROFILE_JSON,
+const ALPHA_API_URL = 'https://api-alpha.happier.dev';
+
+export function resolveBuildDefaultProfile(
+  raw?: string,
+  releaseChannel = typeof process === 'undefined' ? undefined : process.env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL,
 ): BuildDefaultProfile {
-  if (!raw?.trim()) return {};
+  if (raw === undefined && releaseChannel === 'alpha') {
+    return {
+      accountService: { url: ALPHA_API_URL },
+      home: { url: ALPHA_API_URL, webappUrl: 'https://alpha.happier.dev' },
+      personalHome: { value: 'offer' },
+    };
+  }
+  const profileJson = raw ?? readBuildDefaultProfileEnv() ?? BAKED_BUILD_DEFAULT_PROFILE_JSON;
+  if (!profileJson?.trim()) return {};
   let value: unknown;
-  try { value = JSON.parse(raw); }
+  try { value = JSON.parse(profileJson); }
   catch { throw new BuildDefaultProfileError('$', 'invalid_json'); }
   const parsed = BuildDefaultProfileSchema.safeParse(value);
   if (!parsed.success) {
@@ -46,10 +57,10 @@ export const DEFAULT_HAPPIER_CLOUD_SERVER_URL = isHappierCloudServerUrl(resolveB
   ? HAPPIER_CLOUD_ORIGIN : '';
 
 /** One owner for the configured Home's separate web client, otherwise the Home's own origin. */
-export function resolveDefaultWebappUrl(serverUrl: string): string {
+export function resolveDefaultWebappUrl(serverUrl: string, profile?: BuildDefaultProfile): string {
   const normalized = serverUrl.trim().replace(/\/+$/u, '');
   if (!normalized) return '';
-  const home = resolveBuildDefaultProfile().home;
+  const home = (profile ?? resolveBuildDefaultProfile()).home;
   if (home?.url === normalized && home.webappUrl) return home.webappUrl;
   try { return new URL(normalized).origin; }
   catch { return normalized; }

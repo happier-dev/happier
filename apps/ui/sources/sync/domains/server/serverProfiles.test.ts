@@ -2985,6 +2985,26 @@ describe('serverProfiles', () => {
         expect(profiles.getActiveServerUrl()).not.toBe('https://api.happier.dev');
     });
 
+    it.each(['native', 'desktop', 'hosted-web', 'docker-web'])('selects alpha endpoints on fresh %s startup', (surface) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha');
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({
+            accountService: { url: 'https://api.happier.dev' },
+            home: { url: 'https://api.happier.dev', webappUrl: 'https://cloud.happier.dev' },
+        }));
+        if (surface === 'desktop') {
+            stubWebRuntime('http://tauri.localhost');
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => null });
+        }
+        if (surface === 'hosted-web') stubWebRuntime('https://alpha.happier.dev');
+        if (surface === 'docker-web') {
+            stubWebRuntimeWithRuntimeConfig('https://alpha.happier.dev', { serverUrl: 'https://docker-home.example.test' });
+        }
+        const expectedHome = surface === 'docker-web' ? 'https://docker-home.example.test' : 'https://api-alpha.happier.dev';
+        expect(profiles.getActiveServerUrl()).toBe(expectedHome);
+        expect(profiles.listServerProfiles().map((profile) => profile.serverUrl)).toEqual([expectedHome]);
+    });
+
     it('seeds a same-origin server profile on web when no preconfigured env exists', async () => {
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;

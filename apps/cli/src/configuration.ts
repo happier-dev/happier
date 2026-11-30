@@ -11,6 +11,7 @@ import { resolveCliHomeStoragePaths } from './configuration/homeStoragePaths'
 import { readCliProcessArgs } from './cli/parseArgs'
 import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from './utils/env/runtimeContextArgv'
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel'
+import { resolveBuildDefaultProfile, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud'
 import { applyPersistedManagedToolsRoot } from '@happier-dev/cli-common/firstPartyRuntime/managedToolsLayout'
 import { CANONICAL_DAEMON_STATE_BASENAME } from './daemon/ownership/daemonOwnershipPaths'
 import { isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from './server/serverId'
@@ -75,6 +76,7 @@ class Configuration extends SessionRuntimeConfiguration {
   public readonly activeServerId: string
   public readonly isDaemonProcess: boolean
   public readonly publicReleaseRing: PublicReleaseRingId;
+  public readonly buildDefaultProfile: BuildDefaultProfile;
 
   // Directories and paths (from persistence)
   public readonly happyHomeDir: string
@@ -118,6 +120,7 @@ class Configuration extends SessionRuntimeConfiguration {
       isDaemonProcess: this.isDaemonProcess,
     })
     this.publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv }).ringId
+    this.buildDefaultProfile = resolveBuildDefaultProfile(undefined, this.publicReleaseRing)
 
     // Directory configuration - Priority: HAPPIER_HOME_DIR env > default home dir
     this.happyHomeDir = resolveCliHappyHomeDir(process.env, this.publicReleaseRing)
@@ -150,6 +153,7 @@ class Configuration extends SessionRuntimeConfiguration {
       persisted,
       serversDir: this.serversDir,
       organizationPolicy: this.organizationPolicy,
+      buildDefaultProfile: this.buildDefaultProfile,
     });
 
     this.serverUrl = resolved.serverUrl

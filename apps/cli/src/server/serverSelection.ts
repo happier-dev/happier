@@ -62,7 +62,7 @@ function deriveProfileNameFromServerUrl(serverUrl: string): string {
 }
 
 function deriveDefaultWebappUrl(serverUrl: string): string {
-  return resolveDefaultWebappUrl(serverUrl);
+  return resolveDefaultWebappUrl(serverUrl, configuration.buildDefaultProfile);
 }
 
 function takePrefixFlagValue(args: string[], name: string): { value: string | null; consumed: number } {

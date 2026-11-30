@@ -41,7 +41,6 @@ import {
     syncInstalledFirstPartyShims,
     writeDefaultManagedReleaseChannel,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import { resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import { AGENTS_CORE, getAgentCliSetupRecommendedIds } from '@happier-dev/agents';
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 import {
@@ -880,7 +879,7 @@ export async function handleSetupCommand(
           ? { kind: 'selected' as const, target: parsedHomeTargetArgs.target }
           : null;
     if (!planMode && !assumeYesFlag && (useDefaultAccountService || targetedAccountServiceContext)) {
-        const defaultAccountService = resolveBuildDefaultProfile().accountService;
+        const defaultAccountService = configuration.buildDefaultProfile.accountService;
         const accountServiceExecution = parseSetupExecutionOptions(
             parsedHomeTargetArgs.rest.filter((argument) => argument !== '--persist' && argument !== '--no-persist'),
         );

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
-import { resolveBuildDefaultProfile, resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
+import { resolveBuildDefaultProfile, resolveDefaultWebappUrl, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
@@ -108,9 +108,11 @@ export function resolveServerSelection(params: Readonly<{
   persisted: PersistedServerSettings | null;
   serversDir: string;
   organizationPolicy?: OrganizationPolicyLoadResult;
+  buildDefaultProfile?: BuildDefaultProfile;
 }>): Readonly<{ activeServerId: string; serverUrl: string; apiServerUrl: string; webappUrl: string }> {
   const policyHome = params.organizationPolicy?.status === 'loaded' ? params.organizationPolicy.policy.home : undefined;
-  const defaultHome = policyHome ?? resolveBuildDefaultProfile().home;
+  const buildDefaultProfile = params.buildDefaultProfile ?? resolveBuildDefaultProfile();
+  const defaultHome = policyHome ?? buildDefaultProfile.home;
   if (policyHome?.locked) {
     const comparableKey = createServerUrlComparableKey(policyHome.url);
     const matchingProfile = Object.values(params.persisted?.servers ?? {}).find((profile) => safeCreateComparableServerUrlKey(profile.serverUrl) === comparableKey);
@@ -118,7 +120,7 @@ export function resolveServerSelection(params: Readonly<{
       activeServerId: matchingProfile?.id ?? deriveServerIdFromUrl(policyHome.url),
       serverUrl: policyHome.url,
       apiServerUrl: policyHome.url,
-      webappUrl: resolveDefaultWebappUrl(policyHome.url),
+      webappUrl: resolveDefaultWebappUrl(policyHome.url, buildDefaultProfile),
     };
   }
   const resolveActiveServerId = (fallbackId: string): string =>
@@ -229,7 +231,7 @@ export function resolveServerSelection(params: Readonly<{
       if (persistedMatch?.webappUrl) {
         webappUrl = persistedMatch.webappUrl;
       } else {
-        webappUrl = resolveDefaultWebappUrl(envCanonicalServerUrl);
+        webappUrl = resolveDefaultWebappUrl(envCanonicalServerUrl, buildDefaultProfile);
       }
     }
     const activeServerId = sanitizeServerIdForFilesystem(
@@ -257,6 +259,6 @@ export function resolveServerSelection(params: Readonly<{
     activeServerId: resolveActiveServerId(defaultHome ? deriveServerIdFromUrl(defaultHome.url) : ''),
     serverUrl: defaultHome?.url ?? '',
     apiServerUrl: defaultHome?.url ?? '',
-    webappUrl: normalizeUrl(params.envWebappUrl) ?? resolveDefaultWebappUrl(defaultHome?.url ?? ''),
+    webappUrl: normalizeUrl(params.envWebappUrl) ?? resolveDefaultWebappUrl(defaultHome?.url ?? '', buildDefaultProfile),
   };
 }

@@ -45,7 +45,7 @@ export function defaultNameFromUrl(serverUrl: string): string {
 
 export function defaultWebappUrlFromServerUrl(serverUrl: string): string {
   try {
-    return resolveDefaultWebappUrl(serverUrl);
+    return resolveDefaultWebappUrl(serverUrl, configuration.buildDefaultProfile);
   } catch {
     return configuration.webappUrl;
   }

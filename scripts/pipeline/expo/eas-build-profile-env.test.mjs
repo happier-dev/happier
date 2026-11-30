@@ -29,3 +29,15 @@ test('resolveEasBuildProfileEnv: internaldev includes profile env and inherited 
   assert.equal(env.HAPPIER_EXPO_USE_NATIVE_DEBUG, 'true');
   assert.equal(env.EX_UPDATES_NATIVE_DEBUG, '1');
 });
+
+test('only alpha mobile builds inject the alpha release channel into Expo bundles', () => {
+  const easJsonPath = path.join(resolveRepoRoot(), 'apps', 'ui', 'eas.json');
+  for (const profileId of ['alpha', 'alpha-apk']) {
+    const env = resolveEasBuildProfileEnv({ easJsonPath, profileId });
+    assert.equal(env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL, 'alpha', profileId);
+  }
+  for (const profileId of ['production', 'preview', 'internaldev']) {
+    const env = resolveEasBuildProfileEnv({ easJsonPath, profileId });
+    assert.equal(env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL, undefined, profileId);
+  }
+});

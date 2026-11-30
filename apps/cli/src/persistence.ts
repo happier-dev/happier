@@ -17,7 +17,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node
 import { constants } from 'node:fs'
 import type { AccountE2eeCustody } from '@happier-dev/sync-client'
 import { dirname, join } from 'node:path'
-import { resolveBuildDefaultProfile, resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
+import { resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 import { configuration } from './configuration';
 import { resolveCliApiToken } from './auth/cliApiToken';
 import { resolveDaemonStateCandidatePaths } from './daemon/ownership/daemonOwnershipPaths';
@@ -170,25 +170,28 @@ export interface Settings {
   memory?: unknown
 }
 
-const defaultHome = resolveBuildDefaultProfile().home;
-const defaultHomeId = defaultHome ? deriveServerIdFromUrl(defaultHome.url) : '';
-const defaultSettings: Settings = {
-  schemaVersion: SUPPORTED_SCHEMA_VERSION,
-  onboardingCompleted: false,
-  activeServerId: defaultHomeId,
-  servers: defaultHome ? {
-    [defaultHomeId]: {
-      id: defaultHomeId,
-      name: new URL(defaultHome.url).hostname,
-      serverUrl: defaultHome.url,
-      webappUrl: resolveDefaultWebappUrl(defaultHome.url),
-      createdAt: 0,
-      updatedAt: 0,
+function getDefaultSettings(): Settings {
+  const profile = configuration.buildDefaultProfile;
+  const defaultHome = profile.home;
+  const defaultHomeId = defaultHome ? deriveServerIdFromUrl(defaultHome.url) : '';
+  return {
+    schemaVersion: SUPPORTED_SCHEMA_VERSION,
+    onboardingCompleted: false,
+    activeServerId: defaultHomeId,
+    servers: defaultHome ? {
+      [defaultHomeId]: {
+        id: defaultHomeId,
+        name: new URL(defaultHome.url).hostname,
+        serverUrl: defaultHome.url,
+        webappUrl: resolveDefaultWebappUrl(defaultHome.url, profile),
+        createdAt: 0,
+        updatedAt: 0,
+      },
+    } : {},
+    plugins: {
+      devWatch: true,
     },
-  } : {},
-  plugins: {
-    devWatch: true,
-  },
+  };
 }
 
 /**
@@ -395,7 +398,7 @@ async function readSettingsFromDisk(): Promise<{ settings: Settings; needsMigrat
     content = await readFile(configuration.settingsFile, 'utf8');
   } catch (error) {
     // Only a confirmed missing file is safe to initialize with defaults.
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { settings: { ...defaultSettings }, needsMigration: true };
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { settings: getDefaultSettings(), needsMigration: true };
     throw error;
   }
 
@@ -416,7 +419,7 @@ async function readSettingsFromDisk(): Promise<{ settings: Settings; needsMigrat
   const migrated = migrateSettings(raw, schemaVersion);
 
   // Merge with defaults to ensure all required fields exist
-  const merged: Settings = serializeSettingsForDisk({ ...defaultSettings, ...migrated });
+  const merged: Settings = serializeSettingsForDisk({ ...getDefaultSettings(), ...migrated });
 
   return { settings: merged, needsMigration: schemaVersion < SUPPORTED_SCHEMA_VERSION || hasReleasedMachineRegistrationKeys(raw) };
 }
@@ -426,7 +429,7 @@ export async function readSettings(): Promise<Settings> {
     return (await readSettingsFromDisk()).settings;
   } catch (error) {
     logger.warn(`Failed to read settings: ${error instanceof Error ? error.message : String(error)}`);
-    return { ...defaultSettings };
+    return getDefaultSettings();
   }
 }
 
@@ -1295,7 +1298,7 @@ export async function writeAccountChangesCursor(accountId: string, cursor: numbe
  */
 async function readDaemonStateFallbackFromServersDir(): Promise<DaemonLocallyPersistedState | null> {
   try {
-    const settings = await readSettings().catch(() => defaultSettings);
+    const settings = await readSettings().catch(getDefaultSettings);
     const activeServerId = sanitizeServerIdForFilesystem(
       configuration.activeServerId ?? settings.activeServerId ?? 'cloud',
       'cloud',

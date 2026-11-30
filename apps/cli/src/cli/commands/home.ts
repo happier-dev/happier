@@ -19,7 +19,6 @@ import {
   parseRemotePersonalHomeApprovalInput,
 } from '@happier-dev/cli-common/systemTasks';
 import { isHappierRuntimePathWithinRoot } from '@happier-dev/cli-common/happierRuntime';
-import { resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import {
   cleanupPersonalHomeRelocationUpload,
   consumePersonalHomeRelocationUpload,
@@ -366,7 +365,7 @@ async function resolvePostCreateHomeLink(params: Readonly<{
  * built-in default service `happier setup` would use when none is selected.
  */
 function signInCommand(selectedEndpoint: string | undefined): string {
-  return `happier auth service use ${selectedEndpoint ?? resolveBuildDefaultProfile().accountService?.url ?? '<url>'}`;
+  return `happier auth service use ${selectedEndpoint ?? configuration.buildDefaultProfile.accountService?.url ?? '<url>'}`;
 }
 
 /** One human sentence per typed reason a link or unlink could not start. */
