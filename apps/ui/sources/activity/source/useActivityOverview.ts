@@ -10,6 +10,7 @@ import type { ActivityOverviewSnapshot } from '@/activity/attention/activityAtte
 import { readSessionPersonalAttentionExpirationsForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
+import type { MountedActivityAttentionSource } from './useActivityAttentionSource';
 import { useActivitySurfaceItemSource } from './useActivitySurfaceItemSource';
 import { useOpenWorkflowActivityRuns } from './openWorkflowActivityRuns';
 import {
@@ -31,7 +32,7 @@ import {
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 export type MountedActivityOverview = Readonly<{
-    source: ActivityAttentionSource;
+    source: MountedActivityAttentionSource;
     overview: ActivityOverviewSnapshot;
 }>;
 
@@ -110,7 +111,9 @@ export function useActivityOverview(options: MountedActivityOverviewOptions = IN
     );
     // This projector follows the changed-address publication itself. Signing every Session first
     // would repeat a full-corpus read before the exact projection.
-    return useSharedActivitySourceDetailProjection(createProjector, keepProjectedOverview, { changeDetection: 'identity' });
+    return useSharedActivitySourceDetailProjection<MountedActivityOverviewProjection, MountedActivityOverviewProjection>(
+        createProjector, keepProjectedOverview, { changeDetection: 'identity' },
+    );
 }
 
 export function useActivityOverviewWithItems(options: MountedActivityOverviewOptions, enabled: boolean): MountedActivityOverview {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { buildSessionPermissionRespondRpcParamsV1, NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { SESSION_STATUS_LABEL_KEYS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 
 import { t } from '@/text';
@@ -175,14 +175,14 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(nextItem?.interactionTarget).not.toBe(widget.primaryItem?.interactionTarget);
     });
     it('projects native approval choices into the desktop request snapshot', () => {
-        const nativeChoices = {
+        const nativeChoices = NativePermissionChoicesV1Schema.parse({
             requirementId: 'native-overlay-request',
             source: 'native-agent',
             choices: [
                 { id: 'allow_once', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
                 { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
             ],
-        } as const;
+        });
         const session = createSessionFixture({ id: 'native-overlay', serverId: 'server-1', active: true,
             metadata: { path: '/tmp/native-overlay', host: 'qa', flavor: 'codex' },
             agentState: { requests: { ask: { tool: 'Bash', kind: 'permission', arguments: { command: 'pwd' },

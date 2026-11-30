@@ -126,7 +126,7 @@ export function useActivityRuleAudienceScopes(): ReadonlyMap<string, ServerAccou
     return React.useMemo(() => new Map([...bindings].map(([home, binding]) => [home, binding.scope])), [bindings]);
 }
 
-type MountedActivityAttentionSource = ActivityAttentionSource & Required<Pick<ActivityAttentionSource, 'audienceScopes'>>;
+export type MountedActivityAttentionSource = ActivityAttentionSource & Required<Pick<ActivityAttentionSource, 'audienceScopes'>>;
 
 /** Summary surfaces never subscribe to or scan detailed transcript messages. */
 export function useActivityAttentionSummarySource(): MountedActivityAttentionSource {

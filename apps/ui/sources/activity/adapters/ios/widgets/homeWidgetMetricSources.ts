@@ -36,6 +36,11 @@ function findAction(actions: Inventory['actions'], identity: { pluginId: string;
 
 type Environment = Awaited<ReturnType<ReturnType<typeof createDeploymentReadTransport>['readEnvironmentNames']>>;
 type EnvironmentRow = Extract<Environment, { ok: true }>['value']['items'][number];
+type TelemetryReadResult = ReturnType<typeof TelemetryMetricsActionReadResultV1ProtocolSchema.parse>;
+
+function isTelemetryOverview(result: TelemetryReadResult): result is Extract<TelemetryReadResult, { view: 'overview' }> {
+    return 'view' in result && result.view === 'overview';
+}
 
 async function readTelemetryAndWorkbenchMetrics(input: Inventory): Promise<HomeWidgetMetricPin[]> {
     const { lifetime, privacy, signal, invoke, now } = input;
@@ -69,7 +74,7 @@ async function readTelemetryAndWorkbenchMetrics(input: Inventory): Promise<HomeW
             pending.push(invoke(telemetry, { ...target, view: 'overview', since: now - TELEMETRY_REQUESTS_WINDOW_MS_V1, until: now }, machineId)
                 .then(raw => {
                     const overview = TelemetryMetricsActionReadResultV1ProtocolSchema.parse(raw);
-                    if (!('view' in overview) || overview.view !== 'overview') return [];
+                    if (!isTelemetryOverview(overview)) return [];
                     return overview.services.map(({ serviceName }) => projectHomeWidgetMetricPin({
                         scope, action: telemetryAction, privacy, machineId, source: 'Telemetry', key: [environment.id, serviceName],
                         title: `${serviceName} · ${environment.name}`,

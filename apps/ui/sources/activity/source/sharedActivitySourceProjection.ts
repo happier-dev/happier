@@ -14,12 +14,13 @@ import {
     useActivityRuleAudienceScopes,
     useActivityStoreSourceDetail,
     type ActivitySourceDetail,
+    type MountedActivityAttentionSource,
 } from './useActivityAttentionSource';
 import { useActivityPersonalSessionMembership } from './activityPersonalSessionMembership';
 
 /** One projection input: the summary source with its rule audience scopes, the instant, and the store state. */
 export type ActivitySourceProjectionInput = Readonly<{
-    source: ActivityAttentionSource;
+    source: MountedActivityAttentionSource;
     nowMs: number;
     state: StorageState;
 }>;
@@ -78,7 +79,7 @@ function createSharedProjection<T extends Projected>(inputs: Inputs, createProje
     let projector = createProjector();
     let previousState: StorageState | undefined;
     let previousSelected: ActivityAttentionSource | undefined;
-    let source: ActivityAttentionSource | undefined;
+    let source: MountedActivityAttentionSource | undefined;
     let published: T | undefined;
     let expired = false;
     return {

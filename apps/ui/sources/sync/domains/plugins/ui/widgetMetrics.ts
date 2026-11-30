@@ -88,8 +88,8 @@ function projectSeries(data: unknown, binding: Binding): HomeWidgetTemplateData 
     }
     const usable = series.filter(({ points }) => points.length >= 2 && points.some(({ v }) => v !== null));
     if (usable.length === 0) {
-        const latest = series.length === 1 ? series[0]?.points.findLast(({ v }) => v !== null) : undefined;
-        return latest ? { template: 'figure', value: latest.v } : null;
+        const onlyReading = series.length === 1 ? series[0]?.points.find(({ v }) => v !== null) : undefined;
+        return onlyReading ? { template: 'figure', value: onlyReading.v } : null;
     }
     if (usable.length > 1) return {
         template: 'line', shape: 'level',

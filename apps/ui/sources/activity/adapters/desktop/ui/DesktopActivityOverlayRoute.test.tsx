@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectNodeText, createDeferred, flushHookEffects, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 
+import type { BotFaceSnapshot } from '../presentation/notchBotTypes';
 import type {
     DesktopActivityOverlayPointer,
     DesktopActivityOverlayPresent,
@@ -814,8 +815,8 @@ describe('DesktopActivityOverlayRoute', () => {
 
     describe('Bots in the notch', () => {
         const NOW = Date.now();
-        function face(sessionId: string, name: string, activity: 'needsYou' | 'working' | 'quiet') {
-            return { serverId: 'server-1', sessionId, face: { seed: sessionId, face: null }, name, activity,
+        function face(sessionId: string, name: string, activity: BotFaceSnapshot['activity']): BotFaceSnapshot {
+            return { serverId: 'server-1', accountId: 'account-1', sessionId, face: { seed: sessionId, face: null }, name, activity,
                 currentLine: activity === 'needsYou' ? 'Wants to edit .github/quarantine.json' : 'Drafting the release notes',
                 meaningfulActivityAt: NOW - 6 * 60_000, live: true, agentId: null, machineId: null };
         }
@@ -823,12 +824,12 @@ describe('DesktopActivityOverlayRoute', () => {
         const release = face('bot-release', 'Release captain', 'working');
         function withBots(policy: Partial<DesktopActivityOverlayWindowStatePayload['policy']> = {}, pinned: typeof flake | null = flake) {
             const base = createWindowState();
-            const model = {
+            const model: OverlayModel = {
                 ...base.model,
                 faces: { faces: [flake, release], overflowCount: 0 },
-                conversation: pinned ? { serverId: pinned.serverId, accountId: 'account-1', sessionId: pinned.sessionId,
+                conversation: pinned ? { serverId: pinned.serverId, accountId: pinned.accountId, sessionId: pinned.sessionId,
                     reply: { state: 'ready', messages: [{ id: 'reply', role: 'agent', text: 'sync/reconnect.test.ts failed 3 of 40 runs.' }] }, refreshing: false, reachable: true } : null,
-            } as unknown as OverlayModel;
+            };
             return { ...base, model, policy: { ...base.policy, ...policy } };
         }
         function emitted(actionIdentifier: string) {
@@ -1005,10 +1006,11 @@ describe('DesktopActivityOverlayRoute', () => {
             expect(screen.findByTestId('desktop-activity-overlay-quick-reply-input')?.props.value).toBe('Quarantine it');
             expect(screen.findByTestId('desktop-activity-overlay-notch-body')?.props).toBe(island);
 
-            const conversation = (state.model as unknown as { conversation: Record<string, unknown> }).conversation;
+            const conversation = state.model.conversation;
+            if (!conversation) throw new Error('Missing pinned conversation fixture');
             await act(async () => {
                 pushState?.({ ...state, model: { ...state.model,
-                    conversation: { ...conversation, reply: { state: 'ready', messages: [{ id: 'reply', role: 'agent', text: 'Quarantined; filing the wait fix next.' }] } } } as typeof state.model });
+                    conversation: { ...conversation, reply: { state: 'ready', messages: [{ id: 'reply', role: 'agent', text: 'Quarantined; filing the wait fix next.' }] } } } });
             });
             await flushHookEffects();
             expect(screen.findByTestId('desktop-activity-overlay-conversation-reply')?.props.children).toBe('Quarantined; filing the wait fix next.');

@@ -19,7 +19,7 @@ export function buildAccountNoticeActivityItem(
     // Review's publication has the same Triage notice identity as other Triage items.
     if (source.kind !== 'plugin' || source.pluginId !== REVIEW_TRIAGE_SOURCE_V1.pluginId) return null;
     const activity = header.noticeActivity;
-    const review = activity?.kind === 'review' ? {
+    const review: ActivityAttentionItem['review'] = activity?.kind === 'review' ? {
         verdictOwed: activity.verdictOwed, findingsBySeverity: activity.findingsBySeverity, blockingCount: activity.blockingCount,
         ...(activity.result && { result: activity.result }),
     } : header.reviewAttention ? { verdictOwed: header.reviewAttention.requestedVerdict } : undefined;

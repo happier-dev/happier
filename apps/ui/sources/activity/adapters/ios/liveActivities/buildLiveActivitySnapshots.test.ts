@@ -99,7 +99,7 @@ describe('buildLiveActivitySnapshots', () => {
             policy: { ...policy, liveActivities: { ...policy.liveActivities, enabled: true, strategy: 'dynamic_primary' } },
             overview: buildActivityOverviewFromCandidates([], [item]),
         });
-        expect(snapshot?.item?.review).toEqual({ verdictOwed: false, findingsBySeverity: { medium: 4 }, result });
+        expect(snapshot).toHaveProperty('item.review', { verdictOwed: false, findingsBySeverity: { medium: 4 }, result });
     });
 
     it('offers a Session picker mark only when the Session identity is exposed', () => {
@@ -150,11 +150,11 @@ describe('buildLiveActivitySnapshots', () => {
             const live = snapshot(item);
             expect(live).toMatchObject({ item: { glyph, sinceMs } });
             if (glyph === 'review') {
-                expect(live?.item?.review).toEqual({ findingsBySeverity: { blocker: 1, low: 2 }, blockingCount: 1, verdictOwed: true });
+                expect(live).toHaveProperty('item.review', { findingsBySeverity: { blocker: 1, low: 2 }, blockingCount: 1, verdictOwed: true });
             } else {
                 expect(item.triage).toEqual({ sourceLabel: 'Project issues', outstanding: 4, partial: true,
                     headTitle: 'First task', tailTitles: ['Second task'] });
-                expect(live?.item?.triage).toEqual({ outstanding: 4, partial: true });
+                expect(live).toHaveProperty('item.triage', { outstanding: 4, partial: true });
                 for (const privacy of ['status_only', 'title_only', 'include_preview'] as const) {
                     const [subject] = projectHomeWidgetActivitySubjects({
                         items: [item], candidates: [], fingerprint: '', privacyModeFor: () => privacy,

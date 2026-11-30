@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
+import { useActivityAttentionSource, type MountedActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
 import { useActivitySurfaceItemSource } from '@/activity/source/useActivitySurfaceItemSource';
 import { useOpenWorkflowActivityRuns } from '@/activity/source/openWorkflowActivityRuns';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
@@ -17,7 +17,7 @@ export function useDesktopActivityOverlaySource(options?: Readonly<{
     detailDemanded?: boolean;
     detailAddresses?: readonly SessionAddress[];
     quotaSummaries?: readonly ConnectedServiceQuotaSummary[];
-}>): DesktopActivityOverlaySource {
+}>): DesktopActivityOverlaySource & MountedActivityAttentionSource {
     const source = useActivityAttentionSource({
         includeSessionMessages: options?.detailDemanded === true,
         detailAddresses: options?.detailAddresses,

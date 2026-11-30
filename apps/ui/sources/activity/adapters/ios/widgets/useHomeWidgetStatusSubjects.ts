@@ -33,7 +33,7 @@ export function useHomeWidgetStatusSubjects(binding: ServerCredentialAccountScop
         if (!scope) return [];
         const presence = new Map(pinnedMachines.map((id, index) => [id, summaries[index]]));
         const machineTitle = t('systemStatus.machine.unknownHost');
-        const checkTitle = t('projects.deployments.monitoring.columnCheck');
+        const checkTitle = t('projects.deployments.services.columnCheck');
         return [
             ...machineRows.map(({ machine, id }): HomeWidgetSubject => {
                 const summary = presence.get(machine.id);

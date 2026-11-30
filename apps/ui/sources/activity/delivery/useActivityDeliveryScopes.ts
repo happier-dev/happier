@@ -3,10 +3,11 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 
 import type { ActivityAttentionItem } from '../attention/activityAttentionTypes';
 import type { ActivityAttentionSource } from '../source/activityAttentionSourceTypes';
+import type { MountedActivityAttentionSource } from '../source/useActivityAttentionSource';
 
 /** An item can be the only work on a Home. Its scope comes from the same credential-bound mute census. */
 export function useActivityDeliveryScopes(
-    sessionScopes: ActivityAttentionSource['audienceScopes'],
+    sessionScopes: MountedActivityAttentionSource['audienceScopes'],
     items: readonly ActivityAttentionItem[] | undefined,
     mutes: ActivityAttentionSource['accountDeliveryMutesByServerId'],
 ) {

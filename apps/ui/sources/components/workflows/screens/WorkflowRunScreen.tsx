@@ -22,6 +22,7 @@ import type {
     WorkflowAuthoredInputV1,
     WorkflowProgressEnvelopeV1,
     WorkflowInvocationRecoveryAvailabilityV1,
+    WorkflowRunInvocationIndexV1,
     WorkflowRunSummaryV1} from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type {
     WorkflowReplayAgentOverrideV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -850,7 +851,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     const history = await historyPromise;
                     const resolvedRun = detail?.run ?? refreshedSummary;
                     if (!observedState.terminal && !needsAttentionQuery(resolvedRun)) {
-                        return { invocations: [], parentRevision: observedState.revision,
+                        return { invocations: [], parentRevision: observedState.revision ?? history.parentRevision,
                             invocationDetails: [], nextCursor: undefined };
                     }
                     if (!history.nextCursor && history.parentRevision === observedState.revision) {
@@ -2336,7 +2337,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
             executionTarget: runAgainRetained?.input.executionTarget ?? visibleAcceptedContext?.executionTarget,
             ...(visibleAcceptedContext === null ? {} : { extraActionChips: [
                 // No setter: this is the accepted (or already sent) target, not another authored choice.
-                ...createWorkflowStartPlacementChips({ target: runAgainTarget, machineName: runMachineName,
+                ...createWorkflowStartPlacementChips({ target: runAgainTarget, machineName: runMachineName ?? null,
                     machineHomeDir: runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null,
                     fallbackLabel: visibleAcceptedContext.machineId,
                     testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-repeat-where' }),
