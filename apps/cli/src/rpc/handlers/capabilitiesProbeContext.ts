@@ -64,6 +64,7 @@ export async function resolveProbeBackendContext(
   }
 
   const credentials = await readStoredCredentials().catch(() => null);
+  options.signal?.throwIfAborted();
   if (!credentials) return { ...runtimeContext, backendTarget, credentials: null, accountSettings: null };
 
   if (!shouldLoadAccountSettings) {
@@ -76,7 +77,9 @@ export async function resolveProbeBackendContext(
     backendTarget,
     mode: 'blocking',
     refresh: 'auto',
+    signal: options.signal,
   }).catch(() => null);
+  options.signal?.throwIfAborted();
 
   return {
     ...runtimeContext,
