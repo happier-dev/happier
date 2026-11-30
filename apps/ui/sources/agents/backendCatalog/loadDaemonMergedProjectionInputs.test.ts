@@ -1140,6 +1140,84 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(agentSectionReads).toBe(1);
     });
 
+    it('does not repeat verified presentation pages when Voice holds the same digest and presentation remounts', async () => {
+        const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
+        const { DAEMON_AGENT_CATALOG_SECTIONS } = await import('./agentCatalogSections');
+        const { PLUGIN_UI_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const account = createAccountLifetime('account-a');
+        const closePresentation = new AbortController();
+        onTestFinished(() => { closePresentation.abort(); vi.unstubAllGlobals(); account.retire(); });
+
+        const projectionDigest = 'a'.repeat(64);
+        const actionsById = Object.fromEntries(Array.from({ length: 12 }, (_, index) => {
+            const id = `inspect-${index}`;
+            return [`qa.catalog/${id}`, { id, pluginId: 'qa.catalog', occurrenceId: 'qa.catalog:1', title: id,
+                description: 'Action documentation '.repeat(512), scopes: ['global'], surfaces: ['ui'],
+                placementBindings: [], execution: { target: 'daemon' }, dangerLevel: 'safe', available: true }];
+        }));
+        const snapshot = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projectionDigest, projection: { ...daemonProjection(1),
+                actionsById, agentsById: { codex: { id: 'codex', title: 'Codex' } },
+                resourcesById: { 'qa.catalog/detail': { id: 'detail', pluginId: 'qa.catalog',
+                    resourceKind: 'config', scope: 'global', contentType: 'application/json' } },
+            },
+        }));
+        const sectionParts = (section: string) => {
+            const index = snapshot.read(snapshot.manifest.sections[section]!, 0)!;
+            return DaemonContributionRegistryProjectionSectionsResponseSchema.parse(JSON.parse(index.chunk)).parts
+                .flatMap(part => typeof part === 'string' ? [] : [part.digest]);
+        };
+        const actionParts = new Set(sectionParts('actionsById'));
+        const pages: Array<{ digest: string; offset: number; known?: string }> = [];
+        const initialDemands: Array<readonly string[] | undefined> = [];
+        network.setRpcAckResponder(async ({ payload }) => {
+            const request = payload as Readonly<{
+                knownProjectionDigest?: string;
+                sectionDemand?: readonly string[];
+                sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] };
+            }>;
+            if (!request.sectionRead) {
+                initialDemands.push(request.sectionDemand);
+                return { ok: true, result: snapshot.describe(request.sectionDemand) };
+            }
+            const { digest, offset, includeDigests } = request.sectionRead;
+            pages.push({ digest, offset, known: request.knownProjectionDigest });
+            return { ok: true, result: snapshot.read(digest, offset, includeDigests) };
+        });
+        const params = { ...projectionScope, accountLifetime: account.lifetime, reuseFreshReady: true };
+        const voice = await loadDaemonMergedProjectionCacheEntry({ ...params, sections: DAEMON_AGENT_CATALOG_SECTIONS });
+        expect(voice).toMatchObject({ kind: 'ready', projectionDigest, projectionRevision: initialRevision,
+            inputs: { pluginProjectionV2: { agentsById: { codex: { title: 'Codex' } } } } });
+        expect(initialDemands).toEqual([DAEMON_AGENT_CATALOG_SECTIONS]);
+
+        // The capture had already acknowledged all early pages. Leave the
+        // presentation at the first browser idle boundary after verification,
+        // before the assembled presentation can be published.
+        const readyToAssemble = createDeferred<void>();
+        vi.stubGlobal('document', new EventTarget());
+        vi.stubGlobal('requestIdleCallback', () => { readyToAssemble.resolve(); return 1; });
+        vi.stubGlobal('cancelIdleCallback', () => {});
+        pages.length = 0;
+        const first = loadDaemonMergedProjectionCacheEntry({ ...params, sections: PLUGIN_UI_SECTIONS, signal: closePresentation.signal });
+        await readyToAssemble.promise;
+        const firstActionPages = pages.filter(page => actionParts.has(page.digest));
+        expect(firstActionPages.length).toBeGreaterThan(1);
+        expect(firstActionPages.every(page => page.known === projectionDigest)).toBe(true);
+        closePresentation.abort();
+        await expect(first).resolves.toBeNull();
+        await new Promise(resolve => setImmediate(resolve));
+        vi.unstubAllGlobals();
+
+        pages.length = 0;
+        const reopened = await loadDaemonMergedProjectionCacheEntry({ ...params, sections: PLUGIN_UI_SECTIONS });
+        expect(reopened).toMatchObject({ kind: 'ready', projectionDigest, projectionRevision: initialRevision,
+            inputs: { pluginProjectionV2: { resourcesById: { 'qa.catalog/detail': { id: 'detail' } } } } });
+        if (reopened?.kind !== 'ready') throw Error('Presentation did not settle');
+        expect(Object.keys(reopened.inputs.pluginProjectionV2!.actionsById)).toEqual(Object.keys(actionsById));
+        expect(initialDemands).toHaveLength(1);
+        expect(pages).toEqual([]);
+    });
+
     it('is the one per-machine owner: readers share one describe per projection revision', async () => {
         let resolveDescribe!: (value: unknown) => void;
         projectionDescribeMock.mockImplementationOnce(async () => await new Promise((resolve) => {

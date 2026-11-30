@@ -508,6 +508,10 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         if (locale === getPreferredLanguage()) {
             const holding = published.sectionHolding;
             if (holding) {
+                const previous = current?.sectionHolding;
+                if (previous?.pool === holding.pool && published.projectionDigest === current?.projectionDigest) {
+                    holding.bodies = new Map([...previous.bodies, ...holding.bodies]);
+                }
                 for (const [digest, body] of holding.bodies) {
                     holding.pool.bodies.set(digest, body);
                     holding.pool.references.set(digest, (holding.pool.references.get(digest) ?? 0) + 1);
@@ -590,6 +594,28 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         if (sectionPool) {
             sectionPool.pending += 1;
         }
+        const sectionCache = sectionPool && {
+            bodies: sectionPool.bodies,
+            pendingReads: sectionPool.pendingReads,
+            retainVerifiedOnAbort(projectionDigest: string, fetched: ReadonlyMap<string, readonly string[]>) {
+                const current = currentProjectionCacheEntry(cacheKey);
+                const holding = current?.sectionHolding;
+                // A cancelled presentation read may have received verified bytes
+                // before it could publish. Keep them only with a live, admitted
+                // answer for this exact manifest; coverage still awaits assembly.
+                if (!current || !holding || holding.pool !== sectionPool
+                    || current.deferredProjection?.manifest.projectionDigest !== projectionDigest
+                    || !matchesRequest(current)) return;
+                const heldBodies = new Map(holding.bodies);
+                for (const [digest, body] of fetched) {
+                    if (heldBodies.has(digest)) continue;
+                    heldBodies.set(digest, body);
+                    holding.pool.bodies.set(digest, body);
+                    holding.pool.references.set(digest, (holding.pool.references.get(digest) ?? 0) + 1);
+                }
+                holding.bodies = heldBodies;
+            },
+        };
         try {
         if (requestAbort.signal.aborted || (routedAccount && !routedAccount.currentness.isCurrent())) return null;
         let res = await machineContributionRegistryProjectionDescribe(params.machineId, {
@@ -606,7 +632,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
             : held?.deferredProjection && heldInputs ? { deferredProjection: held.deferredProjection,
                 reuseManifest: params.reuseFreshReady === true && matchesRequest(held) && held.kind === 'ready'
                     && !daemonProjectionHasSections(held, sections) } : {}),
-            ...(sectionPool && routedAccount ? { sectionCache: sectionPool,
+            ...(sectionCache && routedAccount ? { sectionCache,
                 sectionStore: openDaemonProjectionSectionStore(routedAccount.scope, pluginUiProjectionAdmissionTargetKey(projectionScope)) } : {}),
         });
         if (requestAbort.signal.aborted) return null;

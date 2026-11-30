@@ -22,6 +22,7 @@ export class InvalidDaemonProjectionSection extends Error {
 export type DaemonProjectionSectionCache = Readonly<{
     bodies: Map<string, readonly string[]>;
     pendingReads: Map<string, Promise<readonly string[] | undefined>>;
+    retainVerifiedOnAbort?(projectionDigest: string, bodies: ReadonlyMap<string, readonly string[]>): void;
 }>;
 
 /** Let a browser service input and paint between complete projection work units. */
@@ -83,6 +84,8 @@ export async function readDeferredProjection(params: Readonly<{
     sections?: readonly string[];
     held: ReadonlyMap<string, readonly string[]>;
     shared?: DaemonProjectionSectionCache;
+    /** Completed, digest-verified transfers. The caller may retain them if assembly is cancelled. */
+    fetched?: Map<string, readonly string[]>;
     /** The Account's device copy of bodies; a reload reads only digests it lacks. */
     store?: DaemonProjectionSectionStore | null;
     signal?: AbortSignal;
@@ -90,7 +93,7 @@ export async function readDeferredProjection(params: Readonly<{
 }>) {
     const bodies = new Map<string, readonly string[]>();
     /** Bodies this hydration read from the Machine, for the device store. */
-    const fetched = new Map<string, readonly string[]>();
+    const fetched = params.fetched ?? new Map<string, readonly string[]>();
     const pendingReads = params.shared?.pendingReads ?? new Map<string, Promise<readonly string[] | undefined>>();
     const json = (text: string): unknown => {
         try { return JSON.parse(text); } catch { throw new InvalidDaemonProjectionSection('section-json'); }

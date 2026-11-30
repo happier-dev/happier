@@ -414,6 +414,7 @@ export async function machineContributionRegistryProjectionDescribe(
                 // while fresh demand or stale recovery starts.
                 const abort = new AbortController();
                 const cancel = () => abort.abort();
+                const fetched = opts?.sectionCache?.retainVerifiedOnAbort ? new Map<string, readonly string[]>() : undefined;
                 opts?.signal?.addEventListener('abort', cancel, { once: true });
                 if (opts?.signal?.aborted) cancel();
                 try {
@@ -423,6 +424,7 @@ export async function machineContributionRegistryProjectionDescribe(
                         deferSectionWork: opts?.deferSectionWork,
                         held: opts?.sectionBodies ?? new Map(),
                         shared: opts?.sectionCache,
+                        fetched,
                         store: opts?.sectionStore,
                         signal: abort.signal,
                         read: (digest, offset, candidates) => {
@@ -440,6 +442,9 @@ export async function machineContributionRegistryProjectionDescribe(
                     throw error;
                 } finally {
                     opts?.signal?.removeEventListener('abort', cancel);
+                    if (opts?.signal?.aborted && fetched?.size) {
+                        opts.sectionCache?.retainVerifiedOnAbort?.(manifest.projectionDigest, fetched);
+                    }
                 }
             };
             const hydrateResult = async (initialManifest: DaemonProjectionDeferredSectionsResponse): Promise<MachineContributionRegistryProjectionDescribeResult> => {
