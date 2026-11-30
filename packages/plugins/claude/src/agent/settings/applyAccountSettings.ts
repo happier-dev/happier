@@ -19,7 +19,7 @@ export async function applyClaudeAccountSettings(input: Readonly<{
       policy,
     }));
   }
-  const managed = await readClaudeManagedRetention(systemSettingsDir);
+  const { status: managed } = await readClaudeManagedRetention(systemSettingsDir);
   const report: ClaudeSessionRetentionReportV1 = {
     policy,
     targets: targets.map((target) => target.status !== 'applied' || managed === 'absent' ? target : {

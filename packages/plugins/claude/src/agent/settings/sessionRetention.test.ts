@@ -3,9 +3,74 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { applyClaudeSessionRetentionSettings, readClaudeSessionRetentionPolicy } from './sessionRetention.js';
+import { applyClaudeSessionRetentionSettings, readClaudeLocalHistoryRetention, readClaudeSessionRetentionPolicy, writeClaudeLocalHistoryRetention } from './sessionRetention.js';
 
 describe('Claude persistent session retention', () => {
+  it('uses the provider default, writes Never through a link, and refuses local policy and invalid writes without changing the file', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'claude-local-history-retention-'));
+    try {
+      const systemDir = join(configDir, 'system');
+      await mkdir(systemDir);
+      const settings = join(configDir, 'original.json');
+      await writeFile(settings, '{"hooks":{"Stop":[]},"model":"sonnet"}', { mode: 0o640 });
+      const alias = join(configDir, 'settings.json');
+      await symlink(settings, alias);
+      const target = { configDir, systemDir };
+
+      await expect(readClaudeLocalHistoryRetention(target)).resolves.toMatchObject({ currentDays: 30, writable: true });
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 'never' })).resolves.toEqual({
+        ok: true, value: { currentDays: 36500, never: true },
+      });
+      const persisted = await readFile(settings, 'utf8');
+      expect(Object.keys(JSON.parse(persisted))).toEqual(['hooks', 'model', 'cleanupPeriodDays']);
+      expect(JSON.parse(persisted)).toEqual({ hooks: { Stop: [] }, model: 'sonnet', cleanupPeriodDays: 36500 });
+      expect((await lstat(alias)).isSymbolicLink()).toBe(true);
+      if (process.platform !== 'win32') expect((await stat(settings)).mode & 0o777).toBe(0o640);
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 0 })).resolves.toMatchObject({ ok: false });
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 90, expectedCurrentDays: 30 })).resolves.toMatchObject({
+        ok: false, message: 'local_history_retention_changed',
+      });
+
+      await writeFile(join(systemDir, 'managed-settings.json'), '{"cleanupPeriodDays":90}');
+      await expect(readClaudeLocalHistoryRetention(target)).resolves.toMatchObject({
+        currentDays: 90, writable: false, blockedReason: 'managed',
+      });
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 30 })).resolves.toMatchObject({ ok: false });
+      expect(await readFile(settings, 'utf8')).toBe(persisted);
+
+      await rm(join(systemDir, 'managed-settings.json'));
+      const malformed = '{"env":{"CONCEALED_TOKEN":"private-sentinel"}';
+      await writeFile(settings, malformed);
+      await expect(readClaudeLocalHistoryRetention(target)).resolves.toMatchObject({ writable: false, blockedReason: 'unreadable' });
+      const failed = await writeClaudeLocalHistoryRetention({ ...target, days: 30 });
+      expect(failed).toMatchObject({ ok: false });
+      expect(JSON.stringify(failed)).not.toContain('private-sentinel');
+      expect(await readFile(settings, 'utf8')).toBe(malformed);
+    } finally {
+      await rm(configDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([0, '30'])('refuses malformed user retention %j even when the expected value matches the default', async (value) => {
+    const configDir = await mkdtemp(join(tmpdir(), 'claude-retention-invalid-days-'));
+    try {
+      const path = join(configDir, 'settings.json');
+      const target = { configDir, systemDir: join(configDir, 'system') };
+      const original = JSON.stringify({ cleanupPeriodDays: value, model: 'sonnet' });
+      await writeFile(path, original);
+
+      const status = await readClaudeLocalHistoryRetention(target);
+      const outcome = await writeClaudeLocalHistoryRetention({ ...target, days: 7, expectedCurrentDays: 30 });
+      expect({ status, outcome, settings: await readFile(path, 'utf8') }).toMatchObject({
+        status: { currentDays: null, writable: false, blockedReason: 'unreadable' },
+        outcome: { ok: false, code: 'source_invalid', message: 'local_history_retention_unreadable' },
+        settings: original,
+      });
+    } finally {
+      await rm(configDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps unmanaged settings untouched and distinguishes an explicit provider reset', async () => {
     const root = await mkdtemp(join(tmpdir(), 'claude-retention-'));
     try {

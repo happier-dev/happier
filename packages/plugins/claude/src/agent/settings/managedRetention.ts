@@ -1,8 +1,12 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
+type ClaudeManagedRetention =
+  | Readonly<{ status: 'present'; rawDays: unknown }>
+  | Readonly<{ status: 'absent' | 'unreadable' }>;
+
 /** Observe local administrative declarations; Claude owns remote/MDM policy precedence. */
-export async function readClaudeManagedRetention(systemSettingsDir: string): Promise<'present' | 'absent' | 'unreadable'> {
+export async function readClaudeManagedRetention(systemSettingsDir: string): Promise<ClaudeManagedRetention> {
   try {
     const dropInsDir = join(systemSettingsDir, 'managed-settings.d');
     const entries = await readdir(dropInsDir).catch((error: unknown) => {
@@ -11,7 +15,7 @@ export async function readClaudeManagedRetention(systemSettingsDir: string): Pro
     });
     const files = [join(systemSettingsDir, 'managed-settings.json'), ...entries
       .filter((name) => !name.startsWith('.') && name.endsWith('.json')).sort().map((name) => join(dropInsDir, name))];
-    let present = false;
+    let retention: ClaudeManagedRetention = { status: 'absent' };
     for (const file of files) {
       const raw = await readFile(file, 'utf8').catch((error: unknown) => {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -19,11 +23,13 @@ export async function readClaudeManagedRetention(systemSettingsDir: string): Pro
       });
       if (raw === null) continue;
       const parsed: unknown = raw.trim() ? JSON.parse(raw) : {};
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'unreadable';
-      if ('cleanupPeriodDays' in parsed && parsed.cleanupPeriodDays != null) present = true;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { status: 'unreadable' };
+      if ('cleanupPeriodDays' in parsed && parsed.cleanupPeriodDays != null) {
+        retention = { status: 'present', rawDays: parsed.cleanupPeriodDays };
+      }
     }
-    return present ? 'present' : 'absent';
+    return retention;
   } catch {
-    return 'unreadable';
+    return { status: 'unreadable' };
   }
 }
