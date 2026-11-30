@@ -210,4 +210,99 @@ describe('workflow loop outcomes', () => {
       resolveSessionContextField: async () => { throw new Error('reevaluated stop'); },
     } }).run({ ...run(definition), originSessionId: 'origin' })).resolves.toEqual({ state: 'succeeded' });
   });
+
+  it('reconstructs evaluate-loop history in bounded parallel storage rounds while preserving exact iteration order on resume', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const decisions = ['continue', 'done'] as const;
+    const definition = workflow([{
+      kind: 'loop',
+      id: 'rounds',
+      body: [step('work')],
+      repetition: {
+        kind: 'evaluate',
+        maxIterations: 6,
+        history: 'all',
+        evaluator: { ...step('judge'), result: { kind: 'decision', decisions: [...decisions] } },
+      },
+    }]);
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+
+    // Run 4 full iterations (0..3) and interrupt on iteration 4's work step.
+    const crashOnRound4: WorkflowStepExecutor = async (params) => {
+      if (params.step.id === 'work' && params.iteration!.index === 4) {
+        throw new Error('simulated-restart-at-round-4');
+      }
+      await params.beforeInputAdmission();
+      return {
+        kind: 'completed',
+        resultEncoding: 'typed',
+        result: params.step.id === 'judge'
+          ? { decision: 'continue', reason: `round-${params.iteration!.index}` }
+          : `worked-${params.iteration!.index}`,
+      };
+    };
+    await expect(createWorkflowCoordinator(deps(store, crashOnRound4)).run(run(definition)))
+      .rejects.toThrow('simulated-restart-at-round-4');
+
+    // Resume from persisted state into iteration 4 with a concurrency-instrumented store.
+    const restarted = createInMemoryWorkflowCoordinatorStore();
+    for (const [key, row] of store.records) restarted.records.set(key, row);
+
+    let historyWindowOpen = false;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let historySequentialRounds = 0;
+    const baseReadCurrent = restarted.readCurrent.bind(restarted);
+    restarted.readCurrent = async (query) => {
+      if (!historyWindowOpen) return await baseReadCurrent(query);
+      if (inFlight === 0) historySequentialRounds += 1;
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      // Yield one macrotask so all concurrently launched prior-iteration reads overlap.
+      await new Promise<void>(resolve => setTimeout(resolve, 5));
+      try {
+        return await baseReadCurrent(query);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    // Open the history measurement window right after loop progress is read and close when work starts.
+    const observedHistory: unknown[] = [];
+    const resumeExecute: WorkflowStepExecutor = async (params) => {
+      historyWindowOpen = false;
+      await params.beforeInputAdmission();
+      if (params.step.id === 'judge' && params.iteration!.index === 4) {
+        observedHistory.push(...params.input.values);
+        return { kind: 'completed', resultEncoding: 'typed', result: { decision: 'done', reason: 'round-4-done' } };
+      }
+      return { kind: 'completed', resultEncoding: 'typed', result: `worked-${params.iteration!.index}` };
+    };
+
+    const origReadCurrent = restarted.readCurrent;
+    restarted.readCurrent = async (query) => {
+      // History reconstruction reads loop body frames (`blockId: 'rounds'` with `parentKey`) and evaluator (`blockId: 'judge'`)
+      // for prior indices 0..3 right before iteration 4's body frame executes.
+      if (query.blockId === 'rounds' && query.parentKey !== undefined && query.memberOrdinal === '0') historyWindowOpen = true;
+      if (query.blockId === 'rounds' && query.parentKey !== undefined && query.memberOrdinal === '4') historyWindowOpen = false;
+      return await origReadCurrent(query);
+    };
+
+    await expect(createWorkflowCoordinator(deps(restarted, resumeExecute)).run(run(definition)))
+      .resolves.toEqual({ state: 'succeeded' });
+
+    expect(observedHistory).toContainEqual({
+      kind: 'evaluation_history',
+      evaluations: [
+        { decision: 'continue', reason: 'round-0' },
+        { decision: 'continue', reason: 'round-1' },
+        { decision: 'continue', reason: 'round-2' },
+        { decision: 'continue', reason: 'round-3' },
+      ],
+    });
+    // 4 prior iterations reconstructed in parallel: 4 concurrent reads in round 1 (frames) + 4 in round 2 (evaluators),
+    // so maxInFlight === 4 and total sequential rounds <= 3 (instead of 2*4 = 8 serial rounds).
+    expect(maxInFlight).toBe(4);
+    expect(historySequentialRounds).toBeLessThanOrEqual(3);
+  });
 });

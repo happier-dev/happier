@@ -81,6 +81,8 @@ import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/reso
 import { accountSettingsParse, encodePlainArtifactStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import * as bootstrapAccountSettingsModule from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 
@@ -3072,6 +3074,142 @@ describe('workflow Session step executor', () => {
       .not.toContain('origin-pending-model');
     expect(Object.values(snapshot?.sessionRoles ?? {}).map(role => role.engine?.modelId))
       .not.toContain('origin-applied-model');
+  });
+
+  it('reads guest-requester settings with invocation publication, forwarded signal, and single-RTT overlap without mutating custodian snapshot', async () => {
+    const originSessionId = 'c222222222222222222222222';
+    const custodianCredentials = { token: 'custodian-token', encryption: null };
+    const guestCredentials = { token: 'guest-token', encryption: null };
+    const custodianScopeKey = resolveAccountSettingsScopeKey(custodianCredentials);
+    resetActiveAccountSettingsSnapshotForTests();
+    bootstrapAccountSettingsModule.resetInMemoryAccountSettingsContextForTests();
+    setActiveAccountSettingsSnapshot({
+      scopeKey: custodianScopeKey,
+      source: 'network',
+      settings: accountSettingsParse({}),
+      rawSettings: { custodianMarker: true },
+      settingsVersion: 7,
+      settingsSecretsReadKeys: [],
+      loadedAtMs: Date.now(),
+      promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] },
+    });
+    const custodianSnapshotBefore = getActiveAccountSettingsSnapshot();
+    const bootstrapSpy = vi.spyOn(bootstrapAccountSettingsModule, 'bootstrapAccountSettingsContext');
+    onTestFinished(() => {
+      bootstrapSpy.mockRestore();
+      resetActiveAccountSettingsSnapshotForTests();
+      bootstrapAccountSettingsModule.resetInMemoryAccountSettingsContextForTests();
+    });
+
+    const controller = new AbortController();
+    let sessionFetchInFlight = false;
+    let settingsOverlappedSessionFetch = false;
+    let releaseSessionFetch!: () => void;
+    const sessionGate = new Promise<void>(resolve => { releaseSessionFetch = resolve; });
+    const observedSettingsRequestHeaders: Array<string | undefined> = [];
+    const observedSettingsSignals: Array<AbortSignal | undefined> = [];
+
+    const read = readiness.get.getMockImplementation()!;
+    readiness.get.mockImplementation(async (url: string, config?: { headers?: Record<string, string>; signal?: AbortSignal }) => {
+      const path = new URL(url).pathname;
+      if (path === `/v2/sessions/${originSessionId}`) {
+        sessionFetchInFlight = true;
+        // Release after a short turn even if settings did not overlap so RED fails cleanly instead of hanging.
+        const fallbackRelease = setTimeout(() => releaseSessionFetch(), 50);
+        try {
+          await sessionGate;
+        } finally {
+          clearTimeout(fallbackRelease);
+          sessionFetchInFlight = false;
+        }
+        return {
+          status: 200,
+          data: {
+            session: createSessionRecordFixture({
+              id: originSessionId,
+              active: true,
+              encryptionMode: 'plain',
+              workDepth: 0,
+              metadataLayoutVersion: 1,
+              metadata: JSON.stringify({ v: 1 }),
+              share: null,
+              ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({
+                v: 1,
+                workspace: { machineId: 'machine-1', path: '/repo' },
+                nativeSession: { runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} } },
+              }),
+            }),
+          },
+        };
+      }
+      if (path === '/v2/account/settings') {
+        if (sessionFetchInFlight) {
+          settingsOverlappedSessionFetch = true;
+          releaseSessionFetch();
+        }
+        observedSettingsRequestHeaders.push(config?.headers?.Authorization);
+        observedSettingsSignals.push(config?.signal);
+        return { status: 200, data: { version: 3, content: { t: 'plain', v: {} } } };
+      }
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+        expect(config?.headers?.Authorization).toBe(`Bearer ${guestCredentials.token}`);
+        return {
+          status: 200,
+          data: {
+            status: 'listed',
+            rows: [{ key: 'role-overrides', revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }],
+          },
+        };
+      }
+      if (path === '/v1/artifacts') {
+        expect(config?.headers?.Authorization).toBe(`Bearer ${guestCredentials.token}`);
+        return { status: 200, data: artifactKindListResponse([]) };
+      }
+      return read(url, config);
+    });
+
+    const spawnedRequests: Array<Parameters<NonNullable<Parameters<typeof createProductionFreshWorkflowSessionConversation>[0]['sessionStartup']>>[0]['request']> = [];
+    const create = createProductionFreshWorkflowSessionConversation({
+      credentials: guestCredentials,
+      serverId: 'server-1',
+      machineId: 'machine-1',
+      workDepth: 0,
+      originRunId: 'run-guest-1',
+      originSessionId,
+      machineAdmissionTransport: vi.fn(),
+      sessionStartup: async (input) => {
+        spawnedRequests.push(input.request);
+        return { sessionId: 'new-session' };
+      },
+    });
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    await expect(create({
+      selection: {
+        agentTarget,
+        modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6-luna' } },
+      },
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      creationKey: 'workflow:run-guest-1:step-1',
+      signal: controller.signal,
+    })).resolves.toMatchObject({ sessionId: 'new-session' });
+
+    expect(spawnedRequests).toHaveLength(1);
+    expect(spawnedRequests[0]?.credentials).toBe(guestCredentials);
+    expect(spawnedRequests[0]?.initialSessionRolesV1?.inheritedFrom).toBe(originSessionId);
+    expect(bootstrapSpy).toHaveBeenCalledTimes(1);
+    expect(bootstrapSpy).toHaveBeenCalledWith(expect.objectContaining({
+      credentials: guestCredentials,
+      mode: 'blocking',
+      publication: 'invocation',
+      signal: controller.signal,
+    }));
+    expect(settingsOverlappedSessionFetch).toBe(true);
+    expect(observedSettingsRequestHeaders.length).toBeGreaterThanOrEqual(1);
+    expect(observedSettingsRequestHeaders.every(header => header === `Bearer ${guestCredentials.token}`)).toBe(true);
+    expect(observedSettingsSignals[0]).toBeInstanceOf(AbortSignal);
+    expect(getActiveAccountSettingsSnapshot()).toBe(custodianSnapshotBefore);
+    expect(getActiveAccountSettingsSnapshot()?.scopeKey).toBe(custodianScopeKey);
+    expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(7);
   });
 
   it.each(['profile:step', null] as const)('refuses a selected approval reference without canonical startup admission: %s', async approvalProfileId => {

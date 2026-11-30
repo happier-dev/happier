@@ -83,6 +83,8 @@ import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/s
 import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectSessionAuthoringTerminalForSpawn } from '@/terminal/runtime/terminalConfig';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -421,16 +423,40 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     });
     let initialSessionRolesV1: SessionRolesV1 | undefined;
     if (deps.originSessionId) {
-      const lead = await resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId: deps.originSessionId,
-        ...(signal ? { signal } : {}) });
+      const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+      const [leadResult, settingsResult] = await Promise.allSettled([
+        resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId: deps.originSessionId,
+          ...(signal ? { signal } : {}) }),
+        bootstrapAccountSettingsContext({
+          credentials: deps.credentials,
+          mode: 'blocking',
+          publication: 'invocation',
+          ...(signal ? { signal } : {}),
+        }),
+      ]);
+      if (leadResult.status === 'rejected') throw leadResult.reason;
+      const lead = leadResult.value;
       if (!lead) throw new WorkflowSessionCompositionError('role_target_unavailable');
-      await bootstrapAccountSettingsContext({ credentials: deps.credentials, mode: 'blocking' });
+      if (settingsResult.status === 'rejected') throw settingsResult.reason;
+      const settingsContext = settingsResult.value;
+      const roleOperationContext = createInvocationSavedSecretOperationContextV1({
+        credentials: deps.credentials,
+        snapshot: settingsContext,
+        serverHttpBaseUrl,
+        isCurrent: async () => !(signal?.aborted ?? false),
+      });
       const leadTarget = resolveAgentExecutionTargetFromSessionMetadata(lead.metadata);
       const leadAgent = leadTarget ? resolveSessionCreationAgentTarget(leadTarget) : null;
       // Use ordinary child admission's complete Role observation, including
       // Account/plugin sources and the lead's per-field Session overrides.
       const startContext = await createCliActionDeps({ token: deps.credentials.token, credentials: deps.credentials,
-        sessionId: deps.originSessionId, serverId: deps.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+        sessionId: deps.originSessionId, serverId: deps.serverId, serverHttpBaseUrl,
+        savedSecretOperationContext: roleOperationContext,
+        actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
+          const snapshot = roleOperationContext.readSnapshot();
+          if (!snapshot) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+          return snapshot;
+        }, roleOperationContext),
         rawSession: lead.target.rawSession,
         ...(lead.target.mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: lead.target.ctx }),
         getCurrentSessionMetadata: () => lead.metadata,

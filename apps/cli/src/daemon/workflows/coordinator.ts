@@ -3319,12 +3319,16 @@ async function executeLoop(
       iterationFrame.blocks = repetition.kind === 'evaluate' ? [...block.body, repetition.evaluator] : block.body;
       if (repetition.kind === 'evaluate' && repetition.history !== 'none' && evaluatorOutcomes.length === 0 && index > 0) {
         const first = repetition.history === 'latest' ? index - 1 : 0;
-        for (let prior = first; prior < index; prior++) {
-          const historical = await readWorkflowLoopBodyFrame({ runId: context.runId, store: context.deps.store, frame: iterationFrame, index: prior });
-          const evaluator = historical ? await resolveWorkflowProducerInFrame({ runId: context.runId, store: context.deps.store,
-            frame: historical, blockId: repetition.evaluator.id }) : undefined;
-          evaluatorOutcomes.push(await readInvocationResult(evaluator, context.deps.store, iterationFrame, context.deps.sessionContext));
-        }
+        const reconstructed = await Promise.all(
+          Array.from({ length: index - first }, async (_, offset) => {
+            const prior = first + offset;
+            const historical = await readWorkflowLoopBodyFrame({ runId: context.runId, store: context.deps.store, frame: iterationFrame, index: prior });
+            const evaluator = historical ? await resolveWorkflowProducerInFrame({ runId: context.runId, store: context.deps.store,
+              frame: historical, blockId: repetition.evaluator.id }) : undefined;
+            return await readInvocationResult(evaluator, context.deps.store, iterationFrame, context.deps.sessionContext);
+          }),
+        );
+        evaluatorOutcomes.push(...reconstructed);
       }
       const iterationScope = [...scope, { kind: 'iteration' as const, blockId: block.id, index }];
       const selectedEvaluatorHistory = repetition.kind !== 'evaluate' || repetition.history === 'none'
