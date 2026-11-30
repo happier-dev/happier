@@ -47,9 +47,17 @@ export type WorkspacePresentationVisibility = Readonly<{
     placedTabs?: readonly Readonly<{ tabId: string; windowId: string; serverId: string; accountId: string }>[];
 }>;
 
+/** Keep background previews out of the tab strip and saved layout. */
+export function hideBackgroundWorkspacePreviews(state: WorkspaceState, group: WorkspaceGroup): WorkspaceGroup {
+    const shownPreview = group.mru.find(id => state.tabs[id]?.preview);
+    const tabIds = group.tabIds.filter(id => id === shownPreview || !state.tabs[id]?.preview);
+    if (tabIds.length === group.tabIds.length) return group;
+    return { ...group, tabIds, mru: group.mru.filter(id => tabIds.includes(id)) };
+}
+
 /** Presentation filters a layout without changing shared membership or its saved selection. */
 export function selectWorkspaceVisibleGroup(state: WorkspaceState, group: WorkspaceGroup,
-    presentation: WorkspacePresentationVisibility = {}): WorkspaceGroup {
+    presentation: WorkspacePresentationVisibility = {}, includeBackgroundPreviews = false): WorkspaceGroup {
     const hidden = new Set(presentation.transferringTabIds);
     for (const placed of presentation.placedTabs ?? []) {
         if (presentation.scope && placed.windowId !== presentation.windowId && placed.serverId === presentation.scope.serverId
@@ -59,11 +67,11 @@ export function selectWorkspaceVisibleGroup(state: WorkspaceState, group: Worksp
         const tab = state.tabs[id];
         return tab && !hidden.has(id) && (!tab.presentation || tab.presentation.windowId === presentation.windowId);
     });
-    if (tabIds.length === group.tabIds.length) return group;
     const visible = new Set(tabIds);
     const mru = group.mru.filter(id => visible.has(id));
-    return { ...group, tabIds, mru,
+    const presented = tabIds.length === group.tabIds.length ? group : { ...group, tabIds, mru,
         activeTabId: visible.has(group.activeTabId) ? group.activeTabId : mru[0] ?? tabIds[0] ?? '' };
+    return includeBackgroundPreviews ? presented : hideBackgroundWorkspacePreviews(state, presented);
 }
 
 type MeasuredSplit = Readonly<{
@@ -73,7 +81,8 @@ type MeasuredSplit = Readonly<{
 }>;
 
 export type WorkspaceAction =
-    | Readonly<{ type: 'openTab'; groupId: string; tab: WorkspaceTab; fallbackTitle?: string; beforeTabId?: string | null }>
+    | Readonly<{ type: 'openTab'; groupId: string; tab: WorkspaceTab; fallbackTitle?: string; beforeTabId?: string | null;
+        recentSessionPreviewKeepCount?: number }>
     | (MeasuredSplit & Readonly<{ type: 'openSplitTab'; groupId: string; tab: WorkspaceTab;
         newGroupId: string; axis: SplitCanvasAxis; placement: SplitCanvasPlacement }>)
     | Readonly<{ type: 'activateTab'; groupId: string; tabId: string }>
@@ -235,8 +244,12 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
             if (!group) return state;
             const existing = groupContaining(state, action.tab.id);
             if (existing) return reduceWorkspaceState(state, { type: 'activateTab', groupId: existing.id, tabId: action.tab.id });
+            const retainedPreviews = action.recentSessionPreviewKeepCount && action.recentSessionPreviewKeepCount > 1
+                ? new Set(group.mru.filter(id => state.tabs[id]?.preview && state.tabs[id]?.target.kind === 'session')
+                    .slice(0, action.recentSessionPreviewKeepCount - 1))
+                : undefined;
             const preview = action.tab.preview
-                ? removeGroupPreviewTabs(group, state.tabs)
+                ? removeGroupPreviewTabs(group, state.tabs, undefined, retainedPreviews)
                 : { group, removedTabIds: [] };
             const nextGroup = insertGroupTab(preview.group, action.tab.id, action.beforeTabId);
             const focused = splitCanvasReduce(canvasFor(state), { type: 'focusLeaf', leafId: group.id });
@@ -297,10 +310,13 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
         case 'closeTab': {
             const group = state.groups[action.groupId];
             if (!group?.tabIds.includes(action.tabId)) return state;
-            const tabs = withoutTabs(state.tabs, [action.tabId]);
-            const titles = withoutTabs(state.fallbackTitlesByTabId, [action.tabId]);
-            const nextGroup = closeGroupTab(group, action.tabId);
             const tab = state.tabs[action.tabId];
+            const pruned = tab.preview && group.mru.find(id => state.tabs[id]?.preview) === tab.id
+                ? removeGroupPreviewTabs(group, state.tabs, tab.id) : { group, removedTabIds: [] };
+            const removed = [tab.id, ...pruned.removedTabIds];
+            const tabs = withoutTabs(state.tabs, removed);
+            const titles = withoutTabs(state.fallbackTitlesByTabId, removed);
+            const nextGroup = closeGroupTab(pruned.group, tab.id);
             const recentlyClosed = action.remember === false || tab.target.kind === 'newTab' ? state.recentlyClosed : [
                 { tab, groupId: group.id, index: group.tabIds.indexOf(tab.id),
                     ...(state.fallbackTitlesByTabId[tab.id] === undefined ? {} : { fallbackTitle: state.fallbackTitlesByTabId[tab.id] }),
@@ -309,7 +325,7 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
                 ...state.recentlyClosed.filter(entry => entry.tab.id !== tab.id),
             ];
             if (nextGroup.tabIds.length > 0) {
-                return { ...state, recentlyClosed, tabs, fallbackTitlesByTabId: titles, groups: { ...state.groups, [group.id]: nextGroup as WorkspaceGroup }, tabPairs: removePairMembers(state, [action.tabId]) };
+                return { ...state, recentlyClosed, tabs, fallbackTitlesByTabId: titles, groups: { ...state.groups, [group.id]: nextGroup as WorkspaceGroup }, tabPairs: removePairMembers(state, removed) };
             }
             if (Object.keys(state.groups).length === 1) {
                 if (action.newTab.target.kind !== 'newTab' || action.newTab.id === action.tabId || state.tabs[action.newTab.id]) return state;
@@ -317,13 +333,13 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
                 return {
                     ...state, recentlyClosed, tabs: { ...tabs, [action.newTab.id]: action.newTab },
                     groups: { [group.id]: replacement as WorkspaceGroup }, fallbackTitlesByTabId: titles,
-                    tabPairs: removePairMembers(state, [action.tabId]),
+                    tabPairs: removePairMembers(state, removed),
                 };
             }
             const closed = splitCanvasReduce(canvasFor(state), { type: 'closeLeaf', leafId: group.id });
             const groups = { ...state.groups };
             delete groups[group.id];
-            return { ...fromCanvas(state, closed), recentlyClosed, tabs, groups, fallbackTitlesByTabId: titles, tabPairs: removePairMembers(state, [action.tabId]) };
+            return { ...fromCanvas(state, closed), recentlyClosed, tabs, groups, fallbackTitlesByTabId: titles, tabPairs: removePairMembers(state, removed) };
         }
         case 'reopenTab': {
             const entry = action.tabId ? state.recentlyClosed.find(item => item.tab.id === action.tabId) : state.recentlyClosed[0];

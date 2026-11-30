@@ -22,6 +22,8 @@ import { registerDesktopAppWindowWorkspace, getDesktopAppWindowWorkspaceLayouts,
     getDesktopAppWindows, getDesktopAppWindowPlacedTabs, getDesktopAppWindowTransfers, focusDesktopAppWindow,
     focusDesktopAppWindowTab, returnDesktopAppWindowTab, closeDesktopAppWindowTab, moveDesktopAppWindowTab, openDesktopAppWindow } from '@/desktop/window/appWindowRuntime';
 import { isDesktopHost, useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
+import { loadSyncTuning } from '@/sync/runtime/syncTuning';
+
 import { createWorkspaceNavigationAdapter, sameDestinationRef, type WorkspaceOpenOptions } from './workspaceNavigationAdapter';
 import { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } from './workspaceBrowserTransport';
 import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
@@ -309,10 +311,13 @@ export function WorkspaceProvider(props: Readonly<{
                         || (direction === -1 && backSteps.current.has(tabId));
                 },
             }) : null;
+        let recentSessionPreviewKeepCount: number | undefined;
         const adapter = createWorkspaceNavigationAdapter({
             getState: () => latest.current.owner.getState(),
             getCatalog: () => latest.current.catalog,
             getScope: () => latest.current.scope,
+            getRecentSessionPreviewKeepCount: () => latest.current.phone ? 0
+                : recentSessionPreviewKeepCount ??= loadSyncTuning().sessionTranscriptRetentionRecentKeepCount,
             prepareOpen: (source, destination, options) => {
                 const facts = latest.current;
                 const account = facts.scope;

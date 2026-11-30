@@ -104,6 +104,7 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
     getState: () => WorkspaceState;
     getCatalog: () => readonly CompactAppDestination[];
     getScope?: () => ServerAccountScope | null;
+    getRecentSessionPreviewKeepCount?: () => number;
     dispatch: (action: WorkspaceAction) => void;
     transport: WorkspaceUrlTransport;
     createId: () => string;
@@ -324,6 +325,17 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             if (options.replace && mode === 'preview' && sourceTab && isSessionPhoneSelection(sourceTab.target, target)) {
                 options = { ...options, tabId: sourceTab.id, reuseExisting: false };
             }
+            const scope = input.getScope?.();
+            const isPlainCurrentHomeSession = (ref: DestinationRef) => {
+                const identity = readSessionIdentity(ref, scope);
+                return ref.kind === 'session' && scope && identity !== null && identity.accountId === scope.accountId
+                    && areServerProfileIdentifiersEquivalent(identity.serverId, scope.serverId)
+                    && Object.keys(ref.params).every(key => key === 'id' || key === 'serverId' || key === 'accountId');
+            };
+            const recentSessionPreviewKeepCount = mode === 'preview' && options.tabId === undefined
+                && !options.replace && !options.retainSourceTab && !options.section && options.reuseExisting !== false
+                && sourceTab?.preview && isPlainCurrentHomeSession(sourceTab.target) && isPlainCurrentHomeSession(target)
+                    ? input.getRecentSessionPreviewKeepCount?.() ?? 0 : 0;
             let finishOpen: ((opened: WorkspaceNavigationEntry) => void) | undefined = undefined;
             const admittedSingleton = singletonActions(state, target);
             // A default Project open retains the current page. An addressed open selects its requested resource.
@@ -389,7 +401,7 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
                 if (admittedSingleton.length === 0) return false;
                 for (const action of admittedSingleton) input.dispatch(action);
                 if (mode === 'newTab') input.dispatch({ type: 'promoteTab', tabId: focusedEntry().tabId });
-            } else if (mode === 'preview' && sourceTab && !options.retainSourceTab) {
+            } else if (mode === 'preview' && sourceTab && !options.retainSourceTab && recentSessionPreviewKeepCount < 2) {
                 finishOpen = sourceEntry
                     ? input.prepareOpen?.(sourceEntry, { tabId: sourceTab.id, groupId: openingGroupId, target }, options) : undefined;
                 input.dispatch({ type: 'setTarget', tabId: sourceTab.id, target });
@@ -406,7 +418,8 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
                     input.dispatch({ type: 'activateTab', groupId: group.id, tabId: existing.id });
                 } else {
                     const tab: WorkspaceTab = { id: input.createId(), target, pinned: false, preview: mode === 'preview' };
-                    const openAction: WorkspaceAction = { type: 'openTab', groupId: openingGroupId, tab, beforeTabId: options.beforeTabId };
+                    const openAction: WorkspaceAction = { type: 'openTab', groupId: openingGroupId, tab,
+                        beforeTabId: options.beforeTabId, recentSessionPreviewKeepCount };
                     finishOpen = sourceEntry
                         ? input.prepareOpen?.(sourceEntry, { tabId: tab.id, groupId: openingGroupId, target }, options) : undefined;
                     // A new preview retires the group's previews; the retained source tab must survive it.

@@ -4,7 +4,8 @@ import {
   resolveCompactAppDestinations,
   resolveCurrentAppDestination,
 } from '../destinations/compactAppDestinationCatalog';
-import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
+import { createWorkspaceState, reduceWorkspaceState, selectWorkspaceVisibleGroup } from './workspaceState';
+import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 import { normalizeWorkspaceSingletonTabs } from './workspaceDestinationPolicy';
@@ -52,6 +53,7 @@ function harness(
   pages: Parameters<typeof resolveCompactAppDestinations>[0]['pages'] = [],
   scope?: Readonly<{ serverId: string; accountId: string }>,
   initial?: ReturnType<typeof createWorkspaceState>,
+  recentSessionPreviewKeepCount?: number,
 ) {
   let state = initial ?? createWorkspaceState({
     id: 'A',
@@ -94,6 +96,8 @@ function harness(
     createId: () => `generated:${++id}`,
     onChange: () => {},
     ...(scope ? { getScope: () => scope } : {}),
+    ...(recentSessionPreviewKeepCount === undefined ? {}
+      : { getRecentSessionPreviewKeepCount: () => recentSessionPreviewKeepCount }),
   });
   const active = () =>
     state.tabs[state.groups[state.focusedGroupId].activeTabId];
@@ -114,6 +118,30 @@ function sectionColumn(h: ReturnType<typeof harness>) {
 }
 
 describe('workspace navigation adapter', () => {
+  it('reuses recent sidebar Session previews within the transcript limit and persists only the shown preview', () => {
+    const keep = loadSyncTuning({ env: {} }).sessionTranscriptRetentionRecentKeepCount;
+    const preview = createWorkspaceState({
+      id: 'first', target: { kind: 'session', params: { id: 'A1', serverId: 'home-a' } }, pinned: false, preview: true,
+    });
+    const home = { serverId: 'home-a', accountId: 'alice' };
+    const h = harness([], home, preview, keep);
+    const open = (id: string) => {
+      expect(h.adapter.openHref(`/session/${id}?serverId=home-a`)).toBe(true);
+      return h.active().id;
+    };
+    expect(open('B1')).not.toBe('first');
+    expect(open('A1')).toBe('first');
+
+    for (let index = 0; index < keep; index += 1) open(`new-${index}`);
+    const state = h.state();
+    const group = state.groups[state.focusedGroupId];
+    expect(Object.keys(state.tabs)).toHaveLength(keep);
+    expect(state.tabs.first).toBeUndefined();
+    expect(selectWorkspaceVisibleGroup(state, group).tabIds).toEqual([h.active().id]);
+    const persisted = parseWorkspaceLayout(serializeWorkspaceLayout(state));
+    expect(Object.keys(persisted?.tabs ?? {})).toEqual([h.active().id]);
+  });
+
   it('keeps the presented preview when cold restore finds a saved tab for its Session', () => {
     const tab = (id: string, sessionId: string, preview: boolean) => ({
       id, target: { kind: 'session', params: { id: sessionId, serverId: 'home-a' } }, pinned: !preview, preview,

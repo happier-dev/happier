@@ -171,8 +171,10 @@ function WorkspaceCanvas(props: Readonly<{
     const presentedSelectionKey = React.useDeferredValue(selectionKey);
     const presentedActiveTabs = React.useMemo(() => new Set(presentedSelectionKey.split('\u0001')), [presentedSelectionKey]);
     const retainedLeafContents = React.useMemo(() => {
+        const retainedGroups = Object.values(workspace.state.groups)
+            .map(group => selectWorkspaceVisibleGroup(workspace.state, group, presentation, true));
         const nextMembers = new Map<string, WorkspaceRetainedMember>();
-        const members = Object.values(visibleGroups).flatMap(group =>
+        const members = retainedGroups.flatMap(group =>
             (props.presentation === 'destination'
                 ? group.id === workspace.state.focusedGroupId && group.activeTabId ? [group.activeTabId] : []
                 : group.tabIds).flatMap((tabId): WorkspaceRetainedMember[] => {
@@ -200,7 +202,7 @@ function WorkspaceCanvas(props: Readonly<{
             }));
         previousMembers.current = nextMembers;
         return members;
-    }, [presentedActiveTabs, props.catalog, props.presentation, visibleGroups, workspace]);
+    }, [presentation, presentedActiveTabs, props.catalog, props.presentation, workspace]);
     return <SplitCanvasHost
         entityDrop={scope ? {
             runtime, id: 'workspace', scope, acceptedKinds: WORKSPACE_ENTITY_KINDS,

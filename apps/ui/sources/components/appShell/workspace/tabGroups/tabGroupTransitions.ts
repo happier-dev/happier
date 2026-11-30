@@ -82,8 +82,10 @@ export function removeGroupPreviewTabs<TTab extends GroupTabState>(
     group: TabGroupState,
     tabsById: Readonly<Record<string, TTab>>,
     exceptTabId?: string,
+    retainedTabIds?: ReadonlySet<string>,
 ): Readonly<{ group: TabGroupState; removedTabIds: readonly string[] }> {
-    const removedTabIds = group.tabIds.filter((id) => id !== exceptTabId && Object.hasOwn(tabsById, id) && tabsById[id]?.preview === true);
+    const removedTabIds = group.tabIds.filter((id) => id !== exceptTabId && !retainedTabIds?.has(id)
+        && Object.hasOwn(tabsById, id) && tabsById[id]?.preview === true);
     let nextGroup = group;
     for (const id of removedTabIds) nextGroup = closeGroupTab(nextGroup, id);
     return { group: nextGroup, removedTabIds };

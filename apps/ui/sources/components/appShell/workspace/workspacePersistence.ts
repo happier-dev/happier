@@ -1,6 +1,6 @@
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { SplitCanvasNode } from '../splitCanvas/model/splitCanvasTypes';
-import type { WorkspaceGroup, WorkspaceState, WorkspaceTab } from './workspaceState';
+import { hideBackgroundWorkspacePreviews, type WorkspaceGroup, type WorkspaceState, type WorkspaceTab } from './workspaceState';
 
 function record(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -83,7 +83,15 @@ function parseNode(
 
 export function serializeWorkspaceLayout(state: WorkspaceState): Omit<WorkspaceState, 'recentlyClosed'> {
     const { recentlyClosed: _recentlyClosed, ...layout } = state;
-    return layout;
+    const groups = Object.fromEntries(Object.entries(layout.groups)
+        .map(([id, group]) => [id, hideBackgroundWorkspacePreviews(state, group)]));
+    const savedIds = new Set(Object.values(groups).flatMap(group => group.tabIds));
+    if (savedIds.size === Object.keys(layout.tabs).length) return layout;
+    return { ...layout, groups,
+        tabs: Object.fromEntries(Object.entries(layout.tabs).filter(([id]) => savedIds.has(id))),
+        fallbackTitlesByTabId: Object.fromEntries(Object.entries(layout.fallbackTitlesByTabId).filter(([id]) => savedIds.has(id))),
+        tabPairs: layout.tabPairs.map(pair => pair.filter(id => savedIds.has(id))).filter(pair => pair.length > 1),
+    };
 }
 
 export type WorkspaceLayoutScope = Readonly<{ serverId: string; accountId: string; windowId: string }>;
