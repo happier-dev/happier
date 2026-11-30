@@ -1,4 +1,6 @@
-import type { HomeWidgetActionOffer } from '@/activity/actions/homeWidgetActionOffer';
+import type { HomeWidgetActionOffer, HomeWidgetPendingAction } from '@/activity/actions/homeWidgetActionOffer';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveAppUrlScheme } from '@/utils/url/appScheme';
 
 export const homeWidgetKinds = ['workflow', 'sessions', 'triage', 'reviews', 'usage', 'status', 'metric'] as const;
 export type HomeWidgetKind = typeof homeWidgetKinds[number];
@@ -88,6 +90,8 @@ export type HomeWidgetSubject = Readonly<{
     state: HomeWidgetState;
     privacy: 'status_only' | 'title_only' | 'include_preview';
     actionOffers?: readonly HomeWidgetActionOffer[];
+    workflowDecision?: Readonly<{ scope: ServerAccountScope; runId: string; kind: 'hold' | 'failure'; invocationId?: string; observedAt: number }>;
+    openRoute?: string;
     unit: HomeWidgetUnit;
     window: Window;
     data: HomeWidgetTemplateData;
@@ -168,10 +172,20 @@ function projectTemplate(data: HomeWidgetTemplateData): HomeWidgetTemplateData {
     }
 }
 
-export function projectHomeWidgetEntity(subject: HomeWidgetSubject) {
+export function readHomeWidgetQuietUntil(contents: string | null, subject: string, now: number): number | undefined {
+    if (!contents) return undefined;
+    let value: unknown;
+    try { value = JSON.parse(contents); } catch { return undefined; }
+    if (value && typeof value === 'object' && 'subject' in value && value.subject === subject
+        && 'quietUntil' in value && typeof value.quietUntil === 'number'
+        && Number.isFinite(value.quietUntil) && value.quietUntil > now) return value.quietUntil;
+    return undefined;
+}
+
+export function projectHomeWidgetEntity(subject: HomeWidgetSubject, quietUntil?: number) {
     return {
         id: subject.id, title: clip(subject.title, 24), subtitle: clip(subject.subtitle, 40),
-        kind: subject.kind, needsYou: subject.needsYou !== undefined, recency: numberOrZero(subject.recency),
+        kind: subject.kind, needsYou: subject.needsYou !== undefined && quietUntil === undefined, recency: numberOrZero(subject.recency),
     };
 }
 
@@ -188,7 +202,8 @@ function projectUsualRange(priorPeriods: readonly number[]) {
     return count >= 8 ? { low, high } : undefined;
 }
 
-export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensitive: boolean) {
+export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensitive: boolean,
+    quietUntil?: number, pendingAction?: HomeWidgetPendingAction) {
     const data = projectTemplate(subject.data);
     const { window, needsYou } = subject;
     const value = data.template === 'line' ? subject.lineTotals?.value
@@ -202,6 +217,10 @@ export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensit
     const unit = subject.unit.kind === 'currency'
         ? { kind: subject.unit.kind, code: /^[A-Z]{3}$/.test(subject.unit.code) ? subject.unit.code : '' }
         : subject.unit.kind === 'rate' ? { kind: subject.unit.kind, per: subject.unit.per } : { kind: subject.unit.kind };
+    const failure = subject.privacy === 'include_preview' && pendingAction ? projectHomeWidgetFailure(pendingAction) : undefined;
+    const canDecide = subject.privacy === 'include_preview' && subject.state === 'ok';
+    const canQuiet = canDecide && (needsYou !== undefined || subject.actionOffers?.length);
+    const actions = canDecide ? subject.actionOffers ?? [] : [];
     return {
         v: 1 as const,
         template: data.template,
@@ -214,10 +233,14 @@ export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensit
         state: subject.state,
         sensitive: !showSensitive && (subject.sensitive === true || subject.unit.kind === 'currency'),
         privacy: subject.privacy,
-        ...(subject.privacy === 'include_preview' && subject.actionOffers?.length ? {
+        ...(actions.length || canQuiet || failure ? {
             decisionsAllowed: true as const,
-            actions: subject.actionOffers.map(({ kind, target }) => ({ kind, target })),
+            actions: [...actions.map(({ kind, target }) => ({ kind, target })),
+                ...(canQuiet ? [{ kind: 'laterToday' as const, target: subject.id }] : [])],
         } : {}),
+        quietUntil,
+        pendingAction: failure,
+        openUrl: subject.openRoute ? `${resolveAppUrlScheme()}://${subject.openRoute}` : undefined,
         route: subject.id,
         needsYou: needsYou && { question: needsYou.question === undefined ? undefined : clip(needsYou.question, 60),
             since: numberOrZero(needsYou.since) },
@@ -228,5 +251,17 @@ export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensit
             : value != null && elapsed > 0 && elapsed < duration ? finite(value * (duration / elapsed)) ?? undefined : undefined,
         usual: subject.priorPeriods && projectUsualRange(subject.priorPeriods),
         data,
+    };
+}
+
+function projectHomeWidgetFailure({ phase, errorCode, target, fallback }: HomeWidgetPendingAction) {
+    return { phase, errorCode, target, fallback };
+}
+
+export function projectMissingHomeWidgetSnapshot(pendingAction: HomeWidgetPendingAction, showSensitive: boolean) {
+    return {
+        v: 1, route: pendingAction.tap.subject, showSensitive, privacy: 'include_preview', state: 'ok',
+        template: 'figure', data: { template: 'figure', value: null },
+        decisionsAllowed: true, pendingAction: projectHomeWidgetFailure(pendingAction),
     };
 }

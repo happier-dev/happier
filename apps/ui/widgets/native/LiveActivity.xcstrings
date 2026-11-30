@@ -1718,6 +1718,40 @@
         "zh-Hant": { "stringUnit": { "state": "translated", "value": "今天稍後" } }
       }
     },
+    "liveActivity.widget.action.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Obre" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Abrir" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrir" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Apri" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "開く" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Otwórz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Abrir" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Открыть" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "打開" } }
+      }
+    },
+    "liveActivity.widget.action.openReview": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open to review" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Obre per revisar" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Zum Prüfen öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Abrir para revisar" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrir pour examiner" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Apri per rivedere" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "開いて確認" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Otwórz do sprawdzenia" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Abrir para rever" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Открыть для проверки" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开以审核" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "打開以審核" } }
+      }
+    },
     "liveActivity.widget.meter.resetsIn": {
       "extractionState": "manual",
       "localizations": {

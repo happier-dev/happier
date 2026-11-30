@@ -89,8 +89,18 @@ enum HomeWidgetFiles {
   static func snapshot(_ kind: HomeWidgetKind, placement: String) -> HomeWidgetSnapshot? {
     guard let url = directory?.appendingPathComponent("snapshot-\(kind.rawValue)-\(placement).json"),
           let data = try? Data(contentsOf: url),
-          let snapshot = try? JSONDecoder().decode(HomeWidgetSnapshot.self, from: data), snapshot.v == version else { return nil }
+          var snapshot = try? JSONDecoder().decode(HomeWidgetSnapshot.self, from: data), snapshot.v == version else { return nil }
+    if let subject = snapshot.route, let quietURL = quietURL(subject),
+       let data = try? Data(contentsOf: quietURL),
+       let quiet = try? JSONDecoder().decode(HomeWidgetQuietPeriod.self, from: data), quiet.subject == subject {
+      snapshot.quietUntil = quiet.quietUntil
+    }
     return snapshot
+  }
+
+  static func quietURL(_ subject: String) -> URL? {
+    guard subject.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { return nil }
+    return directory?.appendingPathComponent("quiet-\(subject).json")
   }
 
   /// Two tiles pinned to the same subject with the same amounts choice share one snapshot. The id fits the app's
@@ -129,6 +139,35 @@ enum HomeWidgetFiles {
     if (try? Data(contentsOf: url)) == data { return }
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try? data.write(to: url, options: .atomic)
+  }
+}
+
+struct HomeWidgetQuietPeriod: Codable {
+  let subject: String
+  let quietUntil: Double
+}
+
+@available(iOS 17.0, *)
+struct HomeWidgetLaterTodayIntent: AppIntent {
+  static var title: LocalizedStringResource = LocalizedStringResource("liveActivity.widget.action.laterToday", table: "LiveActivity")
+  static var isDiscoverable: Bool = false
+  static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+  @Parameter(title: "Subject")
+  var subject: String
+
+  init() {}
+  init(subject: String) { self.subject = subject }
+
+  func perform() async throws -> some IntentResult {
+    guard let url = HomeWidgetFiles.quietURL(subject),
+          let midnight = Calendar.autoupdatingCurrent.dateInterval(of: .day, for: Date())?.end else {
+      throw CocoaError(.fileWriteInvalidFileName)
+    }
+    let period = HomeWidgetQuietPeriod(subject: subject, quietUntil: midnight.timeIntervalSince1970 * 1000)
+    try JSONEncoder().encode(period).write(to: url, options: .atomic)
+    WidgetCenter.shared.reloadAllTimelines()
+    return .result()
   }
 }
 
@@ -553,7 +592,16 @@ struct SessionsWidgetProvider: AppIntentTimelineProvider {
     await HomeWidgetFiles.recordPlacements()
     if configuration.subjectId != nil {
       let entry = await snapshot(for: configuration, in: context)
-      return Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(HomeWidgetSnapshot.refreshInterval)))
+      var entries = [entry]
+      if let pinned = entry.pinned, case let .snapshot(snapshot) = pinned,
+         let quietUntil = snapshot.quietUntil {
+        let end = Date(timeIntervalSince1970: quietUntil / 1000)
+        if end > entry.date {
+          entries.append(SessionsWidgetEntry(date: end, activity: nil, pinned: pinned,
+            relevance: HomeWidgetProvider<SessionsWidgetIntent>.relevance(pinned, at: end)))
+        }
+      }
+      return Timeline(entries: entries, policy: .after(Date().addingTimeInterval(HomeWidgetSnapshot.refreshInterval)))
     }
     let timeline = await withCheckedContinuation { continuation in activity.getTimeline(in: context) { continuation.resume(returning: $0) } }
     let entries = timeline.entries.map { entry in

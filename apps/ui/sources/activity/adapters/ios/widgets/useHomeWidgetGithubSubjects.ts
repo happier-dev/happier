@@ -47,7 +47,7 @@ export function useHomeWidgetGithubSubjects(lifetime: ServerAccountScopeLifetime
             const context = readProjectWidgetAreaContextV1({ serverId: scope.serverId, projectRef: anchor, activeCheckout: anchor, snapshot,
                 source: source && { serverId: scope.serverId, source }, authority: lifetime });
             const title = display.hasCustomLabel ? display.title : anchor.label ?? resolveWorkspacePathBasenameV1(anchor.rootPath);
-            return [{ key: group.projectKey.projectKey, title: title ?? '',
+            return [{ key: group.projectKey.projectKey, workspaceRefId: anchor.id, title: title ?? '',
                 repository: context.target?.repository ?? null }];
         }), privacy, { ci: 'GitHub Actions', release: 'GitHub Releases' });
     }, [scope, admittedRows, sourceRows, lifetime, privacy, revision]);

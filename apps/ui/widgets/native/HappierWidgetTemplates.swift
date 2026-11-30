@@ -20,6 +20,7 @@ struct HomeWidgetSnapshot: Decodable {
   struct Usual: Decodable { let low: Double; let high: Double }
   /// A button the subject offers (medium and up). `target` is an opaque token the app minted; the app owns the effect.
   struct Action: Decodable, Hashable { let kind: String; let target: String }
+  struct PendingAction: Decodable { let phase: String; let fallback: String; let target: String }
 
   let v: Int
   let template: String
@@ -46,6 +47,8 @@ struct HomeWidgetSnapshot: Decodable {
   var decisionsAllowed: Bool? = nil
   /// "Later today": a device-local quiet period, ms since 1970, during which the subject does not ask for attention.
   var quietUntil: Double? = nil
+  var pendingAction: PendingAction? = nil
+  var openUrl: String? = nil
 
   func isQuiet(at date: Date) -> Bool { quietUntil.map { date < Date(timeIntervalSince1970: $0 / 1000) } ?? false }
 
@@ -133,18 +136,19 @@ private func widgetString(_ key: String, _ args: CVarArg...) -> String {
 // MARK: - Formatting (Happier formats; plugins never send formatted text)
 
 enum HomeFormat {
-  static func value(_ value: Double, unit: HomeWidgetSnapshot.Unit?, compact: Bool = false) -> String {
+  /// `like`: a reading this value is said beside (a delta, a range end) takes the reading's precision, never finer.
+  static func value(_ value: Double, unit: HomeWidgetSnapshot.Unit?, compact: Bool = false, like reading: Double? = nil) -> String {
     switch unit?.kind {
     case "currency":
       let code = unit?.code.flatMap { $0.isEmpty ? nil : $0 } ?? "USD"
-      if compact, abs(value) >= 10_000 {
+      if compact, abs(value) >= 100_000 {
         // Compact currency notation needs iOS 18; the symbol before a compact number reads the same ("$12.4K").
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency
         formatter.currencyCode = code
         return (formatter.currencySymbol ?? code) + number(value, compact: true)
       }
-      return value.formatted(.currency(code: code).precision(.fractionLength(abs(value) >= 100 ? 0 : 2)))
+      return value.formatted(.currency(code: code).precision(.fractionLength(abs(reading ?? value) >= 100 ? 0 : 2)))
     case "duration":
       return Duration.milliseconds(Int64(value)).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
     case "bytes":
@@ -158,8 +162,9 @@ enum HomeFormat {
     }
   }
 
+  /// Whole up to 100K ("12,480"); compact above it ("1.2M").
   static func number(_ value: Double, compact: Bool) -> String {
-    if compact || abs(value) >= 100_000 {
+    if abs(value) >= 100_000 {
       return value.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
     }
     return value.formatted(.number.precision(.fractionLength(value.rounded() == value ? 0...0 : 0...1)))
@@ -169,6 +174,15 @@ enum HomeFormat {
   static func signed(_ text: String, negative: Bool) -> String { (negative ? "−" : "+") + text }
 
   static func clock(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
+
+  /// "Thu 9:00": a moment more than a day away.
+  static func dayTime(_ date: Date) -> String { date.formatted(.dateTime.weekday(.abbreviated).hour().minute()) }
+
+  /// An axis end: an hour for buckets shorter than a day, else the date.
+  static func axisEnd(_ ms: Double, bucket: Double) -> String {
+    let date = Date(timeIntervalSince1970: ms / 1000)
+    return bucket < 86_400_000 ? date.formatted(.dateTime.hour()) : date.formatted(.dateTime.month(.abbreviated).day())
+  }
 
   /// "18m", "3h", "2d": a row's age, as the islands write it.
   static func age(_ since: Date, now: Date) -> String {
@@ -234,6 +248,7 @@ struct HomeTileContent: View {
       HomeTile(model: .notice(kind, title: title, headline: widgetString("state.gone"), hint: widgetString("state.goneHint"), dashed: true, now: context.now), context: context)
     case let .snapshot(snapshot):
       HomeTile(model: HomeTileModel(kind: kind, snapshot: snapshot, now: context.now), context: context)
+        .widgetURL(snapshot.openUrl.flatMap(URL.init(string:)))
     }
   }
 }
@@ -258,13 +273,14 @@ struct HomeTileModel {
   let glyph: String
   /// The whisper line's words: the subject's name, or the kind's at status_only.
   let name: String
-  let form: HomeForm
-  /// The big reading: a number, a state word or a clock.
+  var form: HomeForm
+  /// The big reading: a number or a clock (hero sizes), or a sentence (title sizes).
   var measure: HomeMeasure
-  /// Beside the measure on its baseline ("+312", "3 of 5", "today").
+  /// Beside the measure on its baseline ("+312", "step 3 of 5", "waiting"); the first thing dropped for room.
   var qualifier: String?
-  /// The honest timestamp sentence ("30 days · 9:41", "As of 7:12").
-  var stamp: String
+  /// The honest timestamp sentence, longest first ("Daily at 2:00 · Started 9:38", "Started 9:38"): the tile draws the
+  /// first that fits on one line.
+  var stamps: [String]
   /// The question replaces the measure while something needs you; at status_only the kind's sentence stands in.
   var question: String?
   /// The wait, amber, while something needs you.
@@ -274,17 +290,24 @@ struct HomeTileModel {
   var sensitive = false
   var failing = false
   var rows: [HomeWidgetData.Row] = []
+  /// A list's count in words for the whisper line's end ("4 waiting"), only while its rows lead.
+  var countWords: String?
+  /// A Review queue with nothing owed: its seal is stamped.
+  var settled = false
   var actions: [HomeWidgetSnapshot.Action] = []
   var source: String?
   var unit: HomeWidgetSnapshot.Unit?
-  /// A sentence rather than a number (a state message, one record's title): it may take two lines.
-  var measureLines = 1
   /// The Figure's reading against its usual range, for the bullet.
   var figureValue: Double?
   var usual: HomeWidgetSnapshot.Usual?
 
+  var stamp: String { stamps.first ?? "" }
+
   enum HomeMeasure {
+    /// A number ("12,480", "62%", "11").
     case text(String)
+    /// A sentence ("Failed at Test", "Nothing owed", "No longer available"): title size, two lines, never shrunk.
+    case words(String)
     case clock(since: Date)
     case countdown(to: Date)
     case none
@@ -293,15 +316,13 @@ struct HomeTileModel {
 
 extension HomeTileModel {
   static func preview(_ kind: HomeWidgetKind, now: Date) -> HomeTileModel {
-    HomeTileModel(kind: kind, glyph: kind.glyph, name: kind.name, form: .placeholder(dashed: false), measure: .text(kind.name),
-                  qualifier: nil, stamp: kind.summary)
+    HomeTileModel(kind: kind, glyph: kind.glyph, name: kind.name, form: .placeholder(dashed: false), measure: .words(kind.name),
+                  qualifier: nil, stamps: [kind.summary])
   }
 
   static func notice(_ kind: HomeWidgetKind, title: String?, headline: String, hint: String, dashed: Bool = false, now: Date) -> HomeTileModel {
-    var model = HomeTileModel(kind: kind, glyph: kind.glyph, name: title ?? kind.name, form: .placeholder(dashed: dashed),
-                              measure: .text(headline), qualifier: nil, stamp: hint)
-    model.measureLines = 2
-    return model
+    HomeTileModel(kind: kind, glyph: kind.glyph, name: title ?? kind.name, form: .placeholder(dashed: dashed),
+                  measure: .words(headline), qualifier: nil, stamps: [hint])
   }
 
   init(kind: HomeWidgetKind, snapshot s: HomeWidgetSnapshot, now: Date) {
@@ -309,18 +330,26 @@ extension HomeTileModel {
     let stale = s.isStale(at: now)
     let asOf = s.asOfDate ?? now
     let windowLabel = s.window?.label.flatMap { $0.isEmpty ? nil : $0 }
-    // "30 days · 9:41"; a stale tile says when it last knew, never "now".
-    let stamp = stale
-      ? widgetString("state.asOf", HomeFormat.clock(asOf))
-      : activitySentence([windowLabel ?? "", HomeFormat.clock(asOf)])
+    let clock = HomeFormat.clock(asOf)
+    let asOfWords = widgetString("state.asOf", clock)
+    // "30 days · 9:41", else "As of 9:41"; a stale tile says when it last knew, never "now".
+    let generic = stale ? [asOfWords] : (windowLabel.map { [activitySentence([$0, clock]), asOfWords] } ?? [asOfWords])
     self.kind = kind
     glyph = s.glyph.flatMap { $0.isEmpty ? nil : $0 } ?? kind.glyph
     name = level == .statusOnly ? kind.name : (s.title.flatMap { $0.isEmpty ? nil : $0 } ?? kind.name)
     self.stale = stale
-    self.stamp = stamp
+    // A plugin metric says where it comes from on the tiles wide enough to carry it.
+    if kind == .metric, !stale, let source = s.source, !source.isEmpty {
+      stamps = [activitySentence([source, windowLabel ?? "", clock])] + generic
+    } else {
+      stamps = generic
+    }
     sensitive = s.sensitive == true
     let quiet = s.isQuiet(at: now)
     actions = s.decisionsAllowed == true && !quiet ? s.actions ?? [] : []
+    if s.decisionsAllowed == true, !quiet, let pending = s.pendingAction, pending.phase == "failed" {
+      actions = [HomeWidgetSnapshot.Action(kind: pending.fallback, target: pending.target)]
+    }
     source = s.source
     unit = s.unit
     usual = s.usual
@@ -338,102 +367,160 @@ extension HomeTileModel {
       form = .figure
       figureValue = figure.value
       measure = figure.value.map { .text(HomeFormat.value($0, unit: s.unit, compact: true)) } ?? .text("–")
-      qualifier = Self.deltaWords(s, compare: figure.compare)
+      qualifier = Self.deltaWords(s, reading: figure.value, compare: figure.compare)
     case let .line(line):
       let primary = line.points ?? line.rows?.first?.points ?? []
       form = .line(HomeLineChart.Model(
         points: primary, compare: line.compare ?? [], usual: s.usual, limits: line.limits ?? [],
         window: s.window, now: now, zeroBased: line.shape == "cumulative", stale: stale
       ))
-      if let last = primary.last(where: { $0.v != nil })?.v ?? line.rows?.first?.value {
-        measure = .text(HomeFormat.value(last, unit: s.unit, compact: true))
-      }
-      qualifier = s.delta.map { HomeFormat.signed(HomeFormat.value(abs($0.absolute), unit: s.unit, compact: true), negative: $0.absolute < 0) }
+      let last = primary.last(where: { $0.v != nil })?.v ?? line.rows?.first?.value
+      if let last { measure = .text(HomeFormat.value(last, unit: s.unit, compact: true)) }
+      qualifier = Self.deltaWords(s, reading: last, compare: nil)
     case let .bars(bars):
       form = .bars(HomeBarsChart.Model(buckets: bars.buckets, partial: bars.partial == true, stale: stale))
-      if let value = bars.value ?? bars.buckets.last?.v { measure = .text(HomeFormat.value(value, unit: s.unit, compact: true)) }
-      qualifier = windowLabel
-      self.stamp = Self.usualWords(s, value: bars.value ?? bars.buckets.last?.v) ?? stamp
+      let value = bars.value ?? bars.buckets.last?.v
+      if let value { measure = .text(HomeFormat.value(value, unit: s.unit, compact: true)) }
+      // "Claude today" already says today.
+      qualifier = windowLabel.flatMap { name.localizedCaseInsensitiveContains($0) ? nil : $0 }
+      // The usual range is a comparison: it never stands in for a stale stamp, and a hidden amount hides it too.
+      if !stale, !sensitive, let usual = s.usual {
+        let range = widgetString("usual.range", HomeFormat.value(usual.low, unit: s.unit, compact: true), HomeFormat.value(usual.high, unit: s.unit, compact: true))
+        stamps = [activitySentence([range, clock])] + stamps
+      }
     case let .meter(meter):
-      let paceAt = now
-      form = .meter(meter, paceAt: paceAt)
+      form = .meter(meter, paceAt: now)
       let reset = date(meter.meter.resetAt)
-      measure = reset > now && !stale ? .countdown(to: reset) : .text(Self.percent(meter.meter))
-      qualifier = reset > now && !stale ? nil : meter.meter.label
-    case let .steps(steps):
+      let counting = reset > now && !stale
+      // A clock longer than a day reads as words ("Resets Thu 9:00"), never "71:59:54".
+      measure = !counting ? .text(Self.percent(meter.meter))
+        : reset.timeIntervalSince(now) > 86_400 ? .words(widgetString("meter.resetsAt", HomeFormat.dayTime(reset))) : .countdown(to: reset)
+      qualifier = counting ? nil : meter.meter.label
+    case let .steps(rawSteps):
+      // Step names are titles: status_only draws the rail's shape and the kind's words, never a step's name.
+      let steps = level == .statusOnly
+        ? HomeWidgetData.Steps(steps: rawSteps.steps.map { HomeWidgetData.Step(name: nil, state: $0.state, startedAt: $0.startedAt, endedAt: $0.endedAt) },
+                               total: rawSteps.total, fraction: rawSteps.fraction, startedAt: rawSteps.startedAt)
+        : rawSteps
       let rail = Self.rail(steps, now: now)
       let started = steps.startedAt.map(date) ?? steps.steps.compactMap(\.startedAt).min().map(date)
       let running = steps.steps.contains { $0.state == "running" }
+      let allDone = !steps.steps.isEmpty && steps.steps.allSatisfy { $0.state == "done" || $0.state == "skipped" }
       form = .steps(rail, live: running && !stale ? started : nil, durations: steps.steps.map { step in
         step.startedAt.map { max((step.endedAt ?? now.timeIntervalSince1970 * 1000) - $0, 0) }
       })
       if let failed = steps.steps.first(where: { $0.state == "failed" }) {
-        measure = .text(failed.name.map { widgetString("steps.failedAt", $0) } ?? liveActivityString("liveActivity.failed"))
+        measure = .words(failed.name.map { widgetString("steps.failedAt", $0) } ?? liveActivityString("liveActivity.failed"))
         failing = true
       } else if let held = steps.steps.first(where: { $0.state == "waiting" }) {
-        measure = .text(held.name.map { widgetString("steps.heldAt", $0) } ?? liveActivityString("liveActivity.needsYou"))
+        measure = .words(held.name.map { widgetString("steps.heldAt", $0) } ?? liveActivityString("liveActivity.needsYou"))
       } else if running, let started, !stale {
         measure = .clock(since: started)
         qualifier = steps.steps.first { $0.state == "running" }?.name
-      } else if !steps.steps.isEmpty, steps.steps.allSatisfy({ $0.state == "done" || $0.state == "skipped" }) {
-        measure = .text(widgetString("steps.done"))
+      } else if allDone {
+        measure = .words(widgetString("steps.done"))
+      } else if let last = steps.steps.last(where: { $0.state == "running" || $0.state == "done" })?.name {
+        // Stale: the last step it was known to be on, receded.
+        measure = .words(last)
+      } else {
+        measure = .words(liveActivityString("liveActivity.widget.workflow"))
       }
       qualifier = qualifier ?? rail.words
+      // "Started 9:38" or "Finished 9:52", after the schedule when there is room; a question takes the step count.
+      let finished = allDone ? steps.steps.compactMap(\.endedAt).max().map(date) : nil
+      let timeWords = finished.map { widgetString("stamp.finished", HomeFormat.clock($0)) }
+        ?? started.map { widgetString("stamp.started", HomeFormat.clock($0)) }
+      if !stale, let timeWords {
+        let lead = question != nil ? Self.sentenceCase(rail.words) : windowLabel
+        stamps = [activitySentence([lead ?? "", timeWords]), timeWords]
+      }
     case let .status(status):
       form = .status(state: status.status, history: status.history ?? [])
-      measure = .text(widgetString("status.\(status.status == "ok" || status.status == "failed" || status.status == "running" || status.status == "waiting" ? status.status : "unknown")"))
-      qualifier = widgetString("since", HomeFormat.clock(date(status.since)))
+      measure = .words(widgetString("status.\(status.status == "ok" || status.status == "failed" || status.status == "running" || status.status == "waiting" ? status.status : "unknown")"))
+      // "Healthy since 7:43" is a claim about now: a stale or unreachable tile keeps only the word, receded.
+      qualifier = stale ? nil : widgetString("since", HomeFormat.clock(date(status.since)))
       failing = status.status == "failed"
-      if let detail = status.detail, !detail.isEmpty, level != .statusOnly { self.stamp = stale ? stamp : activitySentence([detail, HomeFormat.clock(asOf)]) }
+      if let detail = status.detail, !detail.isEmpty, level != .statusOnly, !stale {
+        stamps = [activitySentence([detail, clock])] + stamps
+      }
     case let .list(list) where list.count.exact == 1 && list.rows.count == 1:
       // One record (a pinned Session): it reads as that record, its state node in the band, not as "1".
       let row = list.rows[0]
       form = .status(state: row.state, history: [])
-      measureLines = 2
-      measure = .text(level == .statusOnly ? widgetString("status.\(["ok", "failed", "running", "waiting"].contains(row.state) ? row.state : "unknown")") : row.title)
+      measure = .words(level == .statusOnly ? widgetString("status.\(["ok", "failed", "running", "waiting"].contains(row.state) ? row.state : "unknown")") : row.title)
       qualifier = level == .includePreview && s.needsYou == nil ? row.whisper : nil
       failing = row.state == "failed"
     case let .list(list):
       form = .list(list)
-      let count = Int(list.count.exact ?? list.count.atLeast ?? Double(list.rows.count))
-      measure = .text(list.count.exact == nil && list.count.atLeast != nil ? "\(count)+" : "\(count)")
-      qualifier = list.count.coverage
+      let exact = list.count.exact.map { Int($0) }
+      let count = exact ?? Int(list.count.atLeast ?? Double(list.rows.count))
+      let countLabel = exact == nil && list.count.atLeast != nil ? "\(count)+" : "\(count)"
       rows = level == .statusOnly ? [] : list.rows
+      if count == 0, s.state == "ok" || s.state == "empty" {
+        // A queue with nothing owed is settled, not broken.
+        measure = .words(widgetString(kind == .reviews ? "list.nothingOwed" : "list.nothingAssigned"))
+        settled = kind == .reviews
+        rows = rows.filter { $0.needsYou != true }
+        if kind == .reviews, let last = rows.filter({ $0.state == "ok" }).map(\.since).max(), !stale {
+          stamps = [widgetString("list.lastVerdict", HomeFormat.clock(date(last)))] + stamps
+        }
+      } else if kind == .status {
+        // A fleet: how many answer, of how many.
+        let reachable = list.rows.filter { $0.state == "ok" || $0.state == "running" }.count
+        if exact == list.rows.count {
+          let words = widgetString("list.reachable", Int64(reachable), Int64(count))
+          measure = .words(words)
+          countWords = words
+        } else {
+          measure = .text(countLabel)
+        }
+      } else {
+        measure = .text(countLabel)
+        qualifier = list.count.coverage ?? widgetString("list.waiting")
+        countWords = widgetString("list.waitingCount", countLabel)
+      }
     case .unknown:
       form = .figure
       measure = .text("–")
     }
 
-    if ["deleted", "noAccess", "signedOut"].contains(s.state ?? "") { measureLines = 2 }
+    // A tile that cannot show its subject keeps the kind's form at rest, never the last data drawn as current.
     switch s.state {
-    case "deleted": measure = .text(widgetString("state.gone")); self.stamp = widgetString("state.goneHint"); question = nil
-    case "noAccess": measure = .text(widgetString("state.noAccess")); self.stamp = s.source ?? stamp; question = nil
-    case "signedOut": measure = .text(widgetString("state.signedOut")); self.stamp = widgetString("state.signedOutHint"); question = nil
-    case "unreachable": self.stamp = activitySentence([widgetString("state.unreachable", s.source ?? kind.name), HomeFormat.clock(asOf)])
-    case "empty": measure = .text(widgetString("state.noData")); qualifier = nil
+    case "deleted":
+      measure = .words(widgetString("state.gone")); stamps = [widgetString("state.goneHint")]; question = nil
+      form = .placeholder(dashed: true); qualifier = nil; rows = []; countWords = nil
+    case "noAccess":
+      measure = .words(widgetString("state.noAccess")); stamps = [s.source ?? kind.name]; question = nil
+      form = .placeholder(dashed: true); qualifier = nil; rows = []; countWords = nil
+    case "signedOut":
+      measure = .words(widgetString("state.signedOut")); stamps = [widgetString("state.signedOutHint")]; question = nil
+      form = .placeholder(dashed: false); qualifier = nil; rows = []; countWords = nil
+    case "unreachable":
+      stamps = [activitySentence([asOfWords, widgetString("state.unreachable", s.source ?? kind.name)]), asOfWords]
+    case "empty":
+      if case .list = s.data {} else { measure = .words(widgetString("state.noData")); qualifier = nil }
     default: break
     }
+    failing = !quiet && (failing || s.pendingAction?.phase == "failed")
   }
 
-  /// "+6% vs October": direction in words and sign, never in colour (`better` only chooses words elsewhere).
-  private static func deltaWords(_ s: HomeWidgetSnapshot, compare: HomeWidgetData.Comparison?) -> String? {
+  /// "+6% vs October", "+312": direction in words and sign, never in colour, at the reading's own precision.
+  private static func deltaWords(_ s: HomeWidgetSnapshot, reading: Double?, compare: HomeWidgetData.Comparison?) -> String? {
     guard let delta = s.delta else { return nil }
     let amount = delta.percent.map { HomeFormat.signed((abs($0) / 100).formatted(.percent.precision(.fractionLength(0...1))), negative: $0 < 0) }
-      ?? HomeFormat.signed(HomeFormat.value(abs(delta.absolute), unit: s.unit, compact: true), negative: delta.absolute < 0)
+      ?? HomeFormat.signed(HomeFormat.value(abs(delta.absolute), unit: s.unit, compact: true, like: reading), negative: delta.absolute < 0)
     guard let label = compare?.label, !label.isEmpty else { return amount }
     return "\(amount) \(widgetString("vs", label))"
-  }
-
-  /// "$11.20 on a usual day": the usual range, said against today's reading.
-  private static func usualWords(_ s: HomeWidgetSnapshot, value: Double?) -> String? {
-    guard let usual = s.usual, let value else { return nil }
-    let key = value > usual.high ? "usual.above" : value < usual.low ? "usual.below" : "usual.within"
-    return widgetString(key)
   }
 
   private static func percent(_ meter: HomeWidgetData.Meter) -> String {
     guard meter.limit > 0 else { return "–" }
     return (meter.used / meter.limit).formatted(.percent.precision(.fractionLength(0)))
+  }
+
+  /// "step 4 of 5" as a stamp's first word.
+  private static func sentenceCase(_ words: String) -> String {
+    words.prefix(1).uppercased() + words.dropFirst()
   }
 
   /// The islands' rail, with step lengths proportional to their durations when the Run reports them.
@@ -471,7 +558,7 @@ struct HomeTile: View {
     switch context.family {
     case .accessoryCircular: HomeCircular(model: model, context: context)
     case .accessoryRectangular: HomeRectangular(model: model, context: context)
-    case .accessoryInline: HomeInline(model: model)
+    case .accessoryInline: HomeInline(model: model, context: context)
     case .systemSmall: small
     case .systemMedium: medium
     default: large
@@ -484,18 +571,17 @@ struct HomeTile: View {
       HomeWhisper(model: model, context: context)
       Spacer(minLength: 8)
       if model.question == nil || isCompactForm {
-        HomeFormView(form: model.form, model: model, context: context, size: .band)
-          .frame(height: formHeight)
+        form(.band).frame(height: formHeight)
         Spacer(minLength: 8)
       }
       if let question = model.question {
         Text(question)
           .font(ActivityType.title)
           .foregroundStyle(p.primary)
-          .lineLimit(isCompactForm ? 2 : 4)
+          .lineLimit(isCompactForm ? 3 : 4)
           .fixedSize(horizontal: false, vertical: true)
       } else {
-        HomeMeasureLine(model: model, context: context, font: measureFont)
+        HomeMeasureLine(model: model, context: context, font: measureFont, lines: 2)
       }
       HomeStamp(model: model, context: context)
         .padding(.top, 3)
@@ -505,66 +591,152 @@ struct HomeTile: View {
     .accessibilityElement(children: .combine)
   }
 
-  // Medium: the small tile's column on the left, the form given the right side; Steps, Status, List and meter rows
-  // take the full width under the whisper instead. Buttons sit on the last line.
+  // Medium: the whisper across the tile; then the small tile's reading on the left and the form on the right, or, for
+  // Steps, Status and meter rows, the form across the width. Lists lead with their head. The stamp or the buttons last.
   private var medium: some View {
     VStack(alignment: .leading, spacing: 0) {
-      if isWideForm {
-        HomeWhisper(model: model, context: context, trailing: windowWords)
+      HomeWhisper(model: model, context: context, trailing: model.question == nil && !model.rows.isEmpty ? model.countWords : nil)
+      if listForm {
+        listBody(large: false)
+      } else if isWideForm {
         Spacer(minLength: 6)
-        if let question = model.question, !listForm {
-          Text(question).font(ActivityType.title).foregroundStyle(p.primary).lineLimit(2).padding(.bottom, 8)
+        if let question = model.question {
+          Text(question).font(ActivityType.title).foregroundStyle(p.primary).lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
         }
         if !(model.question != nil && model.form.isLoneNode) {
-          HomeFormView(form: model.form, model: model, context: context, size: .wide)
-            .frame(maxHeight: listForm ? .infinity : 44, alignment: .topLeading)
+          form(.wide).frame(maxHeight: meterRows ? 64 : 44, alignment: .topLeading)
         }
         Spacer(minLength: 6)
         bottomLine
       } else {
-        HStack(alignment: .top, spacing: 14) {
+        Spacer(minLength: 6)
+        HStack(alignment: .bottom, spacing: 14) {
           VStack(alignment: .leading, spacing: 0) {
-            HomeWhisper(model: model, context: context)
-            Spacer(minLength: 6)
+            Spacer(minLength: 0)
             if let question = model.question {
               Text(question).font(ActivityType.title).foregroundStyle(p.primary).lineLimit(3)
             } else {
-              HomeMeasureLine(model: model, context: context, font: ActivityType.heroMeasure, stacked: true)
+              HomeMeasureLine(model: model, context: context, font: measureFont, lines: 2, stacked: true)
             }
-            Spacer(minLength: 4)
-            if model.actions.isEmpty || !context.allowsButtons { HomeStamp(model: model, context: context) }
           }
-          .frame(maxWidth: 150, maxHeight: .infinity, alignment: .topLeading)
-          HomeFormView(form: model.form, model: model, context: context, size: .side)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .frame(width: 150, alignment: .bottomLeading)
+          form(.side).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        if context.allowsButtons, !model.actions.isEmpty {
-          HomeActionRow(actions: model.actions, source: "HappierWidget.\(model.kind.rawValue)", palette: context.palette).padding(.top, 8)
-        }
+        Spacer(minLength: 6)
+        bottomLine
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .padding(16)
   }
 
-  // Large: whisper, the measure as the hero, then the form fills every point down to the stamp, so the lower half is
-  // never left empty. Lists show six rows; the rest say how many more.
+  // Large: whisper, the reading (a number at hero size, a sentence at the ask's size), then the form fills every point
+  // down to the stamp, so the lower half is never left empty. Lists show the rows that fit.
   private var large: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HomeWhisper(model: model, context: context, trailing: listForm ? nil : windowWords)
-      if let question = model.question, !listForm {
-        Text(question).font(ActivityType.askTitle).foregroundStyle(p.primary).lineLimit(3).padding(.top, 14)
+      HomeWhisper(model: model, context: context, trailing: model.question == nil && !model.rows.isEmpty ? model.countWords : nil)
+      if listForm {
+        listBody(large: true)
       } else {
-        HomeMeasureLine(model: model, context: context, font: ActivityType.standByMeasure)
-          .padding(.top, 14)
+        if let question = model.question {
+          Text(question).font(ActivityType.askTitle).foregroundStyle(p.primary).lineLimit(3)
+            .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
+        } else {
+          HomeMeasureLine(model: model, context: context, font: measureFont, lines: 3)
+            .padding(.top, 14)
+        }
+        if model.question != nil && model.form.isLoneNode {
+          // The ask is the whole story; the buttons take the foot.
+          Spacer(minLength: 0)
+        } else {
+          form(.hero)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.top, 14)
+        }
+        bottomLine.padding(.top, 10)
       }
-      HomeFormView(form: model.form, model: model, context: context, size: .hero)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.top, 14)
-      bottomLine.padding(.top, 10)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .padding(16)
+  }
+
+  /// A list at medium and large: the kind's form beside the head (the question, else the first record, else the count
+  /// in words), the rest of the queue receding under it as far as the tile has room, then the stamp or the buttons.
+  @ViewBuilder
+  private func listBody(large: Bool) -> some View {
+    let headRow = model.question == nil ? model.rows.first : nil
+    let tail = Array(model.question != nil || headRow != nil ? model.rows.dropFirst() : model.rows[...])
+    let total = listCount
+    HStack(alignment: .top, spacing: 10) {
+      if let token = listToken(size: large ? 26 : 22) { token.padding(.top, 2) }
+      VStack(alignment: .leading, spacing: 2) {
+        if let question = model.question {
+          Text(question).font(large ? ActivityType.askTitle : ActivityType.title).foregroundStyle(p.primary)
+            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+          if let whisper = model.rows.first?.whisper, !whisper.isEmpty {
+            Text(whisper).font(ActivityType.stateLine).foregroundStyle(p.secondary).lineLimit(1)
+          }
+        } else if let headRow {
+          Text(headRow.title).font(large ? ActivityType.askTitle : ActivityType.title).foregroundStyle(p.primary)
+            .lineLimit(large ? 2 : 1)
+          if let whisper = headRow.whisper, !whisper.isEmpty {
+            Text(whisper).font(ActivityType.stateLine).foregroundStyle(p.secondary).lineLimit(1)
+          }
+        } else {
+          HomeMeasureLine(model: model, context: context, font: measureFont, lines: 2)
+        }
+      }
+    }
+    .padding(.top, large ? 14 : 8)
+    .opacity(model.stale ? 0.55 : 1)
+    // The tail takes the rows that fit; what is left is counted, never clipped.
+    let shown = model.rows.isEmpty ? 0 : model.rows.count - tail.count
+    ViewThatFits(in: .vertical) {
+      ForEach(Array(stride(from: min(tail.count, large ? 6 : 2), through: 0, by: -1)), id: \.self) { n in
+        listTail(Array(tail.prefix(n)), more: model.rows.isEmpty ? 0 : max(total - shown - n, 0), large: large)
+      }
+    }
+  }
+
+  private func listTail(_ rows: [HomeWidgetData.Row], more: Int, large: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: large ? 10 : 4) {
+        ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+          HomeListRow(row: row, context: context, depth: index, detailed: large)
+        }
+      }
+      .padding(.top, rows.isEmpty ? 0 : large ? 14 : 8)
+      .opacity(model.stale ? 0.55 : 1)
+      Spacer(minLength: 6)
+      if context.allowsButtons, !model.actions.isEmpty {
+        HomeActionRow(actions: model.actions, source: "HappierWidget.\(model.kind.rawValue)", palette: context.palette)
+      } else {
+        HomeStamp(model: model, context: context, lead: more > 0 ? widgetString("list.more", Int64(more)) : nil)
+      }
+    }
+  }
+
+  /// The kind's islands form at the head of a list: the seal for Reviews, the receding queue for Triage and Sessions. A
+  /// fleet's rows carry their own nodes.
+  private func listToken(size: CGFloat) -> AnyView? {
+    switch model.kind {
+    case .reviews:
+      return AnyView(ActivitySealView(seal: ActivitySeal(owed: model.waitingSince != nil, findings: listCount, stamped: model.settled),
+                                      size: size, palette: p).widgetAccentable())
+    case .status: return nil
+    default: return AnyView(ActivityQueueBars(width: size * 0.8, palette: p).widgetAccentable().frame(height: size, alignment: .center))
+    }
+  }
+
+  private var listCount: Int {
+    guard case let .list(list) = model.form else { return 0 }
+    return Int(list.count.exact ?? list.count.atLeast ?? Double(list.rows.count))
+  }
+
+  private func form(_ size: HomeFormSize) -> some View {
+    HomeFormView(form: model.form, model: model, context: context, size: size)
+      .opacity(model.stale ? 0.55 : 1)
   }
 
   /// The stamp, or the buttons with the stamp above them.
@@ -573,17 +745,18 @@ struct HomeTile: View {
     if context.allowsButtons, !model.actions.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
         if context.isLarge { HomeStamp(model: model, context: context) }
-        else if !listForm, model.question == nil {
-          HomeMeasureLine(model: model, context: context, font: ActivityType.title)
+        else if isWideForm, model.question == nil {
+          HomeMeasureLine(model: model, context: context, font: ActivityType.title, lines: 1)
         }
         HomeActionRow(actions: model.actions, source: "HappierWidget.\(model.kind.rawValue)", palette: context.palette)
       }
-    } else if context.isLarge || listForm || meterRows {
+    } else if context.isLarge || meterRows || !isWideForm || model.question != nil {
+      // A question already says what the state word would (one message per state).
       HomeStamp(model: model, context: context)
     } else {
-      // Medium Steps and Status: the measure and the stamp share the last line.
+      // Medium Steps and Status: the measure and the stamp share the last line; the stamp gives way first.
       HStack(alignment: .firstTextBaseline) {
-        HomeMeasureLine(model: model, context: context, font: ActivityType.title).layoutPriority(1)
+        HomeMeasureLine(model: model, context: context, font: ActivityType.title, lines: 1).layoutPriority(1)
         Spacer(minLength: 8)
         HomeStamp(model: model, context: context)
       }
@@ -597,7 +770,7 @@ struct HomeTile: View {
 
   private var isWideForm: Bool {
     switch model.form {
-    case .steps, .status, .list: return true
+    case .steps, .status: return true
     case let .meter(meter, _): return (meter.rows?.count ?? 0) > 1
     default: return false
     }
@@ -606,38 +779,28 @@ struct HomeTile: View {
   private var listForm: Bool { if case .list = model.form { return true } else { return false } }
   private var meterRows: Bool { if case let .meter(meter, _) = model.form { return (meter.rows?.count ?? 0) > 1 } else { return false } }
 
-  /// A list says its count at the whisper line's end ("11", "40+"); the rows below are its head.
-  private var windowWords: String? {
-    guard listForm, case let .text(count) = model.measure else { return nil }
-    return count
-  }
-
   private var formHeight: CGFloat {
     switch model.form {
     case .steps: return 12
     case .meter: return 56
-    case .list: return 44
     default: return 44
     }
   }
 
+  /// Sentences at title sizes, numbers and clocks at hero sizes (the Quiet tiles type scale).
   private var measureFont: Font {
-    if case .text = model.measure, model.form.isWordMeasure { return ActivityType.title }
-    return ActivityType.heroNumber
+    if case .words = model.measure { return context.isLarge ? ActivityType.askTitle : ActivityType.title }
+    switch context.family {
+    case .systemSmall: return ActivityType.heroNumber
+    case .systemMedium: return ActivityType.heroMeasure
+    default: return ActivityType.standByMeasure
+    }
   }
 }
 
 private extension HomeForm {
   /// A status with no history draws one node.
   var isLoneNode: Bool { if case let .status(_, history) = self { return history.isEmpty } else { return false } }
-
-  /// Forms whose measure is a word ("Passing", "Failed at Test") rather than a number.
-  var isWordMeasure: Bool {
-    switch self {
-    case .steps, .status, .placeholder: return true
-    default: return false
-    }
-  }
 }
 
 // MARK: - Bands
@@ -679,57 +842,94 @@ struct HomeWhisper: View {
   }
 }
 
-/// The reading and its qualifier on one baseline. A sensitive reading is hidden until the phone unlocks.
+/// The reading and its qualifier on one baseline; the qualifier gives way before the reading truncates or shrinks. A
+/// sentence takes up to `lines` lines at its own size. A sensitive reading is hidden until the phone unlocks.
 struct HomeMeasureLine: View {
   let model: HomeTileModel
   let context: HomeTileContext
   let font: Font
+  var lines = 1
   var stacked = false
 
   var body: some View {
     let p = context.palette
     HomeSensitive(sensitive: model.sensitive, context: context) {
-      let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
-      layout {
-        measureText
-          .font(font)
-          .foregroundStyle(model.failing ? p.dangerText : p.primary)
-          .lineLimit(model.measureLines)
-          .minimumScaleFactor(model.measureLines > 1 ? 1 : 0.6)
-        if let qualifier = model.qualifier, !qualifier.isEmpty {
-          Text(qualifier).font(ActivityType.stateLine).foregroundStyle(p.secondary).lineLimit(1)
+      if stacked {
+        VStack(alignment: .leading, spacing: 2) {
+          reading(lines: lines)
+          qualifierText
         }
+      } else if model.qualifier?.isEmpty == false {
+        ViewThatFits(in: .horizontal) {
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            reading(lines: 1).fixedSize()
+            qualifierText.fixedSize()
+          }
+          reading(lines: lines)
+        }
+      } else {
+        reading(lines: lines)
       }
     } hidden: {
       Text(widgetString("state.unlock")).font(ActivityType.title).foregroundStyle(p.primary).lineLimit(1)
     }
   }
 
+  private var ink: Color {
+    let p = context.palette
+    return model.failing ? p.dangerText : model.stale ? p.secondary : p.primary
+  }
+
   @ViewBuilder
-  private var measureText: some View {
+  private var qualifierText: some View {
+    if let qualifier = model.qualifier, !qualifier.isEmpty {
+      Text(qualifier).font(ActivityType.stateLine).foregroundStyle(context.palette.secondary).lineLimit(1)
+    }
+  }
+
+  @ViewBuilder
+  private func reading(lines: Int) -> some View {
     switch model.measure {
-    case let .text(text): Text(text).monospacedDigit()
-    case let .clock(since): Text(timerInterval: since...since.addingTimeInterval(24 * 3600), countsDown: false).monospacedDigit()
+    case let .words(text):
+      Text(text).font(font).foregroundStyle(ink).lineLimit(lines).fixedSize(horizontal: false, vertical: true)
+    case let .text(text):
+      Text(text).font(font).monospacedDigit().foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.7)
+    case let .clock(since):
+      Text(timerInterval: since...since.addingTimeInterval(24 * 3600), countsDown: false)
+        .font(font).monospacedDigit().foregroundStyle(ink).lineLimit(1)
     case let .countdown(to):
-      Text(widgetString("meter.resetsIn") + " ").font(ActivityType.stateLine).foregroundColor(context.palette.secondary)
-        + Text(timerInterval: context.now...max(to, context.now), countsDown: true).monospacedDigit()
-    case .none: Text(model.name)
+      (Text(widgetString("meter.resetsIn") + " ").font(ActivityType.stateLine).foregroundColor(context.palette.secondary)
+        + Text(timerInterval: context.now...max(to, context.now), countsDown: true).font(font).monospacedDigit())
+        .foregroundStyle(ink).lineLimit(1)
+    case .none:
+      Text(model.name).font(font).foregroundStyle(ink).lineLimit(lines)
     }
   }
 }
 
-/// The timestamp sentence; small tiles carry the wait at its end so the name never truncates.
+/// The timestamp sentence: the longest of the tile's stamps that fits on one line, after `lead` ("+2 more"). Small tiles
+/// carry the wait at its end, so the stamp gives way and the wait never does.
 struct HomeStamp: View {
   let model: HomeTileModel
   let context: HomeTileContext
+  var lead: String? = nil
 
   var body: some View {
     let p = context.palette
+    let candidates = model.stamps.map { stamp in lead.map { activitySentence([$0, stamp]) } ?? stamp } + (lead.map { [$0] } ?? [])
     HStack(spacing: 4) {
-      Text(model.stamp).font(ActivityType.smallLine).foregroundStyle(p.tertiary).lineLimit(1)
+      ViewThatFits(in: .horizontal) {
+        ForEach(Array(candidates.enumerated()), id: \.offset) { _, text in
+          Text(text).fixedSize()
+        }
+        Text(candidates.last ?? "")
+      }
+      .font(ActivityType.smallLine)
+      .foregroundStyle(p.tertiary)
+      .lineLimit(1)
       if context.isSmall, let since = model.waitingSince, !model.stale {
         Spacer(minLength: 4)
-        HomeWait(since: since, now: context.now, font: ActivityType.smallTitle, palette: p)
+        HomeWait(since: since, now: context.now, font: ActivityType.smallTitle, palette: p).layoutPriority(1)
       }
     }
   }
@@ -823,7 +1023,7 @@ struct HomeFormView: View {
     case let .status(state, history):
       HomeStatusForm(state: state, history: history, size: size, palette: p)
     case let .list(list):
-      HomeListForm(list: list, model: model, context: context, size: size)
+      HomeListForm(list: list, model: model, context: context)
     case .figure:
       HomeFigureForm(model: model, context: context, size: size)
     case let .placeholder(dashed):
@@ -902,11 +1102,11 @@ struct HomeLineChart: View {
         base
         accent.widgetAccentable()
       }
-      if showsEnds, let first = model.points.first {
+      if showsEnds, let first = model.points.first, model.last != nil {
         HStack {
-          Text(Date(timeIntervalSince1970: first.t / 1000), format: .dateTime.month(.abbreviated).day())
+          Text(HomeFormat.axisEnd(first.t, bucket: bucketWidth))
           Spacer()
-          Text(Date(timeIntervalSince1970: model.xDomain.upperBound / 1000), format: .dateTime.month(.abbreviated).day())
+          Text(HomeFormat.axisEnd(model.xDomain.upperBound, bucket: bucketWidth))
         }
         .font(.system(size: 10, weight: .medium))
         .foregroundStyle(palette.tertiary)
@@ -918,16 +1118,23 @@ struct HomeLineChart: View {
 
   private var base: some View {
     Chart {
-      // The usual band is context for a reading with room around it; a small tile keeps only the line.
+      // The usual range belongs to the latest reading (the low and high of earlier periods' readings), so it stands at
+      // the right edge, at now, behind the present dot: inside it is usual, above or below it is not. A small tile keeps
+      // only the line.
       if showsEnds, let usual = model.usual {
-        RectangleMark(xStart: .value("t", model.xDomain.lowerBound), xEnd: .value("t", model.xDomain.upperBound),
-                      yStart: .value("v", usual.low), yEnd: .value("v", usual.high))
-          .foregroundStyle(palette.primary.opacity(0.045))
+        RuleMark(x: .value("t", model.xDomain.upperBound), yStart: .value("v", usual.low), yEnd: .value("v", usual.high))
+          .foregroundStyle(palette.primary.opacity(0.16))
+          .lineStyle(StrokeStyle(lineWidth: 6, lineCap: .round))
       }
       ForEach(Array(model.limits.enumerated()), id: \.offset) { _, limit in
         RuleMark(y: .value("v", limit.v))
           .foregroundStyle(palette.tertiary)
           .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+          .annotation(position: .top, alignment: .leading, spacing: 1) {
+            if showsEnds, !limit.label.isEmpty {
+              Text(limit.label).font(.system(size: 10, weight: .medium)).foregroundStyle(palette.tertiary)
+            }
+          }
       }
       ForEach(Array(model.compare.enumerated()), id: \.offset) { _, point in
         if let v = point.v {
@@ -1022,11 +1229,12 @@ struct HomeBarsChart: View {
         chart(current: false)
         chart(current: true).widgetAccentable()
       }
-      if showsEnds, let first = model.buckets.first, let last = model.buckets.last {
+      if showsEnds, let first = model.buckets.first, let last = model.buckets.last, model.buckets.contains(where: { $0.v != nil }) {
+        let bucket = model.buckets.count > 1 ? (last.t - first.t) / Double(model.buckets.count - 1) : .infinity
         HStack {
-          Text(Date(timeIntervalSince1970: first.t / 1000), format: .dateTime.month(.abbreviated).day())
+          Text(HomeFormat.axisEnd(first.t, bucket: bucket))
           Spacer()
-          Text(Date(timeIntervalSince1970: last.t / 1000), format: .dateTime.month(.abbreviated).day())
+          Text(HomeFormat.axisEnd(last.t, bucket: bucket))
         }
         .font(.system(size: 10, weight: .medium))
         .foregroundStyle(palette.tertiary)
@@ -1077,13 +1285,31 @@ struct HomeMeterForm: View {
   let stale: Bool
 
   var body: some View {
-    let rows = meter.rows ?? []
+    let rows = Array((meter.rows ?? []).prefix(3))
     if rows.count > 1, size != .band {
-      VStack(alignment: .leading, spacing: size == .hero ? 14 : 8) {
-        ForEach(Array(rows.prefix(3).enumerated()), id: \.offset) { _, row in
-          HomeMeterBar(meter: row, paceAt: paceAt, palette: palette, stale: stale)
+      // Each window as its own ring with its label and reset; large adds each window's bar with its pace tick.
+      VStack(alignment: .leading, spacing: 16) {
+        HStack(alignment: .center, spacing: 14) {
+          ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            HStack(spacing: 8) {
+              HomeMeterRing(fraction: fraction(row), pace: pace(row), palette: palette, label: percent(row))
+                .frame(width: size == .hero ? 84 : 48, height: size == .hero ? 84 : 48)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(row.label ?? "").font(ActivityType.stateLine).foregroundStyle(palette.secondary).lineLimit(1)
+                HomeResetWords(meter: row, now: paceAt, stale: stale, palette: palette)
+              }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+          }
         }
-        if size == .hero { Spacer(minLength: 0) }
+        if size == .hero {
+          VStack(alignment: .leading, spacing: 14) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+              HomeMeterBar(meter: row, paceAt: paceAt, palette: palette, stale: stale)
+            }
+          }
+          Spacer(minLength: 0)
+        }
       }
     } else {
       HStack(spacing: 10) {
@@ -1105,6 +1331,30 @@ struct HomeMeterForm: View {
     let total = m.resetAt - m.start
     guard total > 0 else { return nil }
     return min(max((paceAt.timeIntervalSince1970 * 1000 - m.start) / total, 0), 1)
+  }
+}
+
+/// "Resets in 1:48" while under a day, "Resets Thu 9:00" beyond it; nothing on a stale tile.
+struct HomeResetWords: View {
+  let meter: HomeWidgetData.Meter
+  let now: Date
+  let stale: Bool
+  let palette: ActivityPalette
+
+  var body: some View {
+    let reset = Date(timeIntervalSince1970: meter.resetAt / 1000)
+    Group {
+      if stale || reset <= now {
+        EmptyView()
+      } else if reset.timeIntervalSince(now) > 86_400 {
+        Text(widgetString("meter.resetsAt", HomeFormat.dayTime(reset)))
+      } else {
+        Text(widgetString("meter.resetsIn") + " ") + Text(timerInterval: now...reset, countsDown: true).monospacedDigit()
+      }
+    }
+    .font(ActivityType.smallLine)
+    .foregroundStyle(palette.tertiary)
+    .lineLimit(1)
   }
 }
 
@@ -1166,9 +1416,13 @@ struct HomeMeterBar: View {
         Text(fraction.formatted(.percent.precision(.fractionLength(0))))
           .font(ActivityType.smallTitle).monospacedDigit().foregroundStyle(palette.primary)
         if reset > paceAt, !stale {
-          Text(timerInterval: paceAt...reset, countsDown: true)
-            .font(ActivityType.smallLine).monospacedDigit().foregroundStyle(palette.tertiary)
-            .frame(maxWidth: 52, alignment: .trailing)
+          if reset.timeIntervalSince(paceAt) > 86_400 {
+            Text(HomeFormat.dayTime(reset)).font(ActivityType.smallLine).foregroundStyle(palette.tertiary).lineLimit(1)
+          } else {
+            Text(timerInterval: paceAt...reset, countsDown: true)
+              .font(ActivityType.smallLine).monospacedDigit().foregroundStyle(palette.tertiary)
+              .frame(maxWidth: 52, alignment: .trailing)
+          }
         }
       }
       GeometryReader { proxy in
@@ -1205,6 +1459,13 @@ struct HomeStepsForm: View {
       // Large: the rail, then every step with its length, the one the Run is on lit.
       VStack(alignment: .leading, spacing: 0) {
         ActivityRailView(rail: rail, showsNames: false, palette: palette)
+        if rail.names.contains(where: { $0 != nil }) { stepList }
+        Spacer(minLength: 0)
+      }
+    }
+  }
+
+  private var stepList: some View {
         VStack(alignment: .leading, spacing: 9) {
           ForEach(Array(rail.states.enumerated()), id: \.offset) { index, state in
             let lit = state == .current || state == .held || state == .failed
@@ -1226,9 +1487,6 @@ struct HomeStepsForm: View {
           }
         }
         .padding(.top, 14)
-        Spacer(minLength: 0)
-      }
-    }
   }
 }
 
@@ -1246,7 +1504,7 @@ struct HomeStatusForm: View {
         HomeStatusNode(state: state, palette: palette).frame(width: 18, height: 18)
       } else {
         HomeTicks(history: history, palette: palette)
-          .frame(height: size == .hero ? 44 : 22)
+          .frame(height: size == .hero ? 96 : 22)
       }
       if size == .hero { Spacer(minLength: 0) }
     }
@@ -1268,8 +1526,7 @@ struct HomeStatusNode: View {
         Circle().fill(palette.primary).padding(5)
       case "waiting": Circle().strokeBorder(palette.primary, lineWidth: 1.5)
       case "failed":
-        Circle().fill(palette.dangerMark)
-        Image(systemName: "xmark").font(.system(size: 8, weight: .heavy)).foregroundStyle(palette.plane)
+        ActivityCrossedNode(color: palette.dangerMark)
       default: Circle().strokeBorder(palette.tertiary, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2]))
       }
     }
@@ -1277,17 +1534,20 @@ struct HomeStatusNode: View {
   }
 }
 
-/// History ticks, newest at the right edge: a pass is a short tick, a failure stands full height, a running check is
-/// a hollow tick, no data is a dot. Failure still reads once accented rendering turns rose to ink.
+/// History ticks, newest at the right edge, spread across the width: a pass is a short tick, a failure stands full
+/// height, a running check is a hollow tick, no data is a dot. Failure still reads once accented rendering turns rose
+/// to ink.
 struct HomeTicks: View {
   let history: [HomeWidgetData.History]
   let palette: ActivityPalette
 
   var body: some View {
     GeometryReader { proxy in
-      let fit = max(Int(proxy.size.width / 4), 1)
+      // At least 3 pt a tick (2 pt mark, 1 pt gap); at most 8 pt, so a short history does not turn into a fence.
+      let fit = max(Int(proxy.size.width / 3), 1)
       let shown = Array(history.suffix(fit))
-      HStack(alignment: .bottom, spacing: 2) {
+      let pitch = min(proxy.size.width / CGFloat(max(shown.count, 1)), 8)
+      HStack(alignment: .bottom, spacing: max(pitch - 2, 1)) {
         Spacer(minLength: 0)
         ForEach(Array(shown.enumerated()), id: \.offset) { index, tick in
           tickView(tick.state, height: proxy.size.height, latest: index == shown.count - 1)
@@ -1320,81 +1580,80 @@ struct HomeListForm: View {
   let list: HomeWidgetData.List
   let model: HomeTileModel
   let context: HomeTileContext
-  let size: HomeFormSize
 
   var body: some View {
     let p = context.palette
-    switch size {
-    case .band:
-      // The kind's islands form at small size: a seal for reviews, the receding queue for everything else.
-      HStack(spacing: 10) {
-        if model.kind == .reviews {
-          ActivitySealView(seal: ActivitySeal(owed: model.waitingSince != nil, findings: list.rows.count), size: 26, palette: p)
-            .widgetAccentable()
-        } else if model.kind == .status {
-          HStack(spacing: 4) { ForEach(Array(list.rows.prefix(8).enumerated()), id: \.offset) { _, row in HomeStatusNode(state: row.state, palette: p).frame(width: 9, height: 9) } }
-        } else {
-          ActivityQueueBars(width: 22, palette: p).widgetAccentable()
-        }
-        if let head = model.rows.first {
-          Text(head.title).font(ActivityType.smallTitle).foregroundStyle(p.primary).lineLimit(2)
-        }
-        Spacer(minLength: 0)
+    // The kind's islands form at small size: a seal for reviews (stamped once nothing is owed), pips for a fleet, the
+    // receding queue for everything else; the head record beside it.
+    HStack(spacing: 10) {
+      if model.kind == .reviews {
+        ActivitySealView(seal: ActivitySeal(owed: model.waitingSince != nil, findings: list.rows.filter { $0.needsYou == true }.count, stamped: model.settled),
+                         size: 26, palette: p)
+          .widgetAccentable()
+      } else if model.kind == .status {
+        HStack(spacing: 4) { ForEach(Array(list.rows.prefix(8).enumerated()), id: \.offset) { _, row in HomeStatusNode(state: row.state, palette: p).frame(width: 9, height: 9) } }
+      } else {
+        ActivityQueueBars(width: 22, palette: p).widgetAccentable()
       }
-    default:
-      let limit = size == .hero ? 6 : 2
-      let rows = Array(model.rows.prefix(limit))
-      let more = Int(list.count.exact ?? list.count.atLeast ?? Double(list.rows.count)) - rows.count
-      VStack(alignment: .leading, spacing: size == .hero ? 12 : 8) {
-        ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-          HomeListRow(row: row, context: context, lead: index == 0)
-        }
-        if more > 0 {
-          Text(widgetString("list.more", Int64(more))).font(ActivityType.smallLine).foregroundStyle(p.tertiary)
-        }
-        if size == .hero { Spacer(minLength: 0) }
+      if model.kind != .status, !model.settled, let head = model.rows.first {
+        Text(head.title).font(ActivityType.smallTitle).foregroundStyle(p.primary).lineLimit(2)
       }
+      Spacer(minLength: 0)
     }
   }
 }
 
-/// One record: its state node, its title and whisper, its age; the head row leads in full ink.
+/// One record in a list's tail: its node in the islands grammar (hollow while it waits on you), its title receding
+/// with depth, its age in tertiary ink. Amber stays with the header's dot and wait: one amber per tile.
 struct HomeListRow: View {
   let row: HomeWidgetData.Row
   let context: HomeTileContext
-  var lead = false
+  var depth = 0
+  /// Large tiles give each record its whisper on a second line.
+  var detailed = false
 
   var body: some View {
     let p = context.palette
-    HStack(alignment: .firstTextBaseline, spacing: 10) {
-      ZStack {
-        if row.needsYou == true {
-          Circle().fill(p.attention).frame(width: 7, height: 7).widgetAccentable()
-        } else {
-          HomeStatusNode(state: row.state, palette: p).frame(width: 8, height: 8)
-        }
-      }
-      .frame(width: 10)
+    HStack(alignment: .top, spacing: 8) {
+      ActivityNodeView(state: node, size: 9, palette: p)
+        .padding(.top, detailed ? 5 : 3)
       VStack(alignment: .leading, spacing: 1) {
-        Text(row.title).font(ActivityType.rowTitle).foregroundStyle(lead ? p.primary : p.primary.opacity(0.92)).lineLimit(1)
-        if let whisper = row.whisper, !whisper.isEmpty {
-          Text(whisper).font(ActivityType.smallLine).foregroundStyle(p.secondary).lineLimit(1)
+        Text(row.title)
+          .font(detailed ? ActivityType.rowTitle : ActivityType.stateLine)
+          .foregroundStyle(depth == 0 ? (detailed ? p.primary : p.secondary) : depth == 1 ? p.secondary : p.tertiary)
+          .lineLimit(1)
+        if detailed, let whisper = row.whisper, !whisper.isEmpty {
+          Text(whisper).font(ActivityType.smallLine).foregroundStyle(p.tertiary).lineLimit(1)
         }
       }
       Spacer(minLength: 6)
       if let share = row.share {
         Capsule().fill(p.primary).frame(width: max(CGFloat(share) * 40, 2), height: 2).frame(width: 40, alignment: .leading)
+          .padding(.top, 8)
       }
       Text(HomeFormat.age(Date(timeIntervalSince1970: row.since / 1000), now: context.now))
         .font(ActivityType.smallLine).monospacedDigit()
-        .foregroundStyle(row.needsYou == true ? p.attention : p.tertiary)
+        .foregroundStyle(p.tertiary)
+        .padding(.top, detailed ? 2 : 1)
+    }
+  }
+
+  private var node: ActivityNodeState {
+    if row.needsYou == true { return .held }
+    switch row.state {
+    case "ok": return .done
+    case "running": return .current
+    case "waiting": return .held
+    case "failed": return .failed
+    default: return .ahead
     }
   }
 }
 
 // MARK: Figure (T1)
 
-/// A number needs no chart. Medium and large add the usual range as a bullet: a faint band with the reading's tick.
+/// A number needs no chart. Medium and large add the usual range as a bullet: a faint band with the reading's tick. A
+/// hidden amount hides its comparison too.
 struct HomeFigureForm: View {
   let model: HomeTileModel
   let context: HomeTileContext
@@ -1406,18 +1665,23 @@ struct HomeFigureForm: View {
       if size == .hero { Spacer(minLength: 0) }
       if let usual = model.usual, let value = model.figureValue {
         HomeSensitive(sensitive: model.sensitive, context: context) {
-          HomeBullet(value: value, usual: usual, palette: p).frame(height: 12)
+          VStack(alignment: .leading, spacing: 6) {
+            if size == .hero {
+              Text(widgetString("usual.range", HomeFormat.value(usual.low, unit: model.unit, compact: true), HomeFormat.value(usual.high, unit: model.unit, compact: true)))
+                .font(ActivityType.stateLine).foregroundStyle(p.secondary)
+            }
+            HomeBullet(value: value, usual: usual, palette: p).frame(height: size == .hero ? 18 : 12)
+            HStack {
+              Text(HomeFormat.value(usual.low, unit: model.unit, compact: true))
+              Spacer()
+              Text(HomeFormat.value(usual.high, unit: model.unit, compact: true))
+            }
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(p.tertiary)
+          }
         } hidden: {
           HomeFlatLine(palette: p).frame(height: 8)
         }
-        HStack {
-          Text(HomeFormat.value(usual.low, unit: model.unit, compact: true))
-          Spacer()
-          Text(HomeFormat.value(usual.high, unit: model.unit, compact: true))
-        }
-        .font(.system(size: 10, weight: .medium))
-        .foregroundStyle(p.tertiary)
-        .privacySensitive(model.sensitive)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -1533,8 +1797,13 @@ struct HomeRectangular: View {
     let p = context.palette
     VStack(alignment: .leading, spacing: 1) {
       HStack(spacing: 5) {
-        Image(systemName: model.waitingSince != nil ? "circle.fill" : model.glyph)
-          .font(.system(size: model.waitingSince != nil ? 7 : 11, weight: .semibold))
+        Image(systemName: model.glyph)
+          .font(.system(size: 11, weight: .semibold))
+          .overlay(alignment: .topTrailing) {
+            if model.waitingSince != nil {
+              Circle().frame(width: 5, height: 5).offset(x: 3, y: -2)
+            }
+          }
           .widgetAccentable()
         Text(model.name).font(ActivityType.rowTitle).lineLimit(1)
       }
@@ -1555,7 +1824,7 @@ struct HomeRectangular: View {
         case let .steps(rail, _, _): ActivityRailView(rail: rail, showsNames: false, palette: p).padding(.top, 3)
         case let .line(chart):
           HomeSensitive(sensitive: model.sensitive, context: context) {
-            HomeLineChart(model: chart, palette: p, showsEnds: false).frame(height: 14)
+            HomeLineChart(model: chart, palette: p, showsEnds: false).frame(height: 14).padding(.horizontal, 5)
           } hidden: { HomeFlatLine(palette: p).frame(height: 10) }
         case let .bars(chart):
           HomeSensitive(sensitive: model.sensitive, context: context) {
@@ -1574,10 +1843,13 @@ struct HomeRectangular: View {
 
 struct HomeInline: View {
   let model: HomeTileModel
+  let context: HomeTileContext
 
   var body: some View {
-    let words = model.question ?? (model.sensitive ? widgetString("state.unlock") : model.measureWords)
-    Label("\(model.name) · \(words)", systemImage: model.glyph)
+    // One short phrase: "Nightly release waiting · 12m", never a clipped question.
+    let words = model.waitingSince.map { activitySentence([widgetString("inline.waiting", model.name), HomeFormat.age($0, now: context.now)]) }
+      ?? activitySentence([model.name, model.sensitive ? widgetString("state.unlock") : model.measureWords])
+    Label(words, systemImage: model.glyph)
   }
 }
 
@@ -1585,9 +1857,9 @@ extension HomeTileModel {
   /// The measure in words, for accessories and VoiceOver.
   var measureWords: String {
     switch measure {
-    case let .text(text): return text
+    case let .text(text), let .words(text): return text
     case let .clock(since): return HomeFormat.age(since, now: Date())
-    case let .countdown(to): return HomeFormat.clock(to)
+    case let .countdown(to): return widgetString("meter.resetsAt", HomeFormat.clock(to))
     case .none: return name
     }
   }
@@ -1608,8 +1880,15 @@ struct HomeActionRow: View {
     HStack(spacing: 8) {
       ForEach(Array(shown.enumerated()), id: \.offset) { index, action in
         if #available(iOS 17.0, *) {
-          Button(intent: LiveActivityAuthenticatedUserInteraction(source: source, target: action.target)) {
-            HomeActionLabel(text: Self.label(action.kind) ?? "", primary: index == 0, palette: palette)
+          Group {
+            let label = HomeActionLabel(text: Self.label(action.kind) ?? "", primary: index == 0, palette: palette)
+            if action.kind == "laterToday" {
+              Button(intent: HomeWidgetLaterTodayIntent(subject: action.target)) { label }
+            } else if action.kind == "open" || action.kind == "openReview" {
+              Button(intent: LiveActivityOpenAppUserInteraction(source: source, target: action.target)) { label }
+            } else {
+              Button(intent: LiveActivityAuthenticatedUserInteraction(source: source, target: action.target)) { label }
+            }
           }
           .buttonStyle(.plain)
           .widgetAccentable(index == 0)
@@ -1623,7 +1902,7 @@ struct HomeActionRow: View {
     switch kind {
     case "allowOnce": return liveActivityString("liveActivity.allowOnce")
     case "deny": return liveActivityString("liveActivity.deny")
-    case "approve", "retry", "markSeen", "laterToday": return widgetString("action.\(kind)")
+    case "approve", "retry", "markSeen", "laterToday", "open", "openReview": return widgetString("action.\(kind)")
     default: return nil
     }
   }

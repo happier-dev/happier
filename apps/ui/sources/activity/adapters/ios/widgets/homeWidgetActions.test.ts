@@ -7,8 +7,10 @@ import { buildWorkflowActivityItem } from '@/activity/source/buildWorkflowActivi
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { readLiveActivityAskRequest, readLiveActivityPermissionChoices } from '@/activity/presentation/buildLiveActivitySessionFacts';
 import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { projectHomeWidgetActivitySubjects } from '@/activity/adapters/ios/widgets/homeWidgetActivitySubjects';
+import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { projectHomeWidgetActivitySubjects, readHomeWidgetWorkflowAction } from '@/activity/adapters/ios/widgets/homeWidgetActivitySubjects';
+import { settleHomeWidgetAction } from '@/activity/actions/homeWidgetActionOffer';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { projectHomeWidgetSnapshot } from '@/activity/adapters/ios/widgets/homeWidgetData';
 
 const now = 1_762_000_000_000;
@@ -104,4 +106,93 @@ it('marks this exact unseen Workflow failure through the Run read-state Action',
         kind: 'executeAction', actionId: 'workflow.run.read_state.set',
         payload: { runId: summary.id, revision: summary.revision, failedAt: summary.finishedAt },
     });
+});
+
+it.each(['approve', 'retry'] as const)('publishes exact Workflow %s operands and dispatches them after cold launch', async kind => {
+    const held = kind === 'approve';
+    const summary = createWorkflowRunSummaryFixture({
+        id: 'run', state: held ? 'running' : 'failed', ownerAccountId: requester.accountId, revision: 9,
+        workflowCustodyState: 'settled', failureUnseen: false,
+        ...(held ? { attentionRequired: true, heldCount: 1, heldStep: { kind: 'waiting_for_review', invocationId: 'invocation', label: 'Continue' } } : {}),
+    });
+    const item = buildWorkflowActivityItem({ id: summary.id, updatedAt: now, summary, metadata: null }, requester)!;
+    const [subject] = projectHomeWidgetActivitySubjects({
+        items: [item], candidates: [], fingerprint: '', privacyModeFor: () => 'include_preview',
+    }, new Map([[requester.serverId, requester]]), policy);
+    const index = createWorkflowInvocationIndexFixture({ runId: 'run', id: 'invocation',
+        lifecycle: held ? 'waiting_for_review' : 'failed', contentRevision: '7' });
+    const available = { kind: 'available' as const };
+    const unavailable = { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const };
+    const detail = { index, parentRevision: 9, progress: { kind: 'happier.workflow-progress.v1',
+        blockKind: (held ? 'wait' : 'step') as 'wait' | 'step' | 'root', attempt: index.attempt, logicalInvocationRecordId: index.id,
+        invocationPath: { blockId: 'step', scope: [] } },
+        recoveryAvailability: { retry: { ...available, causalInvocationIds: ['invocation'] },
+            continueSameConversation: unavailable as typeof unavailable | typeof available,
+            continueFreshAgent: available as typeof unavailable | typeof available,
+            reattach: unavailable, restoreWorkspace: unavailable } };
+    const definition = createWorkflowDefinitionFixture();
+    const acceptedContext = {
+        startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: summary.machineId,
+        executionTarget: { kind: 'detached_run' }, materializedLeaves: [], frozenChildren: {},
+        workspaceTarget: { project: { machineId: summary.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' },
+    };
+    const read = async (actionId: string) => ({ ok: true as const, result:
+        actionId === 'workflow.run.get' ? { run: summary, callerAccess: { canEdit: true }, definition,
+                acceptedContext, authoredDefinition: definition, checkpoint: null }
+            : actionId === 'workflow.run.invocations.list'
+                ? { parentRevision: 9, invocations: [index] } : { invocation: detail } });
+    const execute = createFrontDoorActionExecute({ execute: read });
+    const offered = await readHomeWidgetWorkflowAction(subject!, execute, new AbortController().signal);
+    const target = projectHomeWidgetSnapshot(offered, false).actions?.find(action => action.kind === kind)?.target;
+    expect(target).toEqual(expect.any(String));
+    const tap = (account = requester) => resolveActivityInteractionCommand({
+        actionIdentifier: target!, surfaceName: 'HappierWidget.workflow', defaultActionIdentifier: '', data: {},
+        homeWidgetReplayScopes: [account],
+    });
+    const command = tap();
+    expect(command).toMatchObject({ kind: 'executeAction',
+        actionId: held ? 'workflow.run.invocations.complete_review' : 'workflow.run.invocations.retry',
+        payload: { runId: 'run', invocation: { recordId: 'invocation' }, ...(held
+            ? { expectedContentRevision: '7', mode: 'use_result' }
+            : { expectedRevision: 9, causalInvocationIds: ['invocation'], conversation: 'fresh_agent', input: { kind: 'original' } }) },
+    });
+    expect(tap(installed)).toMatchObject({ kind: 'ignore' });
+    if (command.kind !== 'executeAction' || !command.homeWidgetAction) throw new Error('Expected the exact Action');
+    const seen: unknown[] = [];
+    const owner = createActionExecutor({
+        workflowAction: async invocation => {
+            seen.push(invocation.input);
+            return { ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' };
+        },
+    });
+    const refused = await owner.execute(command.actionId, command.payload, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: command.target.serverId!, runtimeAccountId: command.target.accountId!,
+    });
+    expect(seen).toEqual([command.payload]);
+    const pending = settleHomeWidgetAction(command.homeWidgetAction, refused);
+    expect(pending).toMatchObject({
+        phase: 'failed', errorCode: 'currentness_conflict', fallback: held ? 'openReview' : 'open',
+    });
+    expect(projectHomeWidgetSnapshot(offered, false, undefined, pending).pendingAction).toEqual({
+        phase: 'failed', errorCode: 'currentness_conflict', fallback: held ? 'openReview' : 'open', target: pending!.target,
+    });
+    expect(resolveActivityInteractionCommand({ actionIdentifier: pending!.target, surfaceName: 'HappierWidget.workflow',
+        defaultActionIdentifier: '', data: {}, homeWidgetReplayScopes: [requester] })).toMatchObject({
+        kind: 'openHomeWidget', route: expect.stringContaining('invocationId=invocation'),
+    });
+    if (!held) {
+        detail.recoveryAvailability.continueSameConversation = available;
+        const ambiguous = await readHomeWidgetWorkflowAction(subject!, execute, new AbortController().signal);
+        expect(projectHomeWidgetSnapshot(ambiguous, false).actions?.some(action => action.kind === 'retry')).toBeFalsy();
+        detail.recoveryAvailability.continueSameConversation = unavailable;
+        detail.recoveryAvailability.continueFreshAgent = unavailable;
+        const unavailableRetry = await readHomeWidgetWorkflowAction(subject!, execute, new AbortController().signal);
+        expect(projectHomeWidgetSnapshot(unavailableRetry, false).actions?.some(action => action.kind === 'retry')).toBeFalsy();
+        detail.progress.blockKind = 'root';
+        detail.progress.invocationPath.blockId = '$root';
+        const structuralRetry = await readHomeWidgetWorkflowAction(subject!, execute, new AbortController().signal);
+        expect(projectHomeWidgetSnapshot(structuralRetry, false).actions?.find(action => action.kind === 'retry')?.target).toBe(target);
+    }
 });

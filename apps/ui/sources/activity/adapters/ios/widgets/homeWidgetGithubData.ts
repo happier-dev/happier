@@ -4,12 +4,14 @@ import { ForgeReleaseActionResultSchemasV1 } from '@happier-dev/triage-protocol/
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { activityItemInstanceKey } from '@/activity/source/activityItemInstanceKey';
+import { createHomeWidgetDecisionOffer, createHomeWidgetGithubRoute } from '@/activity/actions/homeWidgetActionOffer';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 import type { HomeWidgetSubject, HomeWidgetTemplateData } from './homeWidgetData';
 
-type Project = Readonly<{ key: string; title: string; repository: ScmHostingRepositoryIdentityV1 | null }>;
-type GithubPin = Readonly<{ kind: 'ci' | 'release'; repository: ScmHostingRepositoryIdentityV1; subject: HomeWidgetSubject }>;
+type Project = Readonly<{ key: string; workspaceRefId: string; title: string; repository: ScmHostingRepositoryIdentityV1 | null }>;
+type GithubPin = Readonly<{ kind: 'ci' | 'release'; repository: ScmHostingRepositoryIdentityV1; subject: HomeWidgetSubject;
+    scope: ServerAccountScope; workspaceRefId: string }>;
 type Status = Extract<HomeWidgetTemplateData, { template: 'status' }>;
 type Invoke = (localId: typeof GITHUB_PROJECT_READ_ACTIONS_V1[keyof typeof GITHUB_PROJECT_READ_ACTIONS_V1], input: unknown) => Promise<unknown>;
 
@@ -21,8 +23,9 @@ export function projectGithubHomeWidgetPins(scope: ServerAccountScope, projects:
         const repository = project.repository;
         if (repository?.kind !== 'github') return [];
         const pin = (kind: GithubPin['kind']): GithubPin => ({
-            kind, repository,
+            kind, repository, scope, workspaceRefId: project.workspaceRefId,
             subject: {
+                ...(kind === 'ci' && privacy === 'include_preview' && { openRoute: createHomeWidgetGithubRoute(scope, project.workspaceRefId) }),
                 kind: 'status', id: activityItemInstanceKey(scope, JSON.stringify(['status', 'github', project.key, kind])),
                 title: privacy === 'status_only' ? labels[kind] : project.title || labels[kind],
                 subtitle: labels[kind], source: labels[kind], glyph: 'arrow.triangle.branch',
@@ -80,6 +83,12 @@ export async function readGithubHomeWidgetSnapshot(pin: GithubPin, invoke: Invok
     const runs = current.value.rows;
     const complete = current.value.continuation === null && current.value.incomplete === null
         && current.value.omittedRowCount === 0 && !current.value.projectionTruncated;
+    const failedRuns = complete && subject.privacy === 'include_preview'
+        ? runs.filter(({ state }) => state.phase === 'completed' && state.outcomeBucket === 'failed') : [];
+    const failedRun = failedRuns.length === 1 ? failedRuns[0] : undefined;
+    const retry = failedRun && sameScmHostingRepositoryIdentity(repository, failedRun.ref.repository)
+        ? createHomeWidgetDecisionOffer(subject.id, pin.scope, { kind: 'ciRetry', workspaceRefId: pin.workspaceRefId,
+            input: { repository, runId: failedRun.ref.runId, attempt: failedRun.currentAttempt?.attemptId } }) : undefined;
     const statuses = runs.map(runStatus);
     const status = statuses.includes('failed') ? 'failed' : statuses.includes('waiting') ? 'waiting'
         : statuses.includes('running') ? 'running' : complete && statuses.length > 0
@@ -90,5 +99,6 @@ export async function readGithubHomeWidgetSnapshot(pin: GithubPin, invoke: Invok
         return { t: runTime(run), state: state === 'ok' || state === 'failed' || state === 'running' ? state : 'none' as const };
     }) : undefined;
     return { ...subject, state: runs.length > 0 ? 'ok' : complete ? 'empty' : 'stale', recency,
+        ...(retry ? { actionOffers: [retry] } : {}),
         data: { ...statusData(status, recency, subject.privacy === 'status_only' ? '' : branch), history } };
 }

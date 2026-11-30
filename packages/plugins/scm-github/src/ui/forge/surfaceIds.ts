@@ -4,7 +4,7 @@ import { GITHUB_DEPLOYMENT_REVIEW_PAGE_ID } from '../../actions/deploymentReview
 export const GITHUB_FORGE_ARTIFACT_ID_V1 = 'github-forge-native';
 export const GITHUB_FORGE_RENDERER_ID_V1 = 'github-forge-renderer';
 /** Project page: Actions runs and workflows for the Project's repository. */
-export const GITHUB_ACTIONS_PAGE_ID_V1 = 'actions';
+export { GITHUB_ACTIONS_PAGE_ID_V1 } from '@happier-dev/triage-protocol/ci/v1';
 /** Exact GitHub run URLs opened outside a Project, or in a Session's details. */
 export const GITHUB_RESOURCE_RUN_PAGE_ID_V1 = 'github-resource-run';
 export const GITHUB_RESOURCE_RUN_SESSION_VIEW_ID_V1 = 'github-resource-run-session';

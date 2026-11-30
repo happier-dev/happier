@@ -1,4 +1,6 @@
-import { createHomeWidgetActionOffer } from '@/activity/actions/homeWidgetActionOffer';
+import { createHomeWidgetActionOffer, createHomeWidgetDecisionOffer } from '@/activity/actions/homeWidgetActionOffer';
+import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
+import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import type { ActivitySurfaceDeliveryAdmission } from '@/activity/delivery/resolveActivitySurfaceDeliveryAdmission';
 import { buildActivitySurfaceViewModel, type ActivitySurfaceItemViewModel } from '@/activity/presentation/buildActivitySurfaceViewModel';
@@ -7,6 +9,9 @@ import { activityItemInstanceKey } from '@/activity/source/activityItemInstanceK
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind } from '@/sync/ops/sessionPermissionChoices';
+import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import type { WorkflowActionExecute } from '@/sync/domains/workflows/callWorkflowAction';
+import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
 
 import type { HomeWidgetSubject, HomeWidgetTemplateData } from './homeWidgetData';
 
@@ -112,6 +117,17 @@ export function projectHomeWidgetActivitySubjects(
                     payload: candidate.workflowFailureSeenInput,
                 })],
             }),
+            ...(candidate.subject.kind === 'workflow_run' && item.previewCeiling === 'include_preview' && {
+                openRoute: candidate.openRoute,
+            }),
+            ...(candidate.subject.kind === 'workflow_run' && candidate.openTarget.kind === 'workflow_run'
+                && item.previewCeiling === 'include_preview' && (candidate.openTarget.invocationId !== undefined || item.workStatus.state === 'failed') && {
+                workflowDecision: {
+                    kind: candidate.openTarget.invocationId === undefined ? 'failure' : 'hold',
+                    scope: candidate.scope, runId: candidate.subject.runId,
+                    invocationId: candidate.openTarget.invocationId, observedAt: asOf,
+                },
+            }),
             window: { start: since, end: asOf, label: '' }, needsYou,
             data: data ?? (kind.kind !== 'reviews'
                 ? { template: 'status', status: state, detail: item.workStatus.word, since }
@@ -121,4 +137,64 @@ export function projectHomeWidgetActivitySubjects(
         });
     }
     return result;
+}
+
+/** Resolve operands while producing the snapshot for an installed pin. */
+export async function readHomeWidgetWorkflowAction(subject: HomeWidgetSubject, execute: WorkflowActionExecute, signal: AbortSignal): Promise<HomeWidgetSubject> {
+    const target = subject.workflowDecision;
+    if (!target || subject.privacy !== 'include_preview') return subject;
+    const { scope, runId } = target;
+    const actions = createWorkflowRunDetailActions({ execute });
+    const { run, callerAccess, definition, acceptedContext } = await actions.getRun(runId, signal, { includeUsage: false });
+    if (!callerAccess.canEdit || signal.aborted || run.id !== runId) return subject;
+    let invocationId: string;
+    if (target.kind === 'hold') {
+        if (run.heldCount !== 1 || !run.heldStep || run.heldStep.kind === 'child_session_permission'
+            || (target.invocationId !== undefined && run.heldStep.invocationId !== target.invocationId)) return subject;
+        invocationId = run.heldStep.invocationId;
+    } else {
+        if (run.state !== 'failed') return subject;
+        const failed = await actions.listInvocations({ runId, lifecycles: ['failed'], includeContent: true }, signal);
+        if (failed.nextCursor !== undefined || failed.parentRevision !== run.revision || signal.aborted) return subject;
+        const { selectWorkflowRunFailureInvocation } = await import('@/components/workflows/run/workflowRunDetailPresentation');
+        const { projectWorkflowInvocationStructure } = await import('@/components/workflows/run/workflowInvocationStructure');
+        const structure = projectWorkflowInvocationStructure({ definition, frozenChildren: acceptedContext.frozenChildren,
+            invocations: failed.invocations,
+            progressByInvocationId: new Map(failed.invocationDetails?.map(({ index, progress }) => [index.id, progress])) });
+        const failure = selectWorkflowRunFailureInvocation({ invocations: failed.invocations,
+            firstFailedInvocationId: failed.invocations[0]?.id ?? null, structure });
+        if (!failure) return subject;
+        invocationId = failure.id;
+    }
+    const { invocation } = await actions.getInvocation({ runId, invocationId }, signal);
+    const { index, progress } = invocation;
+    if (signal.aborted || index.id !== invocationId || index.runId !== runId || invocation.parentRevision !== run.revision) return subject;
+    const reference = { recordId: invocationId };
+    if (target.kind === 'hold') {
+        if (index.lifecycle !== 'waiting_for_review') return subject;
+        const contract = WorkflowResultContractSchema.safeParse(progress.resultContract);
+        // A Wait that requires a value must be answered in the editor. For a
+        // held result the owner already stores the value at this exact revision.
+        const canUseStoredResult = progress.blockKind === 'wait' ? progress.resultContract === undefined && progress.result === undefined
+            : progress.result !== undefined && (contract.success || progress.resultContract === undefined)
+                && decodeExecutionRunResultObservation({ encoding: 'typed', value: progress.result }, contract.data).ok
+                && !(contract.data?.kind === 'json' && readWorkflowPlanResult(progress.result));
+        if (!canUseStoredResult) return subject;
+        const offer = createHomeWidgetDecisionOffer(subject.id, scope, { kind: 'approve', input: {
+            runId, invocation: reference, expectedContentRevision: index.contentRevision, mode: 'use_result',
+        } });
+        return { ...subject, actionOffers: [offer, ...(subject.actionOffers ?? [])] };
+    }
+    if (index.lifecycle !== 'failed') return subject;
+    const { projectWorkflowInvocationRecovery } = await import('@/components/workflows/run/workflowRunDetailPresentation');
+    const recovery = projectWorkflowInvocationRecovery({ run, invocation: index, progress,
+        recoveryAvailability: invocation.recoveryAvailability, machineHomeDirectory: null });
+    // The Run screen also sends its plain Retry for non-step invocations as fresh_agent.
+    const retryFresh = recovery.canRetryFreshAgent || recovery.canRetry;
+    if (recovery.canRetrySameConversation === retryFresh || recovery.requiresUncertaintyAcknowledgement) return subject;
+    const offer = createHomeWidgetDecisionOffer(subject.id, scope, { kind: 'workflowRetry', input: {
+        runId, invocation: reference, expectedRevision: run.revision, causalInvocationIds: [...recovery.retryCausalInvocationIds],
+        conversation: recovery.canRetrySameConversation ? 'same_conversation' : 'fresh_agent', input: { kind: 'original' },
+    } });
+    return { ...subject, actionOffers: [offer, ...(subject.actionOffers ?? [])] };
 }

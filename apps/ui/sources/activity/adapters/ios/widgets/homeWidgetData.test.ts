@@ -164,3 +164,27 @@ describe('Home Screen widget data', () => {
         expect(Object.values(bytesByKind).every(bytes => bytes <= 28 * 1024)).toBe(true);
     });
 });
+
+it('honours a matching App Group quiet write until the exact local midnight expiry', async () => {
+    const subject: HomeWidgetSubject = { ...figure, needsYou: { since: 42 } };
+    const quietUntil = new Date(2026, 10, 30).getTime();
+    const files = new Map([
+        ['placements.json', JSON.stringify({ v: 1, placements: [{ id: 'one', kind: 'usage', entityId: subject.id, showSensitive: false }] })],
+        [`quiet-${subject.id}.json`, JSON.stringify({ subject: subject.id, quietUntil })],
+    ]);
+    const publisher = createHomeWidgetPublisher({
+        read: async name => files.get(name) ?? null, list: () => [...files.keys()],
+        replace: async (name, value) => { files.set(name, value); },
+        remove: name => { files.delete(name); }, reload: () => {},
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(quietUntil - 1);
+    try {
+        await publisher.publish([subject]);
+        expect(JSON.parse(files.get('entities-usage.json')!).entities[0].needsYou).toBe(false);
+        expect(JSON.parse(files.get('snapshot-usage-one.json')!)).toMatchObject({ quietUntil, needsYou: { since: 42 } });
+        clock.mockReturnValue(quietUntil);
+        await publisher.publish([subject]);
+        expect(JSON.parse(files.get('entities-usage.json')!).entities[0].needsYou).toBe(true);
+        expect(JSON.parse(files.get('snapshot-usage-one.json')!)).not.toHaveProperty('quietUntil');
+    } finally { clock.mockRestore(); }
+});

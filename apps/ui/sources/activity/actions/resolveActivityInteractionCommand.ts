@@ -19,7 +19,9 @@ import {
     type ActivitySurfaceSessionTargetIdentity,
 } from './activitySurfaceTargets';
 import { parseActivityInteraction } from './parseActivityInteraction';
-import { HOME_WIDGET_INTERACTION_SOURCE_PREFIX, type HomeWidgetActionOffer } from './homeWidgetActionOffer';
+import { HOME_WIDGET_INTERACTION_SOURCE_PREFIX, parseHomeWidgetDecisionTarget,
+    type HomeWidgetActionOffer, type HomeWidgetDecisionTap } from './homeWidgetActionOffer';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 export type ActivityInteractionIdentity = Readonly<{
     /**
@@ -71,6 +73,7 @@ export type ActivityInteractionCommand =
         kind: 'openInbox';
         route: string;
     }>
+    | Readonly<{ kind: 'openHomeWidget'; route: string; homeWidgetAction: HomeWidgetDecisionTap }>
     | Readonly<{
         /**
          * An Account-scoped workflow Run. It carries no Session identity on
@@ -91,6 +94,7 @@ export type ActivityInteractionCommand =
         route?: string;
         guardWarning?: GuardStopWarningPushDataV1;
         liveActivityAsk?: Readonly<{ requestId: string; choiceId: string }>;
+        homeWidgetAction?: HomeWidgetDecisionTap;
         target: ActivityInteractionTargetContext;
         identity: ActivityInteractionIdentity | null;
         surface: Readonly<{
@@ -286,6 +290,7 @@ function resolveLiveActivityAskCommand(params: Readonly<{
     knownIdentities?: readonly ActivityInteractionIdentity[];
     directActionsEnabled?: boolean;
     resolveLiveActivityAsk?: ResolveLiveActivityAsk;
+    homeWidgetReplayScopes?: readonly ServerAccountScope[];
 }>): ActivityInteractionCommand {
     if (params.surfaceName !== HAPPIER_FOCUS_LIVE_ACTIVITY_NAME) return { kind: 'ignore', reason: 'unsupported' };
     const askTarget = parseLiveActivityAskTarget(params.actionIdentifier);
@@ -338,6 +343,14 @@ export function resolveActivityInteractionCommand(params: Readonly<{
     const actionIdentifier = params.actionIdentifier.trim() || params.defaultActionIdentifier;
     if (params.surfaceName?.startsWith(HOME_WIDGET_INTERACTION_SOURCE_PREFIX)) {
         const kind = params.surfaceName.slice(HOME_WIDGET_INTERACTION_SOURCE_PREFIX.length);
+        const decision = parseHomeWidgetDecisionTarget(actionIdentifier, kind, params.homeWidgetReplayScopes ?? []);
+        if (decision) {
+            if (decision.open) return { kind: 'openHomeWidget', route: decision.tap.route, homeWidgetAction: decision.tap };
+            return { kind: 'executeAction', actionId: decision.actionId, payload: decision.payload,
+                defaultSessionId: '', identity: null, target: { ...decision.scope, sessionId: null },
+                surface: { name: params.surfaceName, interaction: actionIdentifier }, homeWidgetAction: decision.tap,
+            };
+        }
         for (const subject of params.homeWidgetSubjects ?? []) {
             if (subject.kind !== kind || subject.privacy !== 'include_preview') continue;
             const offer = subject.actionOffers?.find(candidate => candidate.target === actionIdentifier);

@@ -7,7 +7,12 @@ import { AppState, Platform } from 'react-native';
 import { router } from 'expo-router';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { addUserInteractionListener } from 'expo-widgets';
-import { HOME_WIDGET_INTERACTION_SOURCE_PREFIX } from '@/activity/actions/homeWidgetActionOffer';
+import { HOME_WIDGET_INTERACTION_SOURCE_PREFIX, settleHomeWidgetAction, type HomeWidgetDecisionTap, type HomeWidgetPendingAction } from '@/activity/actions/homeWidgetActionOffer';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { resolveActivityAttentionDeliveryPlan } from '@/activity/delivery/resolveActivityAttentionDeliveryPlan';
+import { resolveActivitySurfaceHiddenKinds } from '@/activity/attention/resolveActivitySurfacePolicy';
+import { readExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
 import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
@@ -676,6 +681,9 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
     const [liveActivityActions, setLiveActivityActions] = React.useState<ReadonlyMap<string, PresentedLiveActivityAction>>(
         () => new Map(),
     );
+    const [homeWidgetPendingActions, setHomeWidgetPendingActions] = React.useState<ReadonlyMap<string, HomeWidgetPendingAction>>(
+        () => new Map(),
+    );
     const liveActivityReconciliationState = React.useMemo(() => {
         return resolveLiveActivityReconciliationState({
             sessions: liveActivitySessions,
@@ -1135,8 +1143,24 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         };
     }, []);
 
+    const canUseHomeWidgetDecision = React.useCallback((tap: HomeWidgetDecisionTap) => {
+        if (!widgetPolicy.widgets.enabled) return false;
+        const activeScope = getActiveServerAccountScope();
+        if ((!activeScope || !areServerAccountScopesEqual(activeScope, tap.scope))
+            && ![...audienceScopes.values()].some(scope => areServerAccountScopesEqual(scope, tap.scope))) return false;
+        const accountSettings = readExactHomeAccountSettings(tap.scope);
+        if (!accountSettings || (tap.widgetKind === 'workflow'
+            && resolveActivitySurfaceHiddenKinds(accountSettings, 'home_widget').includes('workflow'))) return false;
+        const delivery = resolveActivityAttentionDeliveryPlan({
+            accountSettings, localSettings, event: tap.kind === 'approve' ? 'user_action_request' : 'ready',
+            channel: 'home_widget', surface: 'home_widget', now: new Date(),
+        });
+        return delivery.delivery !== 'suppress' && delivery.previewBehavior === 'include_preview';
+    }, [audienceScopes, localSettings, widgetPolicy.widgets.enabled]);
+
     React.useEffect(() => {
-        // Expo drains buffered Live Activity intents on subscription. Wait until the current ask can be resolved.
+        // Expo drains buffered Live Activity intents on subscription. The
+        // existing Session intents still need the current ask to resolve.
         if (Platform.OS !== 'ios' || !isDataReady) return;
 
         let subscription: { remove: () => void };
@@ -1168,6 +1192,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     previewableWidgetAddressKeys,
                 });
                 const homeWidgetIntent = event.source.startsWith(HOME_WIDGET_INTERACTION_SOURCE_PREFIX);
+                const activeScope = homeWidgetIntent ? getActiveServerAccountScope() : null;
                 const command = resolveActivityInteractionCommand({
                     actionIdentifier: event.target,
                     defaultActionIdentifier: interactionData.defaultTarget,
@@ -1180,6 +1205,8 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     directActionsEnabled,
                     surfaceName: event.source,
                     homeWidgetSubjects,
+                    homeWidgetReplayScopes: homeWidgetIntent && widgetPolicy.widgets.enabled
+                        ? [...audienceScopes.values(), ...(activeScope ? [activeScope] : [])] : undefined,
                     resolveLiveActivityAsk: (identity, requestId) => {
                         if (!liveSnapshotsRef.current.some(snapshot => snapshot.activityInstanceKey === identity.activityInstanceKey
                             && snapshot.ask?.requestId === requestId)) return null;
@@ -1196,6 +1223,9 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                         };
                     },
                 });
+                if (command.kind === 'executeAction' || command.kind === 'openHomeWidget') {
+                    if (command.homeWidgetAction && !canUseHomeWidgetDecision(command.homeWidgetAction)) return;
+                }
                 if (command.kind === 'executeAction') {
                     if (homeWidgetIntent || canExecuteIosDirectAction({
                         event,
@@ -1227,7 +1257,19 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                             defaultSessionId: command.defaultSessionId,
                             ...(serverId ? { serverId } : {}),
                             ...(command.target.accountId ? { expectedAccountId: command.target.accountId } : {}),
-                        }).then(result => settle(result.ok ? 'done' : 'failed'), () => settle('failed'));
+                        }).then(result => {
+                            settle(result.ok ? 'done' : 'failed');
+                            const tap = command.homeWidgetAction;
+                            if (!tap) return;
+                            const pending = settleHomeWidgetAction(tap, result);
+                            setHomeWidgetPendingActions(current => {
+                                if (pending) return new Map(current).set(tap.subject, pending);
+                                if (!current.has(tap.subject)) return current;
+                                const next = new Map(current);
+                                next.delete(tap.subject);
+                                return next;
+                            });
+                        }, () => settle('failed'));
                         return;
                     }
                     const fallbackSessionId = command.identity?.sessionId ?? command.target.sessionId;
@@ -1242,6 +1284,14 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
 
                 if (command.kind === 'ignore') {
                     return;
+                }
+                if (command.kind === 'openHomeWidget') {
+                    setHomeWidgetPendingActions(current => {
+                        if (!current.has(command.homeWidgetAction.subject)) return current;
+                        const next = new Map(current);
+                        next.delete(command.homeWidgetAction.subject);
+                        return next;
+                    });
                 }
 
                 router.push(admitInternalRouteHref(command.route));
@@ -1262,6 +1312,9 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         previewableWidgetAddressKeys,
         sourceOverview,
         homeWidgetSubjects,
+        audienceScopes,
+        widgetPolicy.widgets.enabled,
+        canUseHomeWidgetDecision,
     ]);
 
     return (
@@ -1270,7 +1323,9 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                 homeWidgetActionFingerprint])}
             enabled={widgetPolicy.widgets.enabled}
             appState={appStateStatus}
-            read={() => homeWidgetSubjects}
+            subjects={homeWidgetSubjects}
+            pendingActions={homeWidgetPendingActions}
+            canPresentFailure={canUseHomeWidgetDecision}
             localSettings={localSettings}
         />
     );

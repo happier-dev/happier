@@ -6,6 +6,7 @@ import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflo
 import { useWorkflowLibrarySummaries } from '@/components/workflows/library/useWorkflowLibrarySummaries';
 import { useWorkflowDefinitionLibrary } from '@/components/workflows/library/workflowLibraryReads';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
 
 import { projectHomeWidgetWorkflowTitle } from './homeWidgetAccountData';
@@ -32,17 +33,26 @@ export function useHomeWidgetWorkflowSubjects(
         const needsYou = Boolean(summary?.needsYouCount);
         const nowFact = lastRun ? Date.parse(lastRun.finishedAt ?? lastRun.startedAt) : undefined;
         const recency = Math.max(definition.updatedAt ?? 0, nowFact ?? 0);
+        const heldRun = summary?.needsYouCount === 1 ? summary.needsYouRunId : null;
+        const failedRun = !needsYou && lastRun?.state === 'failed' ? lastRun.runId : null;
+        const exactRun = heldRun ?? failedRun;
         return {
             kind: 'workflow', id, glyph: 'arrow.triangle.branch', recency, privacy, source: '',
             title: projectHomeWidgetWorkflowTitle(privacy, definition.metadata?.title, t('workflows.title')),
             subtitle: facts?.word ?? '',
             state: failedIds.has(definition.definitionId) ? 'unreachable' : !summary ? 'stale' : lastRun ? 'ok' : 'empty',
             unit: { kind: 'count' }, window: { start: nowFact ?? 0, end: definition.nextRunAt ?? recency, label: '' },
+            ...(privacy === 'include_preview' && lifetime && {
+                openRoute: exactRun ? createWorkflowRunRoute(exactRun, lifetime.scope.serverId)
+                    : createWorkflowDefinitionRoute(definition.definitionId, lifetime.scope.serverId),
+                ...(exactRun && { workflowDecision: { scope: lifetime.scope, runId: exactRun,
+                    kind: heldRun ? 'hold' : 'failure', observedAt: recency } }),
+            }),
             ...(needsYou && { needsYou: { since: 0 } }),
             data: {
                 template: 'status', status: needsYou ? 'waiting' : facts ? projectHomeWidgetRowState(facts) : 'unknown',
                 detail: facts?.word ?? '', since: nowFact ?? 0,
             },
         };
-    }), [entries, failedIds, privacy, summaries]);
+    }), [entries, failedIds, lifetime, privacy, summaries]);
 }
