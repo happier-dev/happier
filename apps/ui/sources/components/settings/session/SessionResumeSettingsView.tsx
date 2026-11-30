@@ -37,6 +37,17 @@ function clampInteger(value: number, bounds: Readonly<{ min: number; max: number
     return Math.min(bounds.max, Math.max(bounds.min, Math.trunc(value)));
 }
 
+/** Shorter than about half an hour would outlast few provider prompt caches, so it is not offered. */
+const SESSION_IDLE_STOP_PRESET_MINUTES = [0, 30, 60, 120, 240, 480, 1440] as const;
+
+function formatIdleStopMinutes(minutes: number): string {
+    if (minutes <= 0) return t('settingsSession.idleStop.off');
+    if (minutes < 60 || minutes % 60 !== 0) return t('settingsSession.idleStop.minutes', { count: minutes });
+    return minutes === 60
+        ? t('settingsSession.idleStop.oneHour')
+        : t('settingsSession.idleStop.hours', { count: minutes / 60 });
+}
+
 export const SessionResumeSettingsView = React.memo(function SessionResumeSettingsView() {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -47,6 +58,8 @@ export const SessionResumeSettingsView = React.memo(function SessionResumeSettin
     const [sessionReplayMaxSeedChars, setSessionReplayMaxSeedChars] = useSettingMutable('sessionReplayMaxSeedChars');
     const [sessionReplaySummaryRunnerV1, setSessionReplaySummaryRunnerV1] = useSettingMutable('sessionReplaySummaryRunnerV1');
     const [openReplayMenu, setOpenReplayMenu] = React.useState(false);
+    const [sessionIdleStopMinutes, setSessionIdleStopMinutes] = useSettingMutable('sessionIdleStopMinutes');
+    const [openIdleStopMenu, setOpenIdleStopMenu] = React.useState(false);
     const [sessionReplayMaxSeedCharsDraft, setSessionReplayMaxSeedCharsDraft] = React.useState(() =>
         formatIntegerSettingValue(sessionReplayMaxSeedChars),
     );
@@ -108,6 +121,32 @@ export const SessionResumeSettingsView = React.memo(function SessionResumeSettin
 
     return (
         <ItemList ref={popoverBoundaryRef} style={{ paddingTop: 0 }}>
+            <ItemGroup title={t('settingsSession.idleStop.title')} footer={t('settingsSession.idleStop.footer')}>
+                <DropdownMenu
+                    open={openIdleStopMenu}
+                    onOpenChange={setOpenIdleStopMenu}
+                    variant="selectable"
+                    search={false}
+                    selectedId={String(sessionIdleStopMinutes ?? 0)}
+                    showCategoryTitles={false}
+                    matchTriggerWidth={true}
+                    connectToTrigger={true}
+                    rowKind="item"
+                    popoverBoundaryRef={popoverBoundaryRef}
+                    itemTrigger={{
+                        title: t('settingsSession.idleStop.triggerTitle'),
+                        icon: <Icon name="moon" size={29} color={theme.colors.state.success.foreground} />,
+                    }}
+                    items={SESSION_IDLE_STOP_PRESET_MINUTES.map((minutes) => ({
+                        id: String(minutes),
+                        title: formatIdleStopMinutes(minutes),
+                    }))}
+                    onSelect={(id) => {
+                        setSessionIdleStopMinutes(Number(id));
+                        setOpenIdleStopMenu(false);
+                    }}
+                />
+            </ItemGroup>
             <ItemGroup title={t('settingsSession.replayResume.title')} footer={t('settingsSession.replayResume.footer')}>
                 <Item
                     testID="settings-session-replay-enabled-item"

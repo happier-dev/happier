@@ -9127,6 +9127,15 @@ settingsSession: {
               useGlobalDefault: '使用全局默认值',
               currently: ({ label }: { label: string }) => `当前：${label}`,
           },
+    idleStop: {
+        title: '空闲会话',
+        footer: '会话空闲达到此时长后将其停止，以释放内存。对话会保留，你的下一条消息会唤醒它。正在等待用量限制重置或其他自动恢复的会话会继续运行。',
+        triggerTitle: '空闲多久后停止会话',
+        off: '从不',
+        minutes: ({ count }: { count: number }) => `${count} 分钟`,
+        oneHour: '1 小时',
+        hours: ({ count }: { count: number }) => `${count} 小时`,
+    },
     replayResume: {
       title: "回放恢复",
       footer:

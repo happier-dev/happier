@@ -8930,6 +8930,15 @@ settingsSession: {
               useGlobalDefault: 'Utiliser la valeur globale',
               currently: ({ label }: { label: string }) => `Actuellement : ${label}`,
           },
+          idleStop: {
+              title: 'Sessions inactives',
+              footer: 'Arrête une session restée inactive aussi longtemps, ce qui libère sa mémoire. La conversation est conservée et votre prochain message la réveille. Les sessions qui attendent la réinitialisation d\'une limite d\'utilisation ou une autre reprise automatique continuent de tourner.',
+              triggerTitle: 'Arrêter les sessions inactives après',
+              off: 'Jamais',
+              minutes: ({ count }: { count: number }) => `${count} minutes`,
+              oneHour: '1 heure',
+              hours: ({ count }: { count: number }) => `${count} heures`,
+          },
           replayResume: {
               title: 'Reprise par replay',
               footer: 'Quand la reprise native du provider n’est pas disponible, tu peux rejouer les messages récents du transcript dans une nouvelle session comme contexte.',

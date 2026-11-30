@@ -488,6 +488,8 @@ import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSetti
 import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
 import { resetAccountSettingsRefreshBackoff } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { confirmSessionIdleForStop } from './sessions/idleSessionStop/confirmSessionIdleForStop';
+import { createIdleSessionStopSupervisor } from './sessions/idleSessionStop/idleSessionStopSupervisor';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createProviderAccountSettingsController } from './lifecycle/providerAccountSettings';
 import { resolveBackendDisabledSpawnError } from '@/settings/backendEnabled';
@@ -6127,6 +6129,37 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         };
 
         let runtimeAuthRecoveryScheduler: RuntimeAuthRecoveryScheduler | null = null;
+        // Opt-in (account setting sessionIdleStopMinutes). Stops only daemon-started sessions through
+        // the normal Stop, after the server confirms they are idle and not waiting on a recovery.
+        const idleSessionStopSupervisor = createIdleSessionStopSupervisor({
+          nowMs: () => Date.now(),
+          readIdleStopMinutes: () => getActiveAccountSettingsSnapshot()?.settings?.sessionIdleStopMinutes ?? null,
+          listTrackedSessions: () => getCurrentChildren()
+            .filter((tracked) => tracked.startedBy === 'daemon')
+            .map((tracked) => ({
+              sessionId: tracked.happySessionId ?? null,
+              ...(tracked.activeTurnId ? { activeTurnId: tracked.activeTurnId } : {}),
+              stopRequested: shutdownInitiated || typeof tracked.stopRequestedAtMs === 'number',
+            })),
+          confirmIdle: async (sessionId) => await confirmSessionIdleForStop({
+            credentials,
+            sessionId,
+            hasPendingDaemonRecovery: (id) => temporaryThrottleRecoveryScheduler.read(id) !== null
+              || (runtimeAuthRecoveryScheduler?.readForSession(id).length ?? 0) > 0,
+          }),
+          stopSession: async (sessionId) => {
+            logger.infoFile('[DAEMON IDLE STOP] Stopping idle session', { sessionId });
+            return await stopSession(sessionId, { source: { surface: 'daemon_idle_stop' }, transport: 'internal' });
+          },
+          onError: (sessionId, error) => logger.warn('[DAEMON IDLE STOP] Idle check failed', {
+            sessionId,
+            error: serializeAxiosErrorForLog(error),
+          }),
+        });
+        const idleSessionStopInterval = setInterval(() => {
+          void idleSessionStopSupervisor.tick();
+        }, 60_000);
+        idleSessionStopInterval.unref?.();
         const resolveRegisteredRuntimeAuthFailureSourceForSession: NonNullable<
           Parameters<typeof authorizeConnectedServiceRuntimeAuthFailureSource>[0]['resolveRegisteredRuntimeAuthFailureSource']
         > = ({ sessionId: liveSessionId, classification: liveClassification }) => {
@@ -7512,6 +7545,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           });
         }
         const lifecycleObservedAtMs = Date.now();
+        idleSessionStopSupervisor.recordActivity(input.sessionId);
         // A starting turn must be visible to restart gates before the awaited marker write; turn
         // ends are recorded once the marker is settled, before any slower recovery cleanup, so a
         // pending or failed cleanup cannot leave the session looking busy.

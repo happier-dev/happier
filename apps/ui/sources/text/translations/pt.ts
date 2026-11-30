@@ -9517,6 +9517,15 @@ settingsSession: {
               useGlobalDefault: 'Usar padrão global',
               currently: ({ label }: { label: string }) => `Atual: ${label}`,
           },
+      idleStop: {
+          title: 'Sessões inativas',
+          footer: 'Para uma sessão depois de ficar inativa por este tempo, liberando sua memória. A conversa é mantida e sua próxima mensagem a reativa. Sessões aguardando a redefinição de um limite de uso ou outra recuperação automática continuam em execução.',
+          triggerTitle: 'Parar sessões inativas após',
+          off: 'Nunca',
+          minutes: ({ count }: { count: number }) => `${count} minutos`,
+          oneHour: '1 hora',
+          hours: ({ count }: { count: number }) => `${count} horas`,
+      },
       replayResume: {
         title: "Retomada por replay",
         footer:

@@ -9319,6 +9319,15 @@ settingsSession: {
       subAgentGuidanceEntry: {
         openSubtitle: "Abrir ajustes de subagente",
       },
+      idleStop: {
+          title: 'Sesiones inactivas',
+          footer: 'Detiene una sesión después de estar inactiva este tiempo y libera su memoria. La conversación se conserva y tu próximo mensaje la reactiva. Las sesiones que esperan el reinicio de un límite de uso u otra recuperación automática siguen en marcha.',
+          triggerTitle: 'Detener sesiones inactivas tras',
+          off: 'Nunca',
+          minutes: ({ count }: { count: number }) => `${count} minutos`,
+          oneHour: '1 hora',
+          hours: ({ count }: { count: number }) => `${count} horas`,
+      },
       replayResume: {
         title: "Reanudar con reproducción",
         footer:

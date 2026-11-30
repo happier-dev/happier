@@ -8974,6 +8974,15 @@ settingsSession: {
               useGlobalDefault: 'Use global default',
               currently: ({ label }: { label: string }) => `Currently: ${label}`,
           },
+          idleStop: {
+              title: 'Idle sessions',
+              footer: 'Stops a session after it has been idle this long, freeing its memory. The conversation is kept, and your next message wakes it. Sessions waiting on a usage-limit reset or another automatic recovery keep running.',
+              triggerTitle: 'Stop idle sessions after',
+              off: 'Never',
+              minutes: ({ count }: { count: number }) => `${count} minutes`,
+              oneHour: '1 hour',
+              hours: ({ count }: { count: number }) => `${count} hours`,
+          },
           replayResume: {
               title: 'Replay resume',
               footer: 'When vendor resume is unavailable, optionally replay recent transcript messages into a new session as context.',

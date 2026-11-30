@@ -9403,6 +9403,15 @@ settingsSession: {
               useGlobalDefault: 'Użyj domyślnego globalnego',
               currently: ({ label }: { label: string }) => `Aktualnie: ${label}`,
           },
+      idleStop: {
+          title: 'Bezczynne sesje',
+          footer: 'Zatrzymuje sesję, która była bezczynna przez ten czas, zwalniając jej pamięć. Rozmowa zostaje zachowana, a Twoja następna wiadomość ją wybudza. Sesje czekające na reset limitu użycia lub inne automatyczne wznowienie nadal działają.',
+          triggerTitle: 'Zatrzymuj bezczynne sesje po',
+          off: 'Nigdy',
+          minutes: ({ count }: { count: number }) => `${count} min`,
+          oneHour: '1 godz.',
+          hours: ({ count }: { count: number }) => `${count} godz.`,
+      },
       replayResume: {
         title: "Wznawianie przez odtwarzanie",
         footer:

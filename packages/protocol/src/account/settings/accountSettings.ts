@@ -388,6 +388,8 @@ export const AccountSettingsSchema = lazySchema(() => z.preprocess(
       notificationsSettingsV1: NotificationsSettingsV1Schema.default(DEFAULT_NOTIFICATIONS_SETTINGS_V1),
       usageLimitRecoverySettingsV1: UsageLimitRecoverySettingsV1Schema.default(DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1),
       executionRunsNotifyParentOnCompletionDefault: z.boolean().default(false),
+      // Minutes a daemon-tracked session may stay idle before the daemon stops it (never archives); 0 = off.
+      sessionIdleStopMinutes: z.number().int().min(0).max(10_080).catch(0).default(0),
       sessionPendingQueueDrainMode: SessionPendingQueueDrainModeSchema.default(DEFAULT_SESSION_PENDING_QUEUE_DRAIN_MODE),
       sessionPendingQueueDeliveryTiming: SessionPendingQueueDeliveryTimingSchema.default(
         DEFAULT_SESSION_PENDING_QUEUE_DELIVERY_TIMING,

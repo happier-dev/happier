@@ -16,6 +16,13 @@ describe('accountSettings', () => {
       expect(accountSettingsParse({ claudeSessionRetentionV1: { mode: 'days', days } }).claudeSessionRetentionV1).toBeNull();
     }
   });
+  it('leaves idle-session stop off by default and keeps only whole minutes up to one week', () => {
+    expect(accountSettingsParse({}).sessionIdleStopMinutes).toBe(0);
+    expect(accountSettingsParse({ sessionIdleStopMinutes: 60 }).sessionIdleStopMinutes).toBe(60);
+    for (const value of [-1, 1.5, 10_081, '60', null]) {
+      expect(accountSettingsParse({ sessionIdleStopMinutes: value }).sessionIdleStopMinutes).toBe(0);
+    }
+  });
   it('defaults execution-run parent completion notifications off and accepts an explicit value', () => {
     expect(accountSettingsParse({}).executionRunsNotifyParentOnCompletionDefault).toBe(false);
     expect(accountSettingsParse({ executionRunsNotifyParentOnCompletionDefault: true }).executionRunsNotifyParentOnCompletionDefault).toBe(true);

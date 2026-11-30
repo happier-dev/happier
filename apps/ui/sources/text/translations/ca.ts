@@ -8823,6 +8823,15 @@ settingsSession: {
                 subAgentGuidanceEntry: {
                     openSubtitle: 'Obre la configuració de subagent',
                 },
+            idleStop: {
+                title: 'Sessions inactives',
+                footer: 'Atura una sessió després d\'estar inactiva aquest temps i n\'allibera la memòria. La conversa es conserva i el teu proper missatge la reactiva. Les sessions que esperen el restabliment d\'un límit d\'ús o una altra recuperació automàtica continuen funcionant.',
+                triggerTitle: 'Atura les sessions inactives després de',
+                off: 'Mai',
+                minutes: ({ count }: { count: number }) => `${count} minuts`,
+                oneHour: '1 hora',
+                hours: ({ count }: { count: number }) => `${count} hores`,
+            },
             replayResume: {
                 title: 'Represa per reproducció',
                 footer: 'Quan la represa del proveïdor no està disponible, opcionalment reprodueix missatges recents de la transcripció en una nova sessió com a context.',

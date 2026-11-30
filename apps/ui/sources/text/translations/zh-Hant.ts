@@ -8063,6 +8063,15 @@ settingsSession: {
               useGlobalDefault: '使用全域預設',
               currently: ({ label }: { label: string }) => `目前：${label}`,
           },
+          idleStop: {
+              title: '閒置工作階段',
+              footer: '工作階段閒置達到此時長後將其停止，以釋放記憶體。對話會保留，你的下一則訊息會喚醒它。正在等待用量限制重設或其他自動復原的工作階段會繼續執行。',
+              triggerTitle: '閒置多久後停止工作階段',
+              off: '永不',
+              minutes: ({ count }: { count: number }) => `${count} 分鐘`,
+              oneHour: '1 小時',
+              hours: ({ count }: { count: number }) => `${count} 小時`,
+          },
           replayResume: {
               title: '重播恢復',
               footer: '當供應商恢復功能不可用時，可選擇把最近的逐字稿訊息重播到新工作階段作為內容。',

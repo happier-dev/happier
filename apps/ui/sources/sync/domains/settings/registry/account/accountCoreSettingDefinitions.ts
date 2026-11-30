@@ -411,6 +411,20 @@ export const ACCOUNT_CORE_SETTING_DEFINITIONS = defineSettingDefinitions({
         storageScope: 'account',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'enum', privacy: 'safe', identityScope: 'person' },
     },
+    sessionIdleStopMinutes: {
+        schema: z.number().int().min(0).max(10_080),
+        default: 0,
+        description: 'Minutes a daemon-started session may stay idle before the daemon stops it (never archives); 0 = never',
+        storageScope: 'account',
+        analytics: {
+            trackCurrentState: true,
+            trackChanges: true,
+            valueKind: 'bucket',
+            privacy: 'bucketed',
+            identityScope: 'person',
+            serializeCurrent: (value: number) => value <= 0 ? 'off' : value <= 120 ? 'short' : 'long',
+        },
+    },
     sessionUsageGaugeLabels: {
         schema: z.boolean(), default: false,
         description: 'Show compact labels for composer context and provider usage gauges',
