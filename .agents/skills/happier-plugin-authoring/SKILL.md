@@ -11,6 +11,7 @@ This workspace uses `@happier-dev/plugin-sdk@0.0.0`, derived from the public too
 
 Before choosing an SDK import, read `node_modules/@happier-dev/plugin-sdk/API.md`. That generated inventory is the current public API contract; do not guess names or copy a versioned export list into this skill.
 Before adopting a contribution or service family, read `node_modules/@happier-dev/plugin-sdk/capability-matrix.json`. It is the sole product-availability authority: a `deferred` row is conformance-only reference material, not a supported product lifecycle. Its source API and consumer fields do not by themselves establish loaded-platform or release availability.
+Follow the installed package's `types` entries into `dist/` for exact signatures.
 Use only the package entrypoints documented there. Do not reach into host source, private aliases, or another installed plugin artifact.
 
 ## Named tools and CLI commands

@@ -813,7 +813,7 @@ Import them from `@happier-dev/plugin-ui/components` or the package root.
 `BotTemplateHeader` remains the app's template release/recipient header;
 authors compose `PageHeader` with `BotFace` for their own identity surface.
 
-See the generated [API declarations](api-declarations.md) for exact types.
+Follow the package's `types` entries to the declarations in `dist/` for exact types.
 
 Spinner presentation belongs to `presentation/feedback/Spinner.tsx`:
 `resolveHappierSpinnerPresentation` decides the mark and motion, and
@@ -865,12 +865,8 @@ source-owned inclusion contract is:
 | `package.json` | Package metadata and the declared entry points |
 | `README.md` | This file |
 | `API.md` | The generated public API inventory |
-| `api-surface.json` | The machine-readable public surface, generated at pack time |
-| `api-declarations.md` | The generated declaration listing, generated at pack time |
 
-The three API-governance artifacts ship deliberately: they are the published
-record of the public surface, and an author reads `API.md` from
-`node_modules/@happier-dev/plugin-ui/` rather than guessing export names. No
-`src/**`, test, fixture, or config file is included. Feature QA proves this
-selection through source-owned inclusion tests and does not create or install a
-local release archive.
+Read `API.md` in `node_modules/@happier-dev/plugin-ui/` for exported names
+and the declarations in `dist/` for signatures. CI generates the full API
+inventory and declaration report for release comparison. No `src/**`, test,
+fixture, or config file is included.

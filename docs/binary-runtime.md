@@ -2493,9 +2493,9 @@ browser recording consume it; moving it would make the non-voice recording path
 depend on voice installation policy. Voice worker entrypoints, SDK declarations,
 public author docs, examples, API and capability references, licenses, and
 executable dependency source maps are retained. The public SDK packages'
-generated governance records (`api-declarations.md` and `api-surface.json`, never
-committed; the npm tarball gets them from `prepack`) are neither copied nor declared
-by the workspace bundler, driven by one list in
+generated governance records (`api-declarations.md` and `api-surface.json`) are
+CI and release inputs. npm packages omit them. The workspace bundler filters
+them using the list in
 `PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS` in `packages/cli-common/src/workspaces/index.ts`. The binary
 finalizer applies the same list plus the Plugin SDK's release-governance `scripts/`
 subtree, atomically removing those entries from each packaged `package.json#files`

@@ -736,8 +736,8 @@ changes return `present_user_required`.
 Use the types exported by `@happier-dev/sdk` as the canonical static contract
 for SDK methods, inputs, and results. The generated
 [SDK API inventory](https://github.com/happier-dev/happier/blob/v0.3/packages/sdk/API.md)
-and the `api-declarations.md` shipped in the installed package
-show that public surface. At runtime, use `actions.search(...)` and
+lists the exported names. For exact signatures, follow the installed package's
+`types` entries to the declarations in `dist/`. At runtime, use `actions.search(...)` and
 `actions.get(...)` to inspect the Actions available from the selected machine,
 then call the raw `actions.execute(...)` primitive when the Action id is
 selected dynamically.

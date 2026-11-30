@@ -337,7 +337,7 @@ function publicSdkPublicationConfig(packageRelDir, version, peers) {
       // with the package selection test that proves no shipped example can
       // reach publication with an unrewritable placeholder dependency.
       exampleDependencyVersions: publicSdkExampleDependencyVersions(version),
-      requiredFiles: ['API.md', 'api-declarations.md', 'api-surface.json', 'capability-matrix.json'],
+      requiredFiles: ['API.md', 'dist/index.d.ts', 'capability-matrix.json'],
       expectedPeerDependencies: peers,
       apiGovernance: { profileId: 'plugin-sdk' },
     };
@@ -346,7 +346,7 @@ function publicSdkPublicationConfig(packageRelDir, version, peers) {
     return {
       expectedPackageName: '@happier-dev/plugin-ui',
       dependencyVersions: { '@happier-dev/plugin-sdk': version },
-      requiredFiles: ['API.md', 'api-declarations.md', 'api-surface.json'],
+      requiredFiles: ['API.md', 'dist/index.d.ts'],
       expectedPeerDependencies: peers,
       apiGovernance: { profileId: 'plugin-ui' },
     };
@@ -354,7 +354,7 @@ function publicSdkPublicationConfig(packageRelDir, version, peers) {
   if (packageRelDir === 'packages/sdk') {
     return {
       expectedPackageName: '@happier-dev/sdk',
-      requiredFiles: ['API.md', 'api-declarations.md', 'api-surface.json'],
+      requiredFiles: ['API.md', 'dist/index.d.ts'],
       expectedPeerDependencies: peers,
       // SDK's existing prepack is the single owner that turns its staged
       // workspace dependency links into the physical bundled artifact tree.

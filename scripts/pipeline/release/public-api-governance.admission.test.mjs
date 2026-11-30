@@ -274,3 +274,43 @@ test('previous-publication resolver keeps preview and stable history independent
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('release preparation detects an ABI change against a slim published SDK tarball', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-slim-sdk-release-history-'));
+  try {
+    const packageRoot = join(root, 'candidate');
+    const manifest = {
+      name: '@happier-dev/sdk',
+      version: '0.3.0-preview.2',
+      exports: { '.': { types: './dist/index.d.ts', default: './dist/index.js' } },
+    };
+    async function writePackage(packageDir, version, type) {
+      await mkdir(join(packageDir, 'dist'), { recursive: true });
+      await writeFile(join(packageDir, 'package.json'), JSON.stringify({ ...manifest, version }));
+      await writeFile(join(packageDir, 'dist/index.d.ts'), `export interface Example { value: ${type} }\n`);
+    }
+    await writePackage(packageRoot, manifest.version, 'number');
+    const report = await preparePublicApiGovernance({
+      profileId: 'sdk',
+      packageName: manifest.name,
+      packageRoot,
+      candidateVersion: manifest.version,
+      releaseChannel: 'preview',
+      repositoryRoot: join(import.meta.dirname, '../../..'),
+      resolvePreviousPublishedInventoryImpl: (input) => resolvePreviousPublishedApiInventory({
+        ...input,
+        queryPublicationTimesImpl: async () => ({ '0.3.0-preview.1': '2026-01-01T00:00:00Z' }),
+        downloadPublishedTarballImpl: async ({ destinationDir }) => join(destinationDir, 'previous.tgz'),
+        extractArchivePayloadToDirectoryImpl: async ({ extractDir }) => {
+          await writePackage(join(extractDir, 'package'), '0.3.0-preview.1', 'string');
+        },
+      }),
+    });
+    assert.equal(report.status, 'comparison');
+    assert.deepEqual(report.facts.unchangedSymbols, ['.:Example']);
+    assert.deepEqual(report.facts.changedDeclarationBlocks, ['. — Example (type)']);
+    assert.equal(report.disposition.humanReviewRequired, true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

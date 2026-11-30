@@ -376,8 +376,8 @@ fails with `invalid_encrypted_envelope` rather than falling back.
 
 Use the package's exported types as the canonical static contract for SDK
 methods, inputs, and results. The generated [API inventory](./API.md) lists the
-public exports, and its companion `api-declarations.md` records their
-signatures. At runtime, use `actions.search(...)` and `actions.get(...)` for
+public exports. Follow the package's `types` entries to the declarations in
+`dist/` for exact signatures. At runtime, use `actions.search(...)` and `actions.get(...)` for
 discovery, then call `actions.execute(...)` when the Action id is selected
 dynamically. At a server endpoint, do that through a machine-bound client. The
 generated raw `actions.action.spec.search(...)` and

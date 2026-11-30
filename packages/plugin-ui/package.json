@@ -85,9 +85,7 @@
     "dist",
     "package.json",
     "README.md",
-    "API.md",
-    "api-surface.json",
-    "api-declarations.md"
+    "API.md"
   ],
   "happier": {
     "publicSdkRelease": {

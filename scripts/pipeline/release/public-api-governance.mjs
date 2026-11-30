@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 import { extractArchivePayloadToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
 
+import { readPackedPublicApiRecords } from '../../api-governance/apiGovernance.mjs';
 import { classifyDeclarationDiff, renderDeclarationDiffSample } from '../../api-governance/declarationDiff.mjs';
 import { resolveWindowsCommandInvocation } from '../lib/windows/resolveWindowsCommandInvocation.mjs';
 import { resolvePackedTarball } from '../npm/resolvePackedTarball.mjs';
@@ -360,9 +361,9 @@ async function runRepositoryApiGovernance({ repositoryRoot, options }) {
 }
 
 /**
- * Resolves history only from a registry tarball, never from an already
- * generated workspace record. The caller must invoke `cleanup()` after it has
- * passed the inventory to the canonical governance owner.
+ * Resolves history from a registry tarball. Legacy releases supply their
+ * generated records. Slim releases supply their shipped declaration graph.
+ * The caller owns cleanup after using the baseline.
  */
 export async function resolvePreviousPublishedApiInventory({
   packageName: packageNameInput,
@@ -420,6 +421,24 @@ export async function resolvePreviousPublishedApiInventory({
     }
     const previousInventoryPath = join(extractedPackageRoot, INVENTORY_PATH);
     const previousDeclarationsPath = join(extractedPackageRoot, DECLARATION_PATH);
+    const exists = (path) => lstat(path).then(() => true).catch((error) => {
+      if (error?.code === 'ENOENT') return false;
+      throw error;
+    });
+    const [hasInventory, hasDeclarations] = await Promise.all([
+      exists(previousInventoryPath),
+      exists(previousDeclarationsPath),
+    ]);
+    if (!hasInventory && !hasDeclarations) {
+      const declarationRecords = await readPackedPublicApiRecords({ packageName, packageRoot: extractedPackageRoot });
+      return Object.freeze({
+        previousVersion,
+        previousInventoryPath: null,
+        previousDeclarationsPath: null,
+        declarationRecords,
+        cleanup: () => rm(temporaryRoot, { recursive: true, force: true }),
+      });
+    }
     await readInventory(previousInventoryPath, 'Previous published API inventory');
     await readRegularUtf8(previousDeclarationsPath, 'Previous published declaration record');
     return Object.freeze({
@@ -434,6 +453,47 @@ export async function resolvePreviousPublishedApiInventory({
     await rm(temporaryRoot, { recursive: true, force: true });
     throw error;
   }
+}
+
+// A slim baseline has emitted names and signatures. Compare the shared
+// symbol fields and use the full declaration reports for signature changes.
+function projectComparableAbiInventory(inventory) {
+  return {
+    symbols: inventory.symbols.map(({ specifier, exportName, kind, replacement, removalCondition }) => ({
+      specifier,
+      exportName,
+      kind,
+      ...(replacement === undefined ? {} : { replacement, removalCondition }),
+    })),
+  };
+}
+
+async function compareCandidateWithBaseline({ packageName, version, packageRoot, baseline }) {
+  const [inventory, declarations] = await Promise.all([
+    readInventory(join(packageRoot, INVENTORY_PATH), 'Candidate API inventory'),
+    readRegularUtf8(join(packageRoot, DECLARATION_PATH), 'Candidate declaration record'),
+  ]);
+  const previous = baseline.declarationRecords ?? {
+    inventory: baseline.previousInventoryPath === null
+      ? null
+      : await readInventory(baseline.previousInventoryPath, 'Previous published API inventory'),
+    declarations: baseline.previousDeclarationsPath === null
+      ? null
+      : await readRegularUtf8(baseline.previousDeclarationsPath, 'Previous published declaration record'),
+  };
+  return comparePublicApiReleaseRecords({
+    packageName,
+    candidateVersion: version,
+    previousVersion: baseline.previousVersion,
+    previousInventory: baseline.declarationRecords === undefined
+      ? previous.inventory
+      : projectComparableAbiInventory(previous.inventory),
+    previousDeclarations: previous.declarations,
+    candidateInventory: baseline.declarationRecords === undefined
+      ? inventory
+      : projectComparableAbiInventory(inventory),
+    candidateDeclarations: declarations,
+  });
 }
 
 /**
@@ -486,29 +546,9 @@ export async function analyzeCurrentPublicApiForEditorial({
     env,
   });
   try {
-    const [candidateInventory, candidateDeclarations] = await Promise.all([
-      readInventory(join(resolvedPackageRoot, INVENTORY_PATH), 'Current source API inventory'),
-      readRegularUtf8(join(resolvedPackageRoot, DECLARATION_PATH), 'Current source declaration record'),
-    ]);
-    const comparison = baseline.previousInventoryPath === null || baseline.previousDeclarationsPath === null
-      ? comparePublicApiReleaseRecords({
-        packageName,
-        candidateVersion: sourceVersion,
-        previousVersion: null,
-        previousInventory: null,
-        candidateInventory,
-        previousDeclarations: null,
-        candidateDeclarations,
-      })
-      : comparePublicApiReleaseRecords({
-        packageName,
-        candidateVersion: sourceVersion,
-        previousVersion: baseline.previousVersion,
-        previousInventory: await readInventory(baseline.previousInventoryPath, 'Previous published API inventory'),
-        candidateInventory,
-        previousDeclarations: await readRegularUtf8(baseline.previousDeclarationsPath, 'Previous published declaration record'),
-        candidateDeclarations,
-      });
+    const comparison = await compareCandidateWithBaseline({
+      packageName, version: sourceVersion, packageRoot: resolvedPackageRoot, baseline,
+    });
     return Object.freeze({ sourceVersion, releaseChannel, comparison });
   } finally {
     await baseline.cleanup();
@@ -559,33 +599,8 @@ export async function preparePublicApiGovernance({
     } else {
       await runRepositoryApiGovernance({ repositoryRoot, options: governanceInput });
     }
-    const [candidateInventory, candidateDeclarations] = await Promise.all([
-      readInventory(join(resolvedPackageRoot, INVENTORY_PATH), 'Candidate API inventory'),
-      readRegularUtf8(join(resolvedPackageRoot, DECLARATION_PATH), 'Candidate declaration record'),
-    ]);
-    if (baseline.previousInventoryPath === null || baseline.previousDeclarationsPath === null) {
-      return comparePublicApiReleaseRecords({
-        packageName,
-        candidateVersion,
-        previousVersion: null,
-        previousInventory: null,
-        candidateInventory,
-        previousDeclarations: null,
-        candidateDeclarations,
-      });
-    }
-    const [previousInventory, previousDeclarations] = await Promise.all([
-      readInventory(baseline.previousInventoryPath, 'Previous published API inventory'),
-      readRegularUtf8(baseline.previousDeclarationsPath, 'Previous published declaration record'),
-    ]);
-    return comparePublicApiReleaseRecords({
-      packageName,
-      candidateVersion,
-      previousVersion: baseline.previousVersion,
-      previousInventory,
-      candidateInventory,
-      previousDeclarations,
-      candidateDeclarations,
+    return await compareCandidateWithBaseline({
+      packageName, version: candidateVersion, packageRoot: resolvedPackageRoot, baseline,
     });
   } finally {
     await baseline.cleanup();

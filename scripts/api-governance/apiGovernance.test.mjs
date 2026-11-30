@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -833,11 +833,17 @@ test('the plugin-sdk profile keeps an extracted final candidate check-only', asy
 
 test('the plugin-sdk profile verifies a packed candidate declaration graph without source files', async () => {
   const root = await createPackedPluginSdkFixture();
+  const governanceRecordsRoot = await mkdtemp(join(tmpdir(), 'happier-packed-governance-'));
   try {
+    for (const path of ['api-declarations.md', 'api-surface.json']) {
+      await rename(join(root, path), join(governanceRecordsRoot, path));
+    }
+    await cp(join(root, 'API.md'), join(governanceRecordsRoot, 'API.md'));
     const current = await runApiGovernance({
       profileId: 'plugin-sdk',
       packageRoot: root,
       packageRootKind: 'extracted-final-candidate',
+      governanceRecordsRoot,
       write: false,
       check: true,
     });
@@ -856,6 +862,7 @@ test('the plugin-sdk profile verifies a packed candidate declaration graph witho
       profileId: 'plugin-sdk',
       packageRoot: root,
       packageRootKind: 'extracted-final-candidate',
+      governanceRecordsRoot,
       write: false,
       check: true,
     });
@@ -874,12 +881,14 @@ test('the plugin-sdk profile verifies a packed candidate declaration graph witho
         profileId: 'plugin-sdk',
         packageRoot: root,
         packageRootKind: 'extracted-final-candidate',
+        governanceRecordsRoot,
         write: false,
         check: true,
       }),
       /inventory is missing emitted export \.:renamed:value[\s\S]*inventory has no emitted export \.:run:value/u,
     );
   } finally {
+    await rm(governanceRecordsRoot, { recursive: true, force: true });
     await rm(root, { recursive: true, force: true });
   }
 });

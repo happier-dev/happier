@@ -36,58 +36,9 @@ const PUBLICATION_REWRITABLE_EXAMPLE_DEPENDENCIES = new Set(
 // `.ts`, so each exception must be explicitly justified here.
 const SOURCE_DECLARATION_SIDECAR_ALLOWLIST = Object.freeze([]);
 
-const PUBLIC_AUTHORING_COMPANION_FILES = [
-  'README.md',
-  'API.md',
-  'api-declarations.md',
-  'api-surface.json',
-  'capability-matrix.json',
-];
-
-// The compact exported-name census (`API.md`) and the capability matrix are
-// committed. The inventory and declaration report are generated on demand: Git ignores them and `prepack` materializes them into
-// every published package.
-const COMMITTED_AUTHORING_COMPANION_FILES = ['README.md', 'API.md', 'capability-matrix.json'];
-
-const PACKAGE_SELECTED_GENERATED_RECORDS = Object.freeze([
-  Object.freeze({
-    packageRelativePath: 'packages/plugin-sdk',
-    packageName: '@happier-dev/plugin-sdk',
-    prepackMaterializers: Object.freeze([
-      'node ./scripts/apiSurfaceCli.mjs --materialize-source --write',
-      'node ../../scripts/api-governance/cli.mjs --profile plugin-sdk --write',
-    ]),
-    committedRecords: Object.freeze(['API.md', 'capability-matrix.json']),
-    records: Object.freeze([
-      'api-declarations.md',
-      'api-surface.json',
-    ]),
-  }),
-  Object.freeze({
-    packageRelativePath: 'packages/plugin-ui',
-    packageName: '@happier-dev/plugin-ui',
-    prepackMaterializers: Object.freeze([
-      'node ../../scripts/api-governance/cli.mjs --profile plugin-ui --write',
-    ]),
-    committedRecords: Object.freeze(['API.md']),
-    records: Object.freeze([
-      'api-declarations.md',
-      'api-surface.json',
-    ]),
-  }),
-  Object.freeze({
-    packageRelativePath: 'packages/sdk',
-    packageName: '@happier-dev/sdk',
-    prepackMaterializers: Object.freeze([
-      'node ../../scripts/api-governance/cli.mjs --profile sdk --write',
-    ]),
-    committedRecords: Object.freeze(['API.md']),
-    records: Object.freeze([
-      'api-declarations.md',
-      'api-surface.json',
-    ]),
-  }),
-]);
+const PUBLIC_AUTHORING_COMPANION_FILES = ['README.md', 'API.md', 'capability-matrix.json'];
+const GOVERNANCE_RECORDS = ['api-declarations.md', 'api-surface.json'];
+const PUBLIC_PACKAGES = ['plugin-sdk', 'plugin-ui', 'sdk'];
 
 function isExactPositivePackageFileEntry(entry) {
   return (
@@ -98,55 +49,6 @@ function isExactPositivePackageFileEntry(entry) {
     && !entry.split('/').some((segment) => !segment || segment === '.' || segment === '..')
     && !/[*?{}[\]]/u.test(entry)
   );
-}
-
-function runsExactShellStep(command, expectedStep) {
-  return typeof command === 'string'
-    && command.split('&&').some((step) => step.trim() === expectedStep);
-}
-
-function referencedPackageScripts(command) {
-  if (typeof command !== 'string') return [];
-  return [
-    ...command.matchAll(/--run-script=([a-z][a-z0-9:-]*)\b/gu),
-    ...command.matchAll(/(?:^|&&)\s*pnpm\s+-s\s+([a-z][a-z0-9:-]*)\b/gu),
-  ].map((match) => match[1]);
-}
-
-function reachablePackageScriptCommands(scripts, entrypoint) {
-  const visited = new Set();
-  const commands = [];
-
-  const visit = (scriptName) => {
-    if (visited.has(scriptName)) return;
-    visited.add(scriptName);
-    const command = scripts[scriptName];
-    if (typeof command !== 'string') return;
-    commands.push(Object.freeze({ scriptName, command }));
-    for (const referencedScript of referencedPackageScripts(command)) {
-      visit(referencedScript);
-    }
-  };
-
-  visit(entrypoint);
-  return commands;
-}
-
-function isGitTracked(repoRoot, relativePath) {
-  const result = spawnSync('git', ['ls-files', '--error-unmatch', '--', relativePath], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-  return result.status === 0;
-}
-
-// `--no-index` evaluates the exclude rules even for a path still in the index.
-function gitIgnoredPaths(repoRoot, relativePaths) {
-  const result = spawnSync('git', ['check-ignore', '--no-index', ...relativePaths], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-  return result.stdout.split('\n').map((line) => line.trim()).filter(Boolean).sort();
 }
 
 async function collectPublicExampleFiles(root, prefix = '') {
@@ -399,70 +301,39 @@ test('SDK package packs the public authoring inventory selected by its publicati
     .filter((entry) => entry.startsWith('examples/'))
     .sort((left, right) => left.localeCompare(right));
   assert.deepEqual(packedExampleFiles, expectedExampleFiles);
-  // Generated API records are ignored and exist only after prepack writes
-  // them, so this ignore-scripts pack of the checkout proves the committed
-  // companions; the records' prepack materialization is asserted separately.
-  for (const relativePath of COMMITTED_AUTHORING_COMPANION_FILES) {
-    assert.ok(
-      packedFiles.includes(relativePath),
-      `SDK tarball must include the public authoring companion ${relativePath}`,
-    );
+  for (const relativePath of PUBLIC_AUTHORING_COMPANION_FILES) {
+    assert.ok(packedFiles.includes(relativePath), `Plugin SDK tarball must contain ${relativePath}`);
   }
 });
 
-test('only the exported-name census is committed; generated API records are ignored and packed by prepack', async () => {
-  const repoRoot = resolve(packageRoot, '../..');
-  const insideWorkTree = spawnSync('git', ['rev-parse', '--show-toplevel'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-  if (insideWorkTree.status !== 0 || resolve(insideWorkTree.stdout.trim()) !== repoRoot) return;
-  if (!isGitTracked(repoRoot, 'packages/plugin-sdk/package.json')) return;
-
-  const committedPaths = PACKAGE_SELECTED_GENERATED_RECORDS.flatMap((packageRecord) => (
-    packageRecord.committedRecords.map((record) => `${packageRecord.packageRelativePath}/${record}`)
-  )).concat('packages/plugin-sdk/README.md');
-  const generatedPaths = PACKAGE_SELECTED_GENERATED_RECORDS.flatMap((packageRecord) => (
-    packageRecord.records.map((record) => `${packageRecord.packageRelativePath}/${record}`)
-  )).sort();
-  assert.deepEqual(
-    gitIgnoredPaths(repoRoot, committedPaths),
-    [],
-    'the committed exported-name census must stay reviewable in version control',
-  );
-  assert.deepEqual(
-    gitIgnoredPaths(repoRoot, generatedPaths),
-    generatedPaths,
-    'generated API records are produced on demand and must not be committed',
-  );
-
-  for (const packageRecord of PACKAGE_SELECTED_GENERATED_RECORDS) {
-    const packageJson = JSON.parse(await readFile(
-      join(repoRoot, packageRecord.packageRelativePath, 'package.json'),
-      'utf8',
-    ));
-    assert.equal(packageJson.name, packageRecord.packageName);
-    const published = [...packageRecord.committedRecords, ...packageRecord.records];
-    assert.deepEqual(
-      published.filter((record) => packageJson.files.includes(record)),
-      published,
-      `${packageRecord.packageName} must package every public API record`,
-    );
-
-    // `prepack` is the package's clean-checkout materialization contract: an
-    // ignored record reaches the tarball only because prepack writes it. It
-    // may enter the shared lock-owning wrapper before it delegates to a
-    // prepared script, so inspect that canonical script graph rather than
-    // duplicating writers on the root command. Do not execute it here.
-    const prepackGraph = reachablePackageScriptCommands(packageJson.scripts, 'prepack');
-    for (const materializer of packageRecord.prepackMaterializers) {
-      assert.ok(
-        prepackGraph.some(({ command }) => runsExactShellStep(command, materializer)),
-        `${packageRecord.packageName} prepack must run ${materializer} to materialize its generated records`,
-      );
+for (const packageName of PUBLIC_PACKAGES) {
+  test(`${packageName} packs author files and excludes generated governance records`, async () => {
+    const source = resolve(packageRoot, '..', packageName);
+    const manifest = JSON.parse(await readFile(join(source, 'package.json'), 'utf8'));
+    const root = await mkdtemp(join(tmpdir(), 'happier-sdk-pack-inventory-'));
+    try {
+      const declarationPaths = Object.values(manifest.exports)
+        .filter((entry) => typeof entry?.types === 'string')
+        .map((entry) => entry.types.slice(2));
+      const requiredFiles = [
+        'API.md',
+        ...declarationPaths,
+        ...(packageName === 'plugin-sdk' ? ['capability-matrix.json'] : []),
+      ];
+      await writeFixtureFile(root, 'package.json', JSON.stringify(manifest));
+      for (const path of [...requiredFiles, ...GOVERNANCE_RECORDS]) {
+        await writeFixtureFile(root, path, '');
+      }
+      const packedFiles = packInventory(root);
+      for (const path of requiredFiles) {
+        assert.ok(packedFiles.includes(path), `Missing ${path}`);
+      }
+      assert.deepEqual(packedFiles.filter((path) => GOVERNANCE_RECORDS.includes(path)), []);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
-  }
-});
+  });
+}
 
 test('SDK package boundary permits only explicitly allowlisted source declaration sidecars', async () => {
   const tsconfig = JSON.parse(await readFile(join(packageRoot, 'tsconfig.json'), 'utf8'));

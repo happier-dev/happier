@@ -463,8 +463,8 @@ async function preflightOutput(packageRoot, output) {
 
 /**
  * Only the compact exported-name census (`API.md`) is committed. The
- * declaration report and inventory are generated on demand (gitignored and
- * published by `prepack`), so they never count as drift: `--write` writes
+ * declaration report and inventory are gitignored and generated on demand
+ * for CI and release comparisons, so they never count as source drift: `--write` writes
  * every output, and a check writes only generated records, and only when a
  * same-run reader asks for them through `writeGenerated`.
  */
@@ -663,7 +663,7 @@ async function runEntrypointDeclarationProfile(profile, options) {
 async function runPluginSdkProfile(profile, options) {
   const packageRoot = resolve(options.packageRoot ?? join(REPOSITORY_ROOT, profile.packageRoot));
   if (options.sourcePrepared === true) {
-    return runPackedPluginSdkProfile(profile, { ...options, packageRoot });
+    return checkPackedDeclarationProfile(profile, { ...options, packageRoot });
   }
   if (options.packageRoot === undefined && options.packageRootKind !== undefined) {
     throw new Error('Plugin SDK packageRootKind requires an explicit packageRoot');
@@ -671,7 +671,7 @@ async function runPluginSdkProfile(profile, options) {
   if (options.packageRoot !== undefined) {
     const packageRootKind = options.packageRootKind ?? 'extracted-final-candidate';
     if (packageRootKind === 'extracted-final-candidate') {
-      return runPackedPluginSdkProfile(profile, options);
+      return checkPackedDeclarationProfile(profile, options);
     }
     if (packageRootKind !== 'source-complete-publication-sandbox') {
       throw new Error(`Unknown Plugin SDK packageRootKind: ${packageRootKind}`);
@@ -686,41 +686,71 @@ async function runPluginSdkProfile(profile, options) {
   return Object.freeze({ ...report, profileId: profile.id });
 }
 
+/** Rebuilds the ABI baseline from declarations in a slim published package. */
+export async function readPackedPublicApiRecords({ packageName, packageRoot }) {
+  const profile = Object.values(API_GOVERNANCE_PROFILES).find((candidate) => candidate.packageName === packageName);
+  if (!profile) throw new Error(`No public declaration profile for ${packageName}`);
+  const packageJson = await readJson(join(packageRoot, 'package.json'), 'published package manifest');
+  if (packageJson.name !== packageName) {
+    throw new Error(`Published API governance expected ${packageName}`);
+  }
+  const emitted = projectPreparedDeclarationSurface({
+    packageRoot,
+    packageJson,
+    title: profile.declarationTitle,
+    bundledDependencies: packageJson.bundledDependencies ?? [],
+    excludedEntrypointRoots: profile.excludedEntrypointRoots,
+  });
+  return {
+    inventory: projectEntrypointInventory({ packageName, ...emitted }),
+    declarations: emitted.declarationReport,
+  };
+}
+
 /**
- * A packed plugin-sdk candidate has declarations and tracked records but not
- * author source or package-local generators. Verify it through the same shared
- * emitted graph so release validation cannot accidentally re-enter source.
+ * Compares exact shipped declarations with the records generated before pack.
+ * Direct check callers may also verify a legacy package that carries its own
+ * governance inputs.
  */
-async function runPackedPluginSdkProfile(profile, options) {
+async function checkPackedDeclarationProfile(profile, options) {
   if (options.write) {
     throw new Error('Packed plugin-sdk declaration verification is check-only');
   }
   const packageRoot = resolve(options.packageRoot);
-  const packageJson = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
+  const recordsRoot = options.governanceRecordsRoot ?? packageRoot;
+  const packageJson = await readJson(join(packageRoot, 'package.json'), 'packed package manifest');
   if (packageJson.name !== profile.packageName) {
     throw new Error(`Packed API governance profile ${profile.id} expected ${profile.packageName}`);
   }
   const inventory = await readJson(
-    join(packageRoot, 'api-surface.json'),
-    'packed public API inventory',
+    join(recordsRoot, 'api-surface.json'),
+    'prepared public API inventory',
   );
   const emitted = projectPreparedDeclarationSurface({
     packageRoot,
     packageJson,
     title: profile.declarationTitle,
     bundledDependencies: packageJson.bundledDependencies ?? [],
+    excludedEntrypointRoots: profile.excludedEntrypointRoots,
   });
   assertInventoryMatchesPreparedDeclarationSurface({
     inventory,
     entrypoints: emitted.entrypoints,
     rows: emitted.rows,
   });
-  const output = await preflightOutput(packageRoot, {
+  const output = await preflightOutput(recordsRoot, {
     owner: 'publicDeclarationReport',
-    absolutePath: join(packageRoot, 'api-declarations.md'),
+    absolutePath: join(recordsRoot, 'api-declarations.md'),
     relativePath: 'api-declarations.md',
     contents: emitted.declarationReport,
   });
+  if (options.governanceRecordsRoot !== undefined) {
+    const packedApi = await readFile(join(packageRoot, 'API.md'), 'utf8');
+    const preparedApi = await readFile(join(recordsRoot, 'API.md'), 'utf8');
+    if (packedApi !== preparedApi) {
+      throw new Error('Packed API.md differs from the prepared public API census');
+    }
+  }
   return Object.freeze({
     profileId: profile.id,
     mode: 'check',
@@ -755,6 +785,9 @@ export async function runApiGovernance(options) {
     throw new Error('--write and --check are mutually exclusive');
   }
   assertPublicationOptions(options);
+  if (options.packageRootKind === 'extracted-final-candidate' && options.governanceRecordsRoot !== undefined) {
+    return checkPackedDeclarationProfile(profile, options);
+  }
   if (profile.kind === 'plugin-sdk') return runPluginSdkProfile(profile, options);
   if (profile.kind === 'entrypoint-declarations') {
     if (!options.write) return runEntrypointDeclarationProfile(profile, options);

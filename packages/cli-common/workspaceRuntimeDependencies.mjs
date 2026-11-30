@@ -96,9 +96,9 @@ export function isPrepublicationAuthorPackage(rawPackageJson) {
 
 /**
  * Public SDK API-governance records that are generated on demand and never
- * committed (W3 ruling c, 2026-09-24). The npm tarball receives them from the
- * package's `prepack`; runtime bundles neither copy nor declare them, and the
- * binary artifact finalizer strips them. This is the one list both consult.
+ * committed. The npm publication gate excludes them. Runtime bundles also
+ * filter them from older package inventories, and the binary artifact finalizer
+ * strips any copies. These paths share this list.
  * `capability-matrix.json` and `API.md` are committed runtime/author assets and
  * are deliberately absent.
  */
