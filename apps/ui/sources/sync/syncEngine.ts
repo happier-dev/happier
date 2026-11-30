@@ -4502,6 +4502,17 @@ class Sync {
                                 ? initialPage : undefined
                         ));
                     }
+                    // A newer metadata push can retire the rotation caller's read. The exact
+                    // hydration that admits the same link releases its fence and queues the page.
+                    const fencedAuthority = this.externalSessionTranscriptFenceAuthorityKeyBySessionId.get(normalized);
+                    if (fencedAuthority && publishedSession
+                        && (!options?.authority || this.isServerAccountSessionAuthorityCurrent(options.authority))
+                        && fencedAuthority === externalSessionTranscriptAuthorityKey(
+                            this.resolveTranscriptAuthority(publishedSession, readExternalSessionLinkFromSession(publishedSession)),
+                        )) {
+                        this.externalSessionTranscriptFenceAuthorityKeyBySessionId.delete(normalized);
+                        this.getOrCreateMessagesSync(normalized).invalidate();
+                    }
                     if (DEBUG_SESSION_HYDRATE) {
                         const hasEncryption = result.session?.encryptionMode === 'plain'
                             ? false
@@ -14933,14 +14944,7 @@ class Sync {
                 },
             );
             if (hydration.kind !== 'available' || !shouldContinue()) return;
-            const messages = this.getOrCreateMessagesSync(binding.sessionId);
-            // A relink clears the fence and queues the read in applySessions. Rotation
-            // keeps the same link, so confirmed hydration releases its fence here.
-            if (this.isExternalSessionTranscriptAuthorityFenced(binding.sessionId, expectedAuthorityKey)) {
-                this.externalSessionTranscriptFenceAuthorityKeyBySessionId.delete(binding.sessionId);
-                messages.invalidate();
-            }
-            await messages.awaitQueue();
+            await this.getOrCreateMessagesSync(binding.sessionId).awaitQueue();
             return;
         }
         if (decision.reason === 'source_unavailable') {

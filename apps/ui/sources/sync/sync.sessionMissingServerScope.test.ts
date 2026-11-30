@@ -7101,10 +7101,11 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
     });
 
     it.each([
-        { scenario: 'same-link rotation', relinked: false },
-        { scenario: 'replacement link', relinked: true },
-    ])('fences a replaced source before rehydrating and atomically applies the new source for $scenario', async ({ relinked }) => {
-        const sessionId = `direct_session_refresh_replaced_source_${relinked}`;
+        { scenario: 'same-link rotation', relinked: false, superseded: false },
+        { scenario: 'replacement link', relinked: true, superseded: false },
+        { scenario: 'same-link rotation with superseded hydration', relinked: false, superseded: true },
+    ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded }) => {
+        const sessionId = `direct_session_refresh_replaced_source_${scenario.replaceAll(' ', '_')}`;
         storage.getState().applySessions([{
             ...createExternalSession(sessionId),
             serverId: getActiveServerSnapshot().serverId,
@@ -7192,7 +7193,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             kind: 'source_discontinuity',
         });
 
-        resolveHydration(Response.json({
+        const createHydrationResponse = () => Response.json({
             session: {
                 ...replacementSession,
                 encryptionMode: 'plain',
@@ -7202,8 +7203,30 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 agentState: null,
                 share: null,
             },
-        }));
-        await sourceReplacement;
+        });
+        if (superseded) {
+            let resolveNewerHydration!: (response: Response) => void;
+            requestMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {
+                resolveNewerHydration = resolve;
+            }));
+            // A newer metadata revision starts a fresh exact read without hydrating messages itself.
+            const newerHydration = sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                fresh: true,
+                hydrateMessages: false,
+            });
+            await vi.waitFor(() => expect(requestMock).toHaveBeenCalledTimes(2));
+            resolveHydration(createHydrationResponse());
+            await sourceReplacement;
+            expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(1);
+            expect((sync as any).getExternalSessionTailCursor(sessionId)).toBeNull();
+
+            resolveNewerHydration(createHydrationResponse());
+            await expect(newerHydration).resolves.toMatchObject({ kind: 'available' });
+            await (sync as any).getOrCreateMessagesSync(sessionId).awaitQueue();
+        } else {
+            resolveHydration(createHydrationResponse());
+            await sourceReplacement;
+        }
 
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2);
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenLastCalledWith(expect.objectContaining({
