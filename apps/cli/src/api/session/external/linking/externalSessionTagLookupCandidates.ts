@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
 
 import type {
   ExternalSessionsAgentId,
@@ -120,7 +121,7 @@ export function resolveExternalSessionTagLookupCandidates(
     candidates.push(predecessor);
   }
 
-  if (candidates.length > 4) {
+  if (candidates.length > SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2) {
     throw new Error('External-session tag lookup exceeds the wire limit');
   }
   return candidates as [

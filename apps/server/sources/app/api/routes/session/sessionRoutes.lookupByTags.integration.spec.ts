@@ -43,6 +43,35 @@ describe("sessionRoutes lookup by tags (integration)", () => {
         ]);
     });
 
+    it("returns a full Browse page through one account-scoped indexed lookup", async () => {
+        const owner = await db.account.create({ data: { publicKey: "pk-lookup-page-owner", encryptionMode: "e2ee" } });
+        const other = await db.account.create({ data: { publicKey: "pk-lookup-page-other", encryptionMode: "e2ee" } });
+        const tags = Array.from({ length: 50 }, (_, index) => `direct:v1:${index.toString(16).padStart(64, "0")}`);
+        await db.session.createMany({ data: [
+            ...tags.map((tag, index) => ({
+                accountId: owner.id,
+                tag: index % 2 === 0 ? tag : `creation-${index}`,
+                externalIdentityTag: index % 2 === 0 ? null : tag,
+                metadata: "encrypted-metadata",
+            })),
+            { accountId: other.id, tag: tags[0]!, metadata: "other-account-metadata" },
+        ] });
+        const ids = await db.session.findMany({ where: { accountId: owner.id }, orderBy: { tag: "asc" }, select: { id: true } });
+        await withAuthenticatedTestApp(
+            (app) => sessionRoutes(app as Parameters<typeof sessionRoutes>[0]),
+            async (app) => {
+                const response = await app.inject({
+                    method: "POST", url: "/v2/sessions/lookup-by-tags",
+                    headers: { "x-test-user-id": owner.id },
+                    payload: { matchExternalIdentity: true, tags },
+                });
+                expect(response.statusCode).toBe(200);
+                expect(response.json().externalIdentities.map((identity: { sessionId: string }) => identity.sessionId))
+                    .toEqual(ids.map(({ id }) => id));
+            },
+        );
+    });
+
     it("returns every matching active or archived account-owned session without mutating it", async () => {
         const owner = await db.account.create({
             data: {

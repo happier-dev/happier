@@ -7,10 +7,14 @@ import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accou
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { getSessionTranscript } from './getSessionTranscript';
+import { annotateExternalSessionCandidates } from '@/session/actions/externalSessions/candidateAnnotations';
+import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
+import { resolveExternalSessionsSourceKey } from '@happier-dev/protocol';
 import { createPluginSessionsInventory, type PluginSessionsInventoryParams } from './pluginSessionsInventory';
 
 const sessionId = 'c123456789012345678901234';
 const currentnessPath = '/v1/account/encryption/currentness';
+const lookupPath = '/v2/sessions/lookup-by-tags';
 
 // OWNER-RULINGS 2026-11-16 "Remove overbuilt re-reads": reading a transcript or a plugin Session
 // summary is a read, so it borrows the held, push-updated Account observation. Only HTTP and the
@@ -24,6 +28,9 @@ async function withHeldObservation(run: (count: (path: string) => number) => Pro
     if (path === currentnessPath) {
       response.end(JSON.stringify(AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
         updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null })));
+    } else if (path === lookupPath && request.method === 'POST') {
+      request.resume();
+      response.end(JSON.stringify({ sessions: [], externalIdentities: [] }));
     } else if (path === `/v2/sessions/${sessionId}`) {
       response.end(JSON.stringify(V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({
         id: sessionId, encryptionMode: 'plain', metadata: '{}',
@@ -58,6 +65,24 @@ const token = 'session-read-held-fixture';
 const credentials = { token, encryption: null } as const;
 
 describe('Session reads borrow the held Account observation', () => {
+  it('annotates each full Browse page with one indexed lookup and no fresh currentness read', async () => {
+    await withHeldObservation(async count => {
+      const source = { kind: 'codexHome', home: 'user' } as const;
+      const limit = EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates.maxItems;
+      for (let page = 0; page < 2; page += 1) {
+        const candidates = Array.from({ length: limit }, (_, index) => ({
+          remoteSessionId: `native-${page}-${index}`, updatedAtMs: index,
+        }));
+        await expect(annotateExternalSessionCandidates({
+          credentials, machineId: 'machine-held', agentId: 'codex', source, candidates,
+          sourceKeyOwner: { sourceKey: resolveExternalSessionsSourceKey(source)!, resolveSourceKey: resolveExternalSessionsSourceKey },
+        })).resolves.toEqual({ candidates, annotationsIncomplete: false });
+      }
+      expect.soft(count(lookupPath)).toBe(2);
+      expect(count(currentnessPath)).toBe(0);
+    });
+  });
+
   it('reads transcripts without a fresh currentness witness per read', async () => {
     await withHeldObservation(async count => {
       for (let index = 0; index < 3; index += 1) {

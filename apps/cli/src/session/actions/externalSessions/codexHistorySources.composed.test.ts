@@ -52,9 +52,9 @@ vi.mock('@/persistence', async (original) => ({ ...await original<typeof import(
     readSettings: async () => ({ memory: { v: 1, enabledAtMs: 1 } }),
     readStoredCredentials: async () => ({ token: 'fixture-token', encryption: null }),
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async (original) => ({
-    ...await original<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-    fetchAccountEncryptionCurrentness: async () => ({ mode: 'plain' as const }),
+vi.mock('@/api/client/accountEncryptionCurrentness', async (original) => ({
+    ...await original<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+    fetchAccountEncryptionCurrentnessFromServer: async () => ({ mode: 'plain' as const }),
 }));
 vi.mock('@/session/transport/http/sessionsHttp', async (original) => ({
     ...await original<typeof import('@/session/transport/http/sessionsHttp')>(),

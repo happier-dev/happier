@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Server, Socket } from "socket.io";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, createSessionSubagentCustodyKeyV1 } from "@happier-dev/protocol";
 import { decodeBase64 } from "privacy-kit";
+import { SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 } from "@happier-dev/protocol/sessions/control/contract";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionCreateOrLoadRoute } from "@/app/api/routes/session/registerSessionCreateOrLoadRoute";
@@ -156,9 +157,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
         const app = createAuthenticatedTestApp();
         registerSessionLookupByTagsRoute(app);
         await app.ready();
+        const tags = Array.from({ length: SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 - 1 }, () => randomUUID());
+        tags.push(session.tag);
         const read = async () => {
             const response = await app.inject({ method: "POST", url: "/v2/sessions/lookup-by-tags",
-                headers: { "x-test-user-id": owner.id, "x-happier-account-stored-content-protocol": "2" }, payload: { tags: [session.tag] } });
+                headers: { "x-test-user-id": owner.id, "x-happier-account-stored-content-protocol": "2" }, payload: { tags, matchExternalIdentity: true } });
             return { status: response.statusCode, body: response.json() as unknown };
         };
         let committed = false;

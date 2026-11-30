@@ -3,6 +3,7 @@ import { MachineDeletedSessionLifecycleReasonSchema } from '../metadata/sessionD
 import { createSessionSystemSessionV1Schema } from '../metadata/systemSessionV1.js';
 export { createSessionSystemSessionV1Schema, SessionSystemSessionV1Schema, readSystemSessionMetadataFromMetadata, isHiddenSystemSession, buildSystemSessionMetadataV1, type SessionSystemSessionV1 } from '../metadata/systemSessionV1.js';
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
+import { EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS } from '../external/candidatePageLimit.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { ConnectedServiceBindingsV2Schema } from '../../connect/connectedServiceBindings.js';
@@ -541,8 +542,15 @@ export const V2SessionListRowSchema = lazyZodSchema(() => z.looseObject({
   })));
 export type V2SessionListRow = z.infer<typeof V2SessionListRowSchema>;
 
+/** Ordinary lookups also cover one external conversation's canonical and released tag aliases. */
 export const SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2 = 4;
+export const SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 =
+  EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS * SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2;
 export const SESSION_LOOKUP_BY_TAGS_TAG_MAX_CODE_UNITS_V2 = 256;
+
+export function resolveSessionLookupByTagsLimitV2(matchExternalIdentity: boolean): number {
+  return matchExternalIdentity ? SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 : SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2;
+}
 
 const SessionLookupTagV2Schema = lazyZodSchema(() => z
   .string().check(z.minLength(1), maxCodeUnits(SESSION_LOOKUP_BY_TAGS_TAG_MAX_CODE_UNITS_V2)));
@@ -559,7 +567,7 @@ export type { SessionExternalIdentityTagV1 } from './externalIdentityTagV1.js';
 
 export const SessionLookupByTagsRequestV2Schema = lazyZodSchema(() => z.strictObject({
     tags: z
-      .array(SessionLookupTagV2Schema).check(z.minLength(1), z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2), z.refine((tags) => new Set(tags).size === tags.length, {
+      .array(SessionLookupTagV2Schema).check(z.minLength(1), z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2), z.refine((tags) => new Set(tags).size === tags.length, {
         message: 'Session lookup tags must be unique',
       })),
     /**
@@ -568,7 +576,9 @@ export const SessionLookupByTagsRequestV2Schema = lazyZodSchema(() => z.strictOb
      * keeps the released tag-only lookup.
      */
     matchExternalIdentity: z.optional(z.literal(true)),
-  }));
+  }).check(z.refine(({ matchExternalIdentity, tags }) =>
+    tags.length <= resolveSessionLookupByTagsLimitV2(matchExternalIdentity === true),
+    { path: ['tags'], message: 'Too many tags for a creation-tag lookup' })));
 export type SessionLookupByTagsRequestV2 = z.infer<typeof SessionLookupByTagsRequestV2Schema>;
 
 /** Why one returned row matched an external-identity lookup. */
@@ -582,10 +592,12 @@ export const SessionLookupExternalIdentityV2Schema = lazyZodSchema(() => z.stric
 export type SessionLookupExternalIdentityV2 = z.infer<typeof SessionLookupExternalIdentityV2Schema>;
 
 export const SessionLookupByTagsResponseV2Schema = lazyZodSchema(() => z.strictObject({
-    sessions: z.array(V2SessionRecordSchema).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2)),
+    sessions: z.array(V2SessionRecordSchema).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2)),
     /** Present exactly when the request set `matchExternalIdentity`; one entry per returned row. */
-    externalIdentities: z.optional(z.array(SessionLookupExternalIdentityV2Schema).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2))),
-  }));
+    externalIdentities: z.optional(z.array(SessionLookupExternalIdentityV2Schema).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2))),
+  }).check(z.refine(({ externalIdentities, sessions }) =>
+    sessions.length <= resolveSessionLookupByTagsLimitV2(externalIdentities !== undefined),
+    { path: ['sessions'], message: 'Too many Sessions for a creation-tag lookup' })));
 export type SessionLookupByTagsResponseV2 = z.infer<typeof SessionLookupByTagsResponseV2Schema>;
 
 /**

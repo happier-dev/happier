@@ -54,9 +54,9 @@ vi.mock('@/persistence', async (importOriginal) => ({
     readSettings: async () => ({ memory: { v: 1, enabledAtMs: 1 } }),
     readStoredCredentials: async () => ({ token: 'fixture-token', encryption: null }),
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-    fetchAccountEncryptionCurrentness: async ({ signal }: { signal?: AbortSignal }) => {
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+    fetchAccountEncryptionCurrentnessFromServer: async ({ signal }: { signal?: AbortSignal }) => {
         fixture.cancelDuringAnnotation?.();
         if (fixture.cancelDuringAnnotation) fixture.annotationSignalAborted = signal?.aborted === true;
         return { mode: 'plain' as const };

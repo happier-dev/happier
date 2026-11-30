@@ -1872,7 +1872,10 @@ indexed by each Machine's daemon backfill, and until that completes
 flag `matchExternalIdentity` and the response field `externalIdentities`.
 Without the flag the route answers exactly the creation-tag lookup, so its
 other callers (voice history, workflow and CLI session lookups) never receive
-an identity-only row. `PATCH /v2/sessions/:id` gains a strict
+an identity-only row. Browse supplies one page of identity aliases in a single
+request. The extended tag limit is the daemon's admitted Browse page size
+multiplied by the bounded alias count per conversation. Ordinary creation-tag
+lookups retain their four-tag limit. `PATCH /v2/sessions/:id` gains a strict
 `{ externalIdentityTag }` body mode (claim, or same-Session replace; another
 Session's identity is a typed 409). Older strict development servers reject
 both additions; Protocol, server and CLI load together. No predecessor adapter

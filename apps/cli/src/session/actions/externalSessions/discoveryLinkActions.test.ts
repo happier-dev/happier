@@ -48,14 +48,17 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => {
     };
 });
 
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => {
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => {
     const actual = await importOriginal<
-        typeof import('@/api/client/connectedServiceCredentialApi')
+        typeof import('@/api/client/accountEncryptionCurrentness')
     >();
     return {
         ...actual,
         fetchAccountEncryptionCurrentness: (
             ...args: Parameters<typeof actual.fetchAccountEncryptionCurrentness>
+        ) => fetchAccountEncryptionCurrentnessMock(...args),
+        fetchAccountEncryptionCurrentnessFromServer: (
+            ...args: Parameters<typeof actual.fetchAccountEncryptionCurrentnessFromServer>
         ) => fetchAccountEncryptionCurrentnessMock(...args),
     };
 });

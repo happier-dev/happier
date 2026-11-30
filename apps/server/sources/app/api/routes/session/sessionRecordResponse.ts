@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { V2SessionRecordSchema, V2SessionByIdResponseSchema, SessionLookupByTagsResponseV2Schema, SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
+import { V2SessionRecordSchema, V2SessionByIdResponseSchema, SessionLookupByTagsResponseV2Schema, SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionReadBatchDetailV1Schema, type SessionReadBatchDetailV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import type { SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { orderAsDeclared } from '@/app/api/utils/enableSchemaValidation';
@@ -15,7 +15,7 @@ const recordResponse = z.safeExtend(V2SessionRecordSchema, {
 });
 const byIdResponse = z.safeExtend(V2SessionByIdResponseSchema, { session: recordResponse });
 const lookupResponse = z.safeExtend(SessionLookupByTagsResponseV2Schema, {
-    sessions: z.array(recordResponse).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2)),
+    sessions: z.array(recordResponse).check(z.maxLength(SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2)),
 });
 const batchDetailResponse = z.union([
     z.safeExtend(SessionReadBatchDetailV1Schema._zod.def.options[0], { body: byIdResponse }),

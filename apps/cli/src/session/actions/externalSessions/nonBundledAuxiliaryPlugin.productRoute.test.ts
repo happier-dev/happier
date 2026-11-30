@@ -92,11 +92,13 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
   getOrCreateSessionByTag: (...args: unknown[]) => getOrCreateSessionByTagMock(...args),
 }));
 
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => ({
   ...await importOriginal<
-    typeof import('@/api/client/connectedServiceCredentialApi')
+    typeof import('@/api/client/accountEncryptionCurrentness')
   >(),
   fetchAccountEncryptionCurrentness: (...args: unknown[]) =>
+    fetchAccountEncryptionCurrentnessMock(...args),
+  fetchAccountEncryptionCurrentnessFromServer: (...args: unknown[]) =>
     fetchAccountEncryptionCurrentnessMock(...args),
 }));
 

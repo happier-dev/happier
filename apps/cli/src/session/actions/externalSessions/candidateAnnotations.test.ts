@@ -227,7 +227,7 @@ describe('annotateExternalSessionCandidates', () => {
         });
     });
 
-    it('splits the served page into indexed tag lookups inside the wire limit and never scans Session pages', async () => {
+    it('looks up the served page in one batch and never scans Session pages', async () => {
         fetchSessionsPageMock.mockReset();
         lookupSessionsByTagsMock.mockReset();
         lookupSessionsByTagsMock.mockImplementation(async ({ tags }: { tags: readonly string[] }) => ({
@@ -257,7 +257,7 @@ describe('annotateExternalSessionCandidates', () => {
 
         const requestedTags = lookupSessionsByTagsMock.mock.calls
             .map((call) => (call[0] as { tags: readonly string[] }).tags);
-        expect(requestedTags.map((tags) => tags.length)).toEqual([4, 1]);
+        expect(requestedTags.map((tags) => tags.length)).toEqual([5]);
         expect(requestedTags.flat()).toEqual(Array.from({ length: 5 }, (_unused, index) => (
             canonicalCandidateLookupTag({
                 machineId: 'machine-1',

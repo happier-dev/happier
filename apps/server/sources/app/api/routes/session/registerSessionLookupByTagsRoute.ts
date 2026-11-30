@@ -1,6 +1,6 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { resolveSessionLookupByTagsLimitV2, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { z } from "zod/mini";
 import { projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 
@@ -56,7 +56,7 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                         tag: { in: tags },
                     },
                 orderBy: { tag: "asc" },
-                take: SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2,
+                take: resolveSessionLookupByTagsLimitV2(matchExternalIdentity),
                 select: withSessionContentSelect({
                     ...createV2SessionOwnerRowSelect(request.userId),
                     tag: true,
@@ -90,6 +90,7 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                 const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, sessions);
                 const ruleReadStates = await loadSessionRuleReadStatesInTx(tx, { accountId: userId,
                     authentication: readSessionAccessAuthenticationFromRequest(request), rows: sessions });
+                const matchedTags = matchExternalIdentity ? new Set(tags) : null;
                 return reply.serializer(JSON.stringify).send(parseProjectedSessionLookupResponse({
                     sessions: sessions.map((session) =>
                         mapV2SessionOwnerRow(
@@ -99,12 +100,12 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                             failureSequences,
                             ruleReadStates,
                         )),
-                    ...(matchExternalIdentity
+                    ...(matchedTags
                         ? {
                             externalIdentities: sessions.map((session) => ({
                                 sessionId: session.id,
                                 externalIdentityTag: session.externalIdentityTag,
-                                tagMatched: tags.includes(session.tag),
+                                tagMatched: matchedTags.has(session.tag),
                             })),
                         }
                         : {}),

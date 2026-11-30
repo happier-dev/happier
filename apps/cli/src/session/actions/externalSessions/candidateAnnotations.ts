@@ -1,5 +1,5 @@
 import { readExternalHistoryImportV1FromMetadata, readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
 import type { ExternalSessionCandidateV1, ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol';
 
 import { resolveExternalSessionTagLookupCandidates } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
@@ -9,7 +9,7 @@ import {
     type RawSessionListRow,
 } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveExternalSessionCandidateIdentityKey } from './candidateQuery';
 
 type CandidateAnnotation = Readonly<{
@@ -147,13 +147,12 @@ type AnnotationGroupState = Readonly<{
 
 type AnnotationDependencies = Readonly<{
     decryptMetadata: typeof tryDecryptSessionOwnerMetadataView;
-    getAccountEncryptionCurrentness?: typeof fetchAccountEncryptionCurrentness;
+    getAccountEncryptionCurrentness?: typeof readAccountEncryptionCurrentnessForRead;
     lookupByTags?: typeof lookupSessionsByTags;
 }>;
 
 const annotationDependencies: AnnotationDependencies = {
     decryptMetadata: tryDecryptSessionOwnerMetadataView,
-    getAccountEncryptionCurrentness: fetchAccountEncryptionCurrentness,
 };
 
 const candidateIdentityKey = (candidate: ExternalSessionCandidateV1) =>
@@ -227,20 +226,21 @@ export async function annotateExternalSessionCandidateGroups(
         const lookupByTags = dependencies.lookupByTags ?? lookupSessionsByTags;
         const lookupPage = (offset: number) => lookupByTags({
             token: params.credentials.token,
-            tags: tags.slice(offset, offset + SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2),
+            tags: tags.slice(offset, offset + SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2),
             matchExternalIdentity: true,
             ...(params.signal === undefined ? {} : { signal: params.signal }),
         });
         // The authenticated lookup is independent of how this Account opens
         // returned metadata. Decode only after both reads have settled.
         const [{ mode }, firstPage] = await Promise.all([
-            (dependencies.getAccountEncryptionCurrentness ?? fetchAccountEncryptionCurrentness)({
+            (dependencies.getAccountEncryptionCurrentness ?? readAccountEncryptionCurrentnessForRead)({
                 token: params.credentials.token,
+                credentials: params.credentials,
                 ...(params.signal === undefined ? {} : { signal: params.signal }),
             }),
             lookupPage(0),
         ]);
-        for (let offset = 0; offset < tags.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2) {
+        for (let offset = 0; offset < tags.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2) {
             if (offset !== 0) throwIfAnnotationCancelled(params.signal);
             const lookup = offset === 0 ? firstPage : await lookupPage(offset);
             if (lookup.state === 'unavailable') return result(true);
