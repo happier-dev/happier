@@ -27,6 +27,13 @@ function connectFixtureClient(request: { endpoint: { socketPath: string }; maxFr
     maxFrameBytes: request.maxFrameBytes, requestTimeoutMs: request.requestTimeoutMs, signal: options?.signal });
 }
 
+function versionResult(version: string): PluginProcessResult {
+  return {
+    termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } },
+    stdout: new TextEncoder().encode(version), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+  };
+}
+
 const osBoundary = vi.hoisted(() => ({ home: '' }));
 vi.mock('node:os', async importOriginal => {
   const os = await importOriginal<typeof import('node:os')>();
@@ -407,8 +414,9 @@ describe('createCodexSharedAppServer', () => {
       return { async waitForExit() { return (await this.wait()).termination; }, wait: () => exited,
         dispose: async () => { await peer?.close(); finish(result); } };
     });
+    const resolveCodex = vi.fn(async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' } }));
     const exec = { withSpawnAdmission: admitTestExecSpawn, prepareNativeSocketDirectory: prepareTestNativeSocketDirectory,
-      systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' } }) },
+      systemTools: { resolve: resolveCodex },
       clients: { connectJsonRpc: connectFixtureClient }, run: async () => result, spawn,
     } as unknown as ExecService;
     const server = await createCodexSharedAppServer({ exec, logger, processEnv, platform: 'linux' });
@@ -426,6 +434,7 @@ describe('createCodexSharedAppServer', () => {
             ? [fields.phase] : []);
         expect(phases).toEqual(Array.from({ length: index + 1 }, () => ['initialize_reply', 'initialize']).flat());
       }
+      expect(resolveCodex).toHaveBeenCalledTimes(1);
       expect(spawn).toHaveBeenCalledTimes(1);
       const launchPhases = logger.debug.mock.calls.flatMap(([message, fields]) =>
         message === 'Codex startup phase' && (fields?.phase === 'config_env_materialization' || fields?.phase === 'app_server_spawn')
@@ -741,12 +750,12 @@ describe('createCodexSharedAppServer', () => {
       exec: {
         withSpawnAdmission: admitTestExecSpawn, prepareNativeSocketDirectory: prepareTestNativeSocketDirectory,
         systemTools: { resolve: vi.fn(async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' } })) },
+        run: async () => versionResult('codex-cli 0.131.0'),
         spawn,
       } as never,
       processEnv: { HOME: '/home/test' },
       platform: 'linux',
       dependencies: {
-        readCodexVersion: async () => 'codex-cli 0.131.0',
         createRuntimeDirectory: async () => '/tmp/happier-codex-private',
         waitForSocket,
         removeRuntimeDirectory,
@@ -799,11 +808,11 @@ describe('createCodexSharedAppServer', () => {
   ] as const)('uses the first safe shared app-server release on %s: %s', async (platform, version, expected) => {
     const spawn = vi.fn();
     const server = await createCodexSharedAppServer({
-      exec: { withSpawnAdmission: admitTestExecSpawn, prepareNativeSocketDirectory: prepareTestNativeSocketDirectory, systemTools: { resolve: vi.fn() }, spawn } as never,
+      exec: { withSpawnAdmission: admitTestExecSpawn, prepareNativeSocketDirectory: prepareTestNativeSocketDirectory, systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' } }) },
+        run: async () => versionResult(version), spawn } as never,
       processEnv: {},
       platform,
       dependencies: {
-        readCodexVersion: async () => version,
         createRuntimeDirectory: async () => '/tmp/happier-codex-version-gate',
         removeRuntimeDirectory: async () => undefined,
       },
