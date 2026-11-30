@@ -1151,9 +1151,18 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
 
     // Draft updates are immutable. The exact accepted snapshot is clean even
     // when an optional editor field is explicitly undefined (not strict JSON).
-    const definitionHasChanges = React.useCallback((candidate: WorkflowEditorDraft | null) => candidate !== null && candidate !== (savedDraftRef.current ?? initialDraftBaselineRef.current)
-        && !workflowEditorSnapshotsEqual(candidate, savedDraftRef.current ?? initialDraftBaselineRef.current), []);
-    const definitionDraftDirty = useWorkflowEditorSelector(draftStore, definitionHasChanges);
+    const definitionHasChangesAgainst = (candidate: WorkflowEditorDraft | null, baseline: WorkflowEditorDraft | null) =>
+        candidate !== null && candidate !== baseline && !workflowEditorSnapshotsEqual(candidate, baseline);
+    const definitionHasChanges = React.useCallback(
+        (candidate: WorkflowEditorDraft | null) => definitionHasChangesAgainst(candidate, savedDraftRef.current ?? initialDraftBaselineRef.current),
+        [],
+    );
+    const definitionBaseline = savedDraftRef.current ?? initialDraftBaselineRef.current;
+    const selectDefinitionDraftDirty = React.useMemo(
+        () => (candidate: WorkflowEditorDraft | null) => definitionHasChangesAgainst(candidate, definitionBaseline),
+        [definitionBaseline],
+    );
+    const definitionDraftDirty = useWorkflowEditorSelector(draftStore, selectDefinitionDraftDirty);
     const descriptionDraftDirty = description !== savedDescriptionRef.current;
     const projectTargetDirty = saved !== null && !pluginJsonValuesEqual(projectTarget, savedProjectTargetRef.current);
 
@@ -2237,6 +2246,80 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const triggerIncomplete = React.useMemo(() => ({ state: triggers.incomplete, onChange: triggers.updateIncomplete,
         onRemove: (clientId: string) => { void onUndoAddedTrigger(clientId); } }),
         [triggers.incomplete, triggers.updateIncomplete, onUndoAddedTrigger]);
+    const startContext = definitionDraftSeed?.startContext;
+    const savedDefinitionId = saved?.definitionId;
+    const triggerBodyProps = React.useMemo(() => {
+        if (!canManagePersonalTriggers || draftId === null || !accessResolved || contentScopeKey !== accountScopeKey) return null;
+        // One trigger owner, two presentations: the When card (Steps) and the When clause (Sentence).
+        const section = {
+            accountLifetime: props.accountLifetime,
+            testIDPrefix: 'workflow-editor',
+            startContext,
+            workflowDefinitionId: savedDefinitionId,
+            set: triggers.set,
+            draft: triggers.draft,
+            onEditSeedApplied: onTriggerEditSeedApplied,
+            onChangeDraft: onChangeTriggerDraft,
+            status: triggers.status,
+            onRetry: triggers.retry,
+            whereTarget: projectTarget,
+            whereSummary: formatWorkflowWhereSummary({ target: projectTarget, machineName, machineHomeDir }),
+            inputs: triggerInputs,
+            stepsUnsaved: definitionDraftDirty,
+            incomplete: triggerIncomplete,
+        } satisfies React.ComponentProps<typeof WorkflowTriggerSection>;
+        const triggerRows = projectWorkflowTriggerRows(triggers.set, triggers.draft);
+        const dispatch = readWorkflowTriggerDispatch(triggers.set, triggers.draft);
+        const supportsPostSummary = supportsWorkflowTriggerPostSummaryV1(triggerRows.map((row) => row.trigger));
+        return {
+            onSave: saveFromUi,
+            triggersSummary: triggers.summary,
+            ...(triggerRows.length === 0 ? {} : {
+                triggerDispatch: {
+                    priority: dispatch.priority,
+                    maxActiveRuns: dispatch.maxActiveRuns,
+                    ...(supportsPostSummary ? { postSummaryToSource: dispatch.postSummaryToSource } : {}),
+                    onChange: onChangeTriggerDispatch,
+                },
+            }),
+            onAddTriggerWhen,
+            hasTriggerRow: triggers.hasTriggerRow,
+            canUndoAddedTrigger,
+            onUndoAddedTrigger,
+            resultDecides: formatTriggerResultDecides(triggerRows.map((row) => row.trigger)),
+            triggersSection: <WorkflowEditorTriggerSection draftStore={bodyDraftStore} {...section} />,
+            triggersSentence: <WorkflowEditorTriggerSection draftStore={bodyDraftStore} {...section} presentation="sentence" />,
+        };
+    }, [
+        accessResolved,
+        accountScopeKey,
+        bodyDraftStore,
+        canManagePersonalTriggers,
+        canUndoAddedTrigger,
+        contentScopeKey,
+        definitionDraftDirty,
+        draftId,
+        machineHomeDir,
+        machineName,
+        onAddTriggerWhen,
+        onChangeTriggerDispatch,
+        onChangeTriggerDraft,
+        onTriggerEditSeedApplied,
+        onUndoAddedTrigger,
+        projectTarget,
+        props.accountLifetime,
+        saveFromUi,
+        savedDefinitionId,
+        startContext,
+        triggerIncomplete,
+        triggerInputs,
+        triggers.draft,
+        triggers.hasTriggerRow,
+        triggers.retry,
+        triggers.set,
+        triggers.status,
+        triggers.summary,
+    ]);
 
     // The private seed this editor opened belongs to another Account now. There
     // is no id to re-open it under this one and no honest way to keep showing
@@ -2300,77 +2383,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             />
         );
     }
-
-    const startContext = definitionDraftSeed?.startContext;
-    const savedDefinitionId = saved?.definitionId;
-    const triggerBodyProps = React.useMemo(() => {
-        if (!canManagePersonalTriggers) return null;
-        // One trigger owner, two presentations: the When card (Steps) and the When clause (Sentence).
-        const section = {
-            accountLifetime: props.accountLifetime,
-            testIDPrefix: 'workflow-editor',
-            startContext,
-            workflowDefinitionId: savedDefinitionId,
-            set: triggers.set,
-            draft: triggers.draft,
-            onEditSeedApplied: onTriggerEditSeedApplied,
-            onChangeDraft: onChangeTriggerDraft,
-            status: triggers.status,
-            onRetry: triggers.retry,
-            whereTarget: projectTarget,
-            whereSummary: formatWorkflowWhereSummary({ target: projectTarget, machineName, machineHomeDir }),
-            inputs: triggerInputs,
-            stepsUnsaved: definitionDraftDirty,
-            incomplete: triggerIncomplete,
-        } satisfies React.ComponentProps<typeof WorkflowTriggerSection>;
-        const triggerRows = projectWorkflowTriggerRows(triggers.set, triggers.draft);
-        const dispatch = readWorkflowTriggerDispatch(triggers.set, triggers.draft);
-        const supportsPostSummary = supportsWorkflowTriggerPostSummaryV1(triggerRows.map((row) => row.trigger));
-        return {
-            onSave: saveFromUi,
-            triggersSummary: triggers.summary,
-            ...(triggerRows.length === 0 ? {} : {
-                triggerDispatch: {
-                    priority: dispatch.priority,
-                    maxActiveRuns: dispatch.maxActiveRuns,
-                    ...(supportsPostSummary ? { postSummaryToSource: dispatch.postSummaryToSource } : {}),
-                    onChange: onChangeTriggerDispatch,
-                },
-            }),
-            onAddTriggerWhen,
-            hasTriggerRow: triggers.hasTriggerRow,
-            canUndoAddedTrigger,
-            onUndoAddedTrigger,
-            resultDecides: formatTriggerResultDecides(triggerRows.map((row) => row.trigger)),
-            triggersSection: <WorkflowEditorTriggerSection draftStore={bodyDraftStore} {...section} />,
-            triggersSentence: <WorkflowEditorTriggerSection draftStore={bodyDraftStore} {...section} presentation="sentence" />,
-        };
-    }, [
-        bodyDraftStore,
-        canManagePersonalTriggers,
-        canUndoAddedTrigger,
-        definitionDraftDirty,
-        machineHomeDir,
-        machineName,
-        onAddTriggerWhen,
-        onChangeTriggerDispatch,
-        onChangeTriggerDraft,
-        onTriggerEditSeedApplied,
-        onUndoAddedTrigger,
-        projectTarget,
-        props.accountLifetime,
-        saveFromUi,
-        savedDefinitionId,
-        startContext,
-        triggerIncomplete,
-        triggerInputs,
-        triggers.draft,
-        triggers.hasTriggerRow,
-        triggers.retry,
-        triggers.set,
-        triggers.status,
-        triggers.summary,
-    ]);
 
     return (
         <WorkflowEventValueContext.Provider value={eventValueContext}>
