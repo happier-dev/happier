@@ -73,14 +73,14 @@ export function createActionAutomationInvocationV1(args: ActionAutomationContinu
       publication ??= (async () => {
         // A terminal Skip of every after row also completes this invocation;
         // an outer prepared reference must never publish its older selection.
-        if (current.selection.after.length === 0 || findActionSpec(current.actionId)?.completion) return;
+        if (!result.ok || current.selection.after.length === 0 || findActionSpec(current.actionId)?.completion) return;
         const requestId = context.actionRequestId;
         if (!requestId) return;
         const originRunId = readActionWorkflowOriginRunIdV1(context);
         const machineId = readActionAutomationExecutionMachineV1(context);
         const event: ActionSettlementV1 = {
           v: 1, kind: 'action', actionId: current.actionId, requestId, phase: 'after', occurredAt: Date.now(),
-          status: result.ok ? 'succeeded' : 'failed', outcome: result.ok ? 'succeeded' : 'failed', ...(!result.ok ? { errorCode: result.errorCode } : {}),
+          status: 'succeeded', outcome: 'succeeded',
           subjects: current.selection.subjects,
           ...(originRunId ? { originRunId } : {}),
           ...(machineId ? { machineId } : {}),

@@ -209,8 +209,9 @@ describe('createActionExecutor execution interception', () => {
     } finally { port.dispose(); }
   });
 
-  it.each(['after-only', 'known-empty', 'unavailable'] as const)('retains the admitted %s snapshot through an ordinary human approval', async mode => {
+  it.each(['after-only', 'after-failed', 'known-empty', 'unavailable'] as const)('retains the admitted %s snapshot through an ordinary human approval', async mode => {
     let storedRequest: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null = null;
+    const hasAfter = mode === 'after-only' || mode === 'after-failed';
     const events: ActionSettlementV1[] = [];
     const row = {
       automationId: 'review', triggerId: 'after', triggerRevision: 1, workflowId: 'review-workflow', workflowRevision: 1,
@@ -218,7 +219,7 @@ describe('createActionExecutor execution interception', () => {
     };
     const port = createActionAutomationPortV1({ accountId: 'actor', seed: async () => {
       if (mode === 'unavailable') throw Object.assign(new Error('unavailable'), { code: 'seed_unavailable' });
-      return { v: 1, rows: mode === 'after-only' ? [row] : [] };
+      return { v: 1, rows: hasAfter ? [row] : [] };
     }, settle: async ({ event }) => { events.push(event); } });
     let effects = 0;
     const writes: string[] = [];
@@ -228,7 +229,12 @@ describe('createActionExecutor execution interception', () => {
       approvalsGet: async () => storedRequest,
       approvalsUpdate: async ({ request }) => { storedRequest = request; writes.push(request.status); return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,
-      homeDomainAction: async () => { effects++; return { ok: false, errorCode: 'forbidden', error: 'forbidden' }; },
+      homeDomainAction: async () => {
+        effects++;
+        return mode === 'after-only'
+          ? { name: 'private-name', firstName: null, lastName: null, timestamp: 1 }
+          : { ok: false, errorCode: 'forbidden', error: 'forbidden' };
+      },
     });
     try {
       const pending = await executor.execute('account.name.set', { name: 'private-name' }, {
@@ -241,18 +247,19 @@ describe('createActionExecutor execution interception', () => {
       if (mode === 'unavailable') expect(pending.automationNotices)
         .toEqual([{ code: 'action_automations_not_checked', reason: 'seed_unavailable' }]);
       expect(events).toEqual([]);
-      port.apply({ automationId: 'review', rows: mode === 'after-only' ? [] : [row] });
+      port.apply({ automationId: 'review', rows: hasAfter ? [] : [row] });
       const decided = await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' }, {
         surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
         serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'actor',
       });
-      expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { errorCode: 'forbidden' } } });
+      if (mode === 'after-only') expect(decided).toMatchObject({ ok: true, result: { status: 'executed' } });
+      else expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { errorCode: 'forbidden' } } });
       expect(effects).toBe(1);
       if (mode === 'after-only') expect(events).toMatchObject([
-        { requestId: 'original-request', actionId: 'account.name.set', status: 'failed' },
+        { requestId: 'original-request', actionId: 'account.name.set', status: 'succeeded' },
       ]);
       expect(events).toHaveLength(mode === 'after-only' ? 1 : 0);
-      expect(writes).toEqual(['approved', 'executing', 'failed']);
+      expect(writes).toEqual(['approved', 'executing', mode === 'after-only' ? 'executed' : 'failed']);
       if (mode === 'unavailable') {
         const notices = [{ code: 'action_automations_not_checked', reason: 'seed_unavailable' }];
         expect(decided.automationNotices).toEqual(notices);

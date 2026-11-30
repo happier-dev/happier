@@ -370,7 +370,7 @@ describe('Approval profile subject admission', () => {
   });
 });
 
-it.each(['plain', 'e2ee'] as const)('retains selected private Only-when matching for both phases without another definition read (%s)', async mode => {
+it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their Action phase (%s)', async mode => {
   const actionId = 'notifications.notify_me';
   const workflowId = '11111111-1111-4111-8111-111111111111';
   const rows = ['before', 'after'].map(phase => ({ automationId: 'own', triggerId: phase,
@@ -409,8 +409,9 @@ it.each(['plain', 'e2ee'] as const)('retains selected private Only-when matching
   const unexpectedWrite = async (): Promise<never> => { throw new Error('Matching performs no write'); };
   let retainedRow: AutomationDefinitionDetail | null = stored;
   let liveEncryptionReads = 0;
+  let disclosureEncryption = current;
   const actions = createAccountWorkflowTriggerActions({
-    resolveEncryption: async () => { liveEncryptionReads++; return current; },
+    resolveEncryption: async () => { liveEncryptionReads++; return disclosureEncryption; },
     resolveReadEncryption: async () => current,
     randomBytes: length => new Uint8Array(length).fill(1), newId: () => 'unused',
     resolveWorkflow: async () => { workflowReads++; return { definition: WorkflowDefinitionV1Schema.parse({ version: 1,
@@ -434,6 +435,7 @@ it.each(['plain', 'e2ee'] as const)('retains selected private Only-when matching
   expect(sent).toEqual([]);
   const selection = await http.select({ actionId, input: {}, context, prepareMatching: checks.prepareMatching });
   expect(workflowReads).toBe(0);
+  expect(definitionReads).toBe(1);
   const invocation = createActionAutomationInvocationV1({ actionId, context, selection, port: http });
   const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
     createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId, actionArgs: { message: 'Approved notice' },
@@ -456,36 +458,27 @@ it.each(['plain', 'e2ee'] as const)('retains selected private Only-when matching
     actionId, { ...context, actionAutomationAdmission: invocation }, { ...http, prepareMatching: checks.prepareMatching });
   expect(await restored.actionAutomationAdmission!.settle({ ok: true })).toEqual({ ok: true });
   expect(sent).toEqual([]);
-  expect(definitionReads).toBe(1);
-  const failedContext = { actionRequestId: 'failed-request', defaultSessionMachineId: 'machine' };
-  const failedSelection = await http.select({ actionId, input: {}, context: failedContext, prepareMatching: checks.prepareMatching });
-  const failed = createActionAutomationInvocationV1({ actionId, context: failedContext, selection: failedSelection, port: http });
-  await failed.settle({ ok: false, errorCode: 'target_unavailable', error: 'unavailable' });
-  expect(sent).toEqual([expect.objectContaining({ evidence: expect.objectContaining({ outcome: 'failed' }),
-    triggers: [{ automationId: 'own', triggerId: 'after', triggerRevision: 1 }] })]);
   expect(definitionReads).toBe(2);
-  retainedRow = { ...stored, triggers: [] };
-  const cold = restoreApprovalAutomaticContextV1({ automaticChecks: createApprovalAutomaticChecksV1(selection, false) },
-    actionId, { actionRequestId: 'cold-request', actionAutomationAdmission: invocation }, { ...http, prepareMatching: checks.prepareMatching });
-  expect(await cold.actionAutomationAdmission!.settle({ ok: false, errorCode: 'target_unavailable', error: 'unavailable' }))
-    .toMatchObject({ automationNotices: [expect.objectContaining({ reason: 'triggerNotFound' })] });
-  expect(sent).toHaveLength(1);
-  expect(definitionReads).toBe(3);
   retainedRow = { ...stored, triggers: [...stored.triggers, { ...stored.triggers[0]!, id: 'unrelated',
     triggerDefinitionEnvelope: 'unavailable unrelated private content' }] };
   http.apply({ automationId: 'own', rows: [selection.after[0]!] });
   const afterContext = { actionRequestId: 'after-only-request', defaultSessionMachineId: 'machine' };
   const afterOnly = await http.select({ actionId, input: {}, context: afterContext, prepareMatching: checks.prepareMatching });
   expect(afterOnly.before).toEqual([]);
-  // A later removal cannot rewrite the already admitted private matching snapshot.
-  retainedRow = { ...stored, triggers: [] };
+  expect(definitionReads).toBe(2);
   const afterInvocation = createActionAutomationInvocationV1({ actionId, context: afterContext, selection: afterOnly, port: http });
-  await afterInvocation.settle({ ok: false, errorCode: 'target_unavailable', error: 'unavailable' });
-  expect(sent).toHaveLength(2);
-  expect(definitionReads).toBe(4);
+  const failure = { ok: false as const, errorCode: 'target_unavailable', error: 'unavailable' };
+  expect(await afterInvocation.settle(failure)).toEqual(failure);
+  expect(definitionReads).toBe(2);
+  expect(sent).toEqual([]);
   expect(workflowReads).toBe(0);
 
   const replayPort = { ...http, prepareMatching: checks.prepareMatching };
+  const restoredAfterOnly = restoreApprovalAutomaticContextV1(
+    { automaticChecks: createApprovalAutomaticChecksV1(afterOnly, false) },
+    actionId, { ...afterContext, actionRequestId: 'restored-after-only' }, replayPort);
+  expect(await restoredAfterOnly.actionAutomationAdmission!.settle(failure)).toEqual(failure);
+  expect(definitionReads).toBe(2);
   const continuationAfterRemoval = createAutomaticApprovalContinuation({ actionAutomations: replayPort }, async () => null);
   for (const [row, reason] of [[{ ...stored, triggers: [] }, 'triggerNotFound'], [null, 'automationNotFound']] as const) {
     retainedRow = row;
@@ -496,7 +489,7 @@ it.each(['plain', 'e2ee'] as const)('retains selected private Only-when matching
         details: { kind: 'automatic_check_start_refusal', automationId: 'own', triggerId: 'before', reason } },
     });
   }
-  expect(sent).toHaveLength(2);
+  expect(sent).toEqual([]);
 
   retainedRow = stored;
   const readsBeforeIndexedInvocation = definitionReads;
@@ -508,11 +501,24 @@ it.each(['plain', 'e2ee'] as const)('retains selected private Only-when matching
     ownDefinitionEnvelope: JSON.parse(afterTrigger.triggerDefinitionEnvelope!) }] });
   const indexedContext = { actionRequestId: 'indexed-request', defaultSessionMachineId: 'machine' };
   const indexed = await http.select({ actionId, input: {}, context: indexedContext, prepareMatching: checks.prepareMatching });
-  await createActionAutomationInvocationV1({ actionId, context: indexedContext, selection: indexed, port: http })
-    .settle({ ok: false, errorCode: 'target_unavailable', error: 'unavailable' });
-  expect(sent).toHaveLength(3);
+  const indexedInvocation = createActionAutomationInvocationV1({ actionId, context: indexedContext, selection: indexed, port: http });
+  expect(liveEncryptionReads).toBe(encryptionReadsBeforeIndexedInvocation);
+  await indexedInvocation.settle({ ok: true });
+  // The encrypted After predicate matches a failure, so this success opens it without dispatching.
+  expect(sent).toEqual([]);
   expect(definitionReads - readsBeforeIndexedInvocation).toBe(0);
   expect(liveEncryptionReads - encryptionReadsBeforeIndexedInvocation).toBe(1);
+
+  if (current.witness.mode === 'e2ee' && 'material' in current) {
+    const rotatedContext = { ...indexedContext, actionRequestId: 'rotated-after-key' };
+    const selection = await http.select({ actionId, input: {}, context: rotatedContext, prepareMatching: checks.prepareMatching });
+    disclosureEncryption = { ...current, witness: { ...current.witness, contentKeyFingerprint: 'rotated' } };
+    const invocation = createActionAutomationInvocationV1({ actionId, context: rotatedContext, selection, port: http });
+    expect(await invocation.settle({ ok: true })).toMatchObject({
+      ok: true, automationNotices: [expect.objectContaining({ reason: 'content_unavailable', triggerId: 'after' })],
+    });
+    expect(sent).toEqual([]);
+  }
 });
 
 it.each([true, false])('admits shared Action checks for the actor through Workflow content (filtered=%s)', async filtered => {
@@ -557,15 +563,17 @@ it.each([true, false])('admits shared Action checks for the actor through Workfl
     subjects: [{ role: 'operand', subject }], prepareMatching: checks.prepareMatching });
   const current = { ...selection, after: selection.after.map(row => ({ ...row, consent: { status: 'current' as const, row: actor } })) };
   expect(current.after).toHaveLength(1);
+  expect(workflowContentReads).toBe(0);
   const invocation = createActionAutomationInvocationV1({ actionId: source.actionIds[0]!, selection: current, context, port: http });
   expect(await invocation.settle({ ok: true })).toEqual({ ok: true });
   expect(sent).toHaveLength(filtered ? 0 : 1);
+  if (!filtered) expect(sent[0]).toMatchObject({
+    triggers: [{ automationId: 'actor-consent', triggerId: 'consent', triggerRevision: 1 }], evidence: { outcome: 'succeeded' },
+  });
   const failed = createActionAutomationInvocationV1({ actionId: source.actionIds[0]!, selection: current,
     context: { ...context, actionRequestId: 'failed-shared-request' }, port: http });
   await failed.settle({ ok: false, errorCode: 'target_unavailable', error: 'unavailable' });
-  expect(sent).toHaveLength(filtered ? 1 : 2);
-  expect(sent.at(-1)).toMatchObject({ triggers: [{ automationId: 'actor-consent', triggerId: 'consent', triggerRevision: 1 }],
-    evidence: { outcome: 'failed' } });
+  expect(sent).toHaveLength(filtered ? 0 : 1);
   expect(reads).toBe(0);
   expect(workflowContentReads).toBe(1);
 });

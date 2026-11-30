@@ -87,7 +87,8 @@ import {
 } from '../../deployments/healthCheckSourceV1.js';
 import { canonicalizeAutomationSessionLifecycleStructuralConfiguration, projectAutomationSessionLifecycleStructuralConfiguration } from '../../automations/automationSessionLifecycle.js';
 import { AutomationActionTriggerSchema, AutomationActionTriggerDefinitionEnvelopeV1Schema, projectAutomationActionTriggerStructuralV1, type AutomationActionTrigger } from '../../automations/automationActionTriggerV1.js';
-import { unavailableActionAutomationMatchingV1 } from './actionAutomationAdmission.js';
+import { unavailableActionAutomationMatchingV1, type ActionAutomationSelectionV1 } from './actionAutomationAdmission.js';
+import { actionAutomationTriggerKeyV1 } from '../../approvals/approvalAutomaticChecks.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import type { AutomationStoredContentEnvelopeV1 } from '../../automations/automationStoredContentEnvelopeV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -1247,8 +1248,23 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     (await withAccountWitness(write, params.resolveEncryption)).result;
   return { ...actions,
     prepareActionMatching: accountId => async (selection, context) => {
-      try { return await readWithAccountWitness(owner => owner.prepareActionMatching(accountId)(selection, context)); }
-      catch (error) { return unavailableActionAutomationMatchingV1(readActionErrorCodeV1(error) ?? 'action_failed'); }
+      const prepare = async (phaseSelection: ActionAutomationSelectionV1) => {
+        try { return await readWithAccountWitness(owner => owner.prepareActionMatching(accountId)(phaseSelection, context)); }
+        catch (error) { return unavailableActionAutomationMatchingV1(readActionErrorCodeV1(error) ?? 'action_failed'); }
+      };
+      const unavailable = unavailableActionAutomationMatchingV1('content_unavailable');
+      const before = selection.before.length ? await prepare({ ...selection, after: [] }) : unavailable;
+      const retainedAfter = new Map(selection.after.map(ref => [actionAutomationTriggerKeyV1(ref), ref]));
+      return async (evidence, selected) => {
+        if (evidence.phase === 'before') return before(evidence, selected);
+        const after = selected.flatMap(row => {
+          const ref = retainedAfter.get(actionAutomationTriggerKeyV1(row));
+          return ref?.triggerRevision === row.triggerRevision ? [ref] : [];
+        });
+        // After content opens under its own disclosure witness when settlement needs it.
+        const match = after.length ? await prepare({ ...selection, before: [], after }) : unavailable;
+        return match(evidence, selected);
+      };
     },
     list: (raw, caller) => readWithAccountWitness(owner => owner.list(raw, caller)),
     listSubjects: raw => readWithAccountWitness(owner => owner.listSubjects(raw)),

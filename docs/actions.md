@@ -6829,8 +6829,11 @@ phase declaration covers the trigger's whole Action set, and its payload retains
 the actual invoked `actionId`. The declaration projects the canonical safe
 `AutomationActionRunEvidenceV1Schema`: a reference such as `path: ['requestId']`
 reads invocation provenance, while raw input, output and exception text have no
-declared path. After evidence includes its terminal status. The trigger owner
-supplies the same declaration to stored, intended and inline validation.
+declared path. After evidence includes its terminal status. An Action that
+settles directly opens private After-trigger content and publishes the After
+event only after it succeeds. Actions with native completion use their own
+terminal event. The trigger owner supplies the same declaration to stored,
+intended and inline validation.
 
 Action admission skips the Action-trigger index when a ready Home feature snapshot
 reports `workflows` disabled or omits its enabled bit. When the snapshot is
