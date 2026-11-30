@@ -14861,11 +14861,14 @@ class Sync {
                 },
             );
             if (hydration.kind !== 'available' || !shouldContinue()) return;
-            // The hydration ALREADY enqueued this Session's canonical messages sync unit,
-            // which is the one owner of transcript rehydration. Awaiting that queue keeps
-            // the replacement read to a single pass; a direct `fetchMessages` here raced
-            // the enqueued unit and produced a second, competing source read.
-            await this.getOrCreateMessagesSync(binding.sessionId).awaitQueue();
+            const messages = this.getOrCreateMessagesSync(binding.sessionId);
+            // A relink clears the fence and queues the read in applySessions. Rotation
+            // keeps the same link, so confirmed hydration releases its fence here.
+            if (this.isExternalSessionTranscriptAuthorityFenced(binding.sessionId, expectedAuthorityKey)) {
+                this.externalSessionTranscriptFenceAuthorityKeyBySessionId.delete(binding.sessionId);
+                messages.invalidate();
+            }
+            await messages.awaitQueue();
             return;
         }
         if (decision.reason === 'source_unavailable') {

@@ -7035,22 +7035,28 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         }
     });
 
-    it('fences a replaced source before rehydrating and atomically replaces only after the new source succeeds', async () => {
-        const sessionId = 'direct_session_refresh_replaced_source';
+    it.each([
+        { scenario: 'same-link rotation', relinked: false },
+        { scenario: 'replacement link', relinked: true },
+    ])('fences a replaced source before rehydrating and atomically applies the new source for $scenario', async ({ relinked }) => {
+        const sessionId = `direct_session_refresh_replaced_source_${relinked}`;
         storage.getState().applySessions([{
             ...createExternalSession(sessionId),
             serverId: getActiveServerSnapshot().serverId,
         }]);
         const replacementSession = createExternalSession(sessionId);
-        const replacementMetadata = replacementSession.metadata as NonNullable<Session['metadata']>;
-        replacementSession.metadata = {
-            ...replacementMetadata,
-            externalSessionV1: {
-                ...replacementMetadata.externalSessionV1!,
-                remoteSessionId: 'vendor-session-2',
-                linkedAtMs: 2,
-            },
-        };
+        const replacementRemoteSessionId = relinked ? 'vendor-session-2' : 'vendor-session-1';
+        if (relinked) {
+            const replacementMetadata = replacementSession.metadata as NonNullable<Session['metadata']>;
+            replacementSession.metadata = {
+                ...replacementMetadata,
+                externalSessionV1: {
+                    ...replacementMetadata.externalSessionV1!,
+                    remoteSessionId: replacementRemoteSessionId,
+                    linkedAtMs: 2,
+                },
+            };
+        }
         machineExternalSessionTranscriptPageMock
             .mockResolvedValueOnce({
                 ok: true,
@@ -7137,7 +7143,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2);
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenLastCalledWith(expect.objectContaining({
             machineId: 'machine-1',
-            remoteSessionId: 'vendor-session-2',
+            remoteSessionId: replacementRemoteSessionId,
         }), expect.anything());
         const sessionMessages = storage.getState().sessionMessages[sessionId];
         const orderedTexts = (sessionMessages?.messageIdsOldestFirst ?? [])
