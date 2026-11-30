@@ -1654,8 +1654,9 @@ async function runHostedSessionRuntime(
     machineId = initializedApiContext.machineId;
     const runtimeSessionApi: InitializeBackendRunSessionOptions['api'] = {
       getOrCreateSession: (options) => initializationApi.getOrCreateSession(options),
-      sessionSyncClient: (sessionRow) => {
+      sessionSyncClient: (sessionRow, options) => {
         return initializationApi.sessionSyncClient(sessionRow, {
+          ...options,
           initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
             sessionId: sessionRow.id,
             agentRuntimeApplicability: runtimeActivityApplicability,

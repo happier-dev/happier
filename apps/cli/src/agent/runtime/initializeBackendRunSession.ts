@@ -1,3 +1,5 @@
+import { isAbsolute } from 'node:path'
+
 import type { ApiClient } from '@/api/api'
 import { logger } from '@/ui/logger'
 import type { ApiSessionClient } from '@/api/session/sessionClient'
@@ -384,7 +386,16 @@ export async function initializeBackendRunSession(
     })
     throwIfAborted()
     recordStartupPhase('attach_material')
-    const session = await opts.api.sessionSyncClient(baseSession, opts.sessionClientOptions)
+    // The client binds its RPC workspace at construction, before the stored
+    // metadata is reconciled. Carry the prepared launch path when the saved
+    // path is only a placeholder or this attach already replaced the workspace.
+    const workingDirectory = isAbsolute(opts.metadata.path ?? '')
+      && (attachMetadataIdentityPolicy === 'replace_with_runtime_identity' || !isAbsolute(baseSession.metadata?.path ?? ''))
+      ? opts.metadata.path
+      : undefined
+    const session = await opts.api.sessionSyncClient(baseSession, workingDirectory
+      ? { ...opts.sessionClientOptions, workingDirectory }
+      : opts.sessionClientOptions)
     opts.configureSessionClient?.(session)
     recordStartupPhase('session_client')
 

@@ -30,6 +30,7 @@ type DeferredStartupBootstrapDeps = Readonly<{
 
 export type DeferredStartupSessionClientOptions = Pick<
     ApiSessionClientOptions,
+    | 'workingDirectory'
     | 'initialRegisteredSessionStateFieldMutations'
     | 'durableMutationDeliveryInitiallyActive'
     | 'transformSessionInputBeforeCommit'
@@ -225,8 +226,9 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
             > & Pick<DeferredStartupBackendApi, 'sessionSyncClient'> = {
                 getOrCreateSession: (options) =>
                     initializedApiContext.api.getOrCreateSession(options),
-                sessionSyncClient: (sessionRow) =>
+                sessionSyncClient: (sessionRow, options) =>
                     initializedApiContext.api.sessionSyncClient(sessionRow, {
+                        ...options,
                         initialRegisteredSessionStateFieldMutations:
                             params.createInitialRegisteredSessionStateFieldMutations?.(
                                 sessionRow.id,

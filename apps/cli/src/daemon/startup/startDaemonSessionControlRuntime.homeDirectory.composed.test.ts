@@ -1,4 +1,5 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -11,6 +12,7 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 import { resolvePreparedSessionDirectory } from './resolvePreparedSessionDirectory';
 import { executeNativeSessionDirectoryPreparation } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
+import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The listener and HTTP are transport boundaries; admission, custody, path
@@ -26,7 +28,11 @@ vi.mock('undici', async importOriginal => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); boundary.control = null; });
 afterAll(() => pluginReloadController.shutdown());
 
-it.each(['owner', 'requester'] as const)('launches a copied child with stored home shorthand and rejects a foreign cwd (%s)', async actor => {
+it.each([
+    { actor: 'owner', directoryKind: 'home' },
+    { actor: 'requester', directoryKind: 'home' },
+    { actor: 'owner', directoryKind: 'managed' },
+] as const)('starts a child in its admitted $directoryKind directory and confines its launch ($actor)', async ({ actor, directoryKind }) => {
     const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, {
         manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch', hostAccess: { required: [{
             id: 'native-process', capability: 'process', reason: 'Run the native Agent fixture',
@@ -60,7 +66,16 @@ it.each(['owner', 'requester'] as const)('launches a copied child with stored ho
         approvedNewDirectoryCreation: false,
     });
     if (!preparedDirectory.ok) throw new Error('Copied child directory preparation failed');
-    h.tracked.runnerAgentInvocationContext = { ...h.tracked.runnerAgentInvocationContext!, cwd: preparedDirectory.directory };
+    let childDirectory = preparedDirectory.directory;
+    if (directoryKind === 'managed') {
+        const managed = createManagedSessionDirectories({ activeServerDir: h.cwd });
+        const { directory } = managed.prepareForCreation({ sessionCreationTag: 'no-folder-bot' });
+        const allocated = await managed.prepareForSpawn({ directory, sessionCreationTag: 'no-folder-bot',
+            existingSessionId: h.sessionId, existingSessionCreationTag: 'no-folder-bot', freshSessionCreation: true });
+        if (!allocated.ok) throw new Error('Managed Bot directory preparation failed');
+        childDirectory = allocated.directory;
+    }
+    h.tracked.runnerAgentInvocationContext = { ...h.tracked.runnerAgentInvocationContext!, cwd: childDirectory };
     const invocationId = 'copied-child-first-input';
     const services = await prepareRunnerDaemonPluginServices({ invocationId, signal: h.signal,
         local: createUnavailablePluginServices(), dispatch: async operation => {
@@ -69,7 +84,7 @@ it.each(['owner', 'requester'] as const)('launches a copied child with stored ho
             if (response.result.kind !== 'plugin_services.result_v1') throw new Error('Missing PluginServices result');
             return decodeRunnerDaemonPluginServiceWireValueV1(response.result.value);
         } });
-    const resolved = await services.exec.systemTools.resolve({ toolId: 'native-cli', purpose: 'Start copied child', cwd: h.cwd });
+    const resolved = await services.exec.systemTools.resolve({ toolId: 'native-cli', purpose: 'Start child', cwd: childDirectory });
     const nativeLaunch = issueAgentNativeLaunchQualifierForHost(services.exec);
     const result = await services.exec.run({ executable: resolved.executable, args: ['--version'],
         cwd: { root: 'workspace', relativePath: '' } }, { nativeLaunch });
@@ -77,9 +92,14 @@ it.each(['owner', 'requester'] as const)('launches a copied child with stored ho
     expect(new TextDecoder().decode(result.stdout)).toMatch(/^git version /);
     expect(preparedDirectory.directory).toBe(h.cwd);
     expect(h.accountReads()).not.toContain('Bearer custodian-token');
-    const foreignCwd = `${h.cwd}-sibling`;
+    const foreignCwd = `${childDirectory}-sibling`;
     await mkdir(foreignCwd);
     await expect(services.exec.run({ executable: resolved.executable, args: ['--version'], cwd: foreignCwd }, { nativeLaunch }))
         .rejects.toMatchObject({ code: 'outside_root' });
+    if (directoryKind === 'managed') {
+        await symlink(foreignCwd, join(childDirectory, 'escape'), 'junction');
+        await expect(services.exec.run({ executable: resolved.executable, args: ['--version'],
+            cwd: { root: 'workspace', relativePath: 'escape' } }, { nativeLaunch })).rejects.toMatchObject({ code: 'outside_root' });
+    }
     await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(invocationId) });
 }, 120_000);

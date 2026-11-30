@@ -1698,6 +1698,7 @@ export class ApiClient {
     session: Session,
     sessionOptions: Pick<
       ApiSessionClientOptions,
+      | 'workingDirectory'
       | 'initialRegisteredSessionStateFieldMutations'
       | 'durableMutationDeliveryInitiallyActive'
       | 'transformSessionInputBeforeCommit'
@@ -1722,6 +1723,7 @@ export class ApiClient {
     });
     const client: ApiSessionClient = new ApiSessionClient(this.credential.token, session, {
       transport,
+      workingDirectory: sessionOptions.workingDirectory,
       metadataAuthority: sessionOptions.metadataAuthority
         ?? { kind: 'owner', credentials: this.credential, readCurrentCredentials: readStoredCredentials },
       ...(sessionOptions.actionsSettingsProvider ? { actionsSettingsProvider: sessionOptions.actionsSettingsProvider } : {}),

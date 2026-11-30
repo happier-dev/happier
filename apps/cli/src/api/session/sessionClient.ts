@@ -535,6 +535,8 @@ export class SessionOwnerAuthorityUnavailableError extends Error {
 
 export type ApiSessionClientOptions = Readonly<{
     metadataAuthority: SessionMetadataAuthority;
+    /** Working directory already prepared by the host for this attach. */
+    workingDirectory?: string;
     /** Stable execution Account from a verified restricted-runtime principal. */
     runtimePrincipalAccountId?: string;
     actionsSettingsProvider?: import('@/settings/actionsSettingsProvider').RuntimeActionSettingsProvider;
@@ -1869,7 +1871,7 @@ export class ApiSessionClient extends EventEmitter {
                 : {}),
             readOwnerAccountCredentials: () => this.readCurrentOwnerCredentials(),
             ...(options.actionsSettingsProvider ? { actionsSettingsProvider: options.actionsSettingsProvider } : {}),
-            metadataPath: this.metadata?.path ?? sessionWorkingDirectory(),
+            metadataPath: options.workingDirectory ?? this.metadata?.path ?? sessionWorkingDirectory(),
             metadata: this.metadata,
             localMachineId: options.localMachineId,
             sessionId: this.sessionId,
