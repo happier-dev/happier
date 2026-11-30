@@ -95,6 +95,9 @@ export function createWorktreeDatabaseTargets(): Readonly<{
         const { source, ...scope } = target;
         admittedScope(scope, request.identity);
         const entry = source.kind === 'service' ? entries.get(entryKey({ scope, serviceId: source.serviceId })) : undefined;
+        // A service's database exists only while the service runs (its launch environment is released when it stops).
+        if (source.kind === 'service' && !entry) throw new PluginError({ code: 'database_service_stopped',
+            message: 'The dev server that provides this database is stopped. Start it, then try again.' });
         if (source.kind === 'service' && !entry?.variables.includes(source.variable)) return unavailable();
         const agentAccess = await readLevel(request, target);
         const decision = decideDatabaseAccessV1({ ...accessFacts(request.requester, agentAccess), operation: request.access });

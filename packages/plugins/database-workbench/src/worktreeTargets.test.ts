@@ -10,7 +10,8 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginServiceLaunchEnvironmentInputV1, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
 import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1,
-    DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+    DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { plugin } from './manifest.js';
 
 // The daemon KV is the persistent boundary; discovery and Action handlers stay real.
@@ -220,8 +221,12 @@ it('resolves the discovered service original into a native operation and withdra
         expect(await connection.execute(input)).toMatchObject({ ok: true,
             results: [{ rows: [{ cells: [{ type: 'text', value: 'prepared-original' }] }] }] });
         if (retained.kind === 'unchanged') await retained.release?.();
+        // A stopped service says so (D2): the page and an agent can offer its Start instead of a generic failure.
         await expect(targets.resolve({ identity, storage: emptyStorage, requester: 'person', input, access: 'read' }))
-            .rejects.toMatchObject({ code: 'database_target_unavailable' });
+            .rejects.toMatchObject({ code: 'database_service_stopped' });
+        // Another Account still learns nothing about this Machine's services.
+        await expect(targets.resolve({ identity: { ...identity, requesterAccount: { accountId: 'visitor' } }, storage: emptyStorage,
+            requester: 'person', input, access: 'read' })).rejects.toMatchObject({ code: 'database_target_unavailable' });
     } finally {
         await connection?.close();
         if (retained.kind === 'unchanged') await retained.release?.();

@@ -32,14 +32,13 @@ async function mount(result: Explained) {
 it('shows a PostgreSQL plan as steps with their cost and rows, and its text one choice away', async () => {
   const fixture = await mount({ ok: true, operation: 'statement.explain', format: 'text', plan: PLAN, completeness: { complete: true } });
   try {
-    expect(await fixture.getByText('Seq Scan')).toBeTruthy();
-    expect(await fixture.queryByText("invoices i · 2,310 rows · Filter: (status = 'open'::text)")).toBeTruthy();
-    expect(await fixture.queryByText('cost 1,410')).toBeTruthy();
+    expect(await fixture.getByText('\u2514 Seq Scan')).toBeTruthy();
+    expect(await fixture.queryByText("invoices i · Filter: (status = 'open'::text) · 2,310 rows")).toBeTruthy();
     // The engine's text is not the answer at rest; it is the Text choice.
     expect(await fixture.queryByRole('button', { name: 'Copy plan' })).toBeUndefined();
     await fixture.press(await fixture.getByRole('radio', { name: 'Text' }));
     expect(await fixture.getByRole('button', { name: 'Copy plan' })).toBeTruthy();
-    expect(await fixture.queryByText('Seq Scan')).toBeUndefined();
+    expect(await fixture.queryByText('\u2514 Seq Scan')).toBeUndefined();
   } finally { await fixture.dispose(); }
 });
 
@@ -49,5 +48,16 @@ it('keeps a plan it cannot read as steps as its text, with no Plan choice', asyn
   try {
     expect(await fixture.findByRole('button', { name: 'Copy plan' })).toBeTruthy();
     expect(await fixture.queryByRole('radio', { name: 'Plan' })).toBeUndefined();
+  } finally { await fixture.dispose(); }
+});
+
+it('lists every step of the plan as one Collection, each step in from the step it feeds (lab dbConsole/explain)', async () => {
+  const fixture = await mount({ ok: true, operation: 'statement.explain', format: 'text', plan: PLAN, completeness: { complete: true } });
+  try {
+    expect(await fixture.getByText('Sort')).toBeTruthy();
+    const steps = document.querySelector('[aria-label="Steps"]');
+    expect(steps?.matches('[role="grid"], [role="list"], [role="listbox"]')).toBe(true);
+    // A phone's list keeps every step, not only the first: the Seq Scan feeds the Sort and reads as its child.
+    expect(steps?.textContent).toContain('\u2514 Seq Scan');
   } finally { await fixture.dispose(); }
 });

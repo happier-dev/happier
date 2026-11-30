@@ -546,6 +546,52 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('says a deep-linked service database is stopped, offers its Start, and opens once the service runs (D2)', async () => {
+    const target = { ...scope, source: { kind: 'service', serviceId: 'project-service:billing', variable: 'DATABASE_URL' } } as const;
+    const connected = { ...descriptor, target };
+    const resources = connectionResourceHandlers(connected);
+    let running = false;
+    let serviceChanged: (() => void) | undefined;
+    const watchResource = vi.fn(async () => {
+      if (!running) throw new PluginError({ code: 'database_service_stopped', message: 'The dev server that provides this database is stopped.' });
+      return await resources.watchResource();
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'stopped-service', mountNonce: 'stopped-service' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+          databaseWorkbench: {
+            activityResource: () => { throw new Error('Unexpected Activity demand'); },
+            lastLook: () => { throw new Error('Unexpected Activity counters'); },
+            useWorktreeTargetChanges: (_scope, onChanged) => { serviceChanged = onChanged; },
+            renderWorktreeServiceStart: input => {
+              expect(input).toEqual(target);
+              return <Button title="Start" onPress={() => { running = true; }} />;
+            },
+          } }}>
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      subPath: encodeWorkbenchRootSubPath(target, { engine: 'postgresql', label: 'capture · DATABASE_URL', origin: 'capture' }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resources, watchResource, executeAction: daemonAnswers([connected]) },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'Start' });
+      expect(await fixture.getByText('capture is stopped')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('database_service_stopped');
+      expect(document.body.textContent).not.toContain('Something went wrong');
+      await fixture.press(await fixture.findByRole('button', { name: 'Start' }));
+      // The service's membership change reopens the page; nothing is retried before it runs.
+      await act(async () => { serviceChanged?.(); });
+      await fixture.findByRole('button', { name: 'invoices' });
+    } finally { await fixture.dispose(); }
+  });
+
   it('reads an expanded schema with one catalogue subscription', async () => {
     const targetKey = databaseTargetKey(descriptor);
     const executeAction = vi.fn(daemonAnswers([descriptor]));

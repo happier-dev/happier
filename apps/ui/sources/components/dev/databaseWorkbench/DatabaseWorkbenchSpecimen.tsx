@@ -97,7 +97,7 @@ export type DatabaseWorkbenchSpecimenState = Readonly<{
  */
 export const DATABASE_WORKBENCH_REVIEW_STATES = [
   'unverified', 'mysql', 'read-setup', 'read-setup-mysql', 'read-setup-refused', 'read-setup-binding', 'read-setup-failed',
-  'read-setup-writer',
+  'read-setup-writer', 'service-stopped',
 ] as const;
 type DatabaseWorkbenchReadSetupState = typeof DATABASE_WORKBENCH_REVIEW_STATES[number];
 
@@ -128,6 +128,12 @@ function railwayTarget(engine: 'postgresql' | 'mysql'): DatabaseManagedDeploymen
 function railwayPath(engine: 'postgresql' | 'mysql'): string {
   const display = { engine, label: 'railway', origin: 'Billing staging' };
   return 'target/' + encodeBase64(new TextEncoder().encode(JSON.stringify({ target: railwayTarget(engine), display })), 'base64url');
+}
+// A deep link to the database a stopped dev server provides (D2): the database refuses with its typed cause.
+function stoppedServicePath(): string {
+  const target = { ...BILLING_SCOPE, source: { kind: 'service', serviceId: 'project-service:billing-web', variable: 'DATABASE_URL' } };
+  const display = { engine: 'postgresql', label: 'web · DATABASE_URL', origin: 'web' };
+  return 'target/' + encodeBase64(new TextEncoder().encode(JSON.stringify({ target, display })), 'base64url');
 }
 const CREATE_READ_ACCESS = databaseActionLocalIdV1(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1);
 const READ_ACCESS = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
@@ -324,7 +330,9 @@ export function DatabaseWorkbenchSpecimen(
 ) {
   const { rows: rowsState, console: consoleState, stats: statsState, review } = props.state;
   const needsReadSetup = review?.startsWith('read-setup') === true;
-  const subPath = needsReadSetup ? railwayPath(review === 'read-setup-mysql' ? 'mysql' : 'postgresql') : props.subPath;
+  const serviceStopped = review === 'service-stopped';
+  const subPath = needsReadSetup ? railwayPath(review === 'read-setup-mysql' ? 'mysql' : 'postgresql')
+    : serviceStopped ? stoppedServicePath() : props.subPath;
   const descriptor = props.state.review === 'unverified' ? UNVERIFIED_BILLING : props.state.review === 'mysql' ? MYSQL_BILLING : BILLING_DEV;
   const environment = usePluginSurfaceEnvironment(
     resolveLocalServicePreviewPlatform(),
@@ -403,6 +411,7 @@ export function DatabaseWorkbenchSpecimen(
         connectionContent(descriptor)) as unknown as PluginUiHostApi['readResource'],
       watchResource: (async () => {
         if (needsReadSetup) throw new PluginError({ code: 'read_role_setup_required' });
+        if (serviceStopped) throw new PluginError({ code: 'database_service_stopped' });
         return { subscriptionId: 'dev-database-workbench', dispose() {} };
       }) as unknown as PluginUiHostApi['watchResource'],
       replacePageLocation: (async () =>
@@ -424,7 +433,7 @@ export function DatabaseWorkbenchSpecimen(
       actionControl: actionControls.actionControl,
       presentActionFailure: async failure => presentActionExecutionFailure(failure),
     };
-  }, [actionControls, context, descriptor, execute, needsReadSetup]);
+  }, [actionControls, context, descriptor, execute, needsReadSetup, serviceStopped]);
   const module = React.useMemo(
     () => ({
       renderSurface:

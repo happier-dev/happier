@@ -33,6 +33,7 @@ import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmF
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
 import { createDatabaseActivityController } from '@/hooks/databases/activityController';
 import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
+import { WorktreeServiceStart } from '@/components/sessions/localServices/WorktreeServiceStart';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { createDatabaseStatsLastLook } from '@/sync/domains/databases/lastLook';
 import type { HostDatabaseWorkbench, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
@@ -489,6 +490,7 @@ function useWorkbenchActivityRefreshInterval(
 
 const DATABASE_WORKBENCH_HOST = Object.freeze<HostDatabaseWorkbench>({
     useWorktreeTargetChanges: useWorktreeDatabaseTargetChanges,
+    renderWorktreeServiceStart: target => <WorktreeServiceStart target={target} />,
     useActivityMachineOffline: function useActivityMachineOffline(serverId, machineId) {
         return useMachinePresenceSummary(serverId, machineId, undefined, sameActivityMachineReachability).reachability === 'unreachable';
     },

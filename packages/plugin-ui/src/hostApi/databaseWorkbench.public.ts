@@ -30,9 +30,17 @@ export type HostDatabaseLastLook = Readonly<{
 }>;
 
 type DeploymentDatabaseTarget = Extract<DatabaseTargetV1, { kind: 'deployment_service' | 'managed_deployment' }>;
-type EnvironmentAccessPolicy = Extract<DatabaseAccessReadResultV1, { setBy: 'environment' }>;
+/** A worktree database a dev server's launch environment provides. */
+export type WorktreeServiceDatabaseTarget = Extract<DatabaseTargetV1, { kind: 'worktree' }>
+  & Readonly<{ source: Extract<Extract<DatabaseTargetV1, { kind: 'worktree' }>['source'], { kind: 'service' }> }>;
+type EnvironmentAccessPolicy =Extract<DatabaseAccessReadResultV1, { setBy: 'environment' }>;
 
 export type HostDatabaseWorkbench = Readonly<{
+  /**
+   * The Services Start Action for the stopped dev server a worktree database comes from (the same Action an agent
+   * calls). The database page shows it when the database refuses with `database_service_stopped`.
+   */
+  renderWorktreeServiceStart?(target: WorktreeServiceDatabaseTarget): ReactNode;
   /** Native service membership changes for the presented checkout's discovery list. */
   useWorktreeTargetChanges?(
     scope: Extract<DatabaseTargetsListInputV1['scope'], { kind: 'worktree' }> | null,

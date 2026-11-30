@@ -144,8 +144,36 @@ function LinkedWorkbenchPage({ context, target, display, place, root }: Readonly
   const linked = useLinkedWorkbench(context, target, display);
   const host = useHostDatabaseWorkbench();
   const t = usePluginTranslation();
+  const stopped = linked.status === 'unavailable' && isPluginError(linked.error) && linked.error.code === 'database_service_stopped';
+  // While its dev server is stopped the page reopens by itself once the service runs again, however it was started.
+  const stoppedRef = React.useRef(stopped);
+  stoppedRef.current = stopped;
+  const retry = linked.status === 'unavailable' ? linked.retry : null;
+  const retryRef = React.useRef(retry);
+  retryRef.current = retry;
+  const reopenWhenRunning = React.useCallback(() => { if (stoppedRef.current) retryRef.current?.(); }, []);
+  const serviceScope = React.useMemo(() => {
+    if (target.kind !== 'worktree' || target.source.kind !== 'service') return null;
+    const { source: _source, ...scope } = target;
+    return scope;
+  }, [target]);
+  host?.useWorktreeTargetChanges?.(serviceScope, reopenWhenRunning);
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
   if (linked.status === 'unavailable') {
+    if (stopped && target.kind === 'worktree' && target.source.kind === 'service') {
+      // The database lives only while its dev server runs: say so once, and offer that service's own Start.
+      const source = target.source;
+      return <SurfaceState kind="unavailable" icon="database" size="page"
+        title={display?.origin
+          ? t('plugins.database.serviceStopped.title', '{service} is stopped', { service: display.origin })
+          : t('plugins.database.serviceStopped.titleUnnamed', 'The dev server for this database is stopped')}
+        description={display?.label && display.origin
+          ? t('plugins.database.serviceStopped.body', '{name} opens here again as soon as {service} runs.', { name: display.label, service: display.origin })
+          : t('plugins.database.serviceStopped.bodyUnnamed', 'The database opens here again as soon as its dev server runs.')}
+        body={host?.renderWorktreeServiceStart
+          ? <Stack align="center">{host.renderWorktreeServiceStart({ ...target, source })}</Stack>
+          : undefined} />;
+    }
     if (isPluginError(linked.error) && linked.error.code === 'read_role_setup_required') {
       if (target.kind === 'managed_deployment') {
         return <ReadAccessSetup target={target} display={display} onConfigured={linked.retry} />;

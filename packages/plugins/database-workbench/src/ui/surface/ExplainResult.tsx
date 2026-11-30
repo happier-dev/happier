@@ -2,8 +2,6 @@ import * as React from 'react';
 import type { DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import {
   CodeBlock,
-  Item,
-  ItemGroup,
   Metric,
   Row,
   ScrollArea,
@@ -13,7 +11,13 @@ import {
   usePluginTheme,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { CapacityBar } from '@happier-dev/plugin-ui/components';
+import {
+  CapacityBar,
+  Collection,
+  useHappierCollection,
+  type CollectionAnatomy,
+  type CollectionField,
+} from '@happier-dev/plugin-ui/components';
 import {
   parsePostgresqlTextPlan,
   type ExplainPlan,
@@ -28,10 +32,20 @@ type ExplainOutcome = Extract<
 >;
 
 const cost = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
-/** A step's share bar keeps a readable length beside a wide pane instead of running across it (lab dbConsole/explain). */
-const SHARE_BAR_STYLE = { maxWidth: 320, paddingTop: 6 } as const;
-/** Each level of the plan sits one step in from the step it feeds (lab "└ Hash Join"). */
-const DEPTH_INDENT = 16;
+const EMPTY_SET: ReadonlySet<string> = new Set();
+const NO_OPEN = () => {};
+const SPAN_CELL = { alignSelf: 'stretch' } as const;
+
+/**
+ * One plan step as a table row, in plan order. The plan stays flat rather than a Collection tree (`parentKey`): a
+ * phone's list draws a tree's owners only, and a plan read on a phone needs every step (lab explainp).
+ */
+type StepRow = Readonly<{ key: string; step: ExplainPlanStep }>;
+
+/** Each level sits one step in from the step it feeds, marked as the lab draws it ("└ Hash Join"). */
+function stepTitle(step: ExplainPlanStep): string {
+  return step.depth === 0 ? step.operation : `${'\u2003'.repeat(step.depth - 1)}\u2514 ${step.operation}`;
+}
 
 function stepFigure(
   step: ExplainPlanStep,
@@ -78,7 +92,7 @@ function PlanSteps(
     (best, step) => (step.own > best.own ? step : best),
     root,
   );
-  const share = (step: ExplainPlanStep) => (whole > 0 ? step.own / whole : 0);
+  const share = React.useCallback((step: ExplainPlanStep) => (whole > 0 ? step.own / whole : 0), [whole]);
   const headline = plan.measured
     ? (formatDuration(plan.executionMs ?? root.actual?.ms) ?? '')
     : cost.format(root.estimate.cost);
@@ -103,8 +117,83 @@ function PlanSteps(
   ]
     .filter((part): part is string => part !== null)
     .join(' · ');
-  return (
-    <Stack gap="large">
+  const items = React.useMemo(() => plan.steps.map((step, index): StepRow => ({ key: String(index), step })), [plan]);
+  const model = useHappierCollection({
+    items,
+    keyOf: (row) => row.key,
+    openKey: null,
+    onOpenChange: NO_OPEN,
+  });
+  const anatomy = React.useMemo<CollectionAnatomy<StepRow>>(() => {
+    const figure = (row: StepRow) => (
+      // The column title says time or cost, so the cell is the number alone.
+      <Text variant="body" value={plan.measured ? stepFigure(row.step, plan, translate) : cost.format(row.step.own)} />
+    );
+    const fields: CollectionField<StepRow>[] = [
+      {
+        key: 'share',
+        title: plan.measured
+          ? translate('plugins.database.console.explainShareTime', 'Time in this step')
+          : translate('plugins.database.console.explainShareCost', 'Cost in this step'),
+        minWidth: 160,
+        maxWidth: 320,
+        priority: 2,
+        // The cell spans its column so the bar has the column's width to fill (as Insights' share bars).
+        render: (row) => (
+          <Stack align="stretch" style={SPAN_CELL}>
+          <CapacityBar
+            theme={theme}
+            size="inline"
+            showCaption={false}
+            label={translate('plugins.database.console.explainShare', '{share} of the plan', {
+              share: formatPercent(share(row.step)) ?? '',
+            })}
+            value={Math.round(share(row.step) * 1000) / 10}
+            capacity={100}
+            {...(row.step === lead ? {} : { color: theme.colors.secondaryText })}
+          />
+          </Stack>
+        ),
+      },
+      {
+        key: 'figure',
+        title: plan.measured
+          ? translate('plugins.database.console.explainTime', 'Time')
+          : translate('plugins.database.console.explainCost', 'Cost'),
+        minWidth: 88,
+        priority: 1,
+        align: 'end',
+        render: figure,
+      },
+      {
+        key: 'rows',
+        title: translate('plugins.database.console.explainRowsTitle', 'Rows'),
+        minWidth: 72,
+        priority: 1,
+        align: 'end',
+        render: (row) => (
+          <Text variant="body" tone="secondary"
+            value={formatCount(row.step.actual?.rows ?? row.step.estimate.rows) ?? ''} />
+        ),
+      },
+    ];
+    // What the step reads and its first condition, after its name (the table draws no second line).
+    const suffix = (row: StepRow) =>
+      [row.step.object, row.step.details[0] ?? null].filter((part): part is string => part !== null).join(' · ') || null;
+    return {
+      glyph: () => null,
+      loadingGlyph: false,
+      title: (row) => stepTitle(row.step),
+      titleSuffix: suffix,
+      byline: (row) => [suffix(row), stepRows(row.step, translate)].filter(Boolean).join(' · ') || null,
+      listFact: figure,
+      fields,
+      accessibilityLabel: (row) =>
+        `${stepName(row.step)}, ${stepFigure(row.step, plan, translate)}, ${formatPercent(share(row.step)) ?? ''}`,
+      columnTitles: { title: translate('plugins.database.console.explainStep', 'Step') },
+    };
+  }, [lead, plan, share, theme, translate]);
+  const header = (
       <Stack gap="small">
         <Row gap="medium" align="flex-start">
           <Stack grow>
@@ -156,49 +245,20 @@ function PlanSteps(
           </Stack>
         ) : null}
       </Stack>
-      <ItemGroup
-        surface="none"
-        title={translate('plugins.database.console.explainSteps', 'Steps')}
-      >
-        {plan.steps.map((step, index) => (
-          <Item
-            key={index}
-            title={step.operation}
-            subtitle={[
-              step.object,
-              stepRows(step, translate),
-              step.details[0] ?? null,
-            ]
-              .filter((part): part is string => part !== null)
-              .join(' · ')}
-            subtitleNumberOfLines={1}
-            detail={stepFigure(step, plan, translate)}
-            accessibilityLabel={`${stepName(step)}, ${stepFigure(step, plan, translate)}, ${formatPercent(share(step)) ?? ''}`}
-            style={{ paddingLeft: Math.min(step.depth, 6) * DEPTH_INDENT }}
-          >
-            <Stack style={SHARE_BAR_STYLE}>
-              <CapacityBar
-                theme={theme}
-                size="inline"
-                showCaption={false}
-                label={translate(
-                  'plugins.database.console.explainShare',
-                  '{share} of the plan',
-                  {
-                    share: formatPercent(share(step)) ?? '',
-                  },
-                )}
-                value={Math.round(share(step) * 1000) / 10}
-                capacity={100}
-                {...(step === lead
-                  ? {}
-                  : { color: theme.colors.secondaryText })}
-              />
-            </Stack>
-          </Item>
-        ))}
-      </ItemGroup>
-    </Stack>
+  );
+  return (
+    <Collection
+      accessibilityLabel={translate('plugins.database.console.explainSteps', 'Steps')}
+      header={header}
+      model={model}
+      anatomy={anatomy}
+      presentation="table"
+      detail="none"
+      collapsedGroups={EMPTY_SET}
+      minListWidth={320}
+      minDetailWidth={320}
+      preferredListRatio={1}
+    />
   );
 }
 
@@ -242,15 +302,18 @@ export function ExplainResult(
       onChange={(value) => setView(value === 'text' ? 'text' : 'plan')}
     />
   );
-  // The answer scrolls in the Console's result pane, under the editor that keeps its place.
-  return (
+  // The plan's steps are its own table, scrolling under the headline in the Console's result pane, edge to edge with
+  // the editor above (lab dbConsole/explain). The engine's text scrolls in the same pane.
+  return view === 'plan' ? (
+    <Stack grow>
+      <PlanSteps plan={plan} translate={translate} viewChoice={choice} />
+    </Stack>
+  ) : (
     <ScrollArea>
-      {view === 'plan' ? <PlanSteps plan={plan} translate={translate} viewChoice={choice} /> : (
-        <Stack gap="medium">
-          <Row justify="flex-end">{choice}</Row>
-          {raw}
-        </Stack>
-      )}
+      <Stack gap="medium">
+        <Row justify="flex-end">{choice}</Row>
+        {raw}
+      </Stack>
     </ScrollArea>
   );
 }
