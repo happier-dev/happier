@@ -262,7 +262,7 @@ describe('sendSessionMessage', () => {
             return row(seq, localId, { role: 'user', content: { type: 'text', text }, meta: { providerObservedUserPrompt: true } });
         }
 
-        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number; lateDuplicate?: boolean; scanErrors?: unknown[]; exactResults?: unknown[]; timeoutMs?: number; lookupError?: unknown } = {}) {
+        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number | null; lateDuplicate?: boolean; scanErrors?: unknown[]; exactResults?: unknown[]; timeoutMs?: number; lookupError?: unknown } = {}) {
             const scanErrors = [...(options.scanErrors ?? [])];
             const exactResults = [...(options.exactResults ?? [])];
             const exactRow = row(16, localId, { role: 'user' });
@@ -304,9 +304,10 @@ describe('sendSessionMessage', () => {
                 findTranscriptEncryptedMessageByLocalIdV2,
             }));
             vi.doMock('@/api/session/pendingQueueV2Transport', () => ({
-                enqueuePendingQueueV2MessageViaHttp: vi.fn(async () => options.pendingCreatedAt === undefined
-                    ? undefined
-                    : { didWrite: true, terminal: false, suppressed: false, pendingCreatedAt: options.pendingCreatedAt }),
+                // Admitted at 105 by default: every row after the pre-admission seq (10) has createdAt >= 110.
+                enqueuePendingQueueV2MessageViaHttp: vi.fn(async () => (
+                    { didWrite: true, terminal: false, suppressed: false, pendingCreatedAt: options.pendingCreatedAt === undefined ? 105 : options.pendingCreatedAt }
+                )),
                 readPendingQueueV2DeliveryByLocalIdFromServer,
             }));
             vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionById }));
@@ -322,7 +323,7 @@ describe('sendSessionMessage', () => {
                 idOrPrefix: sessionId,
                 message: ' hello\r\nworld ',
                 wait: true,
-                timeoutMs: options.timeoutMs ?? (options.pending || options.noMatch || options.unknownSeq || options.noCompletion ? 80 : 1_000),
+                timeoutMs: options.timeoutMs ?? (options.pending || options.noMatch || options.unknownSeq || options.noCompletion || options.pendingCreatedAt === null ? 80 : 1_000),
                 localId,
             });
             return { result, fetchEncryptedTranscriptPageAfterSeq, readPendingQueueV2DeliveryByLocalIdFromServer, waitForTranscriptEncryptedMessageByLocalId, findTranscriptEncryptedMessageByLocalIdV2, waitForIdleViaSocket, infoFile };
@@ -459,6 +460,13 @@ describe('sendSessionMessage', () => {
             expect(result).toEqual({ ok: false, code: 'timeout' });
             expect(fetchEncryptedTranscriptPageAfterSeq).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: 13, limit: 20 }));
             expect(waitForIdleViaSocket).toHaveBeenCalledOnce();
+        });
+
+        it('never binds when the admission time is unknown', async () => {
+            const { result, fetchEncryptedTranscriptPageAfterSeq, waitForIdleViaSocket } = await send({ pendingCreatedAt: null });
+            expect(result).toEqual({ ok: false, code: 'timeout' });
+            expect(fetchEncryptedTranscriptPageAfterSeq).not.toHaveBeenCalled();
+            expect(waitForIdleViaSocket).not.toHaveBeenCalled();
         });
 
         it('never binds when the pre-admission sequence is unknown', async () => {

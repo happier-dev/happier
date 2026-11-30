@@ -333,7 +333,7 @@ async function waitForObservedUserTurn(params: Readonly<{
   sessionId: string;
   ctx: SessionEncryptionContext;
   afterSeq: number;
-  admittedAtMs: number | null;
+  admittedAtMs: number;
   text: string;
   deadlineMs: number;
   reportReadFailure: ReportWaitReadFailure;
@@ -343,8 +343,8 @@ async function waitForObservedUserTurn(params: Readonly<{
   // Prompt templates and input transforms can rewrite provider text. Without an exact normalized match we time out.
   // Without a handoff identity, an identical prompt that ran while this send sat in Pending can still be bound;
   // the idle and failure checks after the bound row cover this send's own turn once it is published.
-  // Rows must follow both the pre-admission seq and, when the server reported it, the admission time
-  // (both server clock). Older servers report no admission time, so only the seq boundary applies.
+  // Rows must follow both the pre-admission seq and the admission time (both server clock).
+  // The caller binds only when both are known; servers that support the handoff report the admission time.
   const expectedText = normalizePromptText(params.text);
   while (Date.now() < params.deadlineMs) {
     const rows = await fetchEncryptedTranscriptPageAfterSeq({
@@ -364,7 +364,7 @@ async function waitForObservedUserTurn(params: Readonly<{
       if (row.seq <= afterSeq) continue;
       afterSeq = row.seq;
       if (!row.localId) continue;
-      if (params.admittedAtMs !== null && row.createdAt <= params.admittedAtMs) continue;
+      if (row.createdAt <= params.admittedAtMs) continue;
       const value = asRecord(decryptTranscriptRowContent({ content: row.content, ctx: params.ctx }));
       if (value?.role !== 'user' || asRecord(value.meta)?.[PROVIDER_OBSERVED_USER_PROMPT_META_KEY] !== true) continue;
       const content = asRecord(value.content);
@@ -409,7 +409,9 @@ async function waitForCurrentPromptDelivery(params: Readonly<{
     const pending = await readCurrentPromptPendingProjection(params);
     if (pending.kind === 'unavailable') continue;
     if (pending.status?.status === 'blocked') return { kind: 'blocked', reason: pending.status.reason };
-    if (pending.status !== null || params.preAdmissionSeq === null || Date.now() >= deadlineMs) continue;
+    // Without both binding boundaries we never guess: the wait times out as it did before handoff support.
+    const { preAdmissionSeq, admittedAtMs } = params;
+    if (pending.status !== null || preAdmissionSeq === null || admittedAtMs === null || Date.now() >= deadlineMs) continue;
 
     // Ordinary settlement writes the transcript row atomically with retiring Pending.
     // An exact miss is proof of handoff only after the Pending projection reports absence.
@@ -427,7 +429,7 @@ async function waitForCurrentPromptDelivery(params: Readonly<{
     if (exact.type === 'unhealthy') params.reportReadFailure('exact_lookup', exact.error, `unhealthy:${exact.reason}`);
     if (exact.type === 'protocol_error') params.reportReadFailure('exact_lookup', exact.error, 'protocol_error');
     if (exact.type === 'not_found') {
-      const observed = await waitForObservedUserTurn({ ...params, afterSeq: params.preAdmissionSeq, deadlineMs });
+      const observed = await waitForObservedUserTurn({ ...params, afterSeq: preAdmissionSeq, admittedAtMs, deadlineMs });
       return observed ? { kind: 'delivered', message: observed } : { kind: 'missing' };
     }
     // On older servers the lookup may return immediately because the route is unsupported.
