@@ -139,6 +139,8 @@ type PluginOperationServicesInput = Readonly<{
         PluginInvocationEventsHost['declarationsByPluginId'];
     activePluginIds?: PluginInvocationEventsHost['activePluginIds'];
     resources?: StablePluginResourcesOwner | null;
+    /** Owns the supplied Resource wrapper. A detached runner has no current generation scratch. */
+    retainedRunner?: Readonly<{ detached: boolean }>;
     httpBinding?: StablePluginHttpBindingPolicy;
     notificationCategories?: readonly NotificationCategoryDeclaration[];
     managedProviderRuntime?: ManagedProviderRuntimeOperationBinding;
@@ -521,6 +523,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             activePluginIds?:
                 PluginInvocationEventsHost['activePluginIds'];
             resources?: StablePluginResourcesOwner | null;
+            invocationEphemeralStorage?: PluginStorageOwnerScope;
             httpBinding?: StablePluginHttpBindingPolicy;
             notificationCategories?:
                 readonly NotificationCategoryDeclaration[];
@@ -715,10 +718,8 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 ? { secrets: operationSecretsHost }
                 : {}),
             ...(params?.storagePaths ? { storagePaths: params.storagePaths } : {}),
-            resolveEphemeralStorageScope: (seed) => retainInvocationGenerationScope(
-                seed.occurrenceId,
-                seed.plugin.id,
-            ).ephemeralStorage,
+            resolveEphemeralStorageScope: (seed) => overrides?.invocationEphemeralStorage
+                ?? retainInvocationGenerationScope(seed.occurrenceId, seed.plugin.id).ephemeralStorage,
             ...(params?.daemonDatabase ? { daemonDatabase: params.daemonDatabase } : {}),
             ...(params?.accountStorage ? { accountStorage: params.accountStorage } : {}),
             ...(params?.now ? { now: params.now } : {}),
@@ -740,26 +741,41 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         invocationGenerationScopes.set(key, retained);
         return retained;
     };
-    const resourceOwnersByGenerationKey = new Map<string, Readonly<{
-        occurrenceId: string;
-        pluginId: string;
-        owners: Set<StablePluginResourcesOwner>;
-    }>>();
+    const resourceOwnersByGenerationKey = new Map<string, Map<StablePluginResourcesOwner, () => void>>();
     const retainResourceGeneration = (
         owner: StablePluginResourcesOwner | null | undefined,
         occurrenceId: string,
         pluginId: string,
+        invocation?: PluginInvocationServicesSeed,
     ): void => {
         if (!owner?.hasPlugin(pluginId)) return;
         const key = managedGenerationKey(occurrenceId, pluginId);
-        const retained = resourceOwnersByGenerationKey.get(key)
-            ?? Object.freeze({
-                occurrenceId,
-                pluginId,
-                owners: new Set<StablePluginResourcesOwner>(),
-            });
-        retained.owners.add(owner);
+        const retained = resourceOwnersByGenerationKey.get(key) ?? new Map<StablePluginResourcesOwner, () => void>();
+        if (retained.has(owner)) return;
+        const retire = () => {
+            if (!retained.delete(owner)) return;
+            invocation?.signal.removeEventListener('abort', retireInvocation);
+            if (retained.size === 0 && resourceOwnersByGenerationKey.get(key) === retained) {
+                resourceOwnersByGenerationKey.delete(key);
+            }
+            owner.retirePlugin(pluginId);
+        };
+        const retireInvocation = () => {
+            try {
+                retire();
+            } catch (error) {
+                if (!invocation) throw error;
+                resolveInvocationLogger(invocation).diagnostic({
+                    code: 'plugin_runner_resource_retirement_failed',
+                    severity: 'error',
+                    message: readListenerFailureMessage(error),
+                });
+            }
+        };
+        retained.set(owner, retire);
         resourceOwnersByGenerationKey.set(key, retained);
+        if (invocation?.signal.aborted) retireInvocation();
+        else invocation?.signal.addEventListener('abort', retireInvocation, { once: true });
     };
     let disposePromise: Promise<void> | null = null;
     const createOrdinaryServiceBinding: CreatePluginInvocationServiceBinding = createPluginInvocationServiceBinding;
@@ -800,8 +816,12 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 : params?.resources,
             currentSeed.occurrenceId,
             currentSeed.plugin.id,
+            operation.retainedRunner && 'resources' in operation ? currentSeed : undefined,
         );
-        retainInvocationGenerationScope(currentSeed.occurrenceId, currentSeed.plugin.id);
+        const invocationEphemeralStorage = operation.retainedRunner?.detached
+            ? createPluginEphemeralStorageScope()
+            : undefined;
+        if (!invocationEphemeralStorage) retainInvocationGenerationScope(currentSeed.occurrenceId, currentSeed.plugin.id);
         const diagnosticScope = {
             pluginId: currentSeed.plugin.id,
             occurrenceId: currentSeed.occurrenceId,
@@ -817,6 +837,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 operation.environment ?? Object.freeze({}),
                 operation.systemTools,
                 {
+                    ...(invocationEphemeralStorage ? { invocationEphemeralStorage } : {}),
                     ...(operation.connectedAccountsOwner ? { connectedAccountsOwner: operation.connectedAccountsOwner } : {}),
                     ...(operation.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: operation.prepareAgentNativeLaunch } : {}),
                     ...(operation.agentLaunchKind ? { agentLaunchKind: operation.agentLaunchKind } : {}),
@@ -1114,13 +1135,8 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                             pluginId,
                         )]
                         : []),
-                    ...[
-                        ...(resourceOwnersByGenerationKey.get(
-                            managedGenerationKey(occurrenceId, pluginId),
-                        )?.owners
-                            ?? []),
-                    ].map(async (owner) =>
-                        owner.retirePlugin(pluginId)),
+                    ...[...resourceOwnersByGenerationKey.get(managedGenerationKey(occurrenceId, pluginId))?.values() ?? []]
+                        .map(async (retire) => retire()),
                 ]);
                 const failures = results
                     .filter((result): result is PromiseRejectedResult => (
@@ -1144,11 +1160,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             disposePromise ??= (async () => {
                 const invocationScopes = [...invocationGenerationScopes.values()];
                 invocationGenerationScopes.clear();
-                const resources = [
-                    ...resourceOwnersByGenerationKey.values(),
-                ].flatMap(({ occurrenceId, pluginId, owners }) =>
-                    [...owners].map((owner) =>
-                        Object.freeze({ occurrenceId, pluginId, owner })));
+                const retireResources = [...resourceOwnersByGenerationKey.values()].flatMap(owners => [...owners.values()]);
                 resourceOwnersByGenerationKey.clear();
                 const results = await Promise.allSettled([
                     ...(params?.managedServices?.retireGeneration
@@ -1160,8 +1172,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                         ))
                         : []),
                     ...(params?.mcp ? [params.mcp.dispose()] : []),
-                    ...resources.map(async ({ pluginId, owner }) =>
-                        owner.retirePlugin(pluginId)),
+                    ...retireResources.map(async (retire) => retire()),
                 ]);
                 const failures = results
                     .filter((result): result is PromiseRejectedResult => result.status === 'rejected')

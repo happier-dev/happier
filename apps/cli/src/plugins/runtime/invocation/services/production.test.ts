@@ -43,7 +43,7 @@ import { createStablePluginMcpHost } from './mcp';
 import { createProductionPluginInvocationServiceOwners } from './production';
 import { createPluginInvocationServiceBinding } from './factory';
 import { createUnavailablePluginServices } from './unavailable';
-import type { StablePluginResourcesOwner } from './resources';
+import { createRetainedRunnerPluginResources, type StablePluginResourcesOwner } from './resources';
 import { createStablePluginHttpHost } from '@/plugins/runtime/fetch/service';
 import { createPluginAgentCliReadinessService } from '@/plugins/runtime/context/agents';
 import { createPluginExecSystemToolResolver } from '@/plugins/runtime/exec/system/tools/resolveGrant';
@@ -263,6 +263,62 @@ describe('production invocation service owners', () => {
         await expect(createServices('occurrenceId-one').storage.ephemeral.get('token'))
             .resolves.toBeNull();
         await owners.dispose();
+    });
+
+    it('retires runner-owned Resources and leaves no detached generation scratch after Session churn', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-retained-runner-services-'));
+        const pluginId = 'acme.alpha';
+        const currentOccurrenceId = 'active-generation';
+        const retireGeneration = vi.fn(async (_occurrenceId: string, _pluginId: string) => {});
+        const owners = createProductionPluginInvocationServiceOwners({
+            loggerSink: { write: () => {} },
+            storagePaths: resolvePluginStorePaths({ happyHomeDir: root }),
+            managedServices: { isAvailable: () => false, bind: createUnavailableManagedServices, retireGeneration },
+        });
+        const filesystemRoots = { pluginData: root, workspace: root, projects: new Map<string, string>() };
+        const active = new AbortController();
+        const seed = (occurrenceId: string, correlationId: string, signal: AbortSignal) => ({
+            plugin: { id: pluginId, version: '1.0.0' },
+            contribution: { id: 'runner', qualifiedId: `${pluginId}/agents/runner` },
+            occurrenceId, correlationId, signal, isOccurrenceCurrent: () => true, surface: 'agent' as const,
+        });
+        const generation = () => owners.createServices(seed(currentOccurrenceId, 'background-service', active.signal),
+            owners.createOrdinaryServiceBinding(currentOccurrenceId, 'background-service'));
+        try {
+            await writeFile(join(root, 'prompt.txt'), 'retained prompt');
+            await generation().storage.ephemeral.set('scratch', 'generation');
+            const remainingResources: number[] = [];
+            for (let session = 0; session < 50; session++) {
+                const lifetime = new AbortController();
+                const detached = session % 2 === 0;
+                const retained = await createRetainedRunnerPluginResources({
+                    pluginId, sourceIdentity: 'retained-source', rootPath: root,
+                    declarations: [{ id: 'prompt', kind: 'prompt', contentType: 'text/plain', path: 'prompt.txt' }],
+                });
+                if (!retained) throw new Error('Expected a retained Resources owner');
+                const services = owners.createOperationServices(seed(detached ? `detached-${session}` : currentOccurrenceId,
+                    `session-${session}`, lifetime.signal), {
+                    filesystemRoots, hostAccessRequests: [], executionRealm: 'runner', resources: retained.owner,
+                    retainedRunner: { detached },
+                });
+                try {
+                    await expect(services.storage.ephemeral.get('scratch')).resolves.toBe(detached ? null : 'generation');
+                    if (detached) await services.storage.ephemeral.set('scratch', `session-${session}`);
+                    expect(retained.owner.hasPlugin(pluginId)).toBe(true);
+                } finally {
+                    lifetime.abort();
+                }
+                if (retained.owner.hasPlugin(pluginId)) remainingResources.push(session);
+            }
+            await expect(generation().storage.ephemeral.get('scratch')).resolves.toBe('generation');
+            await owners.dispose();
+            expect(remainingResources).toEqual([]);
+            expect(retireGeneration.mock.calls).toEqual([[currentOccurrenceId, pluginId]]);
+        } finally {
+            active.abort();
+            await owners.dispose();
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it('carries the daemon Composer content owner through the production service factory', async () => {
