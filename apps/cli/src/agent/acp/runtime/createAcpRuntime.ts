@@ -820,6 +820,14 @@ export function createAcpRuntime(params: {
     return result;
   };
 
+  const closeModelOutputSegment = (turn: RuntimeTurnState): void | Promise<void> => {
+    resetModelOutputSegment(turn.modelOutputState);
+    turn.lastModelOutputText = '';
+    if (streamedTranscriptWriter.hasPendingSegments()) {
+      return streamedTranscriptWriter.flushAll({ reason: 'tool-call-boundary' }).then(() => undefined);
+    }
+  };
+
   const closeOpenStreamedTranscriptSegmentsBeforeTurn = () => {
     if (!streamedTranscriptWriter.hasPendingSegments()) return;
     void enqueueTurnSettlement(async () => {
@@ -1680,14 +1688,6 @@ export function createAcpRuntime(params: {
       }
       publishProviderSessionInfo(update, Date.now());
       return true;
-    };
-
-    const closeModelOutputSegment = (turn: RuntimeTurnState): void | Promise<void> => {
-      resetModelOutputSegment(turn.modelOutputState);
-      turn.lastModelOutputText = '';
-      if (streamedTranscriptWriter.hasPendingSegments()) {
-        return streamedTranscriptWriter.flushAll({ reason: 'tool-call-boundary' }).then(() => undefined);
-      }
     };
 
     b.onMessage((msg: AgentMessage) => {
@@ -2903,6 +2903,13 @@ export function createAcpRuntime(params: {
       if (!b.sendSteerPrompt && !b.sendSteerPromptWithEvidence) {
         throw new Error(`${params.provider} ACP backend does not support in-flight steer`);
       }
+      // ACP output carries no message identity, so the reply to a steered message would extend
+      // the assistant row streamed before it. Cut that row in provider-event order; the steer is
+      // not held behind the row's durable commit.
+      const steeredTurn = turnState;
+      void enqueueTurnSettlement(() => closeModelOutputSegment(steeredTurn)).catch((error) => {
+        logger.infoFile(`[${params.provider}] Failed to close the assistant row before a steer`, error);
+      });
       const { onProviderPromptAccepted, onProviderPromptRejected, ...deliveryIdentity } = options ?? {};
       let submissionEvidence: AcpPromptSubmissionEvidence | null = null;
       if (b.sendSteerPromptWithEvidence) {
