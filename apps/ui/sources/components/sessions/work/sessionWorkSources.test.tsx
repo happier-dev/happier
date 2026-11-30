@@ -40,6 +40,7 @@ const { useSessionLineage } = await import('./sessionLineage');
 const { resolveSessionInstructionsPolicy, useSessionInstructionsDetail } = await import('./useSessionInstructionsSource');
 const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
 const { createAppShellAction } = await import('@/sync/ops/actions/appShellAction');
+const { subscribeMountedWorkReadOwners } = await import('@/sync/ops/actions/mountedWorkReadAction');
 afterEach(() => { standardCleanup(); actionOperationStore.reset(); });
 
 describe('the Session Work operation source', () => {
@@ -241,9 +242,6 @@ describe('the Session Work operation source', () => {
             expect(await read()).toMatchObject({ status: 'ready', summary: before.summary,
                 items: [{ key: before.sessions[0]!.key, facts: before.sessions[0]!.facts }] });
             expect(await read('other-account')).toEqual({ status: 'unavailable' });
-            // A retained route and an opened pane can mount the same scoped Session producer.
-            const equivalent = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId,
-                ownerMetadata: null, agentActivity: useSessionAgentActivity({ sessionId: 'lead', serverId }) }));
             const lineage = await renderHook(() => useSessionLineage(session.id, serverId));
             expect(lineage.getCurrent()).toEqual([{ sessionId: 'lead', title: 'Current lead' }]);
             expect(await read()).toMatchObject({ status: 'ready', summary: before.summary });
@@ -267,11 +265,19 @@ describe('the Session Work operation source', () => {
             expect(storage.getState().sessionMessages.lead?.messageIdsOldestFirst).toHaveLength(3);
             expect(storage.getState().sessionListRowsByServerId[serverId]).toBe(rows);
             expect(hook.getCurrent().projection).toBe(before);
-            await act(async () => { storage.setState({ machineListByServerId: { [serverId]: [{ ...machine,
-                metadata: { ...machine.metadata!, displayName: 'Travel Mac' } }] } }); });
-            expect(hook.getCurrent().projection.sessions[0]?.facts.join(' · ')).toContain('Travel Mac');
-            expect(await read()).toMatchObject({ status: 'ready',
-                items: [{ facts: hook.getCurrent().projection.sessions[0]!.facts }] });
+            let addressPublications = 0;
+            const stopAddresses = subscribeMountedWorkReadOwners(() => { addressPublications += 1; });
+            try {
+                await act(async () => { storage.setState({ machineListByServerId: { [serverId]: [{ ...machine,
+                    metadata: { ...machine.metadata!, displayName: 'Travel Mac' } }] } }); });
+                expect(hook.getCurrent().projection.sessions[0]?.facts.join(' · ')).toContain('Travel Mac');
+                expect(await read()).toMatchObject({ status: 'ready',
+                    items: [{ facts: hook.getCurrent().projection.sessions[0]!.facts }] });
+                expect(addressPublications).toBe(0);
+            } finally { stopAddresses(); }
+            // A retained route and an opened pane can mount the same scoped Session producer.
+            const equivalent = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId,
+                ownerMetadata: null, agentActivity: useSessionAgentActivity({ sessionId: 'lead', serverId }) }));
             const currentRows = storage.getState().sessionListRowsByServerId;
             const renamed = createSessionFixture({ ...session,
                 metadata: { ...session.metadata!, name: 'Review release' } });

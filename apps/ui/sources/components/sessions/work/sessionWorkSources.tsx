@@ -18,7 +18,8 @@ import {
 } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { getStorage } from '@/sync/domains/state/storage';
+import { getStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay,
     type SessionRelationRecord, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -38,7 +39,6 @@ import type { ActionOperationProjection } from '@/sync/domains/actionOperations/
 import { useSessionActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
 export { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
@@ -286,17 +286,21 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         return next;
     }, [actionOperations, entries, leadLocation, managedRuns, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, reportContexts, reportSessions, workerUpdateHeadlines, workflowActivity.activeRuns]);
 
+    const lifetime = useActiveServerAccountScopeLifetime(enabled);
+    const readWork = useEventCallback(() => ({
+        projection,
+        managedRuns,
+        transcriptLoaded: getStorage().getState().sessionMessages[params.sessionId]?.isLoaded ?? false,
+    }));
     React.useLayoutEffect(() => {
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!enabled || !operationBinding || !lifetime
+        if (!operationBinding?.isCurrent() || !lifetime?.isCurrent()
             || !areServerAccountScopesEqual(operationBinding.scope, lifetime.scope)) return;
         return registerMountedWorkReadOwner({
             scope: operationBinding.scope, sessionId: params.sessionId,
             isCurrent: () => operationBinding.isCurrent() && lifetime.isCurrent(),
-            read: () => ({ projection, managedRuns,
-                transcriptLoaded: getStorage().getState().sessionMessages[params.sessionId]?.isLoaded ?? false }),
+            read: readWork,
         });
-    }, [enabled, managedRuns, operationBinding, params.sessionId, projection]);
+    }, [lifetime, operationBinding, params.sessionId, readWork]);
 
     return React.useMemo(() => ({
         sessionId: params.sessionId,
