@@ -13,12 +13,14 @@ import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionCho
 import { Text } from '@/components/ui/text/Text';
 import { DesktopActivityOverlayExpanded } from '@/activity/adapters/desktop/ui/DesktopActivityOverlayExpanded';
 import { DesktopActivityOverlayConversation } from '@/activity/adapters/desktop/ui/conversation/DesktopActivityOverlayConversation';
+import type { DesktopActivityOverlayActionOutcome } from '@/activity/adapters/desktop/ui/shared/desktopActivityOverlayUiModel';
 
 /**
  * Dev-only: the desktop notch's open panel on its plane, built through the real model owner
  * (`buildDesktopActivityOverlayModel`) and drawn by the real cards and rows. `?only=list|ask|idle|bot`.
  */
 const SERVER_ID = 'specimen-home';
+const ACKNOWLEDGED: DesktopActivityOverlayActionOutcome = { ok: true };
 
 type SessionSnapshot = DesktopActivityOverlaySnapshot['sessions'][number];
 
@@ -289,7 +291,7 @@ export function NotchPanelSpecimen(props: Readonly<{ only: string | null }>) {
             model={list}
             visualMode="notch_integrated"
             onOpenSession={() => {}}
-            onAction={() => {}}
+            onAction={() => ACKNOWLEDGED}
           />
         </Panel>
       ) : null}
@@ -299,7 +301,7 @@ export function NotchPanelSpecimen(props: Readonly<{ only: string | null }>) {
             model={items}
             visualMode="notch_integrated"
             onOpenSession={() => {}}
-            onAction={() => {}}
+            onAction={() => ACKNOWLEDGED}
           />
         </Panel>
       ) : null}
@@ -310,7 +312,7 @@ export function NotchPanelSpecimen(props: Readonly<{ only: string | null }>) {
             askerShown
             visualMode="notch_integrated"
             onOpenSession={() => {}}
-            onAction={() => {}}
+            onAction={() => ACKNOWLEDGED}
           />
         </Panel>
       ) : null}
@@ -379,8 +381,8 @@ function ConversationSpecimen(props: Readonly<{ room: number; sending?: boolean 
         onOpenSession={() => {}} model={{ expanded: { title: '', rows: [], cards: [] } }}
         content={<DesktopActivityOverlayConversation conversation={conversation} face={null} row={row} cards={[]}
           phrases={['Continue', 'OK']} draft={props.sending ? 'Ship it once CI is green' : ''} draftWriteError={null} onRetryDraft={() => {}}
-          onDraftChange={() => {}} onSend={props.sending ? () => new Promise<boolean>(() => {}) : async () => true} onBack={() => {}} onUnpin={() => {}}
-          onExtract={async () => true} onAction={() => {}} onDismissKey={() => {}} />} />
+          onDraftChange={() => {}} onSend={props.sending ? () => new Promise<DesktopActivityOverlayActionOutcome>(() => {}) : async () => ACKNOWLEDGED} onBack={() => {}} onUnpin={() => {}}
+          onExtract={async () => true} onAction={() => ACKNOWLEDGED} onDismissKey={() => {}} />} />
     </Panel>
   );
 }
@@ -413,7 +415,6 @@ const styles = StyleSheet.create((theme) => ({
   page: {
     padding: theme.space.s24,
     gap: theme.space.s32,
-    backgroundColor: theme.colors.surface.canvas,
   },
   section: { gap: theme.space.s8 },
   note: { color: theme.colors.text.secondary },

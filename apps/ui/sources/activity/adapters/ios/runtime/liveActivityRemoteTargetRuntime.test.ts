@@ -68,12 +68,7 @@ function createLiveActivitySnapshot(overrides: Partial<LiveActivitySnapshot> = {
         overflowCount: 0,
         totalAttentionCount: 1,
         allowActionButtons: true,
-        labels: {
-            title: 'Live Activities',
-            openLabel: 'Open',
-            inboxLabel: 'Inbox',
-            attentionLabel: 'Attention',
-        },
+        titleKey: 'liveActivity.state',
         ...overrides,
     };
 }

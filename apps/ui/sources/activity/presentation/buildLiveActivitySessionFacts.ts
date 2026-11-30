@@ -68,6 +68,7 @@ function readPermissionOffers(candidate: SessionActivityAttention, request: Sess
     const permissionBehavior = resolveSessionPermissionBehavior({
         agentId: resolveAgentIdForPermissionUi({ metadata, flavor, toolName: request.tool }),
         metadata,
+        accountScope: undefined,
     });
     return resolveSessionPermissionChoices({
         toolName: request.tool,

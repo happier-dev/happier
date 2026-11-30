@@ -16,7 +16,7 @@ export function activityItemInteractionTarget(item: ActivityAttentionItem): stri
 export function resolveActivityItemOpenRoute(
     target: string,
     admitted: readonly ActivityAttentionItem[] | undefined,
-) {
+): ReturnType<typeof admitInternalRouteHref> | null {
     const item = admitted?.find(candidate => activityItemInteractionTarget(candidate) === target);
     if (!item || !areServerAccountScopesEqual(item.scope,
         readCurrentServerCredentialAccountScopeLifetime(item.scope.serverId)?.scope)) return null;

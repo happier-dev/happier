@@ -2473,9 +2473,9 @@ describe('ActivitySurfacesRuntime', () => {
                 });
                 delivered = true;
             });
-            return { remove: () => {
+            return { remove: vi.fn(() => {
                 if (widgetInteractionsState.listener === listener) widgetInteractionsState.listener = null;
-            } };
+            }) };
         });
         const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
         const screen = await renderScreen(<ActivitySurfacesRuntime />);
