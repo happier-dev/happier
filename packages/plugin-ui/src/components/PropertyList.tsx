@@ -200,7 +200,7 @@ export function PropertyList(props: PropertyListProps): ReactElement {
   if (props.presentation === 'pills') {
     return (
       <View accessibilityLabel={props.accessibilityLabel} testID={props.testID}
-        style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.spacing.small, minWidth: 0 }}>
+        style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.spacing.small, minWidth: 0, flexShrink: 1, maxWidth: '100%' }}>
         {props.items.map((item) => (
           <PropertyValue
             key={item.id}

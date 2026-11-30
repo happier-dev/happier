@@ -406,7 +406,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
             ...(typeof props.subtitle === 'string' ? [props.subtitle] : props.subtitle).map((text, index) => (
               index === 0 ? { key: 'subtitle', text, icon: props.subtitleLeading } : { key: `subtitle:${index}`, text })),
           ] })}
-        {...(props.leading === undefined ? {} : { leading: props.leading, markSpan: 'title' as const })}
+        {...(props.leading === undefined ? {} : { leading: props.leading })}
         actions={props.actions}
         // A detail's actions are its item's own quiet controls (pin, open at the source): they hang from the title's
         // first line, as in the details pane's band, instead of wrapping onto a row of their own on a phone.

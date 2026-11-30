@@ -705,7 +705,7 @@ export function TriageCreateTaskFields(props: Readonly<{
           {pills.length === 0 ? null : <PropertyList presentation="pills" items={pills} disabled={locked}
             accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />}
           {behindMore.length === 0 ? null : <Menu open={moreOpen && !locked} onOpenChange={next => setMoreOpen(next && !locked)}
-            disabled={locked} trigger={moreLabel} triggerIcon="more" triggerAppearance="control" triggerAccessibilityLabel={moreLabel}
+            disabled={locked} trigger={moreLabel} triggerIcon="more" triggerAccessibilityLabel={moreLabel}
             testID={TRIAGE_TASK_DRAFT_MORE_PROPERTIES_TEST_ID_V1}
             items={behindMore.map(item => ({ id: item.id, label: item.label }))}
             onSelect={id => { setMoreOpen(false); setRevealed(previous => new Set(previous).add(id)); }} />}
@@ -725,7 +725,7 @@ export function TriageCreateTaskFields(props: Readonly<{
       <Row gap="small" align="center">
         <Stack grow />
         <Button title={text('plugins.triage.tasks.cancel', 'Cancel')} variant="plain" size="small" disabled={write.busy} onPress={props.onClose} />
-        <Action.Control action={TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1} title={text('plugins.triage.tasks.create', 'Create task')}
+        <Action.Control action={TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1} title={text('plugins.triage.tasks.create', 'Create task')} variant="primary"
           disabled={held || title.trim().length === 0} controller={{ prepare: prepareCreate, onSettled: settleCreate }} />
       </Row>
     </DetailsPaneFooter>
