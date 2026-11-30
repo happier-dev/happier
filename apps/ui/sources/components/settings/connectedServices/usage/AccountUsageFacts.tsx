@@ -6,7 +6,6 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useProviderAccountUsageSnapshots } from '@/hooks/server/connectedServices/useProviderAccountUsageSnapshots';
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { presentAccountSubscription } from '@/sync/domains/connectedServices/presentAccountSubscription';
 import { t } from '@/text';
@@ -17,25 +16,10 @@ import type {
     ConnectedServiceQuotaRecoveryCreditsV1} from '@happier-dev/protocol/connect/connected-service-schemas';
 import type {
     ProviderAccountSubscriptionV1} from '@happier-dev/protocol/connect/accountSubscription';
-import type {
-    ProviderAccountUsageRecordId,
-} from '@happier-dev/protocol/connect/account-usage-primitives';
 
 import { AccountUsageResetStatus, AccountUsageResetWait } from './AccountUsageResetStatus';
 import { useAccountUsageResetAction } from './useAccountUsageResetAction';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-
-const EMPTY_RECORD_IDS: readonly string[] = [];
-
-/**
- * An account's subscription, read from the provider usage record its quota came from (the server-minted
- * record id binds the two reads). Null while unknown: nothing is inferred from a missing record.
- */
-export function useConnectedAccountSubscription(recordId: ProviderAccountUsageRecordId | null): ProviderAccountSubscriptionV1 | null {
-    const ids = React.useMemo(() => (recordId ? [recordId] : EMPTY_RECORD_IDS), [recordId]);
-    const usage = useProviderAccountUsageSnapshots(ids);
-    return recordId ? usage.snapshotsByRecordId[recordId]?.subscription ?? null : null;
-}
 
 /**
  * The subscription line under an account's name (lab `csvc` C1, C2, U1): "● Renews in 17 days", or

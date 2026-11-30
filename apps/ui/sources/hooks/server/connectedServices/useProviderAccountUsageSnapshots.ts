@@ -86,15 +86,20 @@ function createUsageRowObserver(input: Readonly<{
         let reading: Promise<void> | null = null;
         const readEntry = () => getProviderAccountUsageCacheState().entriesByCredentialScope[input.credentialScope]?.[recordId];
         const current = () => !disposed && input.isCurrent();
+        const presentationDeadline = (snapshot: ProviderAccountUsageSnapshotV1 | null | undefined) =>
+            snapshot ? snapshot.fetchedAtMs + snapshot.staleAfterMs + 1 : undefined;
+        const retained = readEntry();
+        const nowMs = Date.now();
+        const retainedState = retained && resolveProviderAccountUsageReadState({ ...retained, nowMs });
         const observation = observeUsageProjection({
             serverId: input.serverBasis.serverId,
+            initialReadCompleted: retained !== undefined && !retained.loading
+                && (retainedState === 'loaded_data' || retainedState === 'loaded_empty')
+                && retained.nextFetchAtMs > nowMs && (presentationDeadline(retained.snapshot) ?? 0) > nowMs,
             readRecordId: () => recordId,
             busy: () => reading !== null || !current(),
             nextReadAtMs: () => readEntry()?.nextFetchAtMs ?? Number.POSITIVE_INFINITY,
-            presentationDeadlineMs: () => {
-                const snapshot = readEntry()?.snapshot;
-                return snapshot ? snapshot.fetchedAtMs + snapshot.staleAfterMs + 1 : undefined;
-            },
+            presentationDeadlineMs: () => presentationDeadline(readEntry()?.snapshot),
             publish: () => { if (current()) updateProviderAccountUsageCacheEntries(input.credentialScope, entries => entries); },
             read(addressedRecordId) {
                 if (reading) return reading;
@@ -102,7 +107,7 @@ function createUsageRowObserver(input: Readonly<{
                 const previous = readEntry();
                 enqueue({ recordId, current, entry: { snapshot: previous?.snapshot ?? null,
                         sources: previous?.sources,
-                        nextFetchAtMs: previous?.nextFetchAtMs ?? 0,
+                        nextFetchAtMs: 0,
                         loading: true, hadError: previous?.hadError ?? false, emptyRead: previous?.emptyRead } });
                 const requestController = new AbortController();
                 controller = requestController;

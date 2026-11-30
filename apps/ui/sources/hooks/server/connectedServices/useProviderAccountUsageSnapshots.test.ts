@@ -22,6 +22,13 @@ import { createQualifiedQuotaTestHarness, quotaTestProviderUsageSnapshot, quotaT
     quotaTestRef, quotaTestResponse, quotaTestSnapshot } from './qualifiedConnectedAccountQuotaTestHarness';
 import { useProviderAccountUsageSnapshots } from './useProviderAccountUsageSnapshots';
 import { useQualifiedConnectedAccountQuota } from './useQualifiedConnectedAccountQuota';
+import { ConnectedAccountIndexLiveFacts } from '@/components/settings/connectedServices/index/ConnectedAccountIndexRow';
+import {
+    buildQualifiedQuotaSnapshotScopeKey,
+    getQualifiedQuotaSnapshotEntry,
+    loadQualifiedQuotaSnapshotOnce,
+} from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
+import { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
 import { useUsageSummary } from '@/components/hub/usage/useUsageSummary';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -461,7 +468,7 @@ describe('useProviderAccountUsageSnapshots', () => {
         await screen.update(page(true, false));
         await flushHookEffects({ cycles: 8, turns: 8 });
         expect(current.snapshotsByRecordId[snapshot.recordId]).toEqual(fresh);
-        expect(boundary.usageRead).toHaveBeenCalledTimes(3);
+        expect(boundary.usageRead).toHaveBeenCalledTimes(2);
         await screen.unmount();
     });
 
@@ -559,31 +566,78 @@ describe('useProviderAccountUsageSnapshots', () => {
         expect(boundary.usageRead).toHaveBeenCalledTimes(2);
     });
 
-    it('reopens with retained facts and shares exactly one revalidation until the last visible reader leaves', async () => {
+    it('presents three cache-only Index rows from qualified quota without a usage GET or live observer', async () => {
+        const now = Date.now();
+        const rows = ['personal', 'work', 'shared'].map(accountId => ({
+            ref: { ...quotaTestRef, accountId },
+            snapshot: {
+                ...makeUsageSnapshot(`provider-${accountId}`),
+                subscription: { status: 'subscribed', renewal: 'on', observedAtMs: now, staleAfterMs: 60_000,
+                    currentPeriodEndAtMs: now + 86_400_000 } as const,
+            },
+        }));
+        boundary.read.mockImplementation(async ref => {
+            const row = rows.find(row => row.ref.accountId === ref.accountId);
+            if (!row) return new Response(null, { status: 404 });
+            const response = quotaTestResponse(projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({
+                snapshot: row.snapshot, ref,
+            }));
+            return Response.json({ ...response, sourceResolution: { ...response.sourceResolution, recordId: row.snapshot.recordId } });
+        });
+        boundary.usageRead.mockImplementation(async recordId => Response.json(
+            quotaTestProviderUsageResponse(rows.find(row => row.snapshot.recordId === recordId)?.snapshot),
+        ));
+        for (const { ref } of rows) {
+            const context = boundary.context(ref);
+            const key = buildQualifiedQuotaSnapshotScopeKey(context);
+            loadQualifiedQuotaSnapshotOnce(key, context);
+            await vi.waitFor(() => expect(getQualifiedQuotaSnapshotEntry(key).snapshot?.subscription).toBeDefined());
+        }
+        const presented = new Map<string, unknown>();
+        const observers = runtime.listeners.size;
+        const screen = await renderScreen(React.createElement(Wrapper, null, rows.map(({ ref }) =>
+            React.createElement(ConnectedAccountIndexLiveFacts, {
+                key: ref.accountId, identity: { kind: 'qualified', account: ref },
+                status: 'connected', billedPerUse: false, showsUsage: true, signedOut: false,
+                render(facts) {
+                    presented.set(ref.accountId, facts.subscription);
+                    return React.createElement(React.Fragment);
+                },
+            }))));
+        try {
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            expect.soft([...presented.values()]).toEqual(rows.map(row => row.snapshot.subscription));
+            expect.soft(boundary.usageRead).toHaveBeenCalledTimes(0);
+            expect.soft(runtime.listeners.size - observers).toBe(0);
+            await act(async () => { wake(); });
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            expect(boundary.usageRead).toHaveBeenCalledTimes(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('uses one GET across back-navigation to a fresh record and still reads on a Home wake', async () => {
         const snapshot = makeUsageSnapshot();
         boundary.usageRead.mockImplementation(async () => Response.json(quotaTestProviderUsageResponse(snapshot)));
         const first = await renderHook(() => useProviderAccountUsageSnapshots([snapshot.recordId]), { wrapper: Wrapper });
         await flushHookEffects({ cycles: 8, turns: 8 });
+        expect(first.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(snapshot);
+        expect(boundary.usageRead).toHaveBeenCalledTimes(1);
         await first.unmount();
-        expect(Object.values(getProviderAccountUsageCacheState().entriesByCredentialScope)
-            .some(entries => entries[snapshot.recordId]?.snapshot?.recordId === snapshot.recordId)).toBe(true);
-        let finish!: (response: Response) => void;
-        boundary.usageRead.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+
         const reopen = await renderHook(() => useProviderAccountUsageSnapshots([snapshot.recordId], { loading: true }), { wrapper: Wrapper });
-        const sibling = await renderHook(() => useProviderAccountUsageSnapshots([snapshot.recordId]), { wrapper: Wrapper });
         await flushHookEffects({ cycles: 8, turns: 8 });
         expect(reopen.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(snapshot);
-        expect(reopen.getCurrent().loadingByRecordId[snapshot.recordId]).toBe(true);
-        expect(boundary.usageRead).toHaveBeenCalledTimes(2);
+        expect.soft(boundary.usageRead).toHaveBeenCalledTimes(1);
+
         const next = { ...snapshot, fetchedAtMs: snapshot.fetchedAtMs + 1 };
-        await act(async () => { finish(Response.json(quotaTestProviderUsageResponse(next))); });
-        await flushHookEffects({ cycles: 8, turns: 8 });
-        expect(reopen.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(next);
-        expect(sibling.getCurrent().snapshotsByRecordId[snapshot.recordId]).toBe(reopen.getCurrent().snapshotsByRecordId[snapshot.recordId]);
-        await reopen.unmount(); await sibling.unmount();
+        boundary.usageRead.mockImplementation(async () => Response.json(quotaTestProviderUsageResponse(next)));
         await act(async () => { wake(); });
         await flushHookEffects({ cycles: 8, turns: 8 });
+        expect(reopen.getCurrent().snapshotsByRecordId[snapshot.recordId]).toEqual(next);
         expect(boundary.usageRead).toHaveBeenCalledTimes(2);
+        await reopen.unmount();
     });
 
     it('settles cancelled refresh activity across close and reopen without publishing its late response', async () => {

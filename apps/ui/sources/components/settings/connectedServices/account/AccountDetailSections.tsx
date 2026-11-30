@@ -51,7 +51,6 @@ import { isConnectedAccountQuotaCreditsOnly } from '../pools/derivePoolUsage';
 import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
 import type { ConnectedAccountAccessMode } from '../model/presentConnectedAccountAccessMode';
 import { projectConnectedAccountSubscriptionFacts } from '../model/resolveConnectedAccountAccessMode';
-import { useConnectedAccountSubscription } from '../usage/AccountUsageFacts';
 import { readFreshRecoveryCreditObservationTime } from '@/sync/domains/connectedServices/connectedServiceQuotaRecoveryCreditReceiptPresentation';
 import { AccountUsageResetStatus, AccountUsageResetWait } from '../usage/AccountUsageResetStatus';
 import { useAccountUsageResetAction } from '../usage/useAccountUsageResetAction';
@@ -377,7 +376,7 @@ export const AccountDetailResetsSectionView = React.memo(function AccountDetailR
     );
 });
 
-/** The live usage, subscription and resets of an account: one quota read, one usage-record read. */
+/** The live usage, subscription and resets of an account: one qualified quota snapshot. */
 export const AccountDetailFactsSections = React.memo(function AccountDetailFactsSections(props: Readonly<{
     account: QualifiedConnectedAccountRef;
     accessMode?: ConnectedAccountAccessMode | null;
@@ -387,11 +386,11 @@ export const AccountDetailFactsSections = React.memo(function AccountDetailFacts
     machineId?: string | null;
 }>) {
     const quota = useQualifiedConnectedAccountQuota(props.account, { refreshMachineId: props.machineId });
-    const subscription = useConnectedAccountSubscription(quota.usageRecordId);
     const pins = useConnectedAccountPinnedMeters({ account: props.account, legacyServiceId: props.legacyServiceId });
     const refresh = quota.refresh;
     const retry = React.useCallback(() => { void refresh(); }, [refresh]);
     const snapshot = quota.snapshot;
+    const subscription = snapshot?.subscription ?? null;
     const now = Date.now();
     const facts: AccountDetailUsageFacts = {
         meters: snapshot ? projectIndexMeters(snapshot.meters, now, pins.pinnedMeterIds) : [],

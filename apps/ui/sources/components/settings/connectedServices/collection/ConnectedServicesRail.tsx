@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
 import { presentConnectedAccountAccessMode } from '../model/presentConnectedAccountAccessMode';
-import { useConnectedAccountSubscription } from '../usage/AccountUsageFacts';
 import { View } from 'react-native';
 import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -640,9 +639,8 @@ const QualifiedRailAccountRow = React.memo(function QualifiedRailAccountRow(prop
     account: Extract<ConnectedServicesIndexAccount, { kind: 'qualified' }>;
 }>) {
     const quota = useQualifiedConnectedAccountQuota(props.account.profile.ref, { fetchPolicy: 'cache_only' });
-    const subscription = useConnectedAccountSubscription(quota.usageRecordId);
-    const accessMode = resolveConnectedAccountAccessMode(props.account.profile, subscription);
     const snapshot = quota.snapshot;
+    const accessMode = resolveConnectedAccountAccessMode(props.account.profile, snapshot?.subscription ?? null);
     const tightest = snapshot ? deriveAccountCapacityPct(snapshot.meters.flatMap((meter) => (
         meter.status === 'unavailable' || meter.remainingPct === null || meter.remainingPct === undefined
             ? []

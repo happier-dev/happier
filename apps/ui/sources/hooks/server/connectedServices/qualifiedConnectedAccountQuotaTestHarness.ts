@@ -1,19 +1,20 @@
 import { vi } from 'vitest';
 import { createMachineFixture, createRootLayoutFeaturesResponse } from '@/dev/testkit';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { storage } from '@/sync/domains/state/storageStore';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import {
     ConnectedAccountControlCommandRequestSchema,
     CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
@@ -100,14 +101,6 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
         occurrenceId: 'occurrence-1', sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-1', installSource: 'npm' },
         accounts: [], operationTransport: { kind: 'v4' },
     }));
-    // Sync's initial cursor capture publishes a real coarse wake. Complete that
-    // Account bootstrap before a test starts counting quota demand or its clock.
-    let finishBootstrap!: () => void;
-    const bootstrapReady = new Promise<void>(resolve => { finishBootstrap = resolve; });
-    const detachBootstrap = subscribeHomeAccountChange(event => {
-        if (event.source === undefined && event.entityIds === undefined
-            && areServerProfileIdentifiersEquivalent(event.serverId, serverIdentityId)) finishBootstrap();
-    });
     const account = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: 'quota-account', credentials: options.credentials,
         configureSocket: options.configureSocket,
         request: async (input, init) => {
@@ -120,11 +113,12 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
                 const currentness = createPlainAccountEncryptionCurrentnessHttpResponse(url.pathname);
                 if (currentness) return currentness;
             }
-            // A restored Home can finish reconnect catch-up after the quota read.
-            // Serve its real empty frontier so a missing fixture route does not
-            // trigger a fallback snapshot refresh and unrelated quota invalidation.
-            if (url.pathname === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
-            if (url.pathname === '/v2/changes') return Response.json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
+            if (url.pathname === '/v1/account/profile') {
+                return Response.json(AccountProfileSchema.parse({ id: 'quota-account' }));
+            }
+            if (url.pathname === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET') {
+                return Response.json(AccountSettingsV2GetResponseSchema.parse({ content: null, version: 0 }));
+            }
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: options.accountMode ?? 'plain', updatedAt: 0 });
             // Real reconnect catch-up must see the same live census as initial fixture admission.
             if (url.pathname === '/v1/machines') return Response.json([
@@ -138,9 +132,13 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
             if (url.pathname === '/v4/connect/qualified/quotas/refresh') {
                 return refresh(QualifiedConnectedAccountRefSchema.parse(JSON.parse(String(init?.body)).ref));
             }
-            return new Response('{}', { status: 404 });
+            return createEmptyAccountBootstrapHttpResponse(url.pathname, init);
         },
-    }).then(async account => { await bootstrapReady; return account; }).finally(detachBootstrap);
+    });
+    if (!await getSyncSingleton().awaitBootstrapForegroundAcquisition()) {
+        await account.dispose();
+        throw new Error('Qualified quota test Home did not finish foreground acquisition');
+    }
     const active = getActiveServerSnapshot();
     storage.getState().activateProfileScope({ serverId: active.serverId, accountId: 'quota-account' });
     await storage.getState().activateSettingsScope({ serverId: active.serverId, accountId: 'quota-account' });

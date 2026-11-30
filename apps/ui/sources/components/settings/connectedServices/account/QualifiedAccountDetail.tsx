@@ -14,7 +14,6 @@ import { useAgentDefaultChoices } from '../defaults/useAgentDefaultChoices';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
 import { AccountDetailFactsSections, AccountDetailUsedBySection, AccountDetailWorksOnSection } from './AccountDetailSections';
 import { QualifiedAccountDetailView, type QualifiedAccountDetailViewProps } from './QualifiedAccountDetailView';
-import { useConnectedAccountSubscription } from '../usage/AccountUsageFacts';
 import { QualifiedAccountProviderUsage } from './QualifiedAccountProviderUsage';
 import { projectConnectedAccountSubscriptionFacts, resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
 
@@ -52,7 +51,7 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
 ) {
     const connectionTest = useConnectedAccountTestConnection({ serverId: props.serverId, account: props.account, machineId: props.testConnectionMachineId });
     const quota = useQualifiedConnectedAccountQuota(props.account, { refreshMachineId: props.machineId });
-    const subscription = useConnectedAccountSubscription(quota.usageRecordId);
+    const subscription = quota.snapshot?.subscription ?? null;
     const accessMode = props.accessMode ?? resolveConnectedAccountAccessMode(null, subscription);
     const subscriptionFacts = projectConnectedAccountSubscriptionFacts(accessMode, {
         planLabel: quota.snapshot?.planLabel ?? null, subscription,

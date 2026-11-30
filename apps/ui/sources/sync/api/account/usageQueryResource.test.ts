@@ -3975,18 +3975,29 @@ describe('usage query captured Resource adapter', () => {
       }
       await active.refresh({ supersede: false });
       expect(posts(), 'ordinary acquisition must join admitted accounting; only manual Refresh replaces it').toBe(initialReads);
-      // Mount the real provider reader after navigation has released its last
-      // observer. Its HTTP result publishes through the shared producer cache.
-      const publishProviderRead = async () => {
-        const reads = home!.requests.filter(request => request.path === '/v4/connect/qualified/provider-account-usage/record').length;
+      // The provider reader acquires its first observation. Reopening
+      // a fresh row waits for the Home reconnect to read a new observation.
+      const publishProviderRead = async (reopening = false) => {
+        const records = () => home!.requests.filter(request => request.path === '/v4/connect/qualified/provider-account-usage/record').length;
+        const reads = records();
         const hook = await renderHook(() => useProviderAccountUsageSnapshots([record.recordId]), {
           flushOptions: { cycles: 30 },
           wrapper: ({ children }) => React.createElement(InjectedAuthProvider, { credentials: captured.credentials, children }),
         });
-        await flushHookEffects({ cycles: 30 });
-        await expect.poll(async () => { await flushHookEffects({ cycles: 20 }); return hook.getCurrent().snapshotsByRecordId[record.recordId]; }).toEqual(record);
-        expect(home!.requests.filter(request => request.path === '/v4/connect/qualified/provider-account-usage/record')).toHaveLength(reads + 1);
-        await hook.unmount();
+        try {
+          await flushHookEffects({ cycles: 30 });
+          if (reopening) {
+            expect(records()).toBe(reads);
+            publishHomeAccountChange(captured.accountLifetime.scope.serverId, undefined,
+              { source: 'connected', changesCatchUp: true });
+          }
+          await expect.poll(async () => {
+            await flushHookEffects({ cycles: 20 });
+            return { reads: records(), snapshot: hook.getCurrent().snapshotsByRecordId[record.recordId] };
+          }).toEqual({ reads: reads + 1, snapshot: record });
+        } finally {
+          await hook.unmount();
+        }
       };
       await publishProviderRead();
       releases.push(active.subscribe(() => {}, true));
@@ -3997,7 +4008,7 @@ describe('usage query captured Resource adapter', () => {
       const tokens = observed(active).accounting!.totals.tokens;
       let factReads = 0;
       Object.defineProperty(tokens, 'total', { configurable: true, get() { factReads++; return 15; } });
-      await publishProviderRead();
+      await publishProviderRead(true);
       factReads = 0;
       const httpBeforeReopen = home!.requests.length;
       releases.push(active.subscribe(() => {}, true));
@@ -4008,7 +4019,7 @@ describe('usage query captured Resource adapter', () => {
       releases.pop()!();
       now += 1500;
       record = ProviderAccountUsageSnapshotV1Schema.parse({ ...record, observedAtMs: now, fetchedAtMs: now });
-      await publishProviderRead();
+      await publishProviderRead(true);
       releases.push(active.subscribe(() => {}, true));
       await settle(active);
       expect(observed(active).quota?.[0]?.current).toEqual(record);

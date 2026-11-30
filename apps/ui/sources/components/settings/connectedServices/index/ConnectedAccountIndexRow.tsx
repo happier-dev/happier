@@ -34,7 +34,7 @@ import { resolveQuotaMeterTone } from '@/sync/domains/connectedServices/resolveQ
 import { shouldHideQuotaForCredentialStatus } from '@/sync/domains/connectedServices/shouldHideQuotaForCredentialStatus';
 import { t } from '@/text';
 
-import { AccountSubscriptionLine, useConnectedAccountSubscription } from '../usage/AccountUsageFacts';
+import { AccountSubscriptionLine } from '../usage/AccountUsageFacts';
 import { UsageMeterRow, UsageMeterStack, type UsageMeterSize } from '../usage/UsageMeterRow';
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import { presentConnectedAccountAccessMode, type ConnectedAccountAccessMode } from '../model/presentConnectedAccountAccessMode';
@@ -404,8 +404,8 @@ function useQualifiedFacts(account: QualifiedConnectedAccountRef, billedPerUse: 
         valuesByKey: pinnedByKey, service: account.service, accountId: account.accountId,
         legacyServiceId: readBuiltInLegacyConnectedServiceIdForQualifiedService(account.service),
     }) ?? [];
-    const subscription = useConnectedAccountSubscription(quota.usageRecordId);
     const snapshot = quota.snapshot;
+    const subscription = snapshot?.subscription ?? null;
     const refresh = quota.refresh;
     const retry = React.useCallback(() => { void refresh(); }, [refresh]);
     const now = Date.now();
