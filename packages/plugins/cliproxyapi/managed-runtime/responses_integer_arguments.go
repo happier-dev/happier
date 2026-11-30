@@ -12,6 +12,8 @@ import (
 type integerFields map[string]bool
 type integerToolSchemas map[string]integerFields
 
+var museResponseHosts = allowedHTTPSHosts(managedFamilies[ProviderMeta].Origins)
+
 func responseIntegerSchemas(request *http.Request) integerToolSchemas {
 	if request.GetBody == nil {
 		return nil
@@ -61,7 +63,7 @@ func normalizeMuseResponseIntegers(next http.RoundTripper) http.RoundTripper {
 	return wireTransport(func(request *http.Request) (*http.Response, error) {
 		response, err := next.RoundTrip(request)
 		if err != nil || response == nil || response.Body == nil || response.StatusCode != http.StatusOK ||
-			!isWireSSE(response.Header) || requireAllowedHTTPSOrigin(request.URL, managedFamilies[ProviderMeta].Origins) != nil {
+			!isWireSSE(response.Header) || requireAllowedHTTPSOrigin(request, museResponseHosts) != nil {
 			return response, err
 		}
 		// The pinned Muse executor uses SSE upstream for both streaming and

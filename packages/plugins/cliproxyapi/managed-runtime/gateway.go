@@ -3,6 +3,7 @@ package managedruntime
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -140,13 +141,29 @@ func parseAllowedHTTPSOrigin(value string) (*url.URL, error) {
 	return parsed, nil
 }
 
-func requireAllowedHTTPSOrigin(request *url.URL, configuredOrigins []string) error {
-	if request != nil && request.Scheme == "https" && request.User == nil && request.Opaque == "" {
-		for _, origin := range configuredOrigins {
-			allowed, err := parseAllowedHTTPSOrigin(origin)
-			if err == nil && request.Host == allowed.Host {
-				return nil
+func allowedHTTPSHosts(origins []string) map[string]struct{} {
+	hosts := make(map[string]struct{}, len(origins))
+	for _, origin := range origins {
+		if parsed, err := parseAllowedHTTPSOrigin(origin); err == nil {
+			hosts[parsed.Host] = struct{}{}
+		}
+	}
+	return hosts
+}
+
+func requireAllowedHTTPSOrigin(request *http.Request, allowedHosts map[string]struct{}) error {
+	target := request.URL
+	if target != nil && target.Scheme == "https" && target.User == nil && target.Opaque == "" &&
+		(request.Host == "" || request.Host == target.Host) {
+		// Fold ASCII host letters while preserving the explicit port.
+		host := strings.Map(func(r rune) rune {
+			if 'A' <= r && r <= 'Z' {
+				return r + ('a' - 'A')
 			}
+			return r
+		}, target.Host)
+		if _, allowed := allowedHosts[host]; allowed {
+			return nil
 		}
 	}
 	return fmt.Errorf("managed upstream origin is not authorized")

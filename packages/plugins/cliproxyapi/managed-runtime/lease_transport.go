@@ -124,13 +124,7 @@ func newLeaseRoundTripperProvider(
 			return nil, fmt.Errorf("auth entry id %q is duplicated", entry.ID)
 		}
 		byID[entry.ID] = entry
-		hosts := make(map[string]struct{}, len(entry.AllowedHTTPSOrigins))
-		for _, origin := range entry.AllowedHTTPSOrigins {
-			if parsed, err := parseAllowedHTTPSOrigin(origin); err == nil {
-				hosts[parsed.Host] = struct{}{}
-			}
-		}
-		allowedHostsByEntryID[entry.ID] = hosts
+		allowedHostsByEntryID[entry.ID] = allowedHTTPSHosts(entry.AllowedHTTPSOrigins)
 	}
 	return &leaseRoundTripperProvider{
 		entries:               byID,
@@ -173,14 +167,7 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 	if request == nil {
 		return nil, fmt.Errorf("upstream request is missing")
 	}
-	if len(t.allowedHosts) > 0 {
-		if request.URL == nil || request.URL.Scheme != "https" || request.URL.User != nil || request.URL.Opaque != "" {
-			return nil, fmt.Errorf("managed upstream origin is not authorized")
-		}
-		if _, ok := t.allowedHosts[request.URL.Host]; !ok {
-			return nil, fmt.Errorf("managed upstream origin is not authorized")
-		}
-	} else if err := requireAllowedHTTPSOrigin(request.URL, t.entry.AllowedHTTPSOrigins); err != nil {
+	if err := requireAllowedHTTPSOrigin(request, t.allowedHosts); err != nil {
 		return nil, err
 	}
 	if err := t.requireAdmittedConsumer(request.Context()); err != nil {

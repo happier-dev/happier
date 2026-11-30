@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 // The daemon transport is the genuine process boundary. Exercise its decoder
@@ -31,7 +33,12 @@ func TestHTTPBrokerAcceptsCompleteNonBearerRequestAuthMaterial(t *testing.T) {
 				t.Fatal("request-local scalar facts were lost at the process boundary")
 			}
 			capture := &captureRoundTripper{}
-			transport := &leaseRoundTripper{entry: testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream"), broker: &sequenceBroker{leases: []RequestAuthHeaders{material}}, base: capture}
+			entry := testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream")
+			provider, err := newLeaseRoundTripperProvider([]AuthEntry{entry}, &sequenceBroker{leases: []RequestAuthHeaders{material}}, capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := provider.RoundTripperFor(&coreauth.Auth{ID: entry.ID, Provider: string(entry.Provider)})
 			request, _ := http.NewRequest(http.MethodPost, "https://upstream.invalid/v1/responses", nil)
 			request.Header.Set("Authorization", "Bearer stale-sentinel")
 			if _, err := transport.RoundTrip(request); err != nil {
@@ -69,24 +76,53 @@ func TestHTTPBrokerRejectsStructuredExecutorFacts(t *testing.T) {
 }
 
 func TestRequestAuthTransportChecksTheDeclaredOriginListOnEveryRequest(t *testing.T) {
-	entry := testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream")
-	entry.AllowedHTTPSOrigins = []string{"https://first.invalid", "https://second.invalid"}
-	broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("first", nil), validLease("second", nil)}}
-	capture := &captureRoundTripper{}
-	transport := &leaseRoundTripper{entry: entry, broker: broker, base: capture}
-	for _, origin := range entry.AllowedHTTPSOrigins {
-		request, _ := http.NewRequest(http.MethodPost, origin+"/inference", nil)
-		if _, err := transport.RoundTrip(request); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, origin := range []string{"https://third.invalid", "http://first.invalid", "https://first.invalid.evil"} {
-		request, _ := http.NewRequest(http.MethodPost, origin+"/inference", nil)
-		if _, err := transport.RoundTrip(request); err == nil {
-			t.Fatal("undeclared origin acquired request credentials")
-		}
-	}
-	if len(broker.purposes()) != 2 || len(capture.requests()) != 2 {
-		t.Fatal("origin refusal must occur before borrowing or sending credentials")
+	for _, test := range []struct {
+		name, url, hostOverride string
+		allowed, emptyAllowlist bool
+	}{
+		{name: "HTTP scheme", url: "http://first.invalid"},
+		{name: "wrong port", url: "https://second.invalid:9443"},
+		{name: "userinfo", url: "https://user@first.invalid"},
+		{name: "look-alike host", url: "https://first.invalid.example"},
+		{name: "different HTTP authority", url: "https://first.invalid", hostOverride: "second.invalid:8443"},
+		{name: "empty allowlist", url: "https://first.invalid", emptyAllowlist: true},
+		{name: "declared origin", url: "https://first.invalid", allowed: true},
+		{name: "case variant with declared port", url: "https://SECOND.invalid:8443", allowed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream")
+			entry.AllowedHTTPSOrigins = nil
+			if !test.emptyAllowlist {
+				entry.AllowedHTTPSOrigins = []string{"https://first.invalid", "https://second.invalid:8443"}
+			}
+			broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("fixture", nil)}}
+			capture := &captureRoundTripper{}
+			provider, err := newLeaseRoundTripperProvider([]AuthEntry{entry}, broker, capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := provider.RoundTripperFor(&coreauth.Auth{ID: entry.ID, Provider: string(entry.Provider)})
+			request, err := http.NewRequest(http.MethodPost, test.url+"/inference", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.hostOverride != "" {
+				request.Host = test.hostOverride
+			}
+			response, err := transport.RoundTrip(request)
+			if response != nil {
+				defer response.Body.Close()
+			}
+			lookups, upstream := len(broker.purposes()), len(capture.requests())
+			if !test.allowed {
+				if err == nil || lookups != 0 || upstream != 0 {
+					t.Fatalf("expected refusal before broker lookup or upstream request, got error %v, %d lookups, %d requests", err, lookups, upstream)
+				}
+				return
+			}
+			if err != nil || response == nil || response.StatusCode != http.StatusOK || lookups != 1 || upstream != 1 {
+				t.Fatalf("expected allowed request to borrow once and reach upstream, got error %v, %d lookups, %d requests", err, lookups, upstream)
+			}
+		})
 	}
 }

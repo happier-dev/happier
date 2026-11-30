@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 func brokerSuccessEnvelope(value any) (*http.Response, error) {
@@ -1189,15 +1191,9 @@ func TestLeaseTransportUsesCompletedBrokerLeaseAsTheOnlyUpstreamLinearizationBou
 
 	var upstreamCalls atomic.Int32
 	var upstreamAuthorization string
-	transport := &leaseRoundTripper{
-		entry: AuthEntry{
-			ID:                 "codex",
-			Provider:           ProviderCodex,
-			Purpose:            testPurpose("openai-upstream"),
-			AllowedHTTPSOrigins: []string{"https://upstream.invalid"},
-		},
-		broker: broker,
-		base: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+	entry := testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream")
+	provider, err := newLeaseRoundTripperProvider([]AuthEntry{entry}, broker,
+		roundTripperFunc(func(request *http.Request) (*http.Response, error) {
 			upstreamCalls.Add(1)
 			upstreamAuthorization = request.Header.Get("Authorization")
 			// Simulate replacement-daemon loss after the lease response has
@@ -1214,8 +1210,11 @@ func TestLeaseTransportUsesCompletedBrokerLeaseAsTheOnlyUpstreamLinearizationBou
 				Body:       http.NoBody,
 				Request:    request,
 			}, nil
-		}),
+		}))
+	if err != nil {
+		t.Fatal(err)
 	}
+	transport := provider.RoundTripperFor(&coreauth.Auth{ID: entry.ID, Provider: string(entry.Provider)})
 
 	newRequest := func() *http.Request {
 		return httptest.NewRequest(
