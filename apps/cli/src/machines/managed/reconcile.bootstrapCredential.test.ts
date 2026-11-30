@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 describe('managed acquire guest-host private reader producer', () => {
-    it.each(['bundle', 'scalar', 'stale', 'external', 'external_use', 'external_manage'] as const)('reads the retained %s through the acquire invocation without crossing into login delivery', async scenario => {
+    it.each(['bundle', 'scalar', 'stale', 'external', 'external_use', 'external_manage', 'cancel_settings'] as const)('reads the retained %s through the acquire invocation without crossing into login delivery', async scenario => {
         const resourceId = 'guest-key-resource';
         const login = 'retained-login-private-key';
         const value = scenario === 'scalar' ? login : createManagedBootstrapSshCredential({
@@ -50,6 +50,9 @@ describe('managed acquire guest-host private reader producer', () => {
         let nonAcquireGuestReader: boolean | undefined;
         let nativeVaultReads = 0;
         let savedSecretReads = 0;
+        const stop = new AbortController();
+        let settingsHttpSignal: { readonly aborted: boolean } | undefined;
+        let ownerStopped: unknown;
         const credentialRefusals: unknown[] = [];
         const sourcePlugin = definePlugin({ id: 'acme.managed-vault', version: '1.0.0', displayName: 'Managed vault',
             entrypoints: { daemon: './daemon.mjs' }, secretSources: { bootstrap: {
@@ -93,6 +96,9 @@ describe('managed acquire guest-host private reader producer', () => {
                         const unexpected = await binding.readGuestHostCredential();
                         if (unexpected instanceof Uint8Array) unexpected.fill(0);
                     } catch (error) { credentialRefusals.push(error); }
+                } else if (scenario === 'cancel_settings') {
+                    ownerStopped = await binding.readGuestHostCredential().catch((error: unknown) => error);
+                    return;
                 } else if (scenario === 'scalar') {
                     await expect(binding.readGuestHostCredential()).rejects.toMatchObject({ code: 'credential_unavailable' });
                 } else if (scenario === 'stale') {
@@ -144,7 +150,13 @@ describe('managed acquire guest-host private reader producer', () => {
             if (path.endsWith('/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
                 settingsVersion: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
             if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
-            if (path.endsWith('/account/settings')) return { status: 200, data: { content: null, version: 0 } };
+            if (path.endsWith('/account/settings')) {
+                if (scenario === 'cancel_settings') {
+                    settingsHttpSignal = config?.signal;
+                    stop.abort();
+                }
+                return { status: 200, data: { content: null, version: 0 } };
+            }
             if (path.endsWith('/resources/materials')) {
                 savedSecretReads++;
                 return { status: 200, data: { resources: [{ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
@@ -185,13 +197,21 @@ describe('managed acquire guest-host private reader producer', () => {
             requesterCleanups.push(() => admitted.dispose());
             return admitted;
         })() : null;
-        const options = { requestId: 'retained-guest-reader', context: { operationOwnerUpdate: { update() {} },
+        const options = { requestId: 'retained-guest-reader', ...(scenario === 'cancel_settings' ? { signal: stop.signal } : {}), context: { operationOwnerUpdate: { update() {} },
             ...(requester ? { externalActionExecutionAuthorization: requester.authorization } : {}),
         } };
         const client = createManagedMachineControllerClient(driverInput, options, 'machines.managed.acquire');
         const invocation = createManagedNativeInvocation({ input: driverInput, options, client,
             machine: current, action: 'machines.managed.acquire' }, () => current, () => 7);
-        expect(await invocation.invoke('acquire', { launch: {} })).toEqual(roleResult('acquire'));
+        const result = invocation.invoke('acquire', { launch: {} });
+        if (scenario === 'cancel_settings') {
+            await result.catch(() => undefined);
+            expect(settingsHttpSignal?.aborted).toBe(true);
+            expect(ownerStopped).toMatchObject({ name: 'AbortError' });
+            expect(savedSecretReads).toBe(0);
+            return;
+        }
+        expect(await result).toEqual(roleResult('acquire'));
         expect(nativeVaultReads, 'guest-host and bootstrap consumers share one admitted native vault acquisition').toBe(sourceFixture && scenario !== 'external_use' ? 1 : 0);
         if (scenario === 'external_use') {
             expect(credentialRefusals).toHaveLength(2);

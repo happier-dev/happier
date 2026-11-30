@@ -278,7 +278,8 @@ async function readBootstrapCredentialValue(params: ManagedNativeInvocationInput
         return current !== null && sameAccountEncryptionIdentity(current, admitted);
     };
     const accountSettings = await runWithServerHttpBaseUrl(params.input.serverUrl, () => bootstrapAccountSettingsContext({
-        credentials, mode: 'blocking', refresh: 'force', publication: 'invocation', honorAccountSettingsModeEnv: false,
+        credentials, signal: params.options.signal, mode: 'blocking', refresh: 'force',
+        publication: 'invocation', honorAccountSettingsModeEnv: false,
         minSettingsVersion: admitted.settingsVersion, shouldCommit: () => !params.options.signal?.aborted,
     }));
     // The canonical Settings importer owns source CAS/readback, including its

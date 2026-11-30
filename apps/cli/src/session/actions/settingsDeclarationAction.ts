@@ -74,6 +74,13 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
   readMachineAgentProjection?: (machineId: string, context: ActionExecutorContext) => Promise<PluginProjectionV2 | null>;
 }>): NonNullable<ActionExecutorDeps['settingsDeclarationAction']> {
   const readMachineAgentProjection = params.readMachineAgentProjection;
+  const readRefreshedSettings = async (credentials: StoredCredentials, signal?: AbortSignal) => {
+    const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+    return bootstrapAccountSettingsContext({
+      credentials, signal, mode: 'blocking', refresh: 'force',
+      ...(params.savedSecretOperationContext ? { publication: 'invocation' } : {}),
+    });
+  };
   const execute: NonNullable<ActionExecutorDeps['settingsDeclarationAction']> = async ({ actionId, input, context, executeOwnerAction }) => {
     context.signal?.throwIfAborted();
     if (isActionPolicyActionId(actionId)) {
@@ -91,8 +98,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         if ('session' in requested) return refuse('invalid_parameters');
         if ('profiles' in requested) return { profiles: await refreshActiveApprovalProfileCatalog({ credentials: params.credentials,
           operationContext: params.savedSecretOperationContext, signal: context.signal }) };
-        const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-        const current = await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking', refresh: 'force', signal: context.signal });
+        const current = await readRefreshedSettings(params.credentials, context.signal);
         if (current.source === 'none' || !current.rawSettings) return refuse('account_settings_content_unavailable');
         const settings = accountSettingsParse(current.rawSettings).actionsSettingsV1;
         return readActionAudiencePolicy(settings, requested.actionId, requested.audience,
@@ -191,8 +197,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
       if (!params.credentials) return refuse('not_authenticated');
       if (params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
       if (actionId === 'settings.get') {
-        const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-        const current = await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking', refresh: 'force', signal: context.signal });
+        const current = await readRefreshedSettings(params.credentials, context.signal);
         if (current.source === 'none' || !current.rawSettings) return refuse('account_settings_content_unavailable');
         return { anchor: parsed.anchor, value: keyedOwner.read(accountSettingsParse(current.rawSettings), key.data) };
       }
@@ -290,7 +295,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     const portableBinding = readPortableAccountSettingBindingV1(declaration);
     const preparedBinding = portableBinding && 'prepare' in portableBinding ? portableBinding : undefined;
     const scalarCatalogBinding = readPortableCatalogAccountSettingBindingV1<AccountSettings>(declaration);
-    const [{ bootstrapAccountSettingsContext }, { readAccountSettingsV2Raw }] = await Promise.all([import("@/settings/accountSettings/bootstrapAccountSettingsContext"), import("@/settings/accountSettings/updateAccountSettingsV2WithRetry")]);
+    const { readAccountSettingsV2Raw } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
     const voiceContext = !ordinaryBinding && !scalarCatalogBinding
       ? voiceBindingContext : undefined;
     const voicePersistence = voiceContext ? createVoiceSettingsPersistenceOwner({ voiceOwner: voiceContext.owner }) : undefined;
@@ -309,11 +314,12 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     if (requested) {
       const value = catalogBinding ? catalogBinding.parse(requested.value) : parseBuiltInAccountSettingValueV1(declaration, requested.value);
       if (!value.success) return refuse('invalid_setting_value');
-      const [{ bootstrapAccountSettingsContext }, { createCliSettingsCatalogServices }] = await Promise.all([import("@/settings/accountSettings/bootstrapAccountSettingsContext"), import("./settingsCatalogServices")]);
-      const initial = catalogBinding?.prepare || preparedBinding ? await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', signal: context.signal }) : undefined;
+      const { createCliSettingsCatalogServices } = await import('./settingsCatalogServices');
+      const initial = catalogBinding?.prepare || preparedBinding ? await readRefreshedSettings(credentials, context.signal) : undefined;
       if (initial && (initial.source === 'none' || !initial.rawSettings)) return refuse('account_settings_content_unavailable');
       const catalogServices = createCliSettingsCatalogServices({ credentials, signal: context.signal, serverId: params.serverId,
         expectedAccountId: readAccountIdFromToken(credentials.token) ?? undefined, voiceOwner: voiceContext?.owner,
+        savedSecretOperationContext: params.savedSecretOperationContext,
         ...(readMachineAgentProjection ? { readMachineAgentProjection: (machineId, signal) =>
           readMachineAgentProjection(machineId, { ...context, ...(signal ? { signal } : {}) }) } : {}),
       });
@@ -387,7 +393,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     }
     const versioned = 'includeVersion' in parsed && parsed.includeVersion;
     const current = versioned ? await readAccountSettingsV2Raw({ credentials, signal: context.signal })
-      : await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', signal: context.signal });
+      : await readRefreshedSettings(credentials, context.signal);
     context.signal?.throwIfAborted();
     if (params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
     if (!isCatalogCurrent()) return refuse('setting_value_unavailable');

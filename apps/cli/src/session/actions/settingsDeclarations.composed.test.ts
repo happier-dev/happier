@@ -11,7 +11,8 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { z } from 'zod/mini';
 
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createCliActionExecutor } from './createCliActionExecutor';
@@ -753,6 +754,29 @@ describe('CLI declared Account settings', () => {
     expect(content).toEqual({ t: 'plain', v: { favoriteMachines: ['neighbor'] } });
     expect(axios.get).not.toHaveBeenCalled();
     expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('reads the admitted requester Settings from its own Home without taking over focused Settings', async () => {
+    const { createCliSettingsDeclarationActionFixture } = await import('./settingsDeclarationAction.test-support');
+    const serverHttpBaseUrl = 'https://settings-home.test';
+    const credentials = { token: 'admitted-settings-requester', encryption: null };
+    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ workDepthLimit: 2 }),
+      settingsVersion: 13, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: resolveAccountSettingsScopeKeyForToken('focused-settings-owner') });
+    const incumbent = getActiveAccountSettingsSnapshot();
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, isCurrent: async () => true,
+      snapshot: { source: 'network', settings: accountSettingsParse({ workDepthLimit: 3 }),
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey } });
+    content = { t: 'plain', v: { workDepthLimit: 5 } };
+    version = 2;
+    const action = createCliSettingsDeclarationActionFixture({ credentials, serverId: 'settings-home', serverHttpBaseUrl,
+      isCredentialCurrent: async () => true, savedSecretOperationContext: operation });
+    expect(await action({ actionId: 'settings.get', input: { anchor: 'delegation.workDepthLimit' }, context: user }))
+      .toEqual({ anchor: 'delegation.workDepthLimit', value: 5 });
+    expect(axios.get).toHaveBeenCalledWith(`${serverHttpBaseUrl}/v2/account/settings`,
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: `Bearer ${credentials.token}` }) }));
+    expect(getActiveAccountSettingsSnapshot() === incumbent).toBe(true);
   });
 
   it('writes through Account CAS, rebases conflicts, and reads back through another CLI owner', async () => {
