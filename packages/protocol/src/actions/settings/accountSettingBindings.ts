@@ -14,6 +14,8 @@ import { prepareDefaultProviderStateSharingChangeV1, prepareAgentProviderStateSh
 import { BackendTargetKeyV2InputSchema, readBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { LlmTaskRunnerChoiceV1Schema } from '../../llm/tasks/llmTaskRunnerConfigV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { QualifiedConnectedAccountGroupRefSchema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionReminderPresetIntentSchema, applySessionReminderPresetIntent } from '../../account/settings/sessionReminderPresetsV1.js';
 import { buildScmGitRepoBackendPreferenceSettingsDelta, getFirstPartyScmBackendQualifiedId, getFirstPartyScmBackendLegacyLocalId, resolveScmGitRepoPreferredBackendId } from '../../scm/backendIdentity.js';
 import { ScmDiffAreaSchema } from '../../scm/workingSnapshot.js';
@@ -27,6 +29,7 @@ export * from './providerStateSharingMutations.js';
 import { THINKING_DISPLAY_CHOICES, isThinkingDisplayChoice, resolveThinkingDisplayChoice, resolveThinkingDisplayChoiceDelta,
     normalizeScmRemoteConfirmPolicy, shouldConfirmRemoteOperation, setRemoteConfirmationForKind,
     resolveQuotaGaugeWindowModes, isQuotaGaugeWindowMode, type ConnectedServiceQuotaGaugeWindowMode, readUsagePersonalPaceTarget, setUsagePersonalPaceTarget,
+    resolveUsagePoolPaceTargets, setUsagePoolPaceTarget,
 } from './accountSettingChoiceReducers.js';
 
 type CoupledSettings = Pick<AccountSettings, 'codingPromptBehaviorV1' | 'usageLimitRecoverySettingsV1' | 'usagePacingTargetsV1'
@@ -467,6 +470,23 @@ export const personalPaceTargetStorage: PortableAccountSettingBindingV1 = { ...o
     mutate: (settings, value) => value === null || typeof value === 'number' && Number.isFinite(value) && value >= 0
         ? { usagePacingTargetsV1: setUsagePersonalPaceTarget(settings.usagePacingTargetsV1, value) } : null,
 };
+const PoolPaceTargetIntentSchema = lazyZodSchema(() => z.strictObject({
+    group: QualifiedConnectedAccountGroupRefSchema,
+    utilizationFraction: z.nullable(z.number().check(z.minimum(0))),
+}));
+export const poolPaceTargetStorage: PortableAccountSettingBindingV1 = { ...owner,
+    read: settings => [...resolveUsagePoolPaceTargets(settings.usagePacingTargetsV1).values()],
+    parse: (value) => {
+        const intent = PoolPaceTargetIntentSchema.safeParse(value);
+        return intent.success ? { success: true, value: intent.data } : { success: false };
+    },
+    mutate: (settings, value) => {
+        const intent = PoolPaceTargetIntentSchema.safeParse(value);
+        if (!intent.success) return null;
+        const { group, utilizationFraction } = intent.data;
+        return { usagePacingTargetsV1: setUsagePoolPaceTarget(settings.usagePacingTargetsV1, group, utilizationFraction) };
+    },
+};
 export function remoteConfirmationStorage(kind: 'pull' | 'push'): PortableAccountSettingBindingV1 { return { ...owner,
     read: settings => shouldConfirmRemoteOperation(normalizeScmRemoteConfirmPolicy(settings.scmRemoteConfirmPolicy), kind), parse: boolean,
     mutate: (settings, value) => typeof value === 'boolean' ? { scmRemoteConfirmPolicy: setRemoteConfirmationForKind(normalizeScmRemoteConfirmPolicy(settings.scmRemoteConfirmPolicy), kind, value) } : null,
@@ -545,6 +565,7 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
         case 'responseOptionsStorage': return responseOptionsStorage;
         case 'autoWaitStorage': return autoWaitStorage;
         case 'personalPaceTargetStorage': return personalPaceTargetStorage;
+        case 'poolPaceTargetStorage': return poolPaceTargetStorage;
         case 'thinkingDisplayStorageBinding': return thinkingDisplayStorageBinding;
         case 'gaugeWindowStorage': return gaugeWindowStorage;
         case 'accountNotificationStorageBinding': {

@@ -17970,6 +17970,7 @@ settingsSession: {
             alertPercentLeft: ({ percent }: { percent: string | number }) => `残り${percent}%`,
             alertDaysBefore: ({ count }: { count: string | number }) => `${count}日前`,
             targetTitle: "個人のペース目標",
+            poolPaceTargetTitle: "プールのペース目標",
             targetSubtitle: "各枠をどれだけ使うかの目安。助言のみで、アカウントを制限・切り替えることはありません。",
             targetPercent: ({ percent }: { percent: string | number }) => `${percent}%`,
             targetAbove: ({ percent, windows }: { percent: string | number; windows: string | number }) => `このペースでは目標の${percent}%を超えます：${windows}`,

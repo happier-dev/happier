@@ -8,21 +8,29 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { t } from '@/text';
-import { readUsagePersonalPaceTarget } from '@/components/settings/usage/widgets/plans/usagePacingTarget';
+import { resolveUsagePoolPaceTargets, readUsagePersonalPaceTarget } from '@happier-dev/protocol/actions/settings/accountSettingChoiceReducers';
+import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { useProfile } from '@/sync/store/hooks';
+import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
+import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 type Toggle = 'pace' | 'depletion' | 'reset' | 'unused';
-const TARGET_CHOICES = ['off', '50', '75', '90'] as const;
+const TARGET_CHOICES = ['off', '0.5', '0.75', '0.9'] as const;
 const LEAD_CHOICES = ['off', String(DAY_MS), String(2 * DAY_MS)] as const;
 const REMAINING_CHOICES = ['off', '0.1', '0.25'] as const;
-/** A target written elsewhere (an agent, another device) keeps its own value as a choice instead of reading as off. */
-const toTarget = (fraction: number | null): string => fraction === null ? 'off' : String(Math.round(fraction * 100));
-/** Lead times and remaining thresholds are stored as exact numbers; an unlisted stored value keeps its own segment. */
+/** An unlisted stored value keeps its exact choice ID and its own segment. */
 const toChoice = (value: number | null): string => value === null ? 'off' : String(value);
 const fromChoice = (choice: string): number | null => choice === 'off' ? null : Number(choice);
 const withStored = (choices: readonly string[], stored: string): string[] => [...new Set<string>([...choices, stored])]
     .sort((a, b) => (a === 'off' ? -1 : b === 'off' ? 1 : Number(a) - Number(b)));
 const formatPercent = (fraction: number): number => Math.round(fraction * 1000) / 10;
+const targetOptions = (fraction: number | null) => withStored(TARGET_CHOICES, toChoice(fraction)).map(id => ({
+    id,
+    label: id === 'off' ? t('usage.board.plans.alertOff') : t('usage.board.plans.targetPercent', { percent: formatPercent(Number(id)) }),
+}));
 const formatDays = (ms: number): number => Math.round((ms / DAY_MS) * 10) / 10;
 
 /**
@@ -35,9 +43,14 @@ export const UsageCapacityAlertsSettingsGroup = React.memo(function UsageCapacit
     const alerts = useSetting('usageQuotaNotificationsV1');
     const targets = useSetting('usagePacingTargetsV1');
     const { setSetting } = useSettingActionFeedback();
-    const target = readUsagePersonalPaceTarget(targets);
+    const groups = useProfile(profile => profile.connectedAccountGroupsV4, ['connectedAccountGroupsV4']);
+    const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, { enabled: enabled && groups.length > 0 });
+    const registry = useProjectedConnectedServicesRegistry();
+    const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const settings = SESSION_PROVIDER_LIMITS_SETTINGS.settings;
     if (!enabled) return null;
+    const personalTarget = readUsagePersonalPaceTarget(targets);
+    const poolTargets = resolveUsagePoolPaceTargets(targets);
     const toggles: readonly Readonly<{ key: Toggle; setting: (typeof settings)['alertPace']; subtitle: string }>[] = [
         { key: 'pace', setting: settings.alertPace, subtitle: t('usage.board.plans.alertPaceSubtitle') },
         { key: 'depletion', setting: settings.alertDepletion, subtitle: t('usage.board.plans.alertDepletionSubtitle') },
@@ -56,13 +69,42 @@ export const UsageCapacityAlertsSettingsGroup = React.memo(function UsageCapacit
                     title={t(settings.personalPaceTarget.titleKey)}
                     subtitle={t('usage.board.plans.targetSubtitle')}
                     subtitleLines={0}
-                    options={[...new Set<string>([...TARGET_CHOICES, toTarget(target)])].map((id) => ({
-                        id, label: id === 'off' ? t('usage.board.plans.alertOff') : t('usage.board.plans.targetPercent', { percent: Number(id) }),
-                    }))}
-                    value={toTarget(target)}
-                    onChange={(choice) => { void setSetting(settings.personalPaceTarget, choice === 'off' ? null : Number(choice) / 100); }}
+                    options={targetOptions(personalTarget)}
+                    value={toChoice(personalTarget)}
+                    onChange={(choice) => { void setSetting(settings.personalPaceTarget, fromChoice(choice)); }}
                 />
             </SettingAnchor>
+            {groups.length > 0 ? (
+                <SettingAnchor setting={settings.poolPaceTarget}>
+                    <>
+                        {groups.map(pool => {
+                            const group = pool.ref;
+                            const target = { kind: 'group' as const, ...group };
+                            const key = connectedEntitySubjectKeyV1(target);
+                            const fraction = poolTargets.get(key)?.utilizationFraction ?? null;
+                            const { accessibilityLabel } = presentQualifiedConnectedAccountTarget({
+                                target, groups: [pool], accounts: [], labelsByKey,
+                                serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(registry, group.service, t, localizePluginText),
+                            });
+                            return (
+                                <SegmentedChoiceItem<string>
+                                    key={key}
+                                    testIDPrefix={`settings-usage-pool-pace-target-${key}`}
+                                    title={`${t(settings.poolPaceTarget.titleKey)} · ${accessibilityLabel}`}
+                                    options={targetOptions(fraction)}
+                                    value={toChoice(fraction)}
+                                    onChange={(choice) => {
+                                        void setSetting(settings.poolPaceTarget, {
+                                            group,
+                                            utilizationFraction: fromChoice(choice),
+                                        });
+                                    }}
+                                />
+                            );
+                        })}
+                    </>
+                </SettingAnchor>
+            ) : null}
             {toggles.map((toggle) => (
                 <SettingRow
                     key={toggle.key}

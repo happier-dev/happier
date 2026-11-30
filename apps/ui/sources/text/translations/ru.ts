@@ -17634,6 +17634,7 @@ settingsSession: {
             alertPercentLeft: ({ percent }: { percent: string | number }) => `осталось ${percent}%`,
             alertDaysBefore: ({ count }: { count: string | number }) => `за ${count} д`,
             targetTitle: "Личная цель по темпу",
+            poolPaceTargetTitle: "Цель по темпу для пула",
             targetSubtitle: "Какую долю каждого окна вы хотите использовать. Только совет: аккаунт не ограничивается и не переключается.",
             targetPercent: ({ percent }: { percent: string | number }) => `${percent}%`,
             targetAbove: ({ percent, windows }: { percent: string | number; windows: string | number }) => `При таком темпе выше вашей цели ${percent}%: ${windows}`,

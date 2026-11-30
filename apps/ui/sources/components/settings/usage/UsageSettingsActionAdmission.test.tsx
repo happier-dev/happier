@@ -573,7 +573,7 @@ describe('Usage settings UI Action admission', () => {
         await confirm(screen);
         await waitForHomeGovernance(() => expect(storage.getState().settings.usageQuotaNotificationsV1.pace).toBe(true));
         expect(storage.getState().settings.usageQuotaNotificationsV1.depletion).toBe(false);
-        await screen.pressByTestIdAsync('settings-usage-pace-target:75');
+        await screen.pressByTestIdAsync('settings-usage-pace-target:0.75');
         await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
         expect(storage.getState().settings.usagePacingTargetsV1).toEqual([]);
         await confirm(screen, 'approve');
@@ -627,11 +627,127 @@ describe('Usage settings UI Action admission', () => {
         const alerts = await renderScreen(<UsageCapacityAlertsSettingsGroup />);
         await alerts.pressByTestIdAsync('settings-usage-alerts-pace');
         await waitForHomeGovernance(() => expect(raw.usageQuotaNotificationsV1).toMatchObject({ pace: true }));
-        await alerts.pressByTestIdAsync('settings-usage-pace-target:75');
+        await alerts.pressByTestIdAsync('settings-usage-pace-target:0.75');
         await waitForHomeGovernance(() => expect(raw.usagePacingTargetsV1).toEqual([expect.objectContaining({ utilizationFraction: 0.75 })]));
         expect(approvalFor('session.providerLimits.alertPace')).toBeUndefined();
         expect(approvalFor('session.providerLimits.personalPaceTarget')).toBeUndefined();
         await alerts.unmount();
+    });
+
+    const poolPaceAnchor = 'session.providerLimits.poolPaceTarget';
+    const claudePool = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, groupId: 'team' };
+    const codexPool = { service: { pluginId: 'happier.agent.codex', localId: 'codex-subscription' }, groupId: 'team' };
+
+    async function renderPoolPace(
+        groups: readonly (typeof claudePool & { memberIds?: readonly string[] })[],
+        targets: unknown[] = [],
+    ) {
+        const profile = AccountProfileSchema.parse({ id: 'usage-account', connectedAccountGroupsV4: groups.map(({ memberIds = [], ...ref }) => ({
+            v: 1, ref, incarnation: 'team:1', displayName: 'Team', policy: {},
+            activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 1, state: {},
+            createdAt: 0, updatedAt: 0,
+            members: memberIds.map(connectedAccountId => ({ v: 1, connectedAccountId, state: {}, createdAt: 0, updatedAt: 0 })),
+        })) });
+        harness.answer(serverId, '/v1/account/profile', { body: profile });
+        storage.getState().applyProfile(profile);
+        raw.actionsSettingsV1 = { v: 1, actions: {} };
+        raw.usagePacingTargetsV1 = targets;
+        storage.getState().applySettings(settingsParse(raw), ++version);
+        const screen = await renderScreen(<UsageCapacityAlertsSettingsGroup />);
+        const invoke = await renderHook(() => useMountedActionExecution({ serverId, accountId: 'usage-account' }));
+        const read = () => invoke.getCurrent().execute('settings.get', { anchor: poolPaceAnchor });
+        return { screen, invoke, read };
+    }
+
+    it('names same-name pools by service and applies and clears each qualified pace target', async () => {
+        const { screen, invoke, read } = await renderPoolPace([claudePool, codexPool]);
+        const { connectedEntitySubjectKeyV1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
+        const prefix = (group: typeof claudePool) => `settings-usage-pool-pace-target-${connectedEntitySubjectKeyV1({ kind: 'group', ...group })}`;
+        try {
+            const names = screen.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityRole === 'radiogroup'
+                && node.props.accessibilityLabel?.includes('Team')).map(node => node.props.accessibilityLabel);
+            expect(names).toEqual([expect.stringMatching(/Claude.*Team/i), expect.stringMatching(/Codex.*Team/i)]);
+            for (const name of names) expect(screen.findAllByProps({ children: name }).length).toBeGreaterThan(0);
+            await screen.pressByTestIdAsync(`${prefix(claudePool)}:0.75`);
+            await waitForHomeGovernance(() => expect(raw.usagePacingTargetsV1).toEqual([
+                expect.objectContaining({ scope: { kind: 'pool', group: claudePool }, utilizationFraction: 0.75 }),
+            ]));
+            await screen.pressByTestIdAsync(`${prefix(codexPool)}:0.5`);
+            await waitForHomeGovernance(() => expect(raw.usagePacingTargetsV1).toEqual([
+                expect.objectContaining({ scope: { kind: 'pool', group: claudePool }, utilizationFraction: 0.75 }),
+                expect.objectContaining({ scope: { kind: 'pool', group: codexPool }, utilizationFraction: 0.5 }),
+            ]));
+            expect(await read()).toMatchObject({ ok: true, result: { value: [
+                { group: claudePool, utilizationFraction: 0.75 }, { group: codexPool, utilizationFraction: 0.5 },
+            ] } });
+            await screen.pressByTestIdAsync(`${prefix(claudePool)}:off`);
+            await waitForHomeGovernance(() => expect(raw.usagePacingTargetsV1).toEqual([
+                expect.objectContaining({ scope: { kind: 'pool', group: codexPool }, utilizationFraction: 0.5 }),
+            ]));
+            expect(await read()).toMatchObject({ ok: true, result: { value: [{ group: codexPool, utilizationFraction: 0.5 }] } });
+        } finally {
+            await invoke.unmount();
+            await screen.unmount();
+        }
+    });
+
+    it('distinguishes same-name pools in one service using their existing account counts', async () => {
+        const { screen, invoke } = await renderPoolPace([
+            { ...claudePool, memberIds: ['work'] },
+            { ...claudePool, groupId: 'team-other', memberIds: ['work', 'personal'] },
+        ]);
+        try {
+            const names = screen.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityRole === 'radiogroup'
+                && node.props.accessibilityLabel?.includes('Team')).map(node => node.props.accessibilityLabel);
+            expect(names).toEqual([
+                expect.stringMatching(/Claude.*Team.*1 account$/i),
+                expect.stringMatching(/Claude.*Team.*2 accounts$/i),
+            ]);
+            for (const name of names) expect(screen.findAllByProps({ children: name }).length).toBeGreaterThan(0);
+        } finally {
+            await invoke.unmount();
+            await screen.unmount();
+        }
+    });
+
+    it('shows the same effective target as the mounted Action for legacy repeated pool records', async () => {
+        const scope = { kind: 'pool', group: claudePool };
+        const { screen, invoke, read } = await renderPoolPace([claudePool], [
+            { id: 'older', scope, utilizationFraction: 0.5 }, { id: 'newer', scope, utilizationFraction: 0.75 },
+        ]);
+        try {
+            const radios = screen.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityRole === 'radio' && node.props.testID?.startsWith('settings-usage-pool-pace-target-'));
+            expect(radios.filter(node => node.props.accessibilityState?.checked).map(node => node.props.accessibilityLabel)).toEqual(['75%']);
+            expect(await read()).toMatchObject({ ok: true, result: { value: [{ group: claudePool, utilizationFraction: 0.75 }] } });
+        } finally {
+            await invoke.unmount();
+            await screen.unmount();
+        }
+    });
+
+    it('keeps an Action-written 74.9% distinct from the exact 75% pool preset', async () => {
+        const { screen, invoke, read } = await renderPoolPace([claudePool]);
+        const radio = (label: string) => screen.findAll(node => typeof node.type === 'string'
+            && node.props.accessibilityRole === 'radio' && node.props.testID?.startsWith('settings-usage-pool-pace-target-')
+            && node.props.accessibilityLabel === label)[0];
+        try {
+            const value = { group: claudePool, utilizationFraction: 0.749 };
+            await act(async () => {
+                expect(await invoke.getCurrent().execute('settings.set', { anchor: poolPaceAnchor, value })).toMatchObject({ ok: true });
+            });
+            expect(await read()).toMatchObject({ ok: true, result: { value: [value] } });
+            expect(radio('74.9%')?.props.accessibilityState?.checked).toBe(true);
+            expect(radio('75%')?.props.accessibilityState?.checked).toBe(false);
+            await screen.pressByTestIdAsync(radio('75%')!.props.testID);
+            await waitForHomeGovernance(() => expect(radio('75%')?.props.accessibilityState?.checked).toBe(true));
+            expect(await read()).toMatchObject({ ok: true, result: { value: [{ ...value, utilizationFraction: 0.75 }] } });
+        } finally {
+            await invoke.unmount();
+            await screen.unmount();
+        }
     });
 
     it('restores the picker hint after cancel and persists its hide only after confirmation', async () => {

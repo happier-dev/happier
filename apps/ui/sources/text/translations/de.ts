@@ -17847,6 +17847,7 @@ settingsSession: {
             alertPercentLeft: ({ percent }: { percent: string | number }) => `${percent} % übrig`,
             alertDaysBefore: ({ count }: { count: string | number }) => `${count} T vorher`,
             targetTitle: "Persönliches Tempoziel",
+            poolPaceTargetTitle: "Tempoziel für den Pool",
             targetSubtitle: "Wie viel jedes Fensters du nutzen willst. Nur ein Hinweis: Es begrenzt oder wechselt nie ein Konto.",
             targetPercent: ({ percent }: { percent: string | number }) => `${percent} %`,
             targetAbove: ({ percent, windows }: { percent: string | number; windows: string | number }) => `Bei diesem Tempo über deinem Ziel von ${percent} %: ${windows}`,

@@ -17688,6 +17688,7 @@ settingsSession: {
             alertPercentLeft: ({ percent }: { percent: string | number }) => `queda ${percent} %`,
             alertDaysBefore: ({ count }: { count: string | number }) => `${count} d antes`,
             targetTitle: "Objetivo de ritmo personal",
+            poolPaceTargetTitle: "Objetivo de ritmo del grupo",
             targetSubtitle: "Cuánto de cada ventana quieres usar. Solo orientativo: nunca limita ni cambia una cuenta.",
             targetPercent: ({ percent }: { percent: string | number }) => `${percent} %`,
             targetAbove: ({ percent, windows }: { percent: string | number; windows: string | number }) => `A este ritmo, por encima de tu objetivo del ${percent} %: ${windows}`,

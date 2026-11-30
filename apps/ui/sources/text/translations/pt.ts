@@ -17796,6 +17796,7 @@ settingsSession: {
             alertPercentLeft: ({ percent }: { percent: string | number }) => `${percent}% restante`,
             alertDaysBefore: ({ count }: { count: string | number }) => `${count} d antes`,
             targetTitle: "Meta de ritmo pessoal",
+            poolPaceTargetTitle: "Meta de ritmo do grupo",
             targetSubtitle: "Quanto de cada janela você pretende usar. Só orientação: nunca limita nem troca uma conta.",
             targetPercent: ({ percent }: { percent: string | number }) => `${percent}%`,
             targetAbove: ({ percent, windows }: { percent: string | number; windows: string | number }) => `Neste ritmo, acima da sua meta de ${percent}%: ${windows}`,

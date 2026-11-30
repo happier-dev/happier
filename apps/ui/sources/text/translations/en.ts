@@ -21099,6 +21099,7 @@ const enUsage = {
       alertPercentLeft: ({ percent }: { percent: string | number }) => `${percent}% left`,
       alertDaysBefore: ({ count }: { count: string | number }) => `${count} d before`,
       targetTitle: "Personal pace target",
+      poolPaceTargetTitle: "Pool pace target",
       targetSubtitle: "How much of each window you aim to use. Advice only: it never limits or switches an account.",
       targetPercent: ({ percent }: { percent: string | number }) => `${percent}%`,
       targetAbove: ({ percent, windows }: { percent: string | number; windows: string | number }) => `Above your ${percent}% target at this pace: ${windows}`,

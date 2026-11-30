@@ -17331,6 +17331,7 @@ settingsSession: {
             alertPercentLeft: ({ percent }: { percent: string | number }) => `剩余 ${percent}%`,
             alertDaysBefore: ({ count }: { count: string | number }) => `提前 ${count} 天`,
             targetTitle: "个人节奏目标",
+            poolPaceTargetTitle: "账号池节奏目标",
             targetSubtitle: "你打算使用每个窗口的多少。仅为建议：不会限制或切换账户。",
             targetPercent: ({ percent }: { percent: string | number }) => `${percent}%`,
             targetAbove: ({ percent, windows }: { percent: string | number; windows: string | number }) => `按此节奏将超过你 ${percent}% 的目标：${windows}`,

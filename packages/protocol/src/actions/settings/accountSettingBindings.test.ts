@@ -74,6 +74,61 @@ describe('portable coupled Account setting mutations', () => {
         expect(owner.parse({ ...identity, enabled: true }).success).toBe(false);
     });
 
+    it('sets and clears one qualified pool pace target while preserving other existing targets', () => {
+        const declaration = readBuiltInSettingDeclarationV1('session.providerLimits.poolPaceTarget');
+        if (!declaration) throw new Error('Missing pool pace target declaration');
+        const pool = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, groupId: 'work' };
+        const scope = { kind: 'pool' as const, group: pool };
+        const initial = accountSettingsParse({ usagePacingTargetsV1: [
+            { id: 'personal', scope: { kind: 'personal' }, utilizationFraction: 0.9 },
+            { id: 'work-daily', scope, meterId: 'daily', utilizationFraction: 0.5 },
+            { id: 'other-provider', scope: { ...scope, group: {
+                ...pool, service: { pluginId: 'happier.agent.codex', localId: 'codex-subscription' },
+            } }, utilizationFraction: 0.4 },
+        ] });
+        const accountOwner = readPortableAccountSettingBindingV1(declaration);
+        if (!accountOwner) throw new Error('Missing pool pace target owner');
+
+        const intent = { group: pool, utilizationFraction: 0.75 };
+        expect(parseBuiltInAccountSettingValueV1(declaration, intent)).toEqual({ success: true, value: intent });
+        const delta = buildBuiltInAccountSettingMutationV1(declaration, initial, intent);
+        const updated = accountSettingsParse({ ...initial, ...delta });
+        expect(updated.usagePacingTargetsV1.slice(0, 3)).toEqual(initial.usagePacingTargetsV1);
+        expect(accountOwner.read(updated)).toEqual([
+            { group: { ...pool, service: { pluginId: 'happier.agent.codex', localId: 'codex-subscription' } }, utilizationFraction: 0.4 },
+            intent,
+        ]);
+        const replaced = buildBuiltInAccountSettingMutationV1(declaration, updated, { ...intent, utilizationFraction: 1.2 });
+        const latest = accountSettingsParse({ ...updated, ...replaced });
+        expect(latest.usagePacingTargetsV1).toHaveLength(4);
+        expect(latest.usagePacingTargetsV1.at(-1)).toMatchObject({ id: updated.usagePacingTargetsV1.at(-1)?.id, utilizationFraction: 1.2 });
+        expect(buildBuiltInAccountSettingMutationV1(declaration, latest, { ...intent, utilizationFraction: null }))
+            .toEqual({ usagePacingTargetsV1: initial.usagePacingTargetsV1 });
+        expect(parseBuiltInAccountSettingValueV1(declaration, { ...intent, utilizationFraction: -0.1 })).toEqual({ success: false });
+    });
+
+    it('reads one effective target from repeated unmetered records at the same qualified pool', () => {
+        const declaration = readBuiltInSettingDeclarationV1('session.providerLimits.poolPaceTarget')!;
+        const owner = readPortableAccountSettingBindingV1(declaration)!;
+        const group = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, groupId: 'team' };
+        const scope = { kind: 'pool' as const, group };
+        const initial = accountSettingsParse({ usagePacingTargetsV1: [
+            { id: 'earlier', scope, utilizationFraction: 0.5 },
+            { id: 'later', scope, utilizationFraction: 0.75 },
+            { id: 'daily', scope, meterId: 'daily', utilizationFraction: 0.9 },
+        ] });
+        expect(initial.usagePacingTargetsV1).toHaveLength(3);
+        expect(owner.read(initial)).toEqual([{ group, utilizationFraction: 0.75 }]);
+
+        const value = { group, utilizationFraction: 0.6 };
+        const updated = accountSettingsParse({ ...initial, ...owner.mutate(initial, value) });
+        expect(updated.usagePacingTargetsV1).toHaveLength(2);
+        expect(owner.read(updated)).toEqual([value]);
+        expect(owner.mutate(initial, { group, utilizationFraction: null })).toEqual({
+            usagePacingTargetsV1: [initial.usagePacingTargetsV1[2]],
+        });
+    });
+
     it('admits a custom notification quiet-hours schedule through the existing Account setting authority', () => {
         const owner = binding('accountNotificationStorageBinding', 'quietHours');
         const before = accountSettingsParse({ attentionDeliveryPolicyV1: { quietHours: { enabled: true, timezone: 'UTC',

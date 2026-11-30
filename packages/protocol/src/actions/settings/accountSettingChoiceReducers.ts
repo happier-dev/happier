@@ -1,6 +1,8 @@
 import type { AccountSettings } from '../../account/settings/accountSettings.js';
 import type { UsagePacingTargetsV1 } from '../../account/settings/usagePacingPreferencesV1.js';
 import { SESSION_PROVIDER_USAGE_GAUGE_WINDOW_MODES } from '../../account/settings/accountSettings.js';
+import { sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { connectedEntitySubjectKeyV1 } from '../../connect/connectedAccountPresentationSchemasV1.js';
 type ScmRemoteConfirmPolicy = AccountSettings['scmRemoteConfirmPolicy'];
 type SessionListSettingsDelta = Partial<Pick<AccountSettings, 'sessionListLayoutV1' | 'sessionListAttentionPlacementV1'>>;
 
@@ -82,7 +84,7 @@ export function setRemoteConfirmationForKind(
     return 'never';
 }
 
-/** The one account-wide personal target the Plans views offer; pool and per-meter targets keep their own owners. */
+/** The account-wide personal target excludes per-meter preferences. */
 const PERSONAL_TARGET_ID = 'personal';
 
 export function readUsagePersonalPaceTarget(targets: UsagePacingTargetsV1): number | null {
@@ -95,6 +97,32 @@ export function setUsagePersonalPaceTarget(targets: UsagePacingTargetsV1, fracti
     const others = targets.filter((entry) => !(entry.scope.kind === 'personal' && entry.meterId === undefined));
     return fraction === null ? others
         : [...others, { id: PERSONAL_TARGET_ID, scope: { kind: 'personal' }, utilizationFraction: fraction }];
+}
+
+export function resolveUsagePoolPaceTargets(targets: UsagePacingTargetsV1) {
+    const effective = new Map<string, Readonly<{ group: QualifiedConnectedAccountGroupRef; utilizationFraction: number }>>();
+    for (const { scope, meterId, utilizationFraction } of targets) {
+        if (scope.kind !== 'pool' || meterId !== undefined) continue;
+        // Preserve the last value shown by the settings row when stored records repeat a pool.
+        effective.set(connectedEntitySubjectKeyV1({ kind: 'group', ...scope.group }), {
+            group: scope.group, utilizationFraction,
+        });
+    }
+    return effective;
+}
+
+export function setUsagePoolPaceTarget(
+    targets: UsagePacingTargetsV1,
+    group: QualifiedConnectedAccountGroupRef,
+    utilizationFraction: number | null,
+): UsagePacingTargetsV1 {
+    const matches = (entry: UsagePacingTargetsV1[number]) => entry.scope.kind === 'pool' && entry.meterId === undefined
+        && sameQualifiedConnectedAccountGroupRef(entry.scope.group, group);
+    const others = targets.filter(entry => !matches(entry));
+    if (utilizationFraction === null) return others;
+    const existing = targets.find(matches);
+    const id = existing?.id ?? connectedEntitySubjectKeyV1({ kind: 'group', ...group });
+    return [...others, { id, scope: { kind: 'pool', group }, utilizationFraction }];
 }
 
 // A live export avoids reading Account settings while its cyclic import graph initializes.

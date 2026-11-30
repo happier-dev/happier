@@ -17975,6 +17975,7 @@ settingsSession: {
       alertPercentLeft: ({ percent }: { percent: string | number }) => `pozostało ${percent}%`,
       alertDaysBefore: ({ count }: { count: string | number }) => `${count} ${Number(count) === 1 ? 'dzień' : 'dni'} wcześniej`,
       targetTitle: "Osobisty cel tempa",
+      poolPaceTargetTitle: "Cel tempa dla puli",
       targetSubtitle: "Docelowe wykorzystanie każdego okna. To tylko rada: nie ogranicza ani nie przełącza konta.",
       targetPercent: ({ percent }: { percent: string | number }) => `${percent}%`,
       targetAbove: ({ percent, windows }: { percent: string | number; windows: string | number }) => `Powyżej Twojego celu ${percent}% przy tym tempie: ${windows}`,
