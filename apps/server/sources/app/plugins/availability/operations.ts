@@ -1,5 +1,5 @@
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
-import { readDeclarationIntentIdentitiesTx, readSelectedDeclarationManifestsTx } from './declarationReadRows';
+import { readDeclarationIntentIdentitiesTx, readSelectedDeclarationManifestsTx, type DeclarationIntentIdentity } from './declarationReadRows';
 import { readIntentRows, decodeIntentReadRow, readIntentListDeclarations } from './intentReadRows';
 import { updateIntentRow } from './intentWriteRows';
 import { trimNativeHeap } from '@/utils/runtime/nativeHeapTrim';
@@ -1350,6 +1350,8 @@ export type CurrentClaimablePluginMachineMaterialization =
         declarationDigestSha256: PluginUiArtifactDigestV1;
         machineInstallationId: string;
         pluginMaterializationRevision: bigint | null;
+        /** Included for release-less resolutions so same-tx declaration readers reuse the fetched row. */
+        declarationIntent?: DeclarationIntentIdentity;
     }>
     | Readonly<{ kind: "notCurrent" }>;
 
@@ -1616,6 +1618,7 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
                 declarationDigestSha256,
                 machineInstallationId: machine.installationId,
                 pluginMaterializationRevision: machine.pluginMaterializationRevision,
+                ...(intent ? { declarationIntent: intent } : {}),
             };
     }
     if (

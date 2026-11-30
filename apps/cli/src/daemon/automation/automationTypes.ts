@@ -97,4 +97,6 @@ export type AutomationWorkerAssignmentsResponse = Readonly<{
   settings: Readonly<{
     maxActiveRunsPerMachine: number;
   }>;
+  /** False skips startup legacy/managed-target backfill scans when the server proves 0 pending rows. */
+  legacyBackfillPending?: boolean;
 }>;

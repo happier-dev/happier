@@ -426,4 +426,108 @@ describe('F14: automationWorker perf cost contracts', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it('W4-05: skips startup legacy/managedTarget backfill scans when /v3/automations/worker/assignments reports legacyBackfillPending: false, and runs them once when true', async () => {
+    const runBootCase = async (legacyBackfillPending: boolean) => {
+      const directory = await mkdtemp(join(tmpdir(), `w405-backfill-${legacyBackfillPending}-`));
+      let assignmentReads = 0;
+      let legacySelectionQueries = 0;
+      let managedTargetQueries = 0;
+      let fallbackListQueries = 0;
+
+      const server = createServer((req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        if (url.pathname === '/v3/automations/worker/assignments') {
+          assignmentReads += 1;
+          res.end(JSON.stringify({
+            assignments: [],
+            settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
+            legacyBackfillPending,
+          }));
+          return;
+        }
+        if (url.pathname === '/v3/automations/query') {
+          let body = '';
+          req.on('data', chunk => { body += String(chunk); });
+          req.on('end', () => {
+            const selection = JSON.parse(body) as {
+              legacySessionLifecycleSelections?: boolean;
+              managedTargetUnindexed?: boolean;
+            };
+            if (selection.legacySessionLifecycleSelections) {
+              legacySelectionQueries += 1;
+              res.end(JSON.stringify({ automations: [], legacySessionLifecycleSelections: [], nextCursor: null }));
+              return;
+            }
+            if (selection.managedTargetUnindexed) {
+              managedTargetQueries += 1;
+              res.end(JSON.stringify({ automations: [], nextCursor: null }));
+              return;
+            }
+            fallbackListQueries += 1;
+            res.end(JSON.stringify({ automations: [], nextCursor: null }));
+          });
+          return;
+        }
+        if (url.pathname === '/v3/automations') {
+          fallbackListQueries += 1;
+          res.end(JSON.stringify({ automations: [], nextCursor: null }));
+          return;
+        }
+        if (url.pathname.endsWith('/worker/run-lifecycle')) {
+          res.end(JSON.stringify({ sources: [] }));
+          return;
+        }
+        res.end(JSON.stringify({ ok: true }));
+      });
+
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected port');
+      const origin = `http://127.0.0.1:${address.port}`;
+      vi.stubEnv('HAPPIER_HOME_DIR', directory);
+      vi.stubEnv('HAPPIER_SERVER_URL', origin);
+      vi.stubEnv('HAPPIER_WEBAPP_URL', origin);
+      reloadConfiguration();
+      const credentials = { token: 'test-token', encryption: null, credentialProvenance: 'stored_session' as const };
+      await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+
+      const worker = startAutomationWorker({
+        token: 'test-token',
+        credentials,
+        machineId: 'machine-w405',
+      });
+
+      try {
+        await waitFor(() => assignmentReads >= 1, 'initial worker-start assignments read');
+        if (legacyBackfillPending) {
+          await waitFor(
+            () => legacySelectionQueries >= 1 && managedTargetQueries >= 1,
+            'startup backfill scan queries when legacyBackfillPending is true',
+          );
+        } else {
+          await pause(80);
+        }
+        await worker.refreshAssignments();
+        await pause(40);
+        return { assignmentReads, legacySelectionQueries, managedTargetQueries, fallbackListQueries };
+      } finally {
+        await worker.stop();
+        server.closeAllConnections();
+        await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+        await rm(directory, { recursive: true, force: true });
+      }
+    };
+
+    const skipped = await runBootCase(false);
+    expect(skipped.legacySelectionQueries).toBe(0);
+    expect(skipped.managedTargetQueries).toBe(0);
+    expect(skipped.fallbackListQueries).toBe(0);
+
+    const ran = await runBootCase(true);
+    expect(ran.legacySelectionQueries).toBe(1);
+    expect(ran.managedTargetQueries).toBe(1);
+    expect(ran.fallbackListQueries).toBe(0);
+  });
 });

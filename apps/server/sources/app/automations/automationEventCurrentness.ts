@@ -4,6 +4,7 @@ import { type AutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/
 import { type ParsedPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { readAutomationEligibleEventContributionV1, type AutomationEligibleEventContributionV1 } from '@happier-dev/protocol/plugins/contributions/events';
 
+import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import { resolveCurrentPluginDeclarationTx } from "@/app/plugins/availability/currentDeclaration";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
 import { readCurrentPluginWebhookEndpointTargetTxV1 } from "@/app/plugins/webhooks/endpointStore";
@@ -124,6 +125,7 @@ export async function assertCurrentAutomationEventCallerMaterializationTx(params
     version: string;
     pluginMaterializationRevision: bigint | null;
     eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
+    declarationIntent?: DeclarationIntentIdentity;
 }>> {
     const materializationAccountId = params.caller.materializationAccountId ?? params.accountId;
     const current = await resolveCurrentClaimablePluginMachineMaterializationTx({
@@ -140,6 +142,7 @@ export async function assertCurrentAutomationEventCallerMaterializationTx(params
     return {
         version: current.materialization.version,
         pluginMaterializationRevision: current.pluginMaterializationRevision,
+        ...(current.declarationIntent ? { declarationIntent: current.declarationIntent } : {}),
         eventDeclarationRelease: {
             release: {
                 pluginId: current.materialization.pluginId,
@@ -170,7 +173,10 @@ export async function doesCurrentAutomationEventCallerCompleteActionTx(params: R
             accountId: params.caller.materializationAccountId, serverIdentityId: params.serverIdentityId, caller: params.caller });
         const manifest = await resolveCurrentAutomationEventManifestTx({ tx: params.tx,
             accountId: params.caller.materializationAccountId, pluginId: params.caller.pluginId, version: current.version,
-            machineId: params.caller.machineId, machineInstallationId: params.caller.machineInstallationId });
+            machineId: params.caller.machineId, machineInstallationId: params.caller.machineInstallationId,
+            ...(current.declarationIntent
+                ? { prefetchedIntents: new Map([[params.caller.pluginId, current.declarationIntent]]) }
+                : {}) });
         return manifest.contributes.events.some(event => event.kind === 'event'
             && (params.eventLocalId === undefined || event.id === params.eventLocalId) && event.automation?.eligible === true
             && event.automation.completesActionIds?.some(id => id === params.actionId) === true);
@@ -187,6 +193,7 @@ export async function resolveCurrentAutomationEventManifestTx(params: Readonly<{
     version: string;
     machineId: string;
     machineInstallationId: string;
+    prefetchedIntents?: ReadonlyMap<string, DeclarationIntentIdentity | null>;
 }>): Promise<ParsedPluginManifestV2> {
     const declaration = await resolveCurrentPluginDeclarationTx(params);
     if (!declaration) fail("event_contribution_not_current");
@@ -207,6 +214,7 @@ export async function resolveCurrentAutomationEventContributionTx(params: Readon
     machineInstallationId: string;
     eventLocalId: string;
     sourceContractVersion?: number;
+    prefetchedIntents?: ReadonlyMap<string, DeclarationIntentIdentity | null>;
 }>): Promise<CurrentAutomationEventContributionV1> {
     const manifest = await resolveCurrentAutomationEventManifestTx(params);
     return resolveCurrentAutomationEventContributionFromManifest({

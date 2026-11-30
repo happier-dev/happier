@@ -835,6 +835,10 @@ describe('Automation versioned API schemas', () => {
       assignments: [{ machineId: 'machine-1', automationId: listDefinition.id, nextClaimAt: timestamp }],
     };
     expect(Api.AutomationV3WorkerAssignmentsResponseSchema.parse(assignments)).toEqual(assignments);
+    for (const legacyBackfillPending of [false, true] as const) {
+      const flagged = { ...assignments, legacyBackfillPending };
+      expect(Api.AutomationV3WorkerAssignmentsResponseSchema.parse(flagged)).toEqual(flagged);
+    }
     for (const executionRecipeVersion of [2, null] as const) {
       const projected = { ...assignments, assignments: [{ ...assignments.assignments[0], executionRecipeVersion }] };
       expect(Api.AutomationV3WorkerAssignmentsResponseSchema.parse(projected)).toEqual(projected);

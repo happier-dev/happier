@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     AutomationSourceSelectorIdV1Schema,
     AutomationTriggerIdSchema,
+    buildAutomationPluginEventOccurrenceEvidenceV1,
     deriveAutomationManualOccurrenceKeyV1,
+    deriveAutomationOccurrenceKeyV1,
+    sealAccountScopedBlobCiphertext,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
     serializeAutomationStoredWorkflowDefinitionRecipeV2,
 } from "@happier-dev/protocol";
@@ -770,5 +773,245 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
                 occurrenceEvidenceEqualityTag: "tag-different",
             }],
         }))).rejects.toThrow("Automation occurrence identity collided with different immutable cause evidence");
+    });
+
+    it("W4-05: plain duplicate event rejoin short-circuits before publication locks and encryption fence", async () => {
+        vi.stubEnv("HAPPIER_DB_PROVIDER", "postgres");
+        const triggerId = AutomationTriggerIdSchema.parse("trig-event-dup-1");
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse("11111111-1111-4111-8111-111111111111");
+        const pluginId = "com.happier.event-cost-test";
+        const eventLocalId = "repository-event";
+        const nowMs = Date.now();
+        const occurredAt = nowMs - 1000;
+        const payload = { ok: true };
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+            eventRef: { pluginId, localId: eventLocalId },
+            sourceSelectorId,
+            occurrenceId: "occ-dup-1",
+            occurredAt,
+            payload,
+        });
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+
+        mockState.assertCurrentAutomationEventCallerMaterializationTx.mockResolvedValue({
+            version: "1.0.0",
+            pluginMaterializationRevision: 1n,
+            eventDeclarationRelease: { release: { pluginId, version: "1.0.0" }, archiveDigestSha256: `sha256:${"a".repeat(64)}` },
+        });
+        mockState.acquireAccountEncryptionTransitionFenceInTx.mockResolvedValue({
+            status: "ready",
+            account: { currentness: { encryptionMode: "plain" }, version: 1, contentKeyFingerprint: null },
+        });
+
+        let publicationAutomationReads = 0;
+        let triggerFindManyCalls = 0;
+        let runFindManyCalls = 0;
+
+        mockState.currentTx = {
+            $queryRaw: vi.fn(async () => [{ statement_timeout: "0" }]),
+            $executeRawUnsafe: vi.fn(async () => 0),
+            $queryRawUnsafe: vi.fn(async () => []),
+            automation: {
+                findMany: vi.fn(async () => {
+                    publicationAutomationReads += 1;
+                    return [{ id: "auto-1", accountId: "acc-1", workflowDefinitionId: null, scopeSessionId: null, assignments: [] }];
+                }),
+            },
+            automationTrigger: {
+                findMany: vi.fn(async () => {
+                    triggerFindManyCalls += 1;
+                    return [];
+                }),
+            },
+            automationRun: {
+                findMany: vi.fn(async () => {
+                    runFindManyCalls += 1;
+                    return [{
+                        id: "run-ev-dup-plain",
+                        errorCode: null,
+                        automationId: "auto-1",
+                        triggerId,
+                        causeKind: "trigger",
+                        causeTriggerKind: "pluginEvent",
+                        causeEventPluginId: pluginId,
+                        causeEventLocalId: eventLocalId,
+                        causeOccurredAt: new Date(occurredAt),
+                        occurrenceKey,
+                        causeSourceSelectorId: sourceSelectorId,
+                        occurrenceEvidenceEqualityTag: null,
+                        triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: evidence }),
+                    }];
+                }),
+            },
+        } as unknown as Tx;
+
+        const caller = {
+            pluginId,
+            machineId: "m-watch",
+            machineInstallationId: "inst-1",
+            materializationId: "mat-1",
+            sourceCustody: { kind: "managed" as const, immutableGenerationId: "gen-1", installSource: "archive" as const },
+        };
+        const result = await admitAutomationEventV1({
+            accountId: "acc-1",
+            caller,
+            request: {
+                v: 1,
+                caller: {
+                    pluginId: caller.pluginId,
+                    occurrenceId: "caller-occ-dup-1",
+                    sourceCustody: caller.sourceCustody,
+                    materialization: { pluginId: caller.pluginId, machineId: caller.machineId, materializationId: caller.materializationId },
+                },
+                hostEvidence: {
+                    v: 1,
+                    t: "plain",
+                    accountCurrentness: { mode: "plain", version: 1, contentKeyFingerprint: null },
+                },
+                input: {
+                    eventRef: { pluginId, localId: eventLocalId },
+                    occurrenceId: "occ-dup-1",
+                    occurredAt,
+                    observationReceivedAt: nowMs,
+                    payload,
+                    definitions: [{ automationId: "auto-1", triggerId, triggerRevision: 1, sourceSelectorId }],
+                },
+            },
+        });
+
+        expect(result.results).toEqual([{ kind: "rejoined", runId: "run-ev-dup-plain", checkpointSafe: true }]);
+        expect(publicationAutomationReads).toBe(0);
+        expect(mockState.acquireAccountEncryptionTransitionFenceInTx).not.toHaveBeenCalled();
+        expect(mockState.resolveCurrentAutomationEventContributionTx).not.toHaveBeenCalled();
+        expect(triggerFindManyCalls).toBe(0);
+        expect(runFindManyCalls).toBe(1);
+    });
+
+    it("W4-05: encrypted duplicate event rejoin short-circuits before publication locks and encryption fence", async () => {
+        vi.stubEnv("HAPPIER_DB_PROVIDER", "postgres");
+        const triggerId = AutomationTriggerIdSchema.parse("trig-event-dup-enc-1");
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse("22222222-2222-4222-8222-222222222222");
+        const pluginId = "com.happier.event-cost-test";
+        const eventLocalId = "repository-event";
+        const occurredAt = Date.now() - 1000;
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({
+            triggerId,
+            evidence: buildAutomationPluginEventOccurrenceEvidenceV1({
+                eventRef: { pluginId, localId: eventLocalId },
+                sourceSelectorId,
+                occurrenceId: "occ-dup-enc-1",
+                occurredAt,
+                payload: { ok: true },
+            }),
+        });
+        const encryptedCiphertext = sealAccountScopedBlobCiphertext({
+            kind: "automation_trigger_evidence",
+            material: { type: "dataKey", machineKey: new Uint8Array(32).fill(7) },
+            payload: { v: 1 },
+            randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 1),
+        });
+        const triggerEvidenceEnvelope = { t: "encrypted" as const, c: encryptedCiphertext };
+        const equalityTag = "A".repeat(43);
+
+        mockState.assertCurrentAutomationEventCallerMaterializationTx.mockResolvedValue({
+            version: "1.0.0",
+            pluginMaterializationRevision: 1n,
+            eventDeclarationRelease: { release: { pluginId, version: "1.0.0" }, archiveDigestSha256: `sha256:${"a".repeat(64)}` },
+        });
+        mockState.acquireAccountEncryptionTransitionFenceInTx.mockResolvedValue({
+            status: "ready",
+            account: { currentness: { encryptionMode: "e2ee" }, version: 1, contentKeyFingerprint: "aemk1_content_key" },
+        });
+
+        let publicationAutomationReads = 0;
+        let triggerFindManyCalls = 0;
+        let runFindManyCalls = 0;
+
+        mockState.currentTx = {
+            $queryRaw: vi.fn(async () => [{ statement_timeout: "0" }]),
+            $executeRawUnsafe: vi.fn(async () => 0),
+            $queryRawUnsafe: vi.fn(async () => []),
+            automation: {
+                findMany: vi.fn(async () => {
+                    publicationAutomationReads += 1;
+                    return [{ id: "auto-1", accountId: "acc-1", workflowDefinitionId: null, scopeSessionId: null, assignments: [] }];
+                }),
+            },
+            automationTrigger: {
+                findMany: vi.fn(async () => {
+                    triggerFindManyCalls += 1;
+                    return [];
+                }),
+            },
+            automationRun: {
+                findMany: vi.fn(async () => {
+                    runFindManyCalls += 1;
+                    return [{
+                        id: "run-ev-dup-encrypted",
+                        errorCode: null,
+                        automationId: "auto-1",
+                        triggerId,
+                        causeKind: "trigger",
+                        causeTriggerKind: "pluginEvent",
+                        causeEventPluginId: pluginId,
+                        causeEventLocalId: eventLocalId,
+                        causeOccurredAt: new Date(occurredAt),
+                        occurrenceKey,
+                        causeSourceSelectorId: sourceSelectorId,
+                        occurrenceEvidenceEqualityTag: equalityTag,
+                        triggerEvidenceEnvelope: JSON.stringify(triggerEvidenceEnvelope),
+                    }];
+                }),
+            },
+        } as unknown as Tx;
+
+        const caller = {
+            pluginId,
+            machineId: "m-watch",
+            machineInstallationId: "inst-1",
+            materializationId: "mat-1",
+            sourceCustody: { kind: "managed" as const, immutableGenerationId: "gen-1", installSource: "archive" as const },
+        };
+        const result = await admitAutomationEventV1({
+            accountId: "acc-1",
+            caller,
+            request: {
+                v: 1,
+                caller: {
+                    pluginId: caller.pluginId,
+                    occurrenceId: "caller-occ-dup-enc-1",
+                    sourceCustody: caller.sourceCustody,
+                    materialization: { pluginId: caller.pluginId, machineId: caller.machineId, materializationId: caller.materializationId },
+                },
+                hostEvidence: {
+                    v: 1,
+                    t: "encrypted",
+                    accountCurrentness: { mode: "e2ee", version: 1, contentKeyFingerprint: "aemk1_content_key" },
+                    adoptedRevision: "9",
+                    eventRef: { pluginId, localId: eventLocalId },
+                    eventDeclarationRelease: { release: { pluginId, version: "1.0.0" }, archiveDigestSha256: `sha256:${"a".repeat(64)}` },
+                    definitions: [{
+                        automationId: "auto-1",
+                        triggerId,
+                        triggerRevision: 1,
+                        sourceSelectorId,
+                        sourceContractVersion: 1,
+                        observationTransport: "checkpointedPull",
+                        occurrenceKey,
+                        occurredAt,
+                        triggerEvidenceEnvelope,
+                        occurrenceEvidenceEqualityTag: equalityTag,
+                        outcome: { kind: "matched" },
+                    }],
+                },
+            },
+        });
+
+        expect(result.results).toEqual([{ kind: "rejoined", runId: "run-ev-dup-encrypted", checkpointSafe: true }]);
+        expect(publicationAutomationReads).toBe(0);
+        expect(mockState.acquireAccountEncryptionTransitionFenceInTx).not.toHaveBeenCalled();
+        expect(mockState.resolveCurrentAutomationEventContributionTx).not.toHaveBeenCalled();
+        expect(triggerFindManyCalls).toBe(0);
+        expect(runFindManyCalls).toBe(1);
     });
 });

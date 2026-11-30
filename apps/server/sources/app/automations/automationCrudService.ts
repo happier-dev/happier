@@ -4875,6 +4875,24 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     };
 }
 
+export async function hasPendingAutomationBackfill(accountId: string): Promise<boolean> {
+    const [unindexedManagedTarget, legacySessionSelection] = await Promise.all([
+        db.automation.findFirst({
+            where: { accountId, deletedAt: null, managedTargetIndexed: false },
+            select: { id: true },
+        }),
+        db.automation.findFirst({
+            where: {
+                accountId,
+                deletedAt: null,
+                triggers: { some: legacyAutomationSessionSelectionWhere },
+            },
+            select: { id: true },
+        }),
+    ]);
+    return unindexedManagedTarget !== null || legacySessionSelection !== null;
+}
+
 export async function getAutomation(params: {
     accountId: string;
     automationId: string;

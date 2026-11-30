@@ -492,6 +492,49 @@ export function startAutomationWorker(params: {
     });
   };
 
+  let managedTargetBackfillStarted = false;
+  // This retained-row migration belongs to this admitted startup, never to
+  // subsequent assignment refreshes, socket catch-up or the worker's claim/retry loop.
+  const assertBackfillAccountCurrent = async () => {
+    managedTargetBackfillCancellation.signal.throwIfAborted();
+    const current = await readStoredCredentials();
+    managedTargetBackfillCancellation.signal.throwIfAborted();
+    if (!sameStoredCredentials(params.credentials, current)) {
+      managedTargetBackfillCancellation.abort();
+      managedTargetBackfillCancellation.signal.throwIfAborted();
+    }
+  };
+  const startManagedTargetBackfillOnce = () => {
+    if (managedTargetBackfillStarted || stopped || managedTargetBackfillCancellation.signal.aborted) return;
+    managedTargetBackfillStarted = true;
+    void backfillAutomationManagedTargetsV1({
+      signal: managedTargetBackfillCancellation.signal,
+      isCurrent: () => !stopped,
+      randomBytes,
+      resolveEncryption: async () => {
+        await assertBackfillAccountCurrent();
+        const current = await resolveAutomationWorkerAccountEncryption({ token: params.token,
+          credentials: params.credentials, signal: managedTargetBackfillCancellation.signal });
+        await assertBackfillAccountCurrent();
+        if (current.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+        return current;
+      },
+      automations: {
+        listDetails: async input => { await assertBackfillAccountCurrent(); return await listAutomationDefinitionDetails({ ...input, token: params.token,
+          signal: managedTargetBackfillCancellation.signal }); },
+        patch: async (automationId, input, beforeWrite) => {
+          await beforeWrite?.();
+          await assertBackfillAccountCurrent();
+          return await updateAutomationDefinition({ token: params.token, automationId, input,
+            signal: managedTargetBackfillCancellation.signal });
+        },
+      },
+    }).catch(error => {
+      if (!managedTargetBackfillCancellation.signal.aborted) logAutomationWarn('Automation managed target startup backfill unavailable', error,
+        { machineId: params.machineId });
+    });
+  };
+
   function cancelAssignmentRead() {
     assignmentReadCancellation?.abort();
     assignmentReadCancellation = null;
@@ -518,6 +561,13 @@ export function startAutomationWorker(params: {
             assignmentRefreshPending = false;
             const response = await claimClient.fetchAssignments(params.machineId, cancellation.signal);
             if (cancellation.signal.aborted || stopped || paused) return;
+            if (!managedTargetBackfillStarted) {
+              if (response.legacyBackfillPending === false) {
+                managedTargetBackfillStarted = true;
+              } else {
+                startManagedTargetBackfillOnce();
+              }
+            }
             maxActiveRunsPerMachine = response.settings.maxActiveRunsPerMachine;
             wakeCapacityWaiters();
             assignments.replace(response.assignments);
@@ -909,44 +959,6 @@ export function startAutomationWorker(params: {
     if (assignmentReadFailed || assignmentRetryAfter > Date.now()) return;
     await runTick('work-catch-up', false, true);
   };
-
-  // This retained-row migration belongs to this admitted startup, never to
-  // assignment refresh, socket catch-up or the worker's claim/retry loop.
-  const assertBackfillAccountCurrent = async () => {
-    managedTargetBackfillCancellation.signal.throwIfAborted();
-    const current = await readStoredCredentials();
-    managedTargetBackfillCancellation.signal.throwIfAborted();
-    if (!sameStoredCredentials(params.credentials, current)) {
-      managedTargetBackfillCancellation.abort();
-      managedTargetBackfillCancellation.signal.throwIfAborted();
-    }
-  };
-  void backfillAutomationManagedTargetsV1({
-    signal: managedTargetBackfillCancellation.signal,
-    isCurrent: () => !stopped,
-    randomBytes,
-    resolveEncryption: async () => {
-      await assertBackfillAccountCurrent();
-      const current = await resolveAutomationWorkerAccountEncryption({ token: params.token,
-        credentials: params.credentials, signal: managedTargetBackfillCancellation.signal });
-      await assertBackfillAccountCurrent();
-      if (current.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-      return current;
-    },
-    automations: {
-      listDetails: async input => { await assertBackfillAccountCurrent(); return await listAutomationDefinitionDetails({ ...input, token: params.token,
-        signal: managedTargetBackfillCancellation.signal }); },
-      patch: async (automationId, input, beforeWrite) => {
-        await beforeWrite?.();
-        await assertBackfillAccountCurrent();
-        return await updateAutomationDefinition({ token: params.token, automationId, input,
-          signal: managedTargetBackfillCancellation.signal });
-      },
-    },
-  }).catch(error => {
-    if (!managedTargetBackfillCancellation.signal.aborted) logAutomationWarn('Automation managed target startup backfill unavailable', error,
-      { machineId: params.machineId });
-  });
 
   // A failed authoritative read arms recovery through the incumbent claim timer;
   // a successful empty snapshot stays idle until push or connection catch-up.

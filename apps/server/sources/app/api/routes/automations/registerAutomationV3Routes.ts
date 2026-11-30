@@ -34,6 +34,7 @@ import {
     deleteAutomationTrigger,
     getAutomation,
     getAutomationRun,
+    hasPendingAutomationBackfill,
     listAutomationRuns,
     listAutomationDefinitionsPage,
     reconcileAutomationDefinition,
@@ -762,7 +763,7 @@ export function registerAutomationV3Routes(
             machineId: request.query.machineId,
         })) return reply.code(401).send(null);
         const recipeFeaturePolicy = await resolveAutomationRecipeFeaturePolicy({ request });
-        const [assignments, directRunClaimDeadlines, settings] = await Promise.all([
+        const [assignments, directRunClaimDeadlines, settings, legacyBackfillPending] = await Promise.all([
             listDaemonAssignments({
                 accountId: request.userId,
                 machineId: request.query.machineId,
@@ -774,6 +775,7 @@ export function registerAutomationV3Routes(
                 recipeFeaturePolicy,
             }),
             getAutomationSettings({ accountId: request.userId }),
+            hasPendingAutomationBackfill(request.userId),
         ]);
         if (!settings) return reply.code(404).send(null);
         return {
@@ -787,6 +789,7 @@ export function registerAutomationV3Routes(
             settings: {
                 maxActiveRunsPerMachine: settings.maxActiveRunsPerMachine,
             },
+            legacyBackfillPending,
         } satisfies z.infer<typeof AutomationV3WorkerAssignmentsResponseSchema>;
     });
 

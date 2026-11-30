@@ -257,4 +257,74 @@ describe('managed Automation target custody (SQLite)', () => {
         await expect(updateAutomation({ accountId, automationId: created.id, expectedTemplateVersion: 1,
             input: { executionRecipe: { ...recipe(2), managedTarget: null } } })).rejects.toThrow();
     });
+
+    it('reports legacyBackfillPending accurately on /v3/automations/worker/assignments for indexed, unindexed, and legacy sessionLifecycle definitions', async () => {
+        const accountId = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/private', prompt: 'private' });
+        const indexed = await createAutomation({ accountId, input: {
+            automationId: randomUUID(), name: 'Current', enabled: true, executionRecipe: { ...recipe, managedTarget: null },
+            assignments: [{ machineId, enabled: true, priority: 0 }], triggers: [],
+        } });
+
+        await withAuthenticatedTestApp((app) => registerAutomationV3Routes(app, {
+            verifyPublisher: async () => ({
+                machineId,
+                installationId: 'inst-backfill-route-test',
+                requestNonce: 'nonce-1',
+                proofExpiresAt: new Date(Date.now() + 60_000),
+            }),
+        }), async app => {
+            const headers = { 'x-test-user-id': accountId };
+            const fetchAssignments = async () => {
+                const response = await app.inject({
+                    method: 'GET',
+                    url: `/v3/automations/worker/assignments?machineId=${encodeURIComponent(machineId)}`,
+                    headers,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json() as Record<string, unknown>;
+            };
+
+            // Indexed current definition only -> no boot backfill scan needed.
+            expect((await fetchAssignments()).legacyBackfillPending).toBe(false);
+
+            // An unindexed Automation flips legacyBackfillPending -> true.
+            const unindexedId = randomUUID();
+            await db.automation.create({
+                data: {
+                    id: unindexedId, accountId, name: 'Unindexed', enabled: true,
+                    templateVersion: 1, templateCiphertext: JSON.stringify(recipe), managedTargetIndexed: false,
+                },
+            });
+            expect((await fetchAssignments()).legacyBackfillPending).toBe(true);
+
+            // Resolve unindexed row -> back to false.
+            await db.automation.update({ where: { id: unindexedId }, data: { managedTargetIndexed: true } });
+            expect((await fetchAssignments()).legacyBackfillPending).toBe(false);
+
+            // A legacy sessionLifecycle trigger (definitionEnvelope === null) flips legacyBackfillPending -> true.
+            const legacyTriggerId = randomUUID();
+            await db.automationTrigger.create({
+                data: {
+                    id: legacyTriggerId,
+                    automationId: indexed.id,
+                    kind: 'sessionLifecycle',
+                    enabled: true,
+                    revision: 1,
+                    definitionEnvelope: null,
+                    sessionLifecycleEventsJson: JSON.stringify(['parentTurnCompleted']),
+                    sessionLifecyclePolicyKind: 'nextMatches',
+                    sessionLifecycleMatchCount: 1,
+                    remainingOccurrences: 1,
+                    sourceSessionId: 'legacy-session-1',
+                },
+            });
+            expect((await fetchAssignments()).legacyBackfillPending).toBe(true);
+
+            await db.automationTrigger.update({ where: { id: legacyTriggerId }, data: { definitionEnvelope: '{"migrated":true}' } });
+            expect((await fetchAssignments()).legacyBackfillPending).toBe(false);
+        });
+    });
 });

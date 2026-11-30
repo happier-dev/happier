@@ -189,6 +189,7 @@ const {
     deleteAutomationTrigger,
     getAutomation,
     getAutomationRun,
+    hasPendingAutomationBackfill,
     listAutomationRuns,
     listAutomationDefinitionsPage,
     runAutomationNow,
@@ -212,6 +213,7 @@ const {
     deleteAutomationTrigger: vi.fn(async () => eventAutomation),
     getAutomation: vi.fn(async () => scheduleAutomation),
     getAutomationRun: vi.fn(async () => null),
+    hasPendingAutomationBackfill: vi.fn(async () => false),
     listAutomationRuns: vi.fn(async () => ({ runs: [], nextCursor: null })),
     listAutomationDefinitionsPage: vi.fn(async () => ({
         automations: [scheduleAutomation],
@@ -279,6 +281,7 @@ vi.mock("@/app/automations/automationCrudService", () => ({
     deleteAutomationTrigger,
     getAutomation,
     getAutomationRun,
+    hasPendingAutomationBackfill,
     listAutomationRuns,
     listAutomationDefinitionsPage,
     runAutomationNow,

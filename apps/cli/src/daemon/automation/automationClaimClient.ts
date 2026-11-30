@@ -67,6 +67,7 @@ function toWorkerAssignmentResponseFromV3(
     })),
     ...(response.directRunClaimDeadlines === undefined ? {} : { directRunClaimDeadlines: response.directRunClaimDeadlines }),
     settings: response.settings,
+    ...(response.legacyBackfillPending === undefined ? {} : { legacyBackfillPending: response.legacyBackfillPending }),
   };
 }
 

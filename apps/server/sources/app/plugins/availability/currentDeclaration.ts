@@ -4,7 +4,7 @@ import type { PluginAccountAvailabilityIntentReadResponseV1 } from '@happier-dev
 import { PluginUiArtifactDigestV1Schema, type PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 
 import type { Tx } from "@/storage/inTx";
-import { readDeclarationIntentIdentitiesTx, readSelectedDeclarationManifestsTx } from './declarationReadRows';
+import { readDeclarationIntentIdentitiesTx, readSelectedDeclarationManifestsTx, type DeclarationIntentIdentity } from './declarationReadRows';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 /**
@@ -394,12 +394,27 @@ export async function resolveCurrentPluginDeclarationsTx(params: Readonly<{
     refs: readonly Readonly<{ pluginId: string; version: string; machineId?: string; machineInstallationId?: string;
         /** Recheck selection by identity while reusing this previously admitted immutable body. */
         admittedDeclaration?: CurrentPluginDeclarationV1 }>[];
+    prefetchedIntents?: ReadonlyMap<string, DeclarationIntentIdentity | null>;
 }>): Promise<ReadonlyMap<string, CurrentPluginDeclarationV1>> {
     const resolved = new Map<string, CurrentPluginDeclarationV1>();
     if (params.refs.length === 0) return resolved;
     const pluginIds = [...new Set(params.refs.map((ref) => ref.pluginId))];
-    const intents = await readDeclarationIntentIdentitiesTx(params.tx, params.accountId, pluginIds);
-    const intentsByPluginId = new Map(intents.map((intent) => [intent.pluginId, intent] as const));
+    const missingIntentPluginIds = params.prefetchedIntents
+        ? pluginIds.filter((pluginId) => !params.prefetchedIntents!.has(pluginId))
+        : pluginIds;
+    const intents = missingIntentPluginIds.length > 0
+        ? await readDeclarationIntentIdentitiesTx(params.tx, params.accountId, missingIntentPluginIds)
+        : [];
+    const intentsByPluginId = new Map<string, DeclarationIntentIdentity>();
+    if (params.prefetchedIntents) {
+        for (const pluginId of pluginIds) {
+            const prefetched = params.prefetchedIntents.get(pluginId);
+            if (prefetched) intentsByPluginId.set(pluginId, prefetched);
+        }
+    }
+    for (const intent of intents) {
+        intentsByPluginId.set(intent.pluginId, intent);
+    }
     const releaseRefs = new Map<string, typeof params.refs[number]>();
     for (const ref of params.refs) {
         if (intentsByPluginId.get(ref.pluginId)?.desiredVersion !== ref.version) continue;
@@ -465,11 +480,13 @@ export async function resolveCurrentPluginDeclarationTx(params: Readonly<{
     machineId?: string;
     machineInstallationId?: string;
     admittedDeclaration?: CurrentPluginDeclarationV1;
+    prefetchedIntents?: ReadonlyMap<string, DeclarationIntentIdentity | null>;
 }>): Promise<CurrentPluginDeclarationV1 | null> {
     const resolved = await resolveCurrentPluginDeclarationsTx({
         tx: params.tx,
         accountId: params.accountId,
         refs: [params],
+        ...(params.prefetchedIntents ? { prefetchedIntents: params.prefetchedIntents } : {}),
     });
     return resolved.get(declarationRefKey(params.pluginId, params.version, params.machineId, params.machineInstallationId)) ?? null;
 }

@@ -682,6 +682,8 @@ export const AutomationV3WorkerAssignmentsResponseSchema = lazyZodSchema(() => z
     nextClaimAt: TIMESTAMP_SCHEMA,
   }))),
   settings: AutomationV3WorkerSettingsSchema,
+  /** Server-owned signal whether any unindexed managedTarget or legacy sessionLifecycle migration rows remain. */
+  legacyBackfillPending: z.optional(z.boolean()),
 }));
 export type AutomationV3WorkerAssignmentsResponse = z.infer<
   typeof AutomationV3WorkerAssignmentsResponseSchema

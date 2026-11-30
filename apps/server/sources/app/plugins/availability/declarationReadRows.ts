@@ -105,7 +105,7 @@ export function releaseLessDeclarationIdentitySql() {
     )`;
 }
 
-type DeclarationIntentIdentity = Readonly<{
+export type DeclarationIntentIdentity = Readonly<{
     pluginId: string;
     enabled: boolean;
     desiredVersion: string | null;

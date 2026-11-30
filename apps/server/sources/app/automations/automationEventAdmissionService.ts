@@ -16,6 +16,7 @@ import type { Prisma } from "@prisma/client";
 
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import {
     validateCurrentPluginWebhookInvocationReferenceTxV1,
     type PluginWebhookInvocationReferenceValidationResultV1,
@@ -463,6 +464,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             AutomationEventAdmitHostEvidenceV1,
             Readonly<{ t: "encrypted" }>
         >["eventDeclarationRelease"];
+        let callerDeclarationIntent: DeclarationIntentIdentity | undefined;
         try {
             const currentCaller = await assertCurrentAutomationEventCallerMaterializationTx({
                 tx,
@@ -472,6 +474,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             });
             callerVersion = currentCaller.version;
             eventDeclarationRelease = currentCaller.eventDeclarationRelease;
+            callerDeclarationIntent = currentCaller.declarationIntent;
         } catch (error) {
             if (error instanceof AutomationEventCurrentnessError) {
                 throw new AutomationEventAdmissionError(error.code);
@@ -479,22 +482,9 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             throw error;
         }
 
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
-            automationIds: params.hostEvidence.definitions.map(definition => definition.automationId) });
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
-            tx,
-            params.accountId, "content",
-        );
-        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, params.hostEvidence.accountCurrentness)) {
-            return AutomationEventAdmitHttpResultV1Schema.parse({
-                results: params.hostEvidence.definitions.map(() => blocked("temporarilyUnavailable")),
-                continuation: stoppedContinuation("accountUnavailable"),
-            });
-        }
-
-        const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array(
+        const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array<AutomationEventAdmitItemResultV1 | undefined>(
             params.hostEvidence.definitions.length,
-        );
+        ).fill(undefined);
         const { groups, conflicting } = groupEncryptedDefinitions(params.hostEvidence.definitions);
         for (const group of conflicting) {
             assignGroupResult(results, group, blocked("occurrenceConflict"));
@@ -541,14 +531,26 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 : blocked(disposition === "mismatch" ? "occurrenceConflict" : "temporarilyUnavailable"));
         }
 
-        // Existing immutable occurrences rejoin above, before any mutable
-        // definition/currentness decision. Every net-new outcome, including a
-        // host-prepared skip, must still prove its adopted Definition is
-        // current before it can be checkpoint-safe.
+        // Existing immutable occurrences rejoin above without taking eager
+        // publication locks or Account transition fences. Only missing
+        // net-new occurrences acquire them before inspecting mutable state.
         if (missing.length === 0) {
             return assertAllResultsWithReadyContinuation({
                 accountCurrentness: params.hostEvidence.accountCurrentness,
                 results,
+            });
+        }
+
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
+            automationIds: missing.map(({ definition }) => definition.automationId) });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
+            tx,
+            params.accountId, "content",
+        );
+        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, params.hostEvidence.accountCurrentness)) {
+            return AutomationEventAdmitHttpResultV1Schema.parse({
+                results: Array.from(results, (item) => item ?? blocked("temporarilyUnavailable")),
+                continuation: stoppedContinuation("accountUnavailable"),
             });
         }
 
@@ -574,6 +576,9 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                     machineId: params.caller.machineId,
                     machineInstallationId: params.caller.machineInstallationId,
                     eventLocalId: params.hostEvidence.eventRef.localId,
+                    ...(callerDeclarationIntent
+                        ? { prefetchedIntents: new Map([[params.caller.pluginId, callerDeclarationIntent]]) }
+                        : {}),
                 });
             } catch {
                 event = null;
@@ -842,6 +847,7 @@ export async function admitAutomationEventV1(params: Readonly<{
 
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => {
         let callerVersion: string;
+        let callerDeclarationIntent: DeclarationIntentIdentity | undefined;
         try {
             const currentCaller = await assertCurrentAutomationEventCallerMaterializationTx({
                 tx,
@@ -850,6 +856,7 @@ export async function admitAutomationEventV1(params: Readonly<{
                 caller: params.caller,
             });
             callerVersion = currentCaller.version;
+            callerDeclarationIntent = currentCaller.declarationIntent;
             if (input.eventRef.pluginId !== params.caller.pluginId) {
                 throw new AutomationEventAdmissionError("event_contribution_not_current");
             }
@@ -860,25 +867,9 @@ export async function admitAutomationEventV1(params: Readonly<{
             throw error;
         }
 
-        // The canonical Account transition fence serializes automatic-cause
-        // capacity and supplies the one current mode/key/version witness.
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
-            automationIds: input.definitions.map(definition => definition.automationId) });
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
-            tx,
-            params.accountId, "content",
-        );
-        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
-            return resultForEveryDefinition(
-                input,
-                blocked("temporarilyUnavailable"),
-                stoppedContinuation("accountUnavailable"),
-            );
-        }
-
-        const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array(
+        const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array<AutomationEventAdmitItemResultV1 | undefined>(
             input.definitions.length,
-        );
+        ).fill(undefined);
         const candidates: Candidate[] = [];
         const groups = groupDefinitions(input);
         const missingGroups: DefinitionGroup[] = [];
@@ -949,6 +940,21 @@ export async function admitAutomationEventV1(params: Readonly<{
             });
         }
 
+        // The canonical Account transition fence serializes automatic-cause
+        // capacity and supplies the one current mode/key/version witness.
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
+            automationIds: missingGroups.map(({ definition }) => definition.automationId) });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
+            tx,
+            params.accountId, "content",
+        );
+        if (!matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
+            return assertAllResults(
+                Array.from(results, (item) => item ?? blocked("temporarilyUnavailable")),
+                stoppedContinuation("accountUnavailable"),
+            );
+        }
+
         let event: CurrentAutomationEventContributionV1;
         try {
             event = await resolveCurrentAutomationEventContributionTx({
@@ -959,6 +965,9 @@ export async function admitAutomationEventV1(params: Readonly<{
                 machineId: params.caller.machineId,
                 machineInstallationId: params.caller.machineInstallationId,
                 eventLocalId: input.eventRef.localId,
+                ...(callerDeclarationIntent
+                    ? { prefetchedIntents: new Map([[params.caller.pluginId, callerDeclarationIntent]]) }
+                    : {}),
             });
         } catch {
             for (const group of missingGroups) assignGroupResult(results, group, refresh("definitionStale"));
