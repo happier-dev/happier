@@ -72,6 +72,16 @@ import { Server } from 'socket.io';
 import { setDeploymentEnvironmentControllerInTx } from './deploymentControllerService';
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 
+function observeRequesterMachineGrantReads(actorAccountId: string) {
+    let count = 0;
+    const stop = observeSqliteRequests({ before: request => {
+        if (request.model !== 'MachineGrant' || request.action !== 'findMany' || !request.args || typeof request.args !== 'object') return;
+        const { where } = request.args as { where?: { machine?: { accountId?: { not?: string } } } };
+        if (where?.machine?.accountId?.not === actorAccountId) count++;
+    } });
+    return { count: () => count, stop };
+}
+
 describe('current Source deployment authority', () => {
     const serverId = `srv_${'d'.repeat(32)}`;
     let harness: LightSqliteHarness;
@@ -769,23 +779,17 @@ describe('current Source deployment authority', () => {
         await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), machineId: limitedMachine.id } });
         // Custody alone cannot replace the separate Source-management requirement.
         expect(await run(custodian.id)).toMatchObject({ ok: false });
-        let requesterFactReads = 0;
-        const stop = observeSqliteRequests({ before: request => {
-            if (request.model !== 'Machine' || request.action !== 'findMany' || !request.args || typeof request.args !== 'object') return;
-            const select: unknown = Reflect.get(request.args, 'select');
-            if (select && typeof select === 'object' && Reflect.get(select, 'metadata') === true
-                && Reflect.get(select, 'grants') !== undefined) requesterFactReads++;
-        } });
+        const requesterGrantReads = observeRequesterMachineGrantReads(actor.id);
         try {
             const result = await run();
             expect(result).toMatchObject({ ok: true });
-            expect(requesterFactReads, 'one batched requester-role decision per public writer').toBe(1);
+            expect(requesterGrantReads.count(), 'one batched requester grant read per public writer').toBe(1);
             if (writer === 'grant' && result.ok) {
                 await db.machineGrant.update({ where: { principalKind: 'team', machineId_teamId: { machineId: target.id, teamId: team.id } }, data: { accessLevel: 'view' } });
                 expect(await run(actor.id, result.revision)).toMatchObject({ ok: true, revision: result.revision });
-                expect(requesterFactReads, 'unchanged seal maintenance is not another definition admission').toBe(1);
+                expect(requesterGrantReads.count(), 'unchanged seal maintenance is not another definition admission').toBe(1);
             }
-        } finally { stop(); }
+        } finally { requesterGrantReads.stop(); }
     });
 
     it.each(['plain', 'e2ee'] as const)('persists reviewed %s ingress through the Environment writer into edge-critical health', async mode => {
@@ -1400,7 +1404,10 @@ describe('current Source deployment authority', () => {
                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 },
             }))),
         } });
-        for (const machine of [controller!, builder!, edge!, first!, second!, retiring!, acceptedController!, acceptedBuilder!]) {
+        // A detached link can still have a running workload. Its stored configured
+        // state is not teardown evidence, so the retained Machine still needs Use.
+        await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), machineId: detached!.id } });
+        for (const machine of [controller!, builder!, edge!, first!, second!, retiring!, detached!, acceptedController!, acceptedBuilder!]) {
             await db.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: machine.id, teamId: team.id } });
             await unchanged();
             await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), machineId: machine.id } });
@@ -1437,9 +1444,12 @@ describe('current Source deployment authority', () => {
             .toMatchObject({ ok: true, environment: { deletedAtMs: expect.any(Number), capabilities: { deploy: false } } });
         expect(await inTx(tx => readSavedSecretResourcesForPrincipalInTx(tx, owner, [resourceId])))
             .toMatchObject([{ revision: 1, capabilities: { use: true } }]);
-        expect(await inTx(tx => admitDeploymentMachinesInTx(tx, owner, [first!, second!, retiring!].map(machine => ({
-            machineId: machine.id, installationId: machine.installationId!, role: 'target' as const,
-        }))))).toBeNull();
+        const placements = [first!, second!, retiring!, detached!].map(machine => ({
+            machineId: machine.id, installationId: machine.installationId!,
+        }));
+        expect(await inTx(tx => admitDeploymentMachinesInTx(tx, owner, placements.map(placement => ({
+            ...placement, role: 'target' as const,
+        }))))).toMatchObject({ ok: true, placements: new Map(placements.map(placement => [placement.machineId, placement])) });
         expect(await inTx(tx => resolveDeploymentEnvironmentAdmissionInTx(tx, creator.id,
             { serverId, projectSourceId: source.source.id }))).toMatchObject({ ok: false, error: 'deployment_unavailable' });
         const childReads: string[] = [];
@@ -2076,15 +2086,7 @@ describe('current Source deployment authority', () => {
             target: { kind: 'machine' as const, machineId: target.id }, input: selfInput };
         const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
-            let machineAdmissionReads = 0;
-            const stop = observeSqliteRequests({ before: request => {
-                if (request.model !== 'Machine' || !request.args || typeof request.args !== 'object'
-                    || !('select' in request.args)) return;
-                const selection = request.args.select;
-                if (selection && typeof selection === 'object' && 'metadata' in selection && 'grants' in selection) {
-                    machineAdmissionReads++;
-                }
-            } });
+            const requesterGrantReads = observeRequesterMachineGrantReads(requester.id);
             try {
                 const response = await app.inject({ method: 'POST', url: '/v1/actions/machines.setup.apply/execution-authorization',
                     headers: { authorization: `Bearer ${token}` },
@@ -2092,8 +2094,8 @@ describe('current Source deployment authority', () => {
                 expect(response.statusCode, response.body).toBe(200);
                 expect(ExternalActionExecutionAuthorizationV1Schema.parse(response.json()).binding)
                     .toMatchObject({ machineId: target.id, admittedMachineRole: 'manage' });
-                expect(machineAdmissionReads).toBe(1);
-            } finally { stop(); }
+                expect(requesterGrantReads.count(), 'one batched requester grant read for self-target Setup').toBe(1);
+            } finally { requesterGrantReads.stop(); }
         }, { authentication: 'real' });
         await db.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: target.id, teamId: team.id } });
         expect(await admit()).toBe(false);
