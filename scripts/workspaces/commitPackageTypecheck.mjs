@@ -867,7 +867,7 @@ function broadFailureAtHead({ git, verdictPath, cut, failure }) {
 }
 
 async function reportBroadCommitReplay({ repo, commit, env, post = entry => postBoardEntry(repo, entry),
-  log = message => process.stderr.write(`${message}\n`), base = `${commit}^`, notify = true }) {
+  log = message => process.stderr.write(`${message}\n`), base = `${commit}^`, notify = true, historical = false }) {
   const script = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
   if (!hasBroadCommitReplay(repo, base, commit) || process.platform === 'win32') return { status: 0 };
   if (!existsSync(script)) return { status: 75 };
@@ -902,7 +902,8 @@ async function reportBroadCommitReplay({ repo, commit, env, post = entry => post
   });
   const verdict = status === 0 ? 'ok' : status === 10 ? 'RED' : 'incomplete';
   const verdictPath = join(commitPackageTypecheckStateDir(repo, env), 'verdicts.log');
-  appendFileSync(verdictPath, `${new Date().toISOString()} BROAD-REPORT-${verdict} commit=${commit} exit=${status} checks=${JSON.stringify([...checks])}\n`);
+  const kind = historical ? 'BROAD-PROBE' : 'BROAD-REPORT';
+  appendFileSync(verdictPath, `${new Date().toISOString()} ${kind}-${verdict} commit=${commit} exit=${status} checks=${JSON.stringify([...checks])}\n`);
   const result = { status, failure, checks };
   if (status !== 10 || !notify || (typeof notify === 'function' && !notify(failure))) return result;
   const cut = cutAfterCommit(repo, commit);
@@ -1116,14 +1117,16 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
 }
 
 /** Check the newest broad range, with the original replay used for red probes and exact parent proof. */
-export async function rollingBroadReport({ repo, env = process.env, recorded, head, post, log = console.error }) {
+export async function rollingBroadReport({ repo, env = process.env, recorded, head,
+  post = entry => postBoardEntry(repo, entry), log = console.error }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   const git = gitAt(repo);
   const legacy = readGateReportQueue(state).filter(entry => !entry.startsWith(EXACT_REPORT));
   const base = rollingBase(repo, recorded || (legacy.length ? `${legacy[0]}^` : ''), head);
-  const replay = (commit, parent, notify) => reportBroadCommitReplay({ repo, env, commit, base: parent, post, log, notify });
+  const replay = (commit, parent, notify, historical = true) =>
+    reportBroadCommitReplay({ repo, env, commit, base: parent, post, log, notify, historical });
   const commits = git(['rev-list', '--first-parent', '--reverse', `${base}..${head}`]).trim().split('\n').filter(Boolean);
-  const current = await replay(head, base, commits.length === 1);
+  const current = await replay(head, base, commits.length === 1, false);
   if (current.status !== 0 && current.status !== 10) return current.status;
   if (current.status === 10 && commits.length > 1) {
     const failure = current.failure;
@@ -1131,18 +1134,36 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
       && (other.key ?? other.path) === (failure.key ?? failure.path);
     let low = 0;
     let high = commits.length - 1;
+    let unverified;
     while (low < high) {
       const mid = Math.floor((low + high) / 2);
       const result = await replay(commits[mid], base, false);
       if (result.status === 10 && sameFailure(result.failure)) high = mid;
       else if (result.status === 0 || (result.status === 10 && failure && result.failure?.check !== failure.check
-        && result.checks.has(failure.check))) low = mid + 1;
-      else return result.status === 10 ? 75 : result.status;
+        && result.checks.has(failure.check)
+        && !result.checks.get(failure.check).includes(failure.key ?? 'failed'))) low = mid + 1;
+      else {
+        unverified = commits[mid];
+        break;
+      }
     }
-    const exact = await replay(commits[low], `${commits[low]}^`, sameFailure);
-    if (exact.status !== 10 || !sameFailure(exact.failure)) {
-      log(`[commit-checks] broad RED at ${head} has no confirmed first red commit (candidate ${commits[low]}, exit ${exact.status})`);
-      return 75;
+    if (!unverified) {
+      const exact = await replay(commits[low], `${commits[low]}^`, sameFailure);
+      if (exact.status !== 10 || !sameFailure(exact.failure)) unverified = commits[low];
+    }
+    if (unverified) {
+      const check = failure?.check ?? 'Broad post-commit replay';
+      const path = failure?.path ? ` at ${inlineCode(failure.path)}` : '';
+      const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
+      log(`[commit-checks] broad RED at ${head} has no confirmed introducing commit (probe ${unverified})`);
+      try {
+        await post(
+          `### ${stamp} UTC — P03-COMMIT-CHECKS → P03 ORCH, Systemic — URGENT — Broad verdict RED at checked HEAD ${head.slice(0, 11)}\n\n`
+          + `${check} failed${path} at exact HEAD ${head}, compared with ${base}. Probe ${unverified} could not establish the introducing commit. `
+          + 'See `verdicts.log` and `runs/rolling.log` for the current and historical results.\n');
+      } catch (error) {
+        log(`[commit-checks] broad report board post failed for ${head}: ${error.message}`);
+      }
     }
   }
   const checkpoint = rollingHeadPath(state, BROAD_SCOPE);

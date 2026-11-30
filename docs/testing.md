@@ -813,8 +813,11 @@ checks. Bundled plugin manifests and affected Plugin SDK Action DTOs use
 their canonical generators in check mode. The report compares failures by
 entry graph name against the exact parent.
 The report includes the failure diagnostic and omits progress and resource metrics.
-Findings are attributed to the introducing SHA and sent to its author for
-a fix forward. Before and after the ref update are separate verdicts.
+Findings reach the author when an exact parent replay verifies the introducing
+commit. Historical broad probes appear as `BROAD-PROBE` rows. If a probe cannot
+verify attribution, the rolling verifier records the checked HEAD verdict
+and alerts P03 ORCH and Systemic with the current failure and comparison base.
+Before and after the ref update are separate verdicts.
 
 For Protocol and Plugin SDK declarations, the controller admits the original
 comparison, materializing one exact Git tree at a time. The dispatcher removes

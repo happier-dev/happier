@@ -9,7 +9,7 @@ export function isPublicRuntimeImportDiagnostic(value) {
 }
 
 export function isRuntimeImportProgressLine(line) {
-  return /^\s*bundled-plugins:\s+phase=|(?:^|\s)resourceUsage\s*=/u.test(line);
+  return /^\s*(?:bundled-plugins|action-type-map):\s+phase=|(?:^|\s)resourceUsage\s*=/u.test(line);
 }
 
 export function describeRuntimeImportFailure(stderr, entrypoint = null) {

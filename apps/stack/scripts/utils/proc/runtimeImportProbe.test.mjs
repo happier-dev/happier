@@ -76,6 +76,7 @@ test('entry diagnostics ignore timing and resource telemetry', async t => {
   const failure = 'generated output differs: apps/cli/assets/bundled-plugin-manifests/database-workbench.json';
   const progress = [
     'bundled-plugins: phase=generation-and-publication deltaMs=92 totalMs=92',
+    'action-type-map: phase=input-snapshot deltaMs=3277 totalMs=3277',
     'worker resourceUsage={"pid":125,"cpuMicros":10}',
   ];
   for (const [lines, expected] of [

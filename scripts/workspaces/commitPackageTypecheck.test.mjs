@@ -1774,3 +1774,33 @@ test('report mode withholds a verdict when the worker cannot load a declared amb
   assert.ok(authored.fresh.some(row => row.code === 2688));
   assert.equal(posts.length, 1);
 });
+
+test('a historical probe that cannot judge the current broad failure preserves the HEAD verdict', { skip: process.platform === 'win32' }, async t => {
+  const { repo, commit } = await workspace(t);
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const file = 'packages/leaf/src/index.ts';
+  await commit(file, 'export const value = 21;');
+  const historical = await commit(file, 'export const value = 22;');
+  const head = await commit(file, 'export const value = 23;');
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
+  await mkdir(dirname(runner), { recursive: true });
+  await writeFile(runner, 'if [ "$2" = "' + historical + '" ]; then\n'
+    + '  printf "HAPPIER_POST_COMMIT_FAILURE\\tproducer closure\\told-test.ts\\n"\n'
+    + 'else\n'
+    + '  printf "HAPPIER_POST_COMMIT_FAILURE\\tEntry load (action map)\\tcurrent-generator.mjs\\n"\n'
+    + 'fi\nexit 10\n');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const posts = [];
+  assert.equal(await rollingBroadReport({ repo, env, recorded: base, head, post: text => posts.push(text) }), 10);
+  const verdicts = readFileSync(join(state, 'verdicts.log'), 'utf8');
+  assert.ok(verdicts.includes('BROAD-REPORT-RED commit=' + head));
+  assert.ok(verdicts.includes('BROAD-PROBE-RED commit=' + historical));
+  assert.ok(!verdicts.includes('BROAD-REPORT-RED commit=' + historical));
+  assert.equal(readFileSync(join(state, 'rolling-head-broad'), 'utf8'), head);
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0].includes(head));
+  assert.ok(posts[0].includes('Entry load (action map)'));
+  assert.ok(!posts[0].includes('old-test.ts'));
+});
