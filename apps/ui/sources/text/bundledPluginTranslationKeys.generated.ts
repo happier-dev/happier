@@ -4183,26 +4183,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.filters.attention.required'
     | 'plugins.triage.surface.filters.attention.suggested'
     | 'plugins.triage.surface.filters.clear'
-    | 'plugins.triage.surface.filters.condition.add'
-    | 'plugins.triage.surface.filters.condition.addSearch'
-    | 'plugins.triage.surface.filters.condition.after'
-    | 'plugins.triage.surface.filters.condition.back'
-    | 'plugins.triage.surface.filters.condition.before'
-    | 'plugins.triage.surface.filters.condition.between'
-    | 'plugins.triage.surface.filters.condition.clear'
-    | 'plugins.triage.surface.filters.condition.count'
-    | 'plugins.triage.surface.filters.condition.countOne'
-    | 'plugins.triage.surface.filters.condition.countPartial'
-    | 'plugins.triage.surface.filters.condition.done'
-    | 'plugins.triage.surface.filters.condition.is'
-    | 'plugins.triage.surface.filters.condition.isNot'
-    | 'plugins.triage.surface.filters.condition.noFields'
-    | 'plugins.triage.surface.filters.condition.noValues'
-    | 'plugins.triage.surface.filters.condition.or'
-    | 'plugins.triage.surface.filters.condition.remove'
-    | 'plugins.triage.surface.filters.condition.saveAsView'
-    | 'plugins.triage.surface.filters.condition.title'
-    | 'plugins.triage.surface.filters.condition.unavailable'
     | 'plugins.triage.surface.filters.label'
     | 'plugins.triage.surface.filters.ready'
     | 'plugins.triage.surface.filters.ready.claimable'
@@ -4531,16 +4511,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.views.confirm'
     | 'plugins.triage.surface.views.conflict'
     | 'plugins.triage.surface.views.delete'
-    | 'plugins.triage.surface.views.modified'
     | 'plugins.triage.surface.views.name'
     | 'plugins.triage.surface.views.none'
-    | 'plugins.triage.surface.views.operations'
     | 'plugins.triage.surface.views.rejected.label'
     | 'plugins.triage.surface.views.rejected.other'
     | 'plugins.triage.surface.views.rejected.tooLarge'
     | 'plugins.triage.surface.views.rename'
     | 'plugins.triage.surface.views.retry'
-    | 'plugins.triage.surface.views.save'
     | 'plugins.triage.surface.views.settled'
     | 'plugins.triage.surface.views.unavailable'
     | 'plugins.triage.surface.views.unavailableSources'
@@ -9031,26 +9008,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.filters.attention.required",
   "plugins.triage.surface.filters.attention.suggested",
   "plugins.triage.surface.filters.clear",
-  "plugins.triage.surface.filters.condition.add",
-  "plugins.triage.surface.filters.condition.addSearch",
-  "plugins.triage.surface.filters.condition.after",
-  "plugins.triage.surface.filters.condition.back",
-  "plugins.triage.surface.filters.condition.before",
-  "plugins.triage.surface.filters.condition.between",
-  "plugins.triage.surface.filters.condition.clear",
-  "plugins.triage.surface.filters.condition.count",
-  "plugins.triage.surface.filters.condition.countOne",
-  "plugins.triage.surface.filters.condition.countPartial",
-  "plugins.triage.surface.filters.condition.done",
-  "plugins.triage.surface.filters.condition.is",
-  "plugins.triage.surface.filters.condition.isNot",
-  "plugins.triage.surface.filters.condition.noFields",
-  "plugins.triage.surface.filters.condition.noValues",
-  "plugins.triage.surface.filters.condition.or",
-  "plugins.triage.surface.filters.condition.remove",
-  "plugins.triage.surface.filters.condition.saveAsView",
-  "plugins.triage.surface.filters.condition.title",
-  "plugins.triage.surface.filters.condition.unavailable",
   "plugins.triage.surface.filters.label",
   "plugins.triage.surface.filters.ready",
   "plugins.triage.surface.filters.ready.claimable",
@@ -9379,16 +9336,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.views.confirm",
   "plugins.triage.surface.views.conflict",
   "plugins.triage.surface.views.delete",
-  "plugins.triage.surface.views.modified",
   "plugins.triage.surface.views.name",
   "plugins.triage.surface.views.none",
-  "plugins.triage.surface.views.operations",
   "plugins.triage.surface.views.rejected.label",
   "plugins.triage.surface.views.rejected.other",
   "plugins.triage.surface.views.rejected.tooLarge",
   "plugins.triage.surface.views.rename",
   "plugins.triage.surface.views.retry",
-  "plugins.triage.surface.views.save",
   "plugins.triage.surface.views.settled",
   "plugins.triage.surface.views.unavailable",
   "plugins.triage.surface.views.unavailableSources",
