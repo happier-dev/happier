@@ -11,6 +11,7 @@ import { inTx } from '@/storage/inTx';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { recordDriverStatements } from '@/testkit/driverStatements';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 import { listDeploymentDataPageInTx } from './deploymentAccountPageReadService';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -178,6 +179,19 @@ it('reads target placement once after admitting the Environment and checks curre
         expect(await run(tx => listDeploymentEnvironmentsInTx(tx, owner.id,
             { serverId, limit: 2, cursor: nextCursor, includeTotal: true })))
             .toMatchObject({ ok: true, totalCount: 4, nextCursor: null });
+
+        const activityRowCounts: number[] = [];
+        const stopObserving = observePrismaRequests(db, { after(request, result) {
+            const query = request.args && typeof request.args === 'object' && 'query' in request.args ? request.args.query : undefined;
+            if (request.action === 'queryRaw' && typeof query === 'string' && /AS ["\x60]environmentCount["\x60]/.test(query)) {
+                activityRowCounts.push(Array.isArray(result) ? result.length : -1);
+            }
+        } });
+        try {
+            expect(await run(tx => listDeploymentEnvironmentsInTx(tx, member.id, { serverId, projection: 'activity' })))
+                .toMatchObject({ ok: true, items: [], activity: { attentionCount: 0, running: false, failed: false } });
+            expect(activityRowCounts).toEqual([0]);
+        } finally { stopObserving(); }
 
         if (provider === 'sqlite' || provider === 'mysql') {
             selects.length = 0;

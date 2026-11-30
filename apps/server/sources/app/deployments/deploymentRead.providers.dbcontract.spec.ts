@@ -348,21 +348,25 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
         const running = await db.deployment.create({ data: { ...receipt(1), state: 'running', requestedAt: new Date(2000) } });
         await db.deployment.create({ data: { ...receipt(2), state: 'running', requestedAt: new Date(2000) } });
         const requests: { model?: string; action: string }[] = [];
-        let summaryReads = 0;
+        const summaryRowCounts: number[] = [];
         const client = await createDbMaintenanceClient(provider);
         const stop = observePrismaRequests(client, { before: request => {
             requests.push({ model: request.model, action: request.action });
+        }, after: (request, result) => {
             const query = request.args && typeof request.args === 'object' && 'query' in request.args
                 ? request.args.query : undefined;
-            if (request.action === 'queryRaw' && typeof query === 'string' && query.startsWith('SELECT e.')) summaryReads++;
+            if (request.action === 'queryRaw' && typeof query === 'string'
+                && (query.includes('AS "environmentCount"') || query.includes('AS `environmentCount`'))) {
+                summaryRowCounts.push(Array.isArray(result) ? result.length : -1);
+            }
         } });
         const read = (accountId: string) => client.$transaction(tx => listDeploymentEnvironmentsInTx(tx, accountId,
             { serverId, projection: 'activity' }), { isolationLevel: 'Serializable' });
         try {
             expect(await read(owner.id)).toMatchObject({ activity: { running: true, failed: false, attentionCount: 2 }, items: [], nextCursor: null });
-            expect(summaryReads).toBe(1);
             expect(requests.filter(request => request.model === 'Artifact')).toEqual([]);
             expect(await read(stranger.id)).toMatchObject({ activity: { running: false, failed: false, attentionCount: 0 }, items: [] });
+            expect(summaryRowCounts, 'only authorized Source aggregates leave the database').toEqual([2, 0]);
             await db.deployment.update({ where: { id: running.id }, data: { state: 'failed' } });
             expect(await read(owner.id)).toMatchObject({ activity: { running: true, failed: true, attentionCount: 2 } });
         } finally { stop(); await client.$disconnect(); }

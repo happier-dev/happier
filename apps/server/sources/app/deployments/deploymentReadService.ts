@@ -33,7 +33,8 @@ import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/mac
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readDeploymentDomainEnvironmentIdsForMachineInTx, projectDeploymentDomainMachineReferences, projectDeploymentDomainHeader } from './deploymentDomainService';
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
@@ -312,27 +313,35 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
 
 /** Content-free activity for the exact authorized Account and optional admitted Source. */
 async function readDeploymentActivityInTx(tx: Tx, actorAccountId: string, authentication: DeploymentAuthentication,
-    projectSourceId?: string, sources?: ReadonlyMap<string, DeploymentSourceAdmission | null>) {
-    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
-    const sourceFilter = projectSourceId === undefined ? ''
-        : ` AND e."projectSourceId" = ${provider === 'postgres' ? '$1' : '?'}`;
-    // Same latest-attempt ordering as the list below. Aggregate Environment counts
-    // by Source/state before admission; never load inventories or private content.
-    const sql = `SELECT e."projectSourceId" AS "projectSourceId", d."state" AS "state", COUNT(*) AS "environmentCount"
-        FROM "DeploymentEnvironment" e JOIN "Deployment" d ON d."id" = (
-            SELECT newest."id" FROM "Deployment" newest WHERE newest."environmentId" = e."id"
-            AND newest."state" <> '${DEPLOYMENT_SKIPPED_STATE_V1}'
-            ORDER BY newest."requestedAt" DESC, newest."id" DESC LIMIT 1
-        ) WHERE e."deletedAt" IS NULL${sourceFilter}
-        GROUP BY e."projectSourceId", d."state"`;
-    const rows = await tx.$queryRawUnsafe<Array<{ projectSourceId: string; state: string; environmentCount: bigint | number | string }>>(
-        provider === 'mysql' ? sql.replaceAll('"', '`') : sql,
-        ...(projectSourceId === undefined ? [] : [projectSourceId]));
-    const sourceIds = [...new Set(rows.map(row => row.projectSourceId))].filter(id => !sources?.has(id));
-    const admissions = sourceIds.length ? await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, authentication, { includeDeleted: true }) : null;
+    admittedProjectSourceId?: string) {
     const activity = { running: false, failed: false, attentionCount: 0, environmentCount: 0 };
+    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    const identifiers = (sql: string) => prismaRuntime.raw(provider === 'mysql' ? sql.replaceAll('"', '`') : sql);
+    const scope = admittedProjectSourceId === undefined
+        ? await resolveProjectSourceQueryScopeInTx(tx, { actorAccountId, authentication, includeDeleted: true })
+        : null;
+    if (scope && !scope.ok) return activity;
+    const sourceJoin = scope
+        ? prismaRuntime.sql`${identifiers('JOIN "ProjectSource" s ON s."id" = e."projectSourceId"')} AND ${scope.where}`
+        : prismaRuntime.empty;
+    const sourceFilter = admittedProjectSourceId === undefined ? prismaRuntime.empty
+        : prismaRuntime.sql`AND ${identifiers('e."projectSourceId"')} = ${admittedProjectSourceId}`;
+    const rows = await tx.$queryRaw<Array<{ projectSourceId: string; state: string; environmentCount: bigint | number | string }>>(prismaRuntime.sql`
+        ${identifiers(`SELECT e."projectSourceId" AS "projectSourceId", d."state" AS "state", COUNT(*) AS "environmentCount"
+            FROM "DeploymentEnvironment" e`)}
+        ${sourceJoin}
+        ${identifiers(`JOIN "Deployment" d ON d."id" = (
+            SELECT newest."id" FROM "Deployment" newest WHERE newest."environmentId" = e."id"
+            AND newest."state" <>`)} ${DEPLOYMENT_SKIPPED_STATE_V1}
+        ${identifiers(`
+            ORDER BY newest."requestedAt" DESC, newest."id" DESC LIMIT 1
+        ) WHERE e."deletedAt" IS NULL`)}
+        ${sourceFilter}
+        ${identifiers('GROUP BY e."projectSourceId", d."state"')}`);
+    // The scope admits the IDs. The Source owner parses the stored records before we count them.
+    const sources = scope ? await readProjectSourcesCustodyInTx(tx, rows.map(row => row.projectSourceId), { includeDeleted: true }) : null;
     for (const row of rows) {
-        if (!sources?.get(row.projectSourceId) && admissions?.get(row.projectSourceId)?.ok !== true) continue;
+        if (sources && !sources.has(row.projectSourceId)) continue;
         const fact = projectDeploymentReceiptActivityV1(DeploymentStateV1Schema.parse(row.state));
         activity.running ||= fact.running;
         activity.failed ||= fact.failed;
@@ -369,7 +378,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     if (input.projection === 'activity') {
         return { ok: true as const, items: [], currentDeployments: [], runtimeTargetLinks: [],
             nextCursor: null, coverage: 'complete' as const,
-            activity: await readDeploymentActivityInTx(tx, actorAccountId, authentication, input.projectSourceId, sources) };
+            activity: await readDeploymentActivityInTx(tx, actorAccountId, authentication, input.projectSourceId) };
     }
     // Deployment content uses the incumbent Artifact-backed structural page budget.
     const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
