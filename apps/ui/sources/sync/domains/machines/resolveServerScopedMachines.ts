@@ -15,6 +15,7 @@ type MachineLike = Readonly<{
 
 type MachineWithId = MachineLike & Readonly<{
     id: string;
+    historicalContentOmitted?: true;
     availability?: Readonly<{ kind: string }>;
     metadata?: unknown;
     metadataVersion?: number;
@@ -52,6 +53,8 @@ export function readObservedMachineDaemonStateVersion(machine: MachineWithId): n
 
 /** Content admission is independent of list settlement and presence. */
 export function readMachineInventoryRowReadiness(machine: MachineWithId): MachineInventoryRowReadiness {
+    // A retired identity settles inventory even when its historical display has no demand.
+    if (machine.historicalContentOmitted) return 'unavailable';
     const { metadata, metadataVersion, daemonStateVersion, keyBasis } = machine;
     const availabilityKind = machine.availability?.kind;
     const keyMetadataVersion = keyBasis?.metadataVersion;

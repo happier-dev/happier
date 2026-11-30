@@ -175,6 +175,7 @@ function areStoredMachineValuesEqual(
         && previous.presenceProtocolVersion === next.presenceProtocolVersion
         && (!includeHeartbeatTimestamps || previous.activeAt === next.activeAt)
         && (previous.revokedAt ?? null) === (next.revokedAt ?? null)
+        && previous.historicalContentOmitted === next.historicalContentOmitted
         && previous.metadataVersion === next.metadataVersion
         // A daemon revision is currentness authority even when opened bytes match.
         // Heartbeat timestamps alone remain outside semantic inventory equality.

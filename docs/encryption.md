@@ -5562,6 +5562,10 @@ The frontier does not infer Account mode from keys or create encryption material
   Home/Account generation as described under UI material-opening ownership above.
   Each caller's currentness is rechecked before returning its result. Machine key, access and
   creator-trust admission still precede decrypted publication.
+  An opted-in census may carry only the facts of a revoked Machine. Those
+  rows do not admit a content key or supply recipient repair input. Visible
+  historical labels open content through the exact reader. See
+  [compact revoked Machine census rows](compatibility.md#compact-revoked-machine-census-rows-unreleased-03).
   A current scoped row with admitted content can qualify for exact execution while
   unrelated rows are still hydrating; whole-list settlement still joins all jobs.
   Retained display content awaiting newer versions does not carry that readiness.

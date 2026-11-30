@@ -351,6 +351,8 @@ export interface Machine {
     /** Account change covered by this opened socket publication. Never persisted. */
     daemonStatePushCursor?: number;
     storageMode?: 'plain' | 'e2ee';
+    /** Identity from the revoked census. Exact presentation can still open the historical content. */
+    historicalContentOmitted?: true;
     /** Published owner envelope identity; shared callers may receive another opening envelope. */
     keyBasis?: import('@happier-dev/protocol/machines/machineContentKeyTransitionV1').MachineKeyBasisV1;
     dataEncryptionKey?: string | null;

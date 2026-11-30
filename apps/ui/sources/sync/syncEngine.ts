@@ -8484,22 +8484,25 @@ class Sync {
         if (retained && readMachineInventoryRowReadiness(retained) !== 'pending') return retained;
         // Captured Account Actions can run without an attached Sync runtime.
         // Their existing exact Account reader owns that case; absence of a loader is not a read failure.
-        await this.refreshAttachedMachineInventory(params.serverId, params.machineId);
+        await this.refreshAttachedMachineInventory(params.serverId, [params.machineId]);
         return resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
     }
 
-    private refreshAttachedMachineInventory = async (serverId?: string, machineId?: string): Promise<boolean> => {
+    private refreshAttachedMachineInventory = async (serverId?: string, machineIds?: readonly string[]): Promise<boolean> => {
         if (serverId && !areServerProfileIdentifiersEquivalent(serverId, this.getAppliedTransportTarget()?.serverId ?? '')) {
             const { refreshConcurrentMachineList } = await import('./runtime/orchestration/concurrentSessionCache');
-            return refreshConcurrentMachineList(serverId, machineId);
+            return refreshConcurrentMachineList(serverId, machineIds);
         }
-        if (machineId) await this.fetchMachinesOnce([machineId], true);
+        if (machineIds) await this.fetchMachinesOnce(machineIds, true);
         else await this.fetchMachines();
         return true;
     }
 
-    public refreshMachines = async (params?: Readonly<{ serverId?: string; machineId?: string }>) => {
-        if (!await this.refreshAttachedMachineInventory(params?.serverId, params?.machineId)) throw new Error('machine_inventory_unavailable');
+    public refreshMachines = async (params?: Readonly<{ serverId?: string } & (
+        { machineId?: string; machineIds?: never } | { machineId?: never; machineIds: readonly string[] }
+    )>) => {
+        const machineIds = params?.machineIds ?? (params?.machineId ? [params.machineId] : undefined);
+        if (!await this.refreshAttachedMachineInventory(params?.serverId, machineIds)) throw new Error('machine_inventory_unavailable');
     }
 
       private captureTeamEnvelopeRepairContext() {

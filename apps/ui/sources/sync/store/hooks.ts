@@ -1642,7 +1642,13 @@ export function useMachineDisplayNamesById(machineIds: readonly (string | undefi
   );
   const select = React.useCallback((state: StorageState) => readMachineDisplayNamesById(state, normalizedIds, options.serverId),
     [normalizedIds, options.serverId]);
-  return usePresentedMachineInventory(select, options.presented !== false);
+  const presented = options.presented !== false;
+  const selectHistoricalDemand = React.useCallback((state: StorageState) => presented
+    ? normalizedIds.filter(id => resolveServerScopedMachine(state, options.serverId, id)?.historicalContentOmitted)
+    : emptyArray as readonly string[], [normalizedIds, options.serverId, presented]);
+  const historicalDemand = usePresentedMachineInventory(selectHistoricalDemand, presented);
+  useHistoricalMachineContent(options.serverId, presented ? historicalDemand : undefined);
+  return usePresentedMachineInventory(select, presented);
 }
 
 const noopSessionServerIdSubscribe = () => () => {};
@@ -2929,11 +2935,13 @@ export function useMachine(machineId: string, enabled = true): Machine | null {
     [machineId, store],
   );
   const subscribe = React.useCallback((listener: () => void) => store.subscribe(listener, { machines: [machineId] }), [store, machineId]);
-  return React.useSyncExternalStore(
+  const machine = React.useSyncExternalStore(
     enabled ? subscribe : noopMachineSubscribe,
     enabled ? getSnapshot : readNullMachine,
     enabled ? getSnapshot : readNullMachine,
   );
+  useHistoricalMachineContent(undefined, machine?.historicalContentOmitted ? machineId : undefined);
+  return machine;
 }
 
 export type MachineCliDetectionTarget = Readonly<{
@@ -3042,7 +3050,9 @@ export function useServerScopedMachinePresentation(
       : (state: StorageState) => resolveServerScopedMachine(state, serverId, id);
     return () => read(store.getState());
   }, [store, serverId, id, view]);
-  return useServerScopedMachineSnapshot(getSnapshot, Boolean(id));
+  const machine = useServerScopedMachineSnapshot(getSnapshot, Boolean(id));
+  useHistoricalMachineContent(serverId, machine?.historicalContentOmitted ? id : undefined);
+  return machine;
 }
 
 export function useServerScopedMachine(serverId: string | null | undefined, machineId: string | null | undefined): Machine | null;
@@ -3051,14 +3061,13 @@ export function useServerScopedMachine<T>(serverId: string | null | undefined, m
   const store = getStorage();
   const normalizedMachineId = typeof machineId === 'string' ? machineId.trim() : '';
   const enabled = normalizedMachineId.length > 0;
-  const getSnapshot = React.useCallback(
-    () => {
-      const machine = enabled ? resolveServerScopedMachine(store.getState(), serverId, normalizedMachineId) : null;
-      return select ? select(machine) : machine;
-    },
-    [store, serverId, normalizedMachineId, enabled, select],
-  );
-  return useServerScopedMachineSnapshot(getSnapshot, enabled);
+  const getSnapshot = useShallow(() => {
+    const machine = enabled ? resolveServerScopedMachine(store.getState(), serverId, normalizedMachineId) : null;
+    return [select ? select(machine) : machine, machine?.historicalContentOmitted ? normalizedMachineId : undefined] as const;
+  });
+  const [value, historicalDemand] = useServerScopedMachineSnapshot(getSnapshot, enabled);
+  useHistoricalMachineContent(serverId, historicalDemand);
+  return value;
 }
 
 /**
@@ -3075,22 +3084,41 @@ export function useServerScopedMachineLabelState(serverId: string | null | undef
   const store = getStorage();
   const id = machineId?.trim() ?? '';
   const settled = React.useRef<Readonly<{ serverId: typeof serverId; accountId: string | undefined; id: string; label: string | null }> | null>(null);
-  const getSnapshot = React.useCallback(() => {
-    if (!id) return null;
+  const getSnapshot = useShallow(() => {
+    if (!id) return [null, undefined] as const;
     const state = store.getState();
     const machine = resolveServerScopedMachine(state, serverId, id);
+    const historicalDemand = machine?.historicalContentOmitted ? id : undefined;
     const previous = settled.current;
     const accountId = state.profileScope?.accountId;
     const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
     if (machine ? isMachineDisplayHydrating(machine)
       : state.machineListByServerId[scopeId] === undefined || state.machineListStatusByServerId[scopeId] === 'loading') {
-      return previous?.id === id && previous.serverId === serverId && previous.accountId === accountId ? previous.label : undefined;
+      const label = previous?.id === id && previous.serverId === serverId && previous.accountId === accountId ? previous.label : undefined;
+      return [label, historicalDemand] as const;
     }
     const label = getSettledMachineDisplayName(machine);
     settled.current = { serverId, accountId, id, label };
-    return label;
-  }, [store, serverId, id]);
-  return useServerScopedMachineSnapshot(getSnapshot, Boolean(id));
+    return [label, historicalDemand] as const;
+  });
+  const [label, historicalDemand] = useServerScopedMachineSnapshot(getSnapshot, Boolean(id));
+  useHistoricalMachineContent(serverId, historicalDemand);
+  return label;
+}
+
+/** Visible exact readers reopen a compact row through the scoped inventory owner. */
+function useHistoricalMachineContent(
+  serverId: string | null | undefined,
+  demand: string | readonly string[] | undefined,
+): void {
+  React.useEffect(() => {
+    if (!demand?.length) return;
+    const home = serverId || getActiveServerSnapshot().serverId;
+    const machineIds = typeof demand === 'string' ? [demand] : demand;
+    void sync.refreshMachines({ serverId: home, machineIds }).catch(() => {
+      // A later open or Machine change can acquire the row again.
+    });
+  }, [serverId, demand]);
 }
 
 function useServerScopedMachineSnapshot<T>(getSnapshot: () => T, enabled: boolean): T {

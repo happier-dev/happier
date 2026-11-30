@@ -165,17 +165,26 @@ export async function readMachineCensus(params: Readonly<{
     signal?: AbortSignal;
     fresh?: boolean;
     validator?: string;
+    compactRevoked?: true;
 }>): Promise<MachineCensus> {
-    const path = '/v1/machines?includeRevoked=true';
+    const path = params.compactRevoked
+        ? '/v1/machines?includeRevoked=true&revokedProjection=compact'
+        : '/v1/machines?includeRevoked=true';
     const consume = async (response: Response): Promise<MachineCensus> => {
         if (response.status === 304 && params.validator) return { rows: null, validator: params.validator };
         assertMachineReadResponse(response);
         // Incumbent census admission/opening validates these rows. This owner
         // shares only the physical observation, never a decrypted authority.
         const rows = await response.json() as FetchedMachineRow[];
-        return { validator: response.headers.get('ETag'), rows: rows.map(row => {
-            const { presenceTransitions, ...machine } = row;
-            if (presenceTransitions === undefined || presenceTransitions === null) return row;
+        return { validator: response.headers.get('ETag'), rows: rows.map(({
+            presenceTransitions, historicalContentOmitted: _clientState, ...row
+        }): FetchedMachineRow => {
+            // Full rows always have metadata, including when content is withheld.
+            const machine = params.compactRevoked && row.revokedAt != null && !Object.hasOwn(row, 'metadata')
+                ? { ...row, metadata: null, daemonState: null, historicalContentOmitted: true as const }
+                : row;
+            if (presenceTransitions === undefined) return machine;
+            if (presenceTransitions === null) return { ...machine, presenceTransitions };
             const parsed = MachinePresenceTransitionsV1Schema.safeParse(presenceTransitions);
             return parsed.success ? { ...machine, presenceTransitions: parsed.data } : machine;
         }) };
@@ -186,7 +195,7 @@ export async function readMachineCensus(params: Readonly<{
     if (!params.readTransport) return consume(await params.request(path, { headers, signal: params.signal }));
     headers.delete('Authorization');
     const transportKey = params.readTransport.key;
-    return censusReads.run(JSON.stringify(['machine-census-include-revoked-v1', transportKey, params.validator]), signal => params.readTransport!.read(path,
+    return censusReads.run(JSON.stringify(['machine-census-include-revoked-v1', path, transportKey, params.validator]), signal => params.readTransport!.read(path,
         { method: 'GET', headers, signal }, undefined, consume),
     { scope: params.readTransport.scope ?? transportKey, signal: params.signal, fresh: params.fresh });
 }

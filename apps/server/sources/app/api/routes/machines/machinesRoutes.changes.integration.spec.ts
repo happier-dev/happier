@@ -1,4 +1,8 @@
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import tweetnacl from 'tweetnacl';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -46,6 +50,58 @@ describe("machinesRoutes (AccountChange integration)", () => {
             expect(changed.statusCode).toBe(200);
             expect(changed.headers.etag).not.toBe(full.headers.etag);
             expect(changed.json()).toMatchObject([{ id: "m1", metadata: "after" }]);
+        });
+    });
+
+    it("delivers compact revoked census rows while exact reads and incumbent clients retain full rows", async () => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            recipientPublicKey: account.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
+        const presenceTransitions = { v: 1, revision: 2, online: { revision: 1, occurredAt: 100 }, offline: { revision: 2, occurredAt: 200 } };
+        const content = {
+            accountId: account.id,
+            metadata: Buffer.alloc(864, 1).toString("base64"),
+            daemonState: Buffer.alloc(1836, 2).toString("base64"),
+            dataEncryptionKey,
+            presenceTransitions: JSON.stringify(presenceTransitions),
+        };
+        await db.machine.createMany({ data: [
+            { ...content, id: "current", active: true },
+            ...Array.from({ length: 508 }, (_, index) => ({ ...content, id: `current-${index}`, active: true })),
+            ...Array.from({ length: 159 }, (_, index) => ({ ...content, id: index === 0 ? "retired" : `retired-${index}`,
+                seq: 5, revokedAt: new Date(200), replacedByMachineId: "current", replacedAt: new Date(200) })),
+        ] });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const headers = { "x-test-user-id": account.id, accept: MACHINE_PRESENCE_EVENTS_PROJECTION_V1 };
+            const url = "/v1/machines?includeRevoked=true";
+            const incumbent = await app.inject({ method: "GET", url, headers });
+            expect(incumbent.statusCode, incumbent.body).toBe(200);
+            const full = (incumbent.json() as unknown[]).map(row => MachinePublishedRowWireV1Schema.parse(row));
+            const retired = full.find(row => row.id === "retired")!;
+            expect(retired).toMatchObject({ metadata: content.metadata, daemonState: content.daemonState,
+                dataEncryptionKey: expect.any(String), presenceTransitions });
+            const exact = await app.inject({ method: "POST", url: "/v1/machines/read-batch?revokedProjection=compact",
+                headers, payload: { machineIds: ["retired"] } });
+            expect(exact.statusCode, exact.body).toBe(200);
+            expect(MachineReadBatchResponseV1Schema.parse(exact.json()).results).toEqual([
+                { machineId: "retired", status: "found", machine: retired },
+            ]);
+
+            const compactUrl = url + "&revokedProjection=compact";
+            const compact = await app.inject({ method: "GET", url: compactUrl, headers });
+            expect(compact.statusCode, compact.body).toBe(200);
+            const expected = full.map(row => {
+                if (row.revokedAt == null) return row;
+                const { metadata, daemonState, dataEncryptionKey, keyBasis, ...facts } = row;
+                return facts;
+            });
+            const bytes = { incumbent: Buffer.byteLength(incumbent.body), compact: Buffer.byteLength(compact.body) };
+            console.info("Machine census JSON bytes", bytes);
+            expect(bytes.compact).toBe(Buffer.byteLength(JSON.stringify(expected)));
+            expect(compact.json()).toEqual(expected);
+            expect(compact.headers.etag).not.toBe(incumbent.headers.etag);
+            expect((await app.inject({ method: "GET", url: compactUrl,
+                headers: { ...headers, "if-none-match": compact.headers.etag! } })).statusCode).toBe(304);
         });
     });
 

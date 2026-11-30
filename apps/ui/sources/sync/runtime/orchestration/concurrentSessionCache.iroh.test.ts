@@ -7,7 +7,8 @@ import { type HomeConnectionDescriptorV1,
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -80,6 +81,10 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
     const fetchedUrls: string[] = [];
     let sessions: string[] = [];
     let machines: string[] = [];
+    let revokedMachines: string[] = [];
+    const exactMachineSelections: string[][] = [];
+    const readRevokedMachine = (id: string) => ({ ...createPlainMachineRowFixture({ id, accountId: homeB.accountId }),
+        active: false, revokedAt: 1, replacedByMachineId: 'replacement' });
     let reconcileNumber = 0;
     let currentDescriptor = descriptor;
     let featureResponse: (() => Promise<Response>) | null = null;
@@ -91,7 +96,7 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
         homeConnectionDescriptor: currentDescriptor,
     });
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-    setRuntimeFetch(createSessionReadBatchFetchBoundary(async (input) => {
+    setRuntimeFetch(createSessionReadBatchFetchBoundary(async (input, init) => {
         const url = new URL(String(input));
         fetchedUrls.push(url.href);
         if (![ORIGIN, homeA.serverUrl, HOME_B, ...(homeC ? [homeC.serverUrl] : [])].includes(url.origin)) {
@@ -139,7 +144,16 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
             const accountId = url.origin === ORIGIN ? homeB.accountId
                 : url.origin === homeA.serverUrl ? homeA.accountId : homeC?.accountId;
             if (!accountId) throw new Error('Machine census has no fixture Account');
-            return Response.json(machines.map(id => createPlainMachineRowFixture({ id, accountId })));
+            const revoked = url.origin === ORIGIN ? revokedMachines.map(id => {
+                const { metadata, daemonState, dataEncryptionKey, keyBasis, ...facts } = readRevokedMachine(id);
+                return facts;
+            }) : [];
+            return Response.json([...machines.map(id => createPlainMachineRowFixture({ id, accountId })), ...revoked]);
+        }
+        if (url.origin === ORIGIN && url.pathname === '/v1/machines/read-batch') {
+            const demand = JSON.parse(String(init?.body)) as { machineIds: string[] };
+            exactMachineSelections.push(demand.machineIds);
+            return createMachineReadBatchResponseFixture(demand, id => revokedMachines.includes(id) ? readRevokedMachine(id) : null);
         }
         return Response.json({}, { status: 404 });
     }));
@@ -151,6 +165,7 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
     const cache = await import('./concurrentSessionCache');
     const { storage } = await import('@/sync/domains/state/storageStore');
     cleanup = async () => {
+        standardCleanup();
         cache.stopConcurrentSessionCacheSync();
         await vi.advanceTimersByTimeAsync(1);
         await pool.resetServerReachabilitySupervisors();
@@ -166,6 +181,8 @@ async function installHarness(options: { additionalHome?: boolean; failIdentity?
     };
     return {
         ...cache, network, profiles, homeB, homeC, homeBScope, storage, starts, stops, io, sockets, fetchedUrls, pool,
+        exactMachineSelections,
+        setRevokedMachines(ids: string[]) { revokedMachines = ids; },
         holdStart(promise: Promise<void>) { heldStart = promise; },
         failIdentity(value: boolean) { failIdentity = value; },
         setRows(sessionIds: string[], machineIds: string[]) { sessions = sessionIds; machines = machineIds; },
@@ -300,7 +317,9 @@ describe('concurrent session cache Iroh Home routing', () => {
         const h = await installHarness();
         h.startConcurrentSessionCacheSync();
         await h.settle();
-        await vi.waitFor(() => expect(h.fetchedUrls).toContain(`${ORIGIN}/v1/machines?includeRevoked=true`));
+        await vi.waitFor(() => expect(h.fetchedUrls).toContain(
+            `${ORIGIN}/v1/machines?includeRevoked=true&revokedProjection=compact`,
+        ));
         expect(h.starts).toEqual([{
             homeServerIdentityId: descriptor.homeServerIdentityId, endpointId: 'b'.repeat(64),
             policy: 'automatic', relayUrls: ['https://relay.example.test'],
@@ -316,6 +335,22 @@ describe('concurrent session cache Iroh Home routing', () => {
         await h.profiles.removeServerProfile(h.homeB.id);
         await vi.advanceTimersByTimeAsync(1);
         expect(h.stops).toEqual(['native-home-1']);
+    });
+
+    it('opens only presented historical Machine names through the same Home transport', async () => {
+        const h = await installHarness();
+        h.setRevokedMachines(['historical', 'unpresented']);
+        h.startConcurrentSessionCacheSync();
+        await h.settle();
+        await vi.waitFor(() => expect(h.projection().machineIds).toContain('historical'));
+        const { useMachineDisplayNamesById } = await import('@/sync/store/hooks');
+        const ids = ['historical'];
+        const hook = await renderHook(({ presented }) => useMachineDisplayNamesById(ids, { serverId: h.homeB.id, presented }),
+            { initialProps: { presented: false } });
+        expect(h.exactMachineSelections).toEqual([]);
+        await hook.rerender({ presented: true });
+        await vi.waitFor(() => expect(hook.getCurrent().historical).toBe('tester.local'));
+        expect(h.exactMachineSelections).toEqual([['historical']]);
     });
 
     it('does not bypass an identity-verification failure through HTTPS reachability, HTTP, or Socket.IO', async () => {

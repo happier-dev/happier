@@ -108,6 +108,65 @@ async function loadFetchAndApplyMachines() {
 }
 
 describe('fetchAndApplyMachines request override', () => {
+    it('observes compact revoked identity, then retains the exact historical row through a repeated census', async () => {
+        const fetchAndApplyMachines = await loadFetchAndApplyMachines();
+        const store = createMachineStore();
+        const active = { ...createPlainMachineRowFixture({ id: 'active', accountId: 'account-1' }),
+            recipientWorkPending: true, recipientWorkCursor: 7,
+            presenceTransitions: { v: 1, revision: 1, offline: null, online: { revision: 1, occurredAt: 100 } } };
+        const historical = { ...createPlainMachineRowFixture({ id: 'historical', accountId: 'account-1' }),
+            active: false, revokedAt: 100, replacedByMachineId: active.id,
+            presenceTransitions: { v: 1, revision: 1, online: null, offline: { revision: 1, occurredAt: 100 } } };
+        const { metadata, daemonState, dataEncryptionKey, keyBasis, ...compact } = historical;
+        const exactSelections: string[][] = [];
+        let homeUnderstandsProjection = true;
+        const observed = vi.fn();
+        const censusQueries: (string | null)[] = [];
+        const options: Parameters<typeof fetchAndApplyMachines>[0] = {
+            credentials: { token: legacyCredentials.token, encryption: null },
+            encryption: null, machineDataKeys: new Map(), displayFirst: true, replace: true, throwOnError: true,
+            getMachineSnapshot: () => store.getState().machines,
+            applyMachines: (machines, replace) => store.getState().applyMachines(machines, replace),
+            onRowsObserved: observed,
+            request: async (path, init) => {
+                if (path === '/v1/machines/read-batch') {
+                    const demand = JSON.parse(String(init.body)) as { machineIds: string[] };
+                    exactSelections.push(demand.machineIds);
+                    return createMachineReadBatchResponseFixture(demand, id => id === historical.id ? historical : null);
+                }
+                const projection = new URL(path, 'https://home.test').searchParams.get('revokedProjection');
+                censusQueries.push(projection);
+                return jsonResponse([active, homeUnderstandsProjection && projection === 'compact' ? compact : historical]);
+            },
+        };
+        await fetchAndApplyMachines(options);
+        expect(censusQueries).toEqual(['compact']);
+        expect(store.getState().machines.historical).toMatchObject({
+            revokedAt: 100, replacedByMachineId: active.id, metadata: null, historicalContentOmitted: true,
+        });
+        expect(store.getState().machines.historical?.presenceTransitions).toEqual(historical.presenceTransitions);
+        expect(store.getState().machines.active?.metadata).not.toBeNull();
+        expect(store.getState().machines.active?.presenceTransitions).toEqual(active.presenceTransitions);
+        expect(observed.mock.lastCall?.[0]).toContainEqual(expect.objectContaining({
+            id: active.id, recipientWorkPending: true, recipientWorkCursor: 7, dataEncryptionKey: active.dataEncryptionKey,
+        }));
+
+        await fetchAndApplyMachines({ ...options, machineIds: [historical.id], exactSelection: true });
+        const opened = store.getState().machines.historical!;
+        expect(opened.metadata).not.toBeNull();
+        expect(opened.presenceTransitions).toEqual(historical.presenceTransitions);
+        await fetchAndApplyMachines(options);
+        expect(store.getState().machines.historical).toEqual(opened);
+        expect(exactSelections).toEqual([[historical.id]]);
+
+        homeUnderstandsProjection = false;
+        const legacyHomeStore = createMachineStore();
+        await fetchAndApplyMachines({ ...options, getMachineSnapshot: () => legacyHomeStore.getState().machines,
+            applyMachines: (machines, replace) => legacyHomeStore.getState().applyMachines(machines, replace) });
+        expect(legacyHomeStore.getState().machines.historical).toEqual(opened);
+        expect(exactSelections).toEqual([[historical.id]]);
+    });
+
     it('settles a validated census without replaying rows over live Machine activity', async () => {
         const fetchAndApplyMachines = await loadFetchAndApplyMachines();
         const validator = 'W/"machine-census-v1-' + 'a'.repeat(64) + '"';

@@ -87,6 +87,7 @@ export type FetchedMachineRow = Readonly<{
     devcontainerChild?: DevcontainerChildProjectionV1 | null;
     kind?: Machine['kind'];
     metadata: string | null;
+    historicalContentOmitted?: true;
     metadataVersion: number;
     daemonState?: string | null;
     daemonStateVersion?: number;
@@ -139,6 +140,7 @@ type MachineCensusRequest = Readonly<{
     readTransport?: CapturedServerReadTransport;
     signal?: AbortSignal;
     fresh?: boolean;
+    compactRevoked?: true;
 }>;
 
 export async function fetchMachineRows(params: MachineCensusRequest): Promise<readonly FetchedMachineRow[]> {
@@ -154,7 +156,7 @@ function fetchMachineCensus(params: MachineCensusRequest, validator?: string) {
             serverFetch(path, init, { includeAuth: false }));
     // Sync also supplies retained Session/recent-path replacement identity. The
     // visible Machine selectors still exclude revoked rows from discovery.
-    return readMachineCensus({ request, readTransport: params.readTransport, signal: params.signal, fresh: params.fresh, validator,
+    return readMachineCensus({ request, readTransport: params.readTransport, signal: params.signal, fresh: params.fresh, compactRevoked: params.compactRevoked, validator,
         headers: {
             'Authorization': `Bearer ${params.credentials.token}`,
             'Content-Type': 'application/json',
@@ -333,6 +335,7 @@ export async function buildUpdatedMachineFromSocketUpdate(params: {
             ...existingMachine,
             ...machineUpdate,
         }),
+        ...(nextRevokedAt && existingMachine?.historicalContentOmitted ? { historicalContentOmitted: true as const } : {}),
         ...(existingMachine?.storageMode ? { storageMode: existingMachine.storageMode } : {}),
         ...(existingMachine?.availability ? { availability: existingMachine.availability } : {}),
         ...(existingMachine?.access ? { access: existingMachine.access } : {}),
@@ -593,7 +596,7 @@ export async function fetchAndApplyMachines(params: {
         completeCensus = !params.exactSelection && (!selectedRows || selectedRows.length !== selected!.size);
         if (completeCensus) {
             const census = await fetchMachineCensus({ credentials, request: params.request,
-                readTransport: params.readTransport, signal: params.signal }, params.censusValidator);
+                readTransport: params.readTransport, signal: params.signal, compactRevoked: true }, params.censusValidator);
             if (!shouldContinue()) return;
             if (!census.rows) {
                 params.onListComplete?.();
@@ -650,7 +653,7 @@ export async function fetchAndApplyMachines(params: {
         if (machine.access?.accessState === 'refused') return 'recipient_access_refused';
         return machine.access?.accessState === 'ready' ? null : 'encryption_material_unavailable';
     };
-    const machineContexts = new Map(machines.map((machine) => [machine.id, encryption?.captureMachineEncryptionContext(
+    const machineContexts = new Map(machines.filter(machine => !machine.historicalContentOmitted).map((machine) => [machine.id, encryption?.captureMachineEncryptionContext(
         machine.id, readMachineEncryptionContextInput(machine, viewerAccountId),
     )] as const));
     params.onRowsObserved?.(machines);
@@ -749,7 +752,7 @@ export async function fetchAndApplyMachines(params: {
         return { kind: 'encrypted', envelope: machine.dataEncryptionKey };
     };
     const initializeMachineKeys = async (selectedMachines: readonly FetchedMachineRow[]) => {
-        selectedMachines = selectedMachines.filter(machine => !initializedMachineIds.has(machine.id));
+        selectedMachines = selectedMachines.filter(machine => !machine.historicalContentOmitted && !initializedMachineIds.has(machine.id));
         if (selectedMachines.length === 0) return;
         for (const machine of selectedMachines) initializedMachineIds.add(machine.id);
         const machineKeysMap = new Map<string, Uint8Array | null>();
@@ -880,7 +883,7 @@ export async function fetchAndApplyMachines(params: {
     }
 
     const needsMachineWarmHydration = (machine: typeof machines[number]): boolean => {
-        if (plainMachineIds.has(machine.id) || unavailableMachineIds.has(machine.id)) {
+        if (machine.historicalContentOmitted || plainMachineIds.has(machine.id) || unavailableMachineIds.has(machine.id)) {
             return false;
         }
         if (!initializedMachineIds.has(machine.id)) return true;
@@ -900,6 +903,31 @@ export async function fetchAndApplyMachines(params: {
         machine: FetchedMachineRow,
         existingMachine: Machine | null | undefined,
     ): Machine => {
+        if (machine.historicalContentOmitted) {
+            const facts = {
+                id: machine.id, seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
+                active: machine.active, activeAt: machine.activeAt, revokedAt: machine.revokedAt,
+                ...readMachineIdentityFields(machine),
+                ...readMachinePublishedContext(machine),
+                storageMode: machine.access?.resourceMode ?? machine.storageMode,
+            };
+            // Whole-content key changes advance the content revisions. A retired owner
+            // row can keep content already opened for this same admitted snapshot.
+            if (existingMachine && !existingMachine.historicalContentOmitted
+                && existingMachine.revokedAt === machine.revokedAt && existingMachine.seq === machine.seq
+                && existingMachine.metadataVersion === machine.metadataVersion
+                && readObservedMachineDaemonStateVersion(existingMachine) === (machine.daemonStateVersion ?? 0)
+                && machine.access?.accessState === 'ready' && existingMachine.access?.accessState === 'ready'
+                && machine.isShared === false && existingMachine.isShared === false
+                && existingMachine.access.custodian.accountId === machine.access.custodian.accountId
+                && existingMachine.access.role === machine.access.role && existingMachine.storageMode === facts.storageMode
+                && existingMachine.contentPublicKeyFingerprint === facts.contentPublicKeyFingerprint) {
+                return { ...existingMachine, ...facts, dataEncryptionKey: existingMachine.dataEncryptionKey,
+                    ...(existingMachine.keyBasis ? { keyBasis: existingMachine.keyBasis } : {}) };
+            }
+            return { ...facts, historicalContentOmitted: true, metadata: null, metadataVersion: machine.metadataVersion,
+                daemonState: null, daemonStateVersion: machine.daemonStateVersion ?? 0 };
+        }
         if (unavailableMachineIds.has(machine.id)) {
             return createLockedMachineView(
                 machine,
@@ -1034,6 +1062,9 @@ export async function fetchAndApplyMachines(params: {
     let metadataOpensRemaining = 0;
     const releaseOpenedNames = () => { if (metadataOpensRemaining === 0) hydrationPublication.flushMetadataNow(); };
     const decryptMachine = async (machine: FetchedMachineRow): Promise<Machine | null> => {
+        if (machine.historicalContentOmitted) {
+            return buildMachineFromRowAndExisting(machine, readIncumbentRow(machine.id));
+        }
         // Queue every Machine's key/metadata phase before daemon phases. A
         // pending daemon cannot hold an offline peer's display metadata slot.
         metadataOpensRemaining += 1;

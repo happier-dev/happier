@@ -941,6 +941,7 @@ export function machinesRoutes(app: Fastify) {
         preHandler: app.authenticate,
         schema: {
             querystring: z.object({ includeRevoked: z.optional(z.enum(['true', 'false'])),
+                revokedProjection: z.optional(z.literal('compact')),
                 sharedWithTeamId: z.optional(z.string().check(z.minLength(1))) }),
         },
         config: {
@@ -1008,9 +1009,17 @@ export function machinesRoutes(app: Fastify) {
             return;
         }
 
-        const rows = accessible.map(({ machine, projection }) => ({ ...projection,
-            ...(sharedWithTeamScopes?.has(machine.id) ? { sharedWithTeamScope: sharedWithTeamScopes.get(machine.id) } : {}),
-        }));
+        const compactRevoked = request.query.revokedProjection === 'compact';
+        const rows = accessible.map(({ machine, projection }) => {
+            const scope = sharedWithTeamScopes?.get(machine.id);
+            if (compactRevoked && machine.revokedAt !== null && 'metadata' in projection && !projection.recipientWorkPending) {
+                // The census carries replacement identity and retained Event facts.
+                // Exact readers still open the content and its wrapping through the same access owner.
+                const { metadata, daemonState, dataEncryptionKey, keyBasis, ...facts } = projection;
+                return { ...facts, ...(scope ? { sharedWithTeamScope: scope } : {}) };
+            }
+            return { ...projection, ...(scope ? { sharedWithTeamScope: scope } : {}) };
+        });
         // The present-user census also drives retries of pending key repair.
         // Deliver the rows to that owner while repair still needs attention.
         const hasPendingKeyRepair = rows.some(row => 'recipientWorkPending' in row && row.recipientWorkPending === true);

@@ -761,16 +761,16 @@ async function refreshServerSnapshot(
     entry: ManagedConcurrentServer,
     signal: AbortSignal | undefined,
     intent: ConcurrentRefreshIntent,
-    exactMachineId?: string,
+    exactMachineIds?: readonly string[],
 ): Promise<void> {
     const startedAt = Date.now();
     const capturedReadTransport = createCapturedServerReadTransport({ serverId: entry.id, profile: entry, credentials: entry.credentials,
         accountEncryptionObservation: entry.accountEncryptionObservation?.binding, superviseReachability: true });
     let responseBytes = 0;
     const encryption = await getOrCreateEncryption(entry);
-    const machineIds = exactMachineId ? [exactMachineId]
-        : intent === 'machines' && entry.machineRefreshIds !== null ? [...entry.machineRefreshIds] : undefined;
-    if (!exactMachineId) entry.machineRefreshIds = new Set();
+    const machineIds = exactMachineIds
+        ?? (intent === 'machines' && entry.machineRefreshIds !== null ? [...entry.machineRefreshIds] : undefined);
+    if (!exactMachineIds) entry.machineRefreshIds = new Set();
     const observeResponse = (response: Response) => {
         const contentLength = Number(response.headers.get('content-length'));
         if (Number.isFinite(contentLength) && contentLength > 0) {
@@ -798,7 +798,7 @@ async function refreshServerSnapshot(
         await fetchAndApplyMachines({
             credentials: entry.credentials,
             machineIds,
-            exactSelection: exactMachineId ? true : undefined,
+            exactSelection: exactMachineIds ? true : undefined,
             readAccountMode: async () => (await fetchAccountEncryptionMode(entry.credentials, { request, usage: 'identity' })).mode,
             encryption,
             machineDataKeys: entry.machineDataKeys,
@@ -823,7 +823,7 @@ async function refreshServerSnapshot(
         }).catch((error: unknown) => {
             // Keep failed demand in the incumbent refresh lifecycle. The next
             // push/recovery includes it without a separate retry or fleet read.
-            if (!exactMachineId && shouldContinue()) {
+            if (!exactMachineIds && shouldContinue()) {
                 if (machineIds === undefined) entry.machineRefreshIds = null;
                 else if (entry.machineRefreshIds !== null) for (const id of machineIds) entry.machineRefreshIds.add(id);
             }
@@ -834,7 +834,7 @@ async function refreshServerSnapshot(
         updateConcurrentMachineListCache({
             serverId: entry.id,
             machines: ownedMachines,
-            status: exactMachineId ? undefined : 'idle',
+            status: exactMachineIds ? undefined : 'idle',
             authoritative: true,
             inventoryChangedAtOwner: ownedMachines !== previousMachines,
         });
@@ -1012,12 +1012,12 @@ export async function refreshConcurrentOrdinarySessionList(serverIdRaw: string):
 }
 
 /** Manual inventory refresh uses this Home's incumbent Machine fetch/apply lifecycle. */
-export async function refreshConcurrentMachineList(serverIdRaw: string, machineId?: string): Promise<boolean> {
+export async function refreshConcurrentMachineList(serverIdRaw: string, machineIds?: readonly string[]): Promise<boolean> {
     const entry = getManagedServer(serverIdRaw);
     if (!entry?.snapshotDemanded) return false;
-    if (machineId) {
+    if (machineIds) {
         if (entry.reachabilityState.phase !== 'online') return false;
-        await refreshServerSnapshot(entry, undefined, 'machines', machineId);
+        await refreshServerSnapshot(entry, undefined, 'machines', machineIds);
     } else {
         entry.machineRefreshIds = null;
         await runRefresh(entry, 'other', 'machines');

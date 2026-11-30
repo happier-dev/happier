@@ -194,7 +194,7 @@ export async function prepareMachineDataKeyEnvelopesForMachines(params: Readonly
     for (const [key, entry] of machineRecipientPreparations) {
         if (!entry.isCurrent()) machineRecipientPreparations.delete(key);
     }
-    const publishedRows = new Map(params.publishedRows?.map(row => [row.id, row]));
+    const publishedRows = new Map(params.publishedRows?.filter(row => !row.historicalContentOmitted).map(row => [row.id, row]));
     await Promise.all(params.machines.map(async machine => {
         const key = serverAccountScopedResourceKey(params.scope, 'machine-data-key-envelopes', machine.id);
         if (isMachineRetiredForKeyPreparationV1(machine)

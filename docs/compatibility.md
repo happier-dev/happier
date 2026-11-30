@@ -16263,6 +16263,26 @@ A match returns a bodyless 204. A Home that rejects the field with
 Requests that omit a validator get the existing full response on either route.
 Cold starts and retired Account scopes take full censuses.
 
+## Compact revoked Machine census rows (unreleased 0.3)
+
+The UI opts in with `GET /v1/machines?includeRevoked=true&revokedProjection=compact`.
+For revoked owner rows without pending recipient key work, the Home omits
+`metadata`, `daemonState`, `dataEncryptionKey`, and `keyBasis`. The row keeps
+its identity, replacement links, access, and content revisions, along with the
+latest online and offline occurrences used by Workflow Events. Active rows,
+Host Facts, and API-token bootstrap retain their existing shapes.
+
+When a client omits the preference, the Home sends the existing full census
+shape. Older Homes ignore the preference and return full rows. The new UI
+recognizes omission only on an opted-in census and on a revoked row. In a
+full row, `metadata` is present and may be null. The weak ETag represents the
+returned census shape.
+
+The exact `POST /v1/machines/read-batch` and `GET /v1/machines/:id` routes
+continue to return full admitted rows. Visible historical labels use the
+exact batch read, and subsequent compact censuses can retain already-opened
+content for the same admitted revision.
+
 ## Individual device sign-ins (unreleased 0.3)
 
 Same-ID terminal re-pair is explicit. The existing Machine installation signs the
