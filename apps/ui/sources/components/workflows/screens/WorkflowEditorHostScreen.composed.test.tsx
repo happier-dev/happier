@@ -50,6 +50,9 @@ import { WorkflowRunComposer } from '../run/WorkflowRunComposer';
 import { insertWorkflowStarterExample, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { removeWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { createPullRequestReviewWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
+import { TriagePullRequestReviewTargetV1Schema } from '@happier-dev/triage-protocol/v1';
+import { collectWorkflowTriggerEventReferencesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { t } from '@/text';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -1907,6 +1910,42 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.automationCreates[0]).toMatchObject({ assignments: [{ machineId: 'machine-a', enabled: true }] });
     });
 
+    it('binds the selected PR lifecycle event in the editable starter without losing authored review inputs', async () => {
+        const definition = createPullRequestReviewWorkflowV1();
+        const event = { pluginId: 'com.acme.forge', localId: 'pr-lifecycle' };
+        const payloadSchema: PluginJsonSchemaV2 = { type: 'object', properties: {
+            pullRequest: { type: 'object', properties: {
+                action: { type: 'string' },
+                authorAssociation: { type: 'string', enum: ['internal', 'external', 'unknown'] },
+                headSha: { type: 'string' },
+            } },
+            reviewTarget: TriagePullRequestReviewTargetV1Schema.jsonSchema,
+        } };
+        await serveMountedDraftActionHome(definition, false, undefined, undefined, 'plain', [{ event, payloadSchema }]);
+        const seed = storeWorkflowDefinitionDraftSeed({ name: 'Review pull requests', definition });
+        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: seed }} />);
+        const current = readBodyProps()!.draftStore.get()!;
+        await act(async () => readBodyProps()!.onChange({ ...current, inputs: current.inputs.map(input => input.name === 'quickReview'
+            ? { ...input, description: 'The reviewer composition I selected' } : input) }));
+        const section = readBodyProps()!.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing trigger editor');
+        await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, { kind: 'add', clientId: 'pr-event', payloadSchema,
+            trigger: { kind: 'pluginEvent', enabled: true, eventRef: event, sourceInstanceId: 'pull-request', sourceContractVersion: 1,
+                sourceConfig: {}, displayLabel: 'Pull request', filter: null, maximumObservationAgeMs: null,
+                observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                    machineId: 'machine-a', pluginId: event.pluginId, materializationId: 'materialization',
+                } } },
+        })));
+        const draft = readBodyProps()!.draftStore.get()!;
+        const refs = collectWorkflowTriggerEventReferencesV1({ version: 1, defaults: draft.defaults, inputs: draft.inputs, blocks: draft.blocks });
+        expect(refs.length).toBeGreaterThan(0);
+        expect(refs.every(ref => 'pluginId' in ref.event && ref.event.pluginId === event.pluginId && ref.event.localId === event.localId)).toBe(true);
+        expect(refs.map(ref => ref.path)).toEqual(expect.arrayContaining([
+            ['pullRequest', 'action'], ['pullRequest', 'authorAssociation'], ['pullRequest', 'headSha'], ['reviewTarget'],
+        ]));
+        expect(draft.inputs.find(input => input.name === 'quickReview')?.description).toBe('The reviewer composition I selected');
+    });
+
     it.each(['plain', 'e2ee'] as const)('validates a pending Event leaf offline and saves its first definition before enrolling the trigger (%s)', async accountMode => {
         const event = { pluginId: 'com.acme.events', localId: 'pull-request' };
         const payloadSchema: PluginJsonSchemaV2 = { type: 'object', properties: {
@@ -2154,6 +2193,43 @@ describe('WorkflowEditorHostScreen composition', () => {
         } finally {
             gate.resolve();
         }
+    });
+
+    it('skips authoring-memory HTTP round-trips when Save does not change projectTarget and writes when it does', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        await (await import('@/sync/sync')).sync.awaitBootstrapForegroundAcquisition();
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        expect(lifetime?.isCurrent()).toBe(true);
+        await renderScreen(<WorkflowEditorHostScreen accountLifetime={lifetime}
+            source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await waitForHomeGovernance(() => expect(readBodyProps()?.draftStore.get().name).toBe('Saved workflow'));
+
+        // First save sets and remembers a project target.
+        await act(async () => {
+            readBodyProps()!.onChangeProjectTarget!({ machineId: 'machine-a', directory: '/repo' });
+        });
+        await saveDirectlyFromUi();
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+
+        const countMemoryRequests = () => boundary.httpRequests.filter(request => request.path.startsWith('/v1/account/authoring-memory')).length;
+        const beforeUnchangedSave = countMemoryRequests();
+
+        // Ordinary edit without changing projectTarget must issue 0 authoring-memory HTTP requests.
+        await act(async () => {
+            readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Edited title without project change' });
+        });
+        await saveDirectlyFromUi();
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+        expect(countMemoryRequests() - beforeUnchangedSave).toBe(0);
+
+        // Changing projectTarget must still persist to authoring-memory.
+        const beforeChangedSave = countMemoryRequests();
+        await act(async () => {
+            readBodyProps()!.onChangeProjectTarget!({ machineId: 'machine-a', directory: '/repo-2' });
+        });
+        await saveDirectlyFromUi();
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+        expect(countMemoryRequests() - beforeChangedSave).toBeGreaterThan(0);
     });
 
     it.each([

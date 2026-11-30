@@ -1439,7 +1439,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     });
                 }
                 if (persisted === null || !isCurrent()) return { status: 'refused', reason: 'draft_retired' };
-                if (project !== null || rememberedProject !== null) {
+                const persistedRemembered = persisted.definitionId === rememberedDefinitionId ? rememberedProject : null;
+                if (!pluginJsonValuesEqual(project, persistedRemembered)) {
                     await rememberAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [persisted.definitionId]: project } });
                     if (!sourceIsCurrent()) return { status: 'refused', reason: 'draft_retired' };
                     if (!lifetime.isCurrent()) throw new Error('Workflow Account retired while saving its project target');
@@ -1522,7 +1523,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
             }
         })();
-    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, definitionDraftDirty, descriptionDraftDirty, description, saved, savePending, sourceKind, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedProject]);
+    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, definitionDraftDirty, descriptionDraftDirty, description, saved, savePending, sourceKind, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject]);
 
     const presentSaveResult = React.useCallback((asCopy: boolean) => {
         const draftId = snapshotRef.current?.draft.draftId;
