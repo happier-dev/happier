@@ -6184,11 +6184,12 @@ A member who joins a granted Team or Group later gets their envelope from the
 owner's app on the Team-change wake and reconnect that also repair Team labels,
 Saved Secrets and Tasks, through the same owed loop
 (`prepareOwedResourceRecipientKeysV1`). The app asks the owner-only owed census
-(`GET /v1/artifacts/access/recipients/owed`). The server walks the caller's owned
-Artifacts that have a grant, one read snapshot per inventory-sized candidate page,
-and answers with the first page that owes something; each item is the ordinary
-owner census narrowed to its owed recipients. Owed is computed from grants, live
-membership, Project Source readers and envelope rows; nothing is stored. Nothing
+(`GET /v1/artifacts/access/recipients/owed`). The server considers owned Artifacts
+with direct grants and Deployment content that can inherit Project Source readers.
+It uses one read snapshot per candidate page and returns the first page that owes
+envelopes. Each item is the ordinary owner census narrowed to the recipients still
+owed envelopes, using the live membership, actual Source attachment and custody,
+and stored envelope rows. The server computes the owed result on demand. Nothing
 owed is one request with no cursor. The app seals and fence-commits only those
 Artifacts, never opens content, and a Plain Account asks nothing. Until the
 owner's app is online, the member sees the Artifact as locked.

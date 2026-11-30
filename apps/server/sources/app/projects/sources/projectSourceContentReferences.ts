@@ -81,8 +81,12 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
     return references;
 }
 
+export const projectSourceDeploymentContentStoredKinds: readonly string[] = [
+    PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
+];
+
 export function isProjectSourceContentStoredKind(kind: string | null): boolean {
-    return kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 || kind === PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1
-        || kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 || kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1
-        || kind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 || kind === DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1;
+    return kind !== null && (kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 || projectSourceDeploymentContentStoredKinds.includes(kind));
 }

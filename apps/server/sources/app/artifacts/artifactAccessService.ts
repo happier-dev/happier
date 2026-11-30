@@ -55,7 +55,7 @@ import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resou
 export { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
 import type { ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
+import { projectSourceDeploymentContentStoredKinds, type ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { mayAdmitReviewExternalGrantInTx } from '@/app/reviews/reviewCreationPolicy';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
@@ -1093,12 +1093,12 @@ export async function readArtifactBatchForCaller(input: Readonly<{
 type AccessResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: ArtifactAccessErrorCodeV1 }>;
 
 /**
- * One candidate page of the owner's owed census. Only owned Artifacts with a grant can owe a later member an
- * envelope; each candidate's census is the ordinary owner census (grants, live membership, Project Source
- * readers, envelope rows and recipient readiness), and the shared owed predicate keeps only what it owes.
+ * An Artifact can have readers through direct grants or through a Project Source content reference. The ordinary
+ * owner census verifies the actual reference and custody, live membership, envelope rows and recipient readiness.
  */
 async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: string, cursor: string | null) {
-    const candidates = await tx.artifact.findMany({ where: { accountId: actorAccountId, ...artifactVisibleWhere, grants: { some: {} },
+    const candidates = await tx.artifact.findMany({ where: { accountId: actorAccountId, ...artifactVisibleWhere,
+        OR: [{ grants: { some: {} } }, { kind: { in: [...projectSourceDeploymentContentStoredKinds] } }],
         ...(cursor === null ? {} : { id: { gt: cursor } }) }, orderBy: { id: 'asc' }, take: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, select: { id: true } });
     const rows = await readArtifactAudienceRowsInTx(tx, candidates.map(candidate => candidate.id));
     const audiences = new Map(rows.map(row => [row.id, resolveArtifactAudienceFromFacts(row)]));
@@ -1121,7 +1121,7 @@ async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: s
 
 /**
  * The owner's owed census (`GET /v1/artifacts/access/recipients/owed`), read on the Team-change wake. Walks the
- * caller's owned, granted Artifacts in id order, one read snapshot per candidate page, and answers with the first
+ * caller's candidate Artifacts in id order, one read snapshot per candidate page, and answers with the first
  * page that owes something. Nothing owed walks every candidate in one request and returns no cursor. Owed is
  * computed from grants and envelope rows; nothing is stored, and the server never sees a data key.
  */

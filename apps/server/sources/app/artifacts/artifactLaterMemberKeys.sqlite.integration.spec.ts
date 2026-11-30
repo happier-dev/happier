@@ -15,6 +15,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 
 // The owner's Team-change wake repair drives the real owed census, key-envelope and read routes;
 // only HTTP transport is an adapter, and the owner's key opening stands in for the app's Account cipher.
@@ -38,10 +39,10 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
     const account = await db.account.create({ data: { ...createSignedAccountContentBinding(content.publicKey), encryptionMode: 'e2ee' } });
     return { id: account.id, secretKey: content.secretKey, publicKey: content.publicKey };
   }
-  async function e2eeArtifact(owner: Readonly<{ id: string; publicKey: Uint8Array }>) {
+  async function e2eeArtifact(owner: Readonly<{ id: string; publicKey: Uint8Array }>, kind?: string) {
     const dataKey = tweetnacl.randomBytes(32);
     const artifact = await db.artifact.create({ data: {
-      id: crypto.randomUUID(), accountId: owner.id,
+      id: crypto.randomUUID(), accountId: owner.id, kind,
       header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),
       dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: owner.publicKey, randomBytes: tweetnacl.randomBytes })),
       headerVersion: 1, bodyVersion: 1,
@@ -144,6 +145,50 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       const memberWake = createWake(app, later);
       await memberWake.run();
       expect(memberWake.requests).toEqual(['GET /v1/artifacts/access/recipients/owed']);
+    });
+  });
+
+  it('delivers an Account-owned Environment key to a Project Source Team member and a group Guest', async () => {
+    const [owner, member, guest, ungrantedGuest] = await Promise.all(Array.from({ length: 4 }, () => e2eeAccount()));
+    const team = await db.team.create({ data: { name: 'Deployment readers' } });
+    await db.teamMembership.createMany({ data: [
+      { teamId: team.id, accountId: owner.id, role: 'owner' },
+      { teamId: team.id, accountId: member.id, role: 'member' },
+      { teamId: team.id, accountId: ungrantedGuest.id, role: 'guest' },
+    ] });
+    const guestMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: 'guest' } });
+    const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Preview readers') } });
+    await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+      teamMembershipId: guestMembership.id, nativeContribution: true } });
+    const source = await db.projectSource.create({ data: { createdByAccountId: owner.id, name: 'Preview source',
+      owner: { kind: 'account', accountId: owner.id }, attachments: [], audience: [
+        { principal: { kind: 'team', teamId: team.id }, level: 'view' },
+        { principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' },
+      ] } });
+    const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: '{}' } });
+    const artifact = await e2eeArtifact(owner, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
+    await db.deploymentEnvironment.create({ data: { projectSourceId: source.id, createdByAccountId: owner.id,
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id,
+      contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+
+    await withAuthenticatedTestApp(artifactsRoutes, async app => {
+      const read = (accountId: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`,
+        headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+      for (const reader of [member, guest]) {
+        const denied = await read(reader.id);
+        expect(denied.statusCode).toBe(409);
+        expect(denied.json()).toMatchObject({ error: 'artifact_content_unavailable' });
+      }
+
+      await createWake(app, owner).run();
+
+      for (const reader of [member, guest]) {
+        const opened = await read(reader.id);
+        expect(opened.statusCode).toBe(200);
+        expect(openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(opened.json().dataEncryptionKey),
+          recipientSecretKeyOrSeed: reader.secretKey })).toEqual(artifact.dataKey);
+      }
+      expect((await read(ungrantedGuest.id)).statusCode).toBe(404);
     });
   });
 
