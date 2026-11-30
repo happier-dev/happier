@@ -10,7 +10,7 @@ import { getActionSpec, type PublicActionInputById } from '@happier-dev/protocol
 import { parseInputTypeOptionsSourceId } from '@happier-dev/protocol/inputs';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { daemonProjectionPluginSectionId, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { loadDaemonMergedProjectionCacheEntry, readObservedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import {
@@ -20,8 +20,15 @@ import {
 } from './accountActionTransport';
 
 type OptionsRelayRequest = Pick<PublicActionInputById['action.options.resolve'], 'optionsSourceId' | 'actionId' | 'fieldPath'>;
-const ACTION_RELAY_SECTIONS = ['actionsById'] as const;
 const OPTIONS_RELAY_SECTIONS = ['familiesById.inputTypes', 'actionsById', 'resourcesById'] as const;
+
+function receiverProjectionSections(options?: Readonly<{
+    optionsRequest?: OptionsRelayRequest;
+    action?: PluginContributionIdentityV1;
+}>): readonly string[] {
+    if (options?.optionsRequest) return OPTIONS_RELAY_SECTIONS;
+    return options?.action ? [daemonProjectionPluginSectionId('actionsById', options.action.pluginId)] : [];
+}
 
 function ownMachines(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>) {
     return resolveVisibleMachinesForActiveServerFromState(storage.getState(), account)
@@ -75,12 +82,13 @@ export function resolveUiAccountActionFallbackMachineId(account: Pick<ActionAcco
     const target = options?.target;
     if (target) return target.kind === 'machine'
         ? candidates.find(machine => machine.id === target.machineId)?.id ?? null : null;
+    const sections = receiverProjectionSections(options);
     const ownCandidates = candidates.filter(machine => {
         if (machine.access?.custodian.accountId !== account.accountId) return false;
         if (!options?.optionsRequest && !options?.action) return true;
         const cached = options.receiverProjections?.get(machine.id) ?? (() => {
             const entry = readObservedDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId: account.serverId,
-                accountLifetime: options.accountLifetime, sections: options.optionsRequest ? OPTIONS_RELAY_SECTIONS : ACTION_RELAY_SECTIONS });
+                accountLifetime: options.accountLifetime, sections });
             return entry?.kind === 'ready' ? entry.inputs.pluginProjectionV2 : null;
         })();
         return options.optionsRequest ? receiverDeclaresOptions(cached, options.optionsRequest)
@@ -115,7 +123,7 @@ export async function resolveUiAccountActionReceiverMachineId(account: LazyActio
     if (heldReceiver) return heldReceiver;
     // Reuse the registry owner's current answers and demand path. No liveness probe,
     // activation, operation attempt, polling or fallback execution is added.
-    const sections = optionsRequest ? OPTIONS_RELAY_SECTIONS : ACTION_RELAY_SECTIONS;
+    const sections = receiverProjectionSections(relayOptions);
     const reachable = ownMachines(account).filter(machine => isMachineReachable(account, machine));
     for (const machine of reachable) {
         const demand = { machineId: machine.id, serverId: account.serverId, accountLifetime: account.accountLifetime,

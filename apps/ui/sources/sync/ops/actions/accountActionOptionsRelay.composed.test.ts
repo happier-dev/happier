@@ -1,5 +1,6 @@
 import { afterAll, expect, it, vi } from 'vitest';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildDeferredDaemonProjectionSections, daemonProjectionPluginSectionId,
+    DaemonContributionRegistryProjectionDescribeRequestSchema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -94,4 +95,74 @@ it('names the missing own reachable Machine without attempting declaration reads
             context: { serverId: home.id, runtimeAccountId: account.accountId, surface: 'ui', actionCaller: { kind: 'host' } } }))
             .toMatchObject({ ok: false, details: { code: 'target_unavailable', diagnostic: { reason: 'own_reachable_machine_absent' } } });
     } finally { account.dispose(); storage.setState(initial, true); }
+});
+
+it('routes the presented Triage Account Action with no extra describe frames', async () => {
+    network.resetRequests();
+    const home = await network.addHome('https://triage-account-relay.test', 'owner', { serverIdentityId: 'srv_triage_account_relay' });
+    const account = await captureLazyActionAccountContext(home.id);
+    const initial = storage.getState();
+    const machineId = 'triage-receiver';
+    const pluginId = 'happier.triage';
+    const localId = 'sources/read-configured-v1';
+    const access = { custodian: { accountId: account.accountId, displayName: 'Owner' }, role: 'manage' as const,
+        resourceMode: 'plain' as const, accessState: 'ready' as const };
+    const machine = createMachineFixture({ id: machineId, access, activeAt: Date.now() });
+    const target = { machineId, serverId: home.id, accountLifetime: account.accountLifetime };
+    const declaration = {
+        id: localId, pluginId, occurrenceId: `${pluginId}:2`, title: 'Read configured sources',
+        scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe', available: true,
+        execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
+    };
+    const makeProjection = (generation: number, available: boolean) => buildDeferredDaemonProjectionSections({
+        protocolVersion: 1, projectionDigest: String(generation).repeat(64),
+        projection: PluginProjectionV2Schema.parse({ v: 2, generation,
+            actionsById: {
+                [`${pluginId}/${localId}`]: { ...declaration, available },
+                ...Object.fromEntries(Array.from({ length: 96 }, (_, index) => {
+                    const neighbourId = `qa.action-neighbour-${index}`;
+                    return [`${neighbourId}/read`, { ...declaration, id: 'read', pluginId: neighbourId,
+                        occurrenceId: `${neighbourId}:2`, description: `Neighbouring Action documentation ${index} `.repeat(60) }];
+                })),
+            },
+        }),
+    });
+    let answer = makeProjection(2, true);
+    const reads: Array<'manifest' | 'section'> = [];
+    const dispatched: string[] = [];
+    try {
+        storage.setState({ machines: { [machineId]: machine }, machineListByServerId: { [home.id]: [machine] },
+            machineListStatusByServerId: { [home.id]: 'idle' } });
+        await publishMachineInventoryForTest(account, [machine]);
+        network.setRpcAckResponder(async packet => {
+            expect(packet.method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+            expect(packet.targetId).toBe(machineId);
+            const { sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(packet.payload);
+            reads.push(sectionRead ? 'section' : 'manifest');
+            return { ok: true, result: sectionRead
+                ? answer.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests)
+                : answer.manifest };
+        });
+        const execute = createUiAccountAction({ account, transport: async invocation => {
+            dispatched.push(invocation.machineId);
+            return { selected: invocation.machineId };
+        } });
+        const call = () => execute({ actionId: 'action.invoke', input: { action: { pluginId, localId }, input: { v: 1 } },
+            context: { serverId: home.id, runtimeAccountId: account.accountId, surface: 'ui', authority: 'present_user',
+                actionCaller: { kind: 'host' } } });
+        // The mounted page admits its own declarations before invoking an Action.
+        expect(await loadDaemonMergedProjectionCacheEntry({ ...target,
+            sections: [daemonProjectionPluginSectionId('actionsById', pluginId)] })).toMatchObject({ kind: 'ready' });
+        const pageReads = reads.length;
+        expect(await call()).toEqual({ selected: machineId });
+        expect(reads.length - pageReads).toBe(0);
+
+        answer = makeProjection(3, false);
+        publishMachineContributionRegistryProjectionInvalidation(target, 'authority');
+        expect(await call()).toMatchObject({ ok: false, details: { diagnostic: { reason: 'plugin_action_declaration_absent' } } });
+        expect(dispatched).toEqual([machineId]);
+        expect(reads.slice(pageReads)).toEqual(['manifest', 'section']);
+    } finally {
+        account.dispose(); clearDaemonMergedProjectionCacheForTests(); storage.setState(initial, true);
+    }
 });
