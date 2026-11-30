@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import * as React from 'react';
 import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -85,4 +87,50 @@ it('uses the shared Security result for Updates and rereads only settled evidenc
   await act(async () => { await hook.getCurrent().refresh(); });
   expect(machineRpc).toHaveBeenCalledTimes(3);
   expect(machineRpc.mock.lastCall?.[0].payload).not.toHaveProperty('observation');
+});
+
+it('Check again replaces a still-pending settled opening read', async () => {
+  const serverId = await homes.addHome({ name: 'Security', serverUrl: 'https://machine-security-refresh.test',
+    serverIdentityId: 'srv_machine_security_refresh', accountId: 'test-owner', currentAccount: true });
+  const machine = createMachineFixture({ daemonState: { status: 'running', setup: {
+    version: 1, desiredRevision: 0, status: 'satisfied', recipes: [],
+    updates: { status: 'satisfied', pendingAll: 0, pendingSecurity: 0, rebootNeeded: false },
+  } } });
+  storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+  const fresh = { grade: { kind: 'graded', band: 'A' }, rows: [{ check: 'osUpdates', state: 'pass' }],
+    updates: { status: 'satisfied', pendingAll: 0, pendingSecurity: 0, rebootNeeded: false } };
+  let settleFirst!: (result: unknown) => void;
+  machineRpc.mockImplementationOnce(() => new Promise(resolve => { settleFirst = resolve; })).mockResolvedValue(fresh);
+  const hook = await renderHook(() => useMachineSecurityObservation({ machineId: machine.id, serverId, enabled: true, reachable: true }));
+  await vi.waitFor(() => expect(machineRpc).toHaveBeenCalledTimes(1));
+  expect(machineRpc.mock.calls[0]?.[0].payload).toMatchObject({ observation: 'settled' });
+
+  try {
+    await act(async () => { void hook.getCurrent().refresh(); });
+    expect(machineRpc).toHaveBeenCalledTimes(2);
+    expect(machineRpc.mock.calls[1]?.[0].payload).not.toHaveProperty('observation');
+    await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(fresh));
+  } finally {
+    await act(async () => { settleFirst({ ...fresh, grade: { kind: 'graded', band: 'F' } }); });
+  }
+  expect(hook.getCurrent().projection).toEqual(fresh);
+});
+
+it('holds Security RPC demand until its retained layout is presented', async () => {
+  const serverId = await homes.addHome({ name: 'Security', serverUrl: 'https://machine-security-visibility.test',
+    serverIdentityId: 'srv_machine_security_visibility', accountId: 'test-owner', currentAccount: true });
+  const machine = createMachineFixture({ daemonState: { status: 'running' } });
+  storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+  const projection = { grade: { kind: 'graded', band: 'A' }, rows: [{ check: 'osUpdates', state: 'pass' }],
+    updates: { status: 'satisfied', pendingAll: 0, pendingSecurity: 0, rebootNeeded: false } };
+  machineRpc.mockResolvedValue(projection);
+  let visible = false;
+  const hook = await renderHook(() => useMachineSecurityObservation({ machineId: machine.id, serverId, enabled: true, reachable: true }), {
+    wrapper: ({ children }) => React.createElement(PluginSurfaceFocusEligibilityProvider, { active: visible, children }),
+  });
+  expect(machineRpc).not.toHaveBeenCalled();
+  visible = true;
+  await hook.rerender();
+  await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(projection));
+  expect(machineRpc).toHaveBeenCalledTimes(1);
 });

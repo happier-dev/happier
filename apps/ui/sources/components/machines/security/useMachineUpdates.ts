@@ -31,10 +31,13 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
     key: string; lifetime: typeof lifetime; read: MachineUpdatesRead; approval: ActionApprovalContinuation | null;
     projection?: MachineSecurityInspectResultV1;
   }>>({ key, lifetime, read: { kind: 'unrequested' }, approval: null });
-  const pending = React.useRef<Readonly<{ controller: AbortController; promise: Promise<void> }> | null>(null);
+  const pending = React.useRef<Readonly<{ controller: AbortController; promise: Promise<void>; observation?: 'settled' }> | null>(null);
   const refresh = React.useCallback((observation?: 'settled'): Promise<void> => {
     if (!demanded || !lifetime) return Promise.resolve();
-    if (pending.current) return pending.current.promise;
+    if (pending.current) {
+      if (observation || pending.current.observation !== 'settled') return pending.current.promise;
+      pending.current.controller.abort();
+    }
     const controller = new AbortController();
     const retirement = lifetime.onRetire(() => controller.abort());
     setRecord({ key, lifetime, read: { kind: 'pending' }, approval: null });
@@ -78,7 +81,7 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
       if (result && !controller.signal.aborted) setRecord({ key, lifetime,
         read: result.ok ? { kind: 'settled' } : { kind: 'failed', failure: result }, approval: null, projection });
     })().finally(() => { if (pending.current?.controller === controller) pending.current = null; });
-    pending.current = { controller, promise };
+    pending.current = { controller, promise, observation };
     return promise;
   }, [demanded, input.serverId, input.machineId, inspectSecurity, lifetime, key]);
   const refreshOnOpen = React.useEffectEvent(() => refresh(inspectSecurity && publishedUpdates ? 'settled' : undefined));

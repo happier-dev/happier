@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMachineFields } from '@/sync/store/hooks';
 import { useMachineUpdates, type UseMachineUpdatesInput } from './useMachineUpdates';
 
@@ -12,9 +13,11 @@ const SECURITY_OBSERVATION_FIELDS = [
 ] as const;
 
 export function useMachineSecurityObservation(input: UseMachineUpdatesInput) {
-  const updates = useMachineUpdates(input, true);
+  const presented = useLayoutPresentationActive();
+  const enabled = input.enabled && presented;
+  const updates = useMachineUpdates({ ...input, enabled }, true);
   const { projection, failure, publishedUpdates, refresh } = updates;
-  const options = { serverId: input.serverId, enabled: input.enabled && input.reachable === true };
+  const options = { serverId: input.serverId, enabled: enabled && input.reachable === true };
   const [admin, adminMeta, isolation, isolationPolicy, reachability] = useMachineFields(
     input.machineId,
     SECURITY_OBSERVATION_FIELDS,
