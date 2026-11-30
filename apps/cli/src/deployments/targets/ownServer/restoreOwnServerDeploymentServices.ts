@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EnvironmentServiceRecoveryRow } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
-import type { DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { getDeploymentTargetLinkLineageV1, type DeploymentReceiptDetailV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import type { createManagedServicesOwner, EnvironmentProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { configuration } from '@/configuration';
 import { authorizePluginExecLaunchForHost, readPluginExecProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
@@ -24,6 +24,8 @@ export type RestoreOwnServerDeploymentServicesInput = Readonly<{
     machineId: string;
     installationId: string;
     receipt: DeploymentReceiptDetailV1;
+    targetLink?: DeploymentTargetLinkHeaderV1;
+    targetLinks?: readonly DeploymentTargetLinkHeaderV1[];
     owner: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject' | 'resolveEnvironmentService'>;
     signal: AbortSignal;
     isCurrent(): boolean;
@@ -41,10 +43,18 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
     const { receipt } = input;
     const basis = receipt.content.ownServer?.approvedInputBasis;
     if (!basis) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Retained runtime definition is unavailable' });
+    const inBasisMembers = basis.members.some(value => value.machineId === input.machineId
+        && value.installationId === input.installationId);
+    const inAdmittedTargetLink = !inBasisMembers && input.targetLink !== undefined
+        && input.targetLink.environmentId === receipt.deployment.environmentId
+        && input.targetLink.targetKind === 'ownServer'
+        && input.targetLink.members.some(member => member.machineId === input.machineId
+            && member.installationId === input.installationId && member.state === 'active')
+        && getDeploymentTargetLinkLineageV1(input.targetLink, input.targetLinks ?? []).has(receipt.deployment.targetLinkId);
     const projection = basis.runtimeProjections?.find(value => value.machineId === input.machineId
-        && value.installationId === input.installationId) ?? (basis.runtimeProjections ? undefined : basis);
-    if (!projection || !basis.members.some(value => value.machineId === input.machineId
-        && value.installationId === input.installationId)) {
+        && value.installationId === input.installationId)
+        ?? (inAdmittedTargetLink || !basis.runtimeProjections ? basis : undefined);
+    if (!projection || (!inBasisMembers && !inAdmittedTargetLink)) {
         throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Retained runtime definition is unavailable' });
     }
     const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,

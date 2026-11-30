@@ -135,7 +135,7 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
             const version = projection.getVersions()[input.machineId];
             if (!version?.deploymentId || version.uncertain) return [];
             const receipt = opened.get(version.deploymentId) ?? await readReceipt(version.deploymentId);
-            return await restoreOwnServerDeploymentServices({ ...input, receipt, readReceipt,
+            return await restoreOwnServerDeploymentServices({ ...input, receipt, targetLink: link, targetLinks: links, readReceipt,
                 observeServices({ handles, homeServerIdentityId }) {
                     attachDeploymentServiceHealthNotices({ ...host, homeServerIdentityId,
                         environment: detail, handles, recoveryReceipt: receipt, serviceRows: input.owner.machineServiceRows,

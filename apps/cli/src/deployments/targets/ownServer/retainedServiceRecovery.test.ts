@@ -995,4 +995,202 @@ describe('retained Environment service recovery on first use', () => {
             expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
         } finally { await fixture.dispose(); }
     });
+
+    it('recovers services for domainDiscover on a joined member serving a pre-join uniform release and refuses unlinked or foreign machines', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-joined-member-recovery-'));
+        const home = createHash('sha256').update(root).digest('hex').slice(0, 12);
+        const docker = await createOwnServerDockerBoundary(join(root, 'tools'), { engineId: `joined-${home}`, accounting: { memoryBytes: 2097152 } });
+        const images = [await docker.registerImage('app', 'retained')];
+        vi.stubEnv('PATH', `${join(root, 'tools')}${delimiter}${process.env.PATH ?? ''}`);
+        const serverUrl = `https://joined-${home}.test`;
+        const profile = await addServerProfile({ name: `joined-${home}`, serverUrl, webappUrl: serverUrl });
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor: {
+            v: 1, homeServerIdentityId: `srv_joined_${home}`, canonicalServerUrl: serverUrl, revision: 1,
+            endpoints: [{ kind: 'https', url: serverUrl }],
+        } });
+        const installationB = { machineId: 'machine-b', installationId: 'installation-b' };
+        const installationA = { machineId: 'machine-a', installationId: 'installation-a' };
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+            installationId: installationB.installationId, createdAt: 1,
+            publicKey: Buffer.alloc(32).toString('base64url'), privateKey: Buffer.alloc(64).toString('base64url') });
+        const target = { serverId: profile.id, machineId: installationB.machineId };
+        const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
+            serverId: target.serverId, environmentId: `environment-joined-${home}` });
+        const document = JSON.stringify({ services: { app: { image: images[0]!.registryReference, pull_policy: 'never', restart: 'unless-stopped' } } });
+        const definition = { kind: 'stored' as const, contentRevision: 1, document,
+            composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] };
+        const dep1Id = 'dep-pre-join-v1';
+        const depJoinId = 'dep-join-member-b';
+        const admissionB = { ...identity, ...target, deploymentId: dep1Id, installationId: installationB.installationId,
+            restorationForDeploymentId: depJoinId, artifactDirectory: join(root, 'artifacts'), definition, async assertCurrent() {} };
+        const sourceB = await createDeploymentSourceMaterializationPort({ registry: createScmBackendRegistry([]),
+            async admit() { return admissionB; } }).materialize({ environmentId: identity.environmentId, deploymentId: dep1Id });
+        const retainedB = await captureOwnServerDeploymentSource({ source: sourceB, admission: admissionB });
+        await sourceB.commit();
+        await promisify(execFile)(docker.executablePath, ['compose', '--project-name', identity.projectName,
+            '--project-directory', sourceB.rootPath, '--file', join(sourceB.rootPath, 'compose.yaml'), 'up', '--detach', '--no-build', '--pull', 'never']);
+
+        const link1 = createDeploymentTargetLinkHeaderV1({ id: 'link-1', environmentId: identity.environmentId,
+            activeDeploymentId: dep1Id, machines: [installationA.machineId],
+            members: [{ ...installationA, state: 'active' }] });
+        const link2 = createDeploymentTargetLinkHeaderV1({ id: 'link-2', environmentId: identity.environmentId,
+            revision: 2, predecessorTargetLinkId: link1.id, activeDeploymentId: dep1Id,
+            machines: [installationA.machineId, installationB.machineId],
+            members: [{ ...installationA, state: 'active' }, { ...installationB, state: 'active' }] });
+        const environment = createDeploymentEnvironmentHeaderV1({ id: identity.environmentId, serverId: target.serverId,
+            revision: 2, runtimeTargetLinkId: link2.id });
+        const dep1Basis = {
+            v: 1 as const, environmentId: identity.environmentId, environmentRevision: 1, targetLinkId: link1.id,
+            targetLinkRevision: 1, sourceIntent: definition, manifestFingerprint: sourceB.manifestFingerprint,
+            configInputDigests: [{ path: 'compose.yaml', digest: definition.composeDigest }], physicalProjectName: identity.projectName,
+            toolVersion: '2.39.4', services: ['app'], profiles: [], bindings: [], images,
+            ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: false, serviceExports: [] },
+            members: [installationA],
+            runtimeProjections: [{ ...installationA, manifestFingerprint: sourceB.manifestFingerprint,
+                configInputDigests: [{ path: 'compose.yaml', digest: definition.composeDigest }], physicalProjectName: identity.projectName,
+                toolVersion: '2.39.4', services: ['app'], profiles: [], platform: 'linux/amd64' }],
+        };
+        const dep1 = createDeploymentReceiptDetailV1({
+            deployment: createDeploymentReceiptHeaderV1({ id: dep1Id, environmentId: identity.environmentId, targetLinkId: link1.id,
+                contentArtifactId: 'artifact-dep1', requestedAtMs: 1000, startedAtMs: 1001, settledAtMs: 1002 }),
+            content: { sourceIntent: definition, machines: [installationA.machineId], buildMachineId: installationA.machineId, onFailure: 'rollbackAll',
+                images, machineResults: [{ ...installationA, actionOperationId: 'op-1', steps: [], currentDeploymentId: dep1Id, activation: 'succeeded', health: 'healthy' }],
+                steps: [], ownServer: { sources: [], approvedInputBasis: dep1Basis } },
+        });
+        const depJoin = createDeploymentReceiptDetailV1({
+            deployment: createDeploymentReceiptHeaderV1({ id: depJoinId, environmentId: identity.environmentId, targetLinkId: link2.id,
+                contentArtifactId: 'artifact-dep-join', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }),
+            content: { sourceIntent: definition, machines: [installationA.machineId, installationB.machineId], buildMachineId: installationA.machineId, onFailure: 'rollbackAll',
+                images, machineResults: [
+                    { ...installationA, actionOperationId: 'op-join', steps: [], currentDeploymentId: dep1Id, activation: 'succeeded', health: 'healthy' },
+                    { ...installationB, actionOperationId: 'op-join', steps: [], currentDeploymentId: dep1Id, activation: 'pending', restoration: 'succeeded', health: 'healthy' },
+                ],
+                steps: [], ownServer: { sources: [retainedB], approvedInputBasis: { ...dep1Basis, targetLinkId: link2.id, targetLinkRevision: 2,
+                    members: [installationA, installationB], runtimeProjections: [
+                        dep1Basis.runtimeProjections[0]!,
+                        { ...dep1Basis.runtimeProjections[0]!, ...installationB },
+                    ] } } },
+        });
+        const receipts = [depJoin, dep1];
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', jti: home })).toString('base64url')}.signature`;
+        const credentials: StoredCredentials = { token, encryption: null };
+        const encode = (value: unknown) => encodePlainArtifactStoredContent(value);
+        let requester: Awaited<ReturnType<typeof createDeploymentChildRequesterHarness>> | undefined;
+        vi.spyOn(axios, 'request').mockImplementation(async request => {
+            const path = new URL(request.url!).pathname;
+            if (path === '/v1/deployments/environments') return { status: 200, data: { ok: true, items: [environment], runtimeTargetLinks: [link2], nextCursor: null, coverage: 'complete' } };
+            if (path === `/v1/deployments/environments/${environment.id}`) return { status: 200, data: { ok: true, environment, targetLinks: [link1, link2] } };
+            if (path === `/v1/deployments/environments/${environment.id}/deployments`) return { status: 200, data: { ok: true, items: receipts.map(value => value.deployment), nextCursor: null } };
+            const selected = receipts.find(value => path === `/v1/deployments/receipts/${value.deployment.id}`);
+            if (selected) return { status: 200, data: { ok: true, deployment: selected.deployment } };
+            throw new Error(`Unexpected Home deployment read: ${path}`);
+        });
+        const receiptRow = (selected: typeof dep1) => ({ id: selected.deployment.contentArtifactId, ownerAccountId: 'owner',
+            access: 'owner', publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encode({ kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Retained' }),
+            body: encode({ body: JSON.stringify(selected.content) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/profile') return { status: 200, data: { id: 'bob' } };
+            if (path === '/v2/account/settings') return { status: 200, data: { content: requester?.settingsContent ?? { t: 'plain', v: {} }, version: 1 } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: requester?.currentness ?? createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+            if (path === `/v1/machines/${target.machineId}`) throw new axios.AxiosError('No private networks', 'ERR_BAD_REQUEST',
+                undefined, undefined, { status: 404, statusText: 'Not Found', data: { error: 'not_found' }, headers: {}, config: { headers: new axios.AxiosHeaders() } });
+            const selected = receipts.find(value => path === `/v1/artifacts/${value.deployment.contentArtifactId}`);
+            if (selected) return { status: 200, data: receiptRow(selected) };
+            const id = decodeURIComponent(path.split('/').at(-1)!);
+            const document = id === 'domain-content' ? { kind: 'deployment-domain.v1', value: { hostname: 'joined.example.test', target: { service: 'app', containerPort: 9090 } } }
+                : id === environment.contentArtifactId ? { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, value: createDeploymentEnvironmentDetailV1({ environment }).content }
+                    : id === link2.contentArtifactId ? { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, value: {} } : null;
+            if (document) return { status: 200, data: { id, ownerAccountId: 'bob', access: 'owner', publicAudience: 'none',
+                encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encode({ kind: document.kind, title: 'Joined' }), body: encode({ body: JSON.stringify(document.value) }),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+            return { status: 404, data: { error: 'not_found' } };
+        });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, input) => {
+            if (new URL(url).pathname === '/v1/artifacts/read') {
+                return artifactReadResponse(input, id => {
+                    const selected = receipts.find(value => id === value.deployment.contentArtifactId);
+                    return selected ? receiptRow(selected) : null;
+                });
+            }
+            throw new Error(`Unexpected POST: ${url}`);
+        });
+
+        const fixture = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
+            controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        const runtime = createMachineServicesRuntime({ target,
+            readMetadata: () => ({ status: 'ready', metadataVersion: 1, metadata: { serviceWatchesV1: { v: 1, watches: [] } } }),
+            captureMetadataPort() { throw new Error('Read-only recovery must not write Machine metadata'); },
+            restoreEnvironmentServices: (owner, signal, observations, environmentId) => restoreOwnServerServicesForHost({
+                ...observations, ...target, environmentId, installationId: installationB.installationId, owner, signal,
+                isCurrent: () => !signal.aborted, async resolveRuntime() { return { ...target, accountId: 'owner', credentials,
+                    serverHttpBaseUrl: serverUrl, isCurrent: async () => !signal.aborted }; } }),
+        });
+        try {
+            // Negative controls: unlinked/foreign machine, missing targetLink, and unrelated targetLink lineage must all still fail closed.
+            const readReceipt = async (deploymentId: string) => {
+                const found = receipts.find(value => value.deployment.id === deploymentId);
+                if (!found) throw new Error(`Unexpected receipt ${deploymentId}`);
+                return found;
+            };
+            const unrelatedLink = createDeploymentTargetLinkHeaderV1({ id: 'link-unrelated', environmentId: identity.environmentId,
+                machines: [installationB.machineId], members: [{ ...installationB, state: 'active' }] });
+            for (const badInput of [
+                { machineId: 'machine-foreign', installationId: 'installation-foreign', targetLink: link2, targetLinks: [link1, link2] },
+                { ...installationB },
+                { ...installationB, targetLink: unrelatedLink, targetLinks: [unrelatedLink] },
+            ]) {
+                await expect(restoreOwnServerDeploymentServices({ serverId: target.serverId, ...badInput, receipt: dep1,
+                    owner: fixture.registry.projectManagedServices, signal: new AbortController().signal,
+                    isCurrent: () => true, readReceipt })).rejects.toMatchObject({ errorCode: 'deployment_source_unavailable' });
+            }
+
+            // Positive path: domainDiscover on joined member b recovers dep1 via link2 lineage and proceeds past Docker discovery.
+            const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'domainDiscover', actionId: 'deployments.domains.add',
+                machineId: installationB.machineId, installationId: installationB.installationId,
+                input: { serverId: target.serverId, environmentId: environment.id,
+                    targetLinkId: link2.id, expectedRevision: environment.revision, expectedTargetLinkRevision: link2.revision,
+                    domainId: 'joined-domain', requestKey: 'discover-joined-domain', contentArtifactId: 'domain-content',
+                    contentHeaderVersion: 1, contentBodyVersion: 1 } });
+            if (job.kind !== 'domainDiscover') throw new Error('Expected Domain discovery');
+            const channel = await createRequesterCurrentnessSocketHarness();
+            let prepared: Awaited<ReturnType<Awaited<ReturnType<typeof createDeploymentChildRequesterHarness>>['prepare']>> | undefined;
+            try {
+                requester = await createDeploymentChildRequesterHarness({ encryptionMode: 'plain', job, profileId: target.serverId,
+                    serverHttpBaseUrl: serverUrl, receivingIdentity: { ...target, installationId: installationB.installationId,
+                        homeIdentityId: identity.homeServerIdentityId } });
+                prepared = await requester.prepare();
+                const handlers = new Map<string, RpcHandler>();
+                registerDaemonDeploymentChildRpcHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+                    machineId: target.machineId,
+                    ensureServiceObservations: runtime.ensureEnvironmentServices,
+                    resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+                    resolveRequesterRuntime: ingress => resolveAdmittedRequesterAccountReadRuntime({ ingress, ...target,
+                        installationId: installationB.installationId, isInstalledCurrent: () => true }),
+                    resolveInstalledRuntime: async () => ({ ...target, accountId: 'owner', credentials,
+                        serverHttpBaseUrl: serverUrl, isCurrent: async () => true }),
+                    acquirePluginRuntimeRegistryLease: async () => fixture.lease,
+                });
+                const result = await handlers.get(RPC_METHODS.DAEMON_DEPLOYMENT_CHILD)!(job, {
+                    signal: new AbortController().signal, callerInputAuthorization: prepared.authorization,
+                    originalActionEnvelope: requester.envelope, workspaceSyncSourceExecution: requester.packet,
+                    machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'owner', machineId: target.machineId,
+                        installationId: installationB.installationId, role: 'manage', encryptionMode: 'plain' },
+                    verifyMachineAdmissionCurrent: async () => true,
+                });
+                expect(result).toMatchObject({ ok: false, errorCode: 'admin_access_unavailable' });
+                const service = { kind: 'deployment' as const, machineId: installationB.machineId, environmentId: environment.id,
+                    environmentInstanceId: identity.environmentInstanceId, serviceId: `${identity.environmentInstanceId}/app`, composeService: 'app' };
+                expect(fixture.registry.projectManagedServices.resolveEnvironmentService(identity.homeServerIdentityId, service))
+                    .toMatchObject({ deploymentId: dep1Id });
+            } finally { await prepared?.dispose(); await channel.close(); }
+        } finally {
+            await runtime.dispose();
+            await fixture.dispose();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
 });

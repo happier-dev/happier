@@ -136,8 +136,9 @@ export async function readDeploymentTargetCleanupBlockerInTx(tx: Tx, link: Link,
     const teardown = preloaded?.teardown ?? await readLatestDeploymentTeardownInTx(tx, link);
     const { latest } = teardown;
     if (latest?.operation === 'teardown' && latest.startedAt && latest.state !== 'succeeded') return 'teardown_incomplete' as const;
-    if (hasManagedDomain || state === 'provisioned' || state === 'deployed') return 'provider_resource' as const;
+    if (hasManagedDomain) return 'provider_resource' as const;
     if (await hasTransferredDeploymentCustodyInTx(tx, link, runtimeTargetLinkId, preloaded?.knownLinks)) return null;
+    if (state === 'provisioned' || state === 'deployed') return 'provider_resource' as const;
     return await hasCompleteTeardownProofInTx(tx, link, undefined, runtimeTargetLinkId, teardown, preloaded?.knownLinks,
         'accountCleanup', preloaded?.readInstallations, preloaded?.hasEarlierNonSkipped) ? null : 'provider_resource' as const;
 }
