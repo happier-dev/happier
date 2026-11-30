@@ -1056,13 +1056,16 @@ describe('planSyncActionsFromChanges', () => {
         expect(plannedChangesAffectSessionListQuery(planned)).toBe('structural');
     });
 
-    it('keeps every protocol row-only hint (metadata, agent-state, runtime-activity, turn-status) row-level', () => {
+    it('keeps coalesced protocol row-only hints row-level', () => {
         const hints = [
             { metadataVersion: 3 }, { metadataVersion: 3, agentStateVersion: 2 }, { agentStateVersion: 2 },
             { runtimeActivityRevision: 9 }, { latestTurnStatusObservedAt: 100 },
         ];
         const planned = planSyncActionsFromChanges(
-            hints.map((hint, index) => buildChange({ cursor: index + 1, kind: 'session', entityId: 'listed', hint })),
+            hints.map((hint, index) => buildChange({
+                cursor: index + 1, kind: 'session', entityId: 'listed',
+                hint: { ...hint, followReceiverAvailabilityChanged: false, workflowOriginUnchangedSinceCursor: index },
+            })),
             { isSessionListMember: () => true },
         );
         expect(planned.invalidate.sessions).toBe(false);
@@ -1108,6 +1111,8 @@ describe('planSyncActionsFromChanges', () => {
             buildChange({ cursor: 3, kind: 'session', entityId: 'listed-deleted', hint: { v: 1, lifecycle: 'deleted' } }),
             buildChange({ cursor: 4, kind: 'share', entityId: 'listed-shared' }),
             buildChange({ cursor: 5, kind: 'session', entityId: 'listed-responsible', hint: { responsibleAccountId: null, responsibleAccount: null } }),
+            buildChange({ cursor: 6, kind: 'session', entityId: 'listed-shared',
+                hint: { metadataVersion: 2, workflowOriginUnchangedSinceCursor: 5, futureAccessFact: true } }),
         ];
         for (const change of cases) {
             const planned = planSyncActionsFromChanges([change], { isSessionListMember: (sessionId) => listed.has(sessionId) });

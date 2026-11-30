@@ -40,6 +40,7 @@ const rowHintFacts = {
   teamSharedResourcesUnchangedSinceCursor: z.optional(sequence),
   followSourceChanged: z.optional(z.literal(false)),
   followSourceUnchangedSinceCursor: z.optional(sequence),
+  workflowOriginUnchangedSinceCursor: z.optional(sequence),
   usageAccountingChanged: z.optional(z.literal(false)),
   usageAccountingUnchangedSinceCursor: z.optional(sequence),
   memoryInputsChanged: z.optional(z.literal(false)),

@@ -30,6 +30,8 @@ describe('Session record change routing', () => {
       expect(isSessionSystemRecordUnchangedHintV1({ ...hint, followReceiverAvailabilityChanged: true,
         followReceiverAvailabilityChangedAtCursor: 1 })).toBe(true);
       expect(isSessionSystemRecordUnchangedHintV1({ ...hint, followSourceChanged: false, followSourceUnchangedSinceCursor: 1 })).toBe(true);
+      expect(isSessionSystemRecordUnchangedHintV1({ ...hint, workflowOriginUnchangedSinceCursor: 1 })).toBe(true);
+      expect(isSessionSystemRecordUnchangedHintV1({ ...hint, workflowOriginUnchangedSinceCursor: 1.5 })).toBe(false);
       expect(isSessionSystemRecordUnchangedHintV1({ ...hint, followSourceChanged: true })).toBe(false);
       expect(isSessionSystemRecordUnchangedHintV1({ ...hint, futureAccessFact: true })).toBe(false);
     }

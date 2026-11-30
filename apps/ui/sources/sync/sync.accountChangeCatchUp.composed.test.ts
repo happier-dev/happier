@@ -1325,6 +1325,50 @@ describe('sync AccountChange catch-up projection', () => {
         }
     });
 
+    it('materializes coalesced Session row changes without a census', async () => {
+        const ids = ['agent-state-row', 'metadata-row', 'runtime-activity-row'];
+        const requests: string[] = [];
+        const batches: string[][] = [];
+        await restoreTestAccount({ connectedSocket: true, physicalRequest: (url, init) => {
+            const path = new URL(url).pathname;
+            requests.push(path);
+            if (path === '/v2/sessions/read-batch') {
+                batches.push(SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body))).sessionIds);
+            }
+            return undefined;
+        } });
+        if (!syncRuntime || !account) throw new Error('Expected restored Account');
+        const { storage } = await import('./domains/state/storage');
+        domainHttp.mockImplementation(async ({ url }) => {
+            const id = new URL(url).pathname.split('/').at(-1)!;
+            return ids.includes(id) ? jsonResponse({ session: createPlainSessionCurrentProjectionRecordFixture({ id }) })
+                : Response.json({}, { status: 404 });
+        });
+        const changes = ids.map((entityId, index): ApiChangeEntry => ({
+            cursor: index + 1, kind: 'session', entityId, changedAt: index + 1,
+            hint: {
+                ...[{ agentStateVersion: 2 }, { metadataVersion: 3 }, { runtimeActivityRevision: 4 }][index],
+                followReceiverAvailabilityChanged: false,
+                workflowOriginUnchangedSinceCursor: index,
+            },
+        }));
+        changesResponse.mockResolvedValueOnce({ changes, nextCursor: changes.length });
+        requests.length = 0;
+        batches.length = 0;
+        const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
+        await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+
+        expect(requests.filter(path => path === '/v2/changes')).toHaveLength(1);
+        const coarseReads = ['/v2/cursor', '/v2/sessions', '/v2/sessions/query', '/v1/account/profile',
+            '/v2/account/settings', '/v1/artifacts', '/v3/automations/query'];
+        expect(requests.filter(path => coarseReads.includes(path))).toEqual([]);
+        expect(batches).toEqual([ids]);
+        expect(runtime.changesCursor).toBe(String(changes.length));
+        for (const id of ids) {
+            expect(storage.getState().sessionListRowsByServerId[account.serverId]?.[id]?.id).toBe(id);
+        }
+    });
+
     it('borrows current identity across 400 separate Session query and listed-row arrivals over 180 seconds', async () => {
         let currentnessReads = 0;
         let row = createPlainSessionCurrentProjectionRecordFixture({ id: 'busy-arrival' });

@@ -11132,6 +11132,9 @@ A Workflow delivery publication withdraws the proof. The next ordinary publicati
 starts a new floor, so a reader behind that delivery still reads it. Older Homes,
 malformed hints, gaps and reconnects retain conservative recovery. The Workflow
 delivery acknowledgement and the authorization for origin reads are unchanged.
+The UI recognizes this enrichment on ordinary Session hints and materializes the
+named rows. Workflow delivery, deletion and unknown hints still take their
+existing recovery paths.
 
 ## Session read-state and Team count hints (0.3 development)
 
