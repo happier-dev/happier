@@ -1,5 +1,12 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import {
+  Dimensions,
+  ScrollView,
+  View,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_COLLECTION_LIST_METRICS,
@@ -20,6 +27,12 @@ import { BOTS_GLYPH } from '@/components/sessions/bots/botsGlyph';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizontalScrollEdgeMask';
+import {
+  createNearViewportTracker,
+  isSpanNearViewport,
+  readNearViewportBuildWindow,
+  type NearViewportTracker,
+} from '@/components/widgets/nearViewport';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
@@ -60,7 +73,15 @@ const RAIL_FADE_PX = 36;
  * while its surface is not presented, nothing here reads the Bot projection.
  */
 export const HomeBotFaces = React.memo(function HomeBotFaces(
-  props: Readonly<{ visible?: boolean; presentation?: HomeBotFacesPresentation }>,
+  props: Readonly<{
+    visible?: boolean;
+    /**
+     * Whether the faces may move: the surface is focused and nothing covers it. A surface that stays painted under a
+     * sheet or screen (`visible` but not `animate`) keeps its faces still.
+     */
+    animate?: boolean;
+    presentation?: HomeBotFacesPresentation;
+  }>,
 ) {
   const enabled = useSetting('homeBotFacesEnabled') !== false;
   const visible = props.visible ?? true;
@@ -69,7 +90,7 @@ export const HomeBotFaces = React.memo(function HomeBotFaces(
   const bots = useOrderedBots(enabled && visible);
   if (!enabled || bots.length === 0) return null;
   const presentation = props.presentation ?? 'home';
-  const row = <HomeBotFacesRow bots={bots} visible={visible} presentation={presentation} />;
+  const row = <HomeBotFacesRow bots={bots} visible={visible && props.animate !== false} presentation={presentation} />;
   if (presentation !== 'home') return row;
   return (
     <HomeHubReadingColumn>
@@ -107,35 +128,30 @@ export function HomeBotFacesRowView(
   }>,
 ) {
   const { bots, names, visible, presentation, onOpenBot, onOpenRoster } = props;
+  const { theme } = useUnistyles();
   const metrics = FACES_METRICS[presentation];
   const rail = presentation !== 'home';
+  // The sideways strip is its own scroller: it windows its faces along x. The wrapped desktop column has no strip;
+  // its faces stay under the list's own scroll host (`useBotFaceMotionEligibility`).
+  const stripped = presentation !== 'column';
+  const pitch = metrics.cellPx + (rail ? 0 : theme.space.s12);
+  const strip = useBotFacesStripTracker(stripped, pitch);
   const faces = (
     <>
-      {bots.map((bot, index) => {
-        const name = names[index] ?? '';
-        return (
-          <FaceCell
-            key={bot.key}
-            testID={`home-bot-faces.${bot.key}`}
-            accessibilityLabel={orderedBotAccessibilityLabel(bot, name)}
-            onPress={() => onOpenBot(bot)}
-            metrics={metrics}
-            rail={rail}
-            name={name}
-            emphasized={rail && bot.activity === 'needsYou'}
-          >
-            {/* The face says working with its mouth; needs-you adds the attention dot, as every row of faces does. */}
-            <BotFaceMarker
-              facts={bot.face}
-              size={metrics.facePx}
-              activity={bot.activity}
-              motion
-              visible={visible}
-              testID={`home-bot-faces.${bot.key}.face`}
-            />
-          </FaceCell>
-        );
-      })}
+      {bots.map((bot, index) => (
+        <BotFaceStripCell
+          key={bot.key}
+          bot={bot}
+          name={names[index] ?? ''}
+          index={index}
+          pitch={pitch}
+          strip={strip}
+          visible={visible}
+          metrics={metrics}
+          rail={rail}
+          onOpenBot={onOpenBot}
+        />
+      ))}
       {onOpenRoster ? (
         <FaceCell
           testID="home-bot-faces.all"
@@ -160,11 +176,103 @@ export function HomeBotFacesRowView(
       </View>
     );
   }
-  return <ScrollableBotFaces rail={rail} accessibilityLabel={accessibilityLabel}>{faces}</ScrollableBotFaces>;
+  return <ScrollableBotFaces rail={rail} strip={strip} accessibilityLabel={accessibilityLabel}>{faces}</ScrollableBotFaces>;
 }
 
-function ScrollableBotFaces(props: Readonly<{ rail: boolean; accessibilityLabel: string; children: React.ReactNode }>) {
+/**
+ * The strip's window along x: the canonical near-viewport tracker on the strip's own scroller, quantised by one face's
+ * pitch so a fling re-decides once per face, not once per frame. Before the strip lays out, the platform window width
+ * stands in for its viewport.
+ */
+function useBotFacesStripTracker(stripped: boolean, pitch: number): NearViewportTracker | null {
+  return React.useMemo(() => (stripped ? createNearViewportTracker({
+    quantum: pitch,
+    initialViewportHeight: Dimensions.get('window').width,
+    overscan: false,
+    axis: 'x',
+  }) : null), [stripped, pitch]);
+}
+
+type StripPlacement = 'visible' | 'near' | 'far';
+
+/**
+ * Where a face's fixed cell sits against the strip's window: inside it (it may move), within the build window the
+ * near-viewport owner prebuilds (one viewport behind, two ahead: its still drawing is mounted), or beyond (only the
+ * cell's frame and name). Cells have a fixed pitch, so the span is known without measuring; a face re-renders only
+ * when its own placement flips.
+ */
+function useStripPlacement(strip: NearViewportTracker | null, index: number, pitch: number, cellPx: number): StripPlacement {
+  const read = React.useCallback((): StripPlacement => {
+    if (!strip) return 'visible';
+    const span = { top: index * pitch, height: cellPx };
+    if (isSpanNearViewport(strip.getWindow(), span)) return 'visible';
+    return isSpanNearViewport(readNearViewportBuildWindow(strip, true), span) ? 'near' : 'far';
+  }, [strip, index, pitch, cellPx]);
+  return React.useSyncExternalStore(strip?.subscribe ?? subscribeWithoutStrip, read, read);
+}
+const subscribeWithoutStrip = () => () => {};
+
+/**
+ * One Bot's cell. The cell (its press target, name and accessibility label) is always there, so every Bot stays
+ * reachable and announced; its face mounts only near the strip's window and moves only inside it.
+ */
+const BotFaceStripCell = React.memo(function BotFaceStripCell(props: Readonly<{
+  bot: OrderedBot;
+  name: string;
+  index: number;
+  pitch: number;
+  strip: NearViewportTracker | null;
+  visible: boolean;
+  metrics: FacesMetrics;
+  rail: boolean;
+  onOpenBot: (bot: OrderedBot) => void;
+}>) {
+  const { bot, name, metrics, rail, onOpenBot } = props;
+  const placement = useStripPlacement(props.strip, props.index, props.pitch, metrics.cellPx);
+  const onPress = useEventCallback(() => onOpenBot(bot));
+  return (
+    <FaceCell
+      testID={`home-bot-faces.${bot.key}`}
+      accessibilityLabel={orderedBotAccessibilityLabel(bot, name)}
+      onPress={onPress}
+      metrics={metrics}
+      rail={rail}
+      name={name}
+      emphasized={rail && bot.activity === 'needsYou'}
+    >
+      {placement === 'far' ? (
+        <View style={{ width: metrics.facePx, height: metrics.facePx }} />
+      ) : (
+        // The face says working with its mouth; needs-you adds the attention dot, as every row of faces does.
+        <BotFaceMarker
+          facts={bot.face}
+          size={metrics.facePx}
+          activity={bot.activity}
+          motion
+          visible={props.visible && placement === 'visible'}
+          testID={`home-bot-faces.${bot.key}.face`}
+        />
+      )}
+    </FaceCell>
+  );
+});
+
+function ScrollableBotFaces(props: Readonly<{
+  rail: boolean;
+  strip: NearViewportTracker | null;
+  accessibilityLabel: string;
+  children: React.ReactNode;
+}>) {
+  const { strip } = props;
   const mask = useHorizontalScrollEdgeMask({ fadePx: RAIL_FADE_PX, style: props.rail ? styles.railScroller : undefined });
+  const onScroll = useEventCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    mask.onScroll(event);
+    strip?.onScroll(event);
+  });
+  const onLayout = useEventCallback((event: LayoutChangeEvent) => {
+    mask.onViewportLayout(event);
+    strip?.onLayout(event);
+  });
   return mask.wrapScroller(
     <ScrollView
       testID="home-bot-faces"
@@ -173,8 +281,8 @@ function ScrollableBotFaces(props: Readonly<{ rail: boolean; accessibilityLabel:
       accessibilityLabel={props.accessibilityLabel}
       style={mask.scrollerStyle}
       contentContainerStyle={props.rail ? styles.railRow : styles.row}
-      onScroll={mask.onScroll}
-      onLayout={mask.onViewportLayout}
+      onScroll={onScroll}
+      onLayout={onLayout}
       onContentSizeChange={mask.onContentSizeChange}
       scrollEventThrottle={16}
     >

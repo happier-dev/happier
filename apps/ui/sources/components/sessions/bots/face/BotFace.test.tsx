@@ -280,6 +280,28 @@ it('draws a repeated Dither or Solid moment once: later plays reuse its pose dra
   }
 });
 
+it.each(['dither', 'solid', 'pixel'] as const)('keeps the %s face on its own canvas through moments: a moment changes the drawing, not the canvas', async (style) => {
+  // Each host canvas the renderer creates is one mount (on native, one Skia surface).
+  const created: object[] = [];
+  // The pointer perk alone (no brain, so no resting loop takes the slot): the moment's own drawing path.
+  const screen = await renderScreen(<BotFace identity={identity} style={style} size={24} mood="quiet" motion="interaction" motionMode="reactions" />,
+    { createNodeMock: node => { if (node.type !== 'canvas') return null; const host = { ...canvas }; created.push(host); return host; } });
+  try {
+    expect(created).toHaveLength(1);
+    const plays = 3;
+    for (let play = 0; play < plays; play++) {
+      pointer(screen, 'onPointerLeave', 'mouse');
+      pointer(screen, 'onPointerEnter', 'mouse');
+      for (let n = 0; n < 80; n++) driveMotionFrames(play * 4000 + n * 16, 1);
+      // The face keeps its own canvas; the one canvas a moment adds is the outgoing mouth's, for its fade.
+      expect(created.length, style).toBe(2 + play);
+    }
+    console.info('BOTFACE_CANVAS_MOUNTS', style, JSON.stringify({ initial: 1, afterThreeMoments: created.length }));
+  } finally {
+    await act(async () => { screen.unmount(); });
+  }
+});
+
 it('reacts once per activity change and never replays a reaction missed while hidden', async () => {
   const face = (mood: 'quiet' | 'working' | 'needsYou', visible = true) =>
     <BotFace identity={identity} style="pixel" size={24} mood={mood} visible={visible} motion motionMode="reactions" />;

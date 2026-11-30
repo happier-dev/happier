@@ -43,7 +43,12 @@ export function SessionsListWrapper(props: Readonly<{
     const styles = stylesheet;
     // The phone's Sessions tab opens on the Bots rail under My work (lab session-orchestration L1 phone).
     const railVisible = surfaceOwnership.visible;
-    const botsRail = React.useMemo(() => <HomeBotFaces presentation="phoneList" visible={railVisible} />, [railVisible]);
+    // Under an overlay route the rail stays painted but still: its faces move only while the list is the live surface.
+    const railAnimated = surfaceOwnership.dataActive;
+    const botsRail = React.useMemo(
+        () => <HomeBotFaces presentation="phoneList" visible={railVisible} animate={railAnimated} />,
+        [railVisible, railAnimated],
+    );
 
     return (
         <View style={styles.container}>

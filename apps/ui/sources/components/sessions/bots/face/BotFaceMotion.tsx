@@ -29,6 +29,8 @@ export type BotFaceMotionLayers = Readonly<{
   mutter: BotFaceMutter | null;
 }>;
 const STILL_LAYERS: BotFaceMotionLayers = { look: 0, smile: null, turn: null, mutter: null };
+/** The live layer outside a cross-fade: explicitly opaque, so a detached fade never leaves its last opacity behind. */
+const OPAQUE: ViewStyle = { opacity: 1 };
 /** A loop drawing's layers: the same mapping from a look as the live face's, with Dots' smile slide held still. */
 function loopLayers(look: BotFaceLook, turns: BotFaceTurnKind, slide: boolean): BotFaceMotionLayers {
   const turned = look.yaw !== 0 || look.pitch !== 0 || look.roll !== 0;
@@ -322,6 +324,8 @@ export function BotFaceMotion(props: Readonly<{
   const render = props.children;
   const loopFrame = React.useCallback((look: BotFaceLook) => render(mouths.to, null, loopLayers(look, turns, slides)),
     [render, mouths.to, turns, slides]);
+  const showsLoop = loop !== null && pose === null && !playing && mouths.from === mouths.to;
+  const fading = pose === null && mouths.from !== mouths.to;
   const markerStyle = useAnimatedStyle(() => {
     const kind = reaction.get();
     return { opacity: kind && elapsed.get() < (botFaceMoment(kind).markerAtMs ?? 0) ? 0 : 1 };
@@ -330,12 +334,13 @@ export function BotFaceMotion(props: Readonly<{
     <Animated.View ref={ref} collapsable={false} onLayout={measure} style={style}
       onPointerEnter={event => perk(event, false)} onPointerLeave={() => { hovered.current = false; }}
       onPointerDown={event => perk(event, true)}>
-    {pose ? props.children(mouths.to, { channels: pose.channels, from: mouths.from, to: mouths.to, u: pose.u }, layers)
-      : loop && !playing && mouths.from === mouths.to ? <BotFaceLoopPlayer loop={loop} seed={seed} size={size}>{loopFrame}</BotFaceLoopPlayer>
-      : mouths.from === mouths.to ? props.children(mouths.to, null, layers) : <>
-      <View style={{ position: 'absolute' }}>{props.children(mouths.from, null, layers)}</View>
-      <Animated.View style={newMouthStyle}>{props.children(mouths.to, null, layers)}</Animated.View>
-    </>}
+    {/* One keyed live layer holds the face through rest, a posed moment and a mouth cross-fade, so the drawing leaf
+        (its canvas) stays mounted; the outgoing mouth is an extra layer under it only while it fades. */}
+    {showsLoop && loop ? <BotFaceLoopPlayer key="loop" loop={loop} seed={seed} size={size}>{loopFrame}</BotFaceLoopPlayer> : null}
+    {!showsLoop && fading ? <View key="from" style={{ position: 'absolute' }}>{props.children(mouths.from, null, layers)}</View> : null}
+    {!showsLoop ? <Animated.View key="live" style={fading ? newMouthStyle : OPAQUE}>
+      {props.children(mouths.to, pose ? { channels: pose.channels, from: mouths.from, to: mouths.to, u: pose.u } : null, layers)}
+    </Animated.View> : null}
     </Animated.View>
     {props.marker ? <Animated.View pointerEvents="none" style={[{ position: 'absolute', inset: 0 }, markerStyle]}>{props.marker}</Animated.View> : null}
   </>;

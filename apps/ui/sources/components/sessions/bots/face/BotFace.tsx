@@ -86,8 +86,12 @@ export const BotFace = React.memo(function BotFace(props: BotFaceProps) {
           identity={props.identity.seed} {...motionDrawing(frame)}
           marker={props.marker}
           visible={props.visible !== false} completedAt={props.completedAt} failedAt={props.failedAt}>
-          {(mouth, moment, layers) => (moment || layers.turn) && (frame.style === 'dither' || frame.style === 'solid')
-            ? <BotFacePosed frame={frame} style={frame.style} moment={moment ?? restingMoment(mouth)} turn={layers.turn} mutter={layers.mutter} />
+          {/* A raster face is one leaf whether it rests, turns or plays a moment, so its canvas stays mounted and only
+              its drawing changes (a component-type flip here remounted the canvas on every turn and moment). */}
+          {(mouth, moment, layers) => frame.style === 'dither' || frame.style === 'solid' || frame.style === 'pixel'
+            ? (moment || layers.turn) && frame.style !== 'pixel'
+              ? <BotFacePosed frame={frame} style={frame.style} moment={moment ?? restingMoment(mouth)} turn={layers.turn} mutter={layers.mutter} />
+              : <BotFacePosed frame={{ ...frame, mood: mouth }} style={frame.style} moment={null} turn={null} look={layers.look} mutter={layers.mutter} />
             : layers.smile ? <BotFaceLayered frame={{ ...frame, mood: mouth }} smile={layers.smile} mutter={layers.mutter} />
             : <BotFaceStill frame={{ ...frame, mood: mouth }} look={layers.look} mutter={layers.mutter} />}
         </BotFaceMotion>
@@ -137,19 +141,30 @@ function stagePad(frame: Frame): number {
 }
 
 /**
- * A rail face mid-moment or turned by its brain, redrawn at its pose; it paints only when the pose visibly changes. A
- * resting turn is one of the face's few cached drawings.
+ * A moving raster face: mid-moment or turned by its brain (Dither, Solid), redrawn at its pose; at rest (`moment` null)
+ * its still list drawing, looking (Pixel) or muttering. It paints only when the drawing visibly changes, and each
+ * drawing is one of the face's cached rasters.
  */
-function BotFacePosed(props: Readonly<{ frame: Frame; style: 'dither' | 'solid'; moment: BotFaceMotionMoment; turn: BotFaceTurn | null; mutter: BotFaceMutter | null }>) {
+function BotFacePosed(props: Readonly<{
+  frame: Frame;
+  style: 'dither' | 'solid' | 'pixel';
+  moment: BotFaceMotionMoment | null;
+  turn: BotFaceTurn | null;
+  look?: -1 | 0 | 1;
+  mutter: BotFaceMutter | null;
+}>) {
   const { identity, size, monochrome, theme, dpr, mood, drawRaster } = props.frame;
   const { style, turn } = props;
+  const look = props.look ?? 0;
   const mutter = props.mutter ?? undefined;
-  const { channels, from, to, u } = props.moment;
-  const pad = stagePad(props.frame);
+  const channels = props.moment?.channels, from = props.moment?.from, to = props.moment?.to, u = props.moment?.u;
+  const pad = props.moment ? stagePad(props.frame) : 0;
   const image = React.useMemo(() => {
-    const input: BotFaceRasterInput = { identity, style, size, monochrome, theme, dpr, mood, mutter, moment: { channels, from, to, u, pad, ...(turn ? { turn } : {}) } };
+    const input: BotFaceRasterInput = channels && from && to && u !== undefined
+      ? { identity, style, size, monochrome, theme, dpr, mood, mutter, moment: { channels, from, to, u, pad, ...(turn ? { turn } : {}) } }
+      : { identity, style, size, monochrome, theme, dpr, mood, ...(look ? { look } : {}), ...(mutter !== undefined ? { mutter } : {}) };
     return drawRaster(input);
-  }, [identity, style, size, monochrome, theme, dpr, mood, mutter, channels, from, to, u, pad, turn, drawRaster]);
+  }, [identity, style, size, monochrome, theme, dpr, mood, mutter, look, channels, from, to, u, pad, turn, drawRaster]);
   const frame = props.frame;
   return (
     <View style={{ width: frame.size, height: frame.size }}>
