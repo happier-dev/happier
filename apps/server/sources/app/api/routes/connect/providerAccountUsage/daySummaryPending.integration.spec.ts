@@ -85,7 +85,7 @@ it('reader coverage retains summary prefixes while reporting pending and unsumma
             expect(await writeProviderAccountUsageDaySummary({ accountId: account.id, value: {
                 recordId: first.recordId, dayStartAtMs, payload: { v: 1, coverage: pending.missingDays[index]!.coverage,
                     content: { t: 'plain', v: buildProviderAccountUsageDaySummaryV1({ recordId: first.recordId, dayStartAtMs, snapshots: [snapshot] }) } },
-            } }, tx)).toBe(true);
+            } }, tx)).toBe('written');
         }
         expect((await pruneProviderAccountUsageSummaryDetail({ accountId: account.id, recordId: first.recordId,
             dayStartAtMs: start, cutoff: new Date(start + dayMs), limit: 1, dryRun: false }, tx)).deleted).toBe(1);
@@ -166,7 +166,7 @@ it('clock-bound backfill selects legacy summaries even after their exact detail 
                 recordId: first.recordId, dayStartAtMs, payload: { v: 1, coverage: pending.missingDays[index]!.coverage,
                     ...(index === 2 ? { clockBoundsVersion: 1 as const } : {}),
                     content: { t: 'plain', v: buildProviderAccountUsageDaySummaryV1({ recordId: first.recordId, dayStartAtMs, snapshots: [snapshot] }) } },
-            } }, tx)).toBe(true);
+            } }, tx)).toBe('written');
         }
         expect((await pruneProviderAccountUsageSummaryDetail({ accountId: account.id, recordId: first.recordId,
             dayStartAtMs: start, cutoff: new Date(start + dayMs), limit: 1, dryRun: false }, tx)).deleted).toBe(1);
@@ -183,7 +183,7 @@ it('clock-bound backfill selects legacy summaries even after their exact detail 
             expect(await writeProviderAccountUsageDaySummary({ accountId: account.id, value: {
                 recordId: first.recordId, dayStartAtMs: day.dayStartAtMs,
                 payload: { ...previous.payload, coverage: day.coverage, clockBoundsVersion: 1 },
-            } }, tx)).toBe(true);
+            } }, tx)).toBe('written');
         }
         expect(await readProviderAccountUsageDaySummaries({ ...query, requireClockBounds: true }, tx)).toEqual({ summaries: [], missingDays: [] });
     });
@@ -207,10 +207,10 @@ it('accepted observations own pending days, exact publication clears them and em
         const payload = { v: 1 as const, coverage: missing.missingDays[0]!.coverage,
             content: { t: 'plain' as const, v: buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs, snapshots: [snapshot] }) } };
         expect(await writeProviderAccountUsageDaySummary({ accountId: account.id,
-            value: { recordId: snapshot.recordId, dayStartAtMs, payload: { ...payload, coverage: { observationCount: 0, frontier: null } } } }, tx)).toBe(false);
+            value: { recordId: snapshot.recordId, dayStartAtMs, payload: { ...payload, coverage: { observationCount: 0, frontier: null } } } }, tx)).toBe('summary_conflict');
         expect(await metadata(tx)).toMatchObject({ daySummaryPendingDays: [dayStartAtMs] });
         expect(await writeProviderAccountUsageDaySummary({ accountId: account.id,
-            value: { recordId: snapshot.recordId, dayStartAtMs, payload } }, tx)).toBe(true);
+            value: { recordId: snapshot.recordId, dayStartAtMs, payload } }, tx)).toBe('written');
     });
     expect(await metadata()).toMatchObject({ daySummaryPendingDays: [] });
     const history = await db.providerAccountUsageHistory.findMany({ where: { accountId: account.id } });

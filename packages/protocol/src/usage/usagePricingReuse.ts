@@ -1,9 +1,45 @@
+import { computeCanonicalDomainSeparatedHexDigest, computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { UsageObservationTokens, UsagePricingPopulation } from './usageAnalyticsContracts.js';
 import type { UsageModelCostEstimate } from './usageCost.js';
 import type { UsageCostMode, UsageSelectedCostBasis } from './usageCostFacts.js';
-import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
+import { bundledUsageModelPriceCatalog, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
 import { restoreUsageMoneyProvenance, serializeUsageMoneyProvenance, type SerializedUsageMoneyProvenance } from './usageMoney.js';
+
+const retainedCatalogDigests = new WeakMap<UsageModelPriceCatalog, string | null>();
+
+/** Freeze a freshly owned catalog so repeated pricing can share its exact fingerprint. */
+export function retainUsageModelPriceCatalog(catalog: UsageModelPriceCatalog): UsageModelPriceCatalog {
+    if (retainedCatalogDigests.has(catalog)) return catalog;
+    for (const tariff of Object.values(catalog.models)) Object.freeze(tariff);
+    Object.freeze(catalog.models);
+    Object.freeze(catalog.provenance);
+    Object.freeze(catalog);
+    retainedCatalogDigests.set(catalog, null);
+    return catalog;
+}
+
+function captureCatalogDigest(catalog: UsageModelPriceCatalog): () => string {
+    if (catalog === bundledUsageModelPriceCatalog) retainUsageModelPriceCatalog(catalog);
+    if (!retainedCatalogDigests.has(catalog)) {
+        // Preserve the old capture's getters, optional fields and point-in-time values.
+        const serialized = JSON.stringify(catalog);
+        return () => computeSha256HexDigest(canonicalPriceInput(serialized));
+    }
+    return () => {
+        let digest = retainedCatalogDigests.get(catalog);
+        if (typeof digest !== 'string') {
+            digest = computeSha256HexDigest(canonicalPriceInput(JSON.stringify(catalog)));
+            retainedCatalogDigests.set(catalog, digest);
+        }
+        return digest;
+    };
+}
+
+function canonicalPriceInput(serialized: string): string {
+    return createCanonicalJsonSigningInput(JSON.parse(serialized));
+}
 
 type SavedEstimate = Readonly<{ value: UsageModelCostEstimate | null;
     money?: SerializedUsageMoneyProvenance; breakdownMoney?: SerializedUsageMoneyProvenance }>;
@@ -47,12 +83,15 @@ function restoreEstimate(saved: SavedEstimate): UsageModelCostEstimate | null {
 /** One read reuses exact tariffs and calendar selections from a previous JSON-restored projection. */
 export function createUsagePricingReuse(catalog: UsageModelPriceCatalog, overrides: UsageModelPriceOverridesV1,
     mode: UsageCostMode, previous?: UsagePricingReuseCheckpoint): UsagePricingReuse {
-    const priceInputs = JSON.stringify([catalog, overrides, mode]);
-    let reusesPreviousPriceInputs = false;
-    if (previous?.v === 1 && typeof previous.priceInputs === 'string' && Array.isArray(previous.estimates)) {
-        try { reusesPreviousPriceInputs = sameStrictJsonValue(JSON.parse(previous.priceInputs), JSON.parse(priceInputs)); }
-        catch { /* An obsolete private checkpoint is a cache miss. */ }
-    }
+    const readCatalogDigest = captureCatalogDigest(catalog);
+    const serializedSelection = JSON.stringify([overrides, mode]);
+    let priceInputs: string | undefined;
+    const readPriceInputs = () => priceInputs ??= computeCanonicalDomainSeparatedHexDigest('usage-pricing-inputs-v1', [
+        readCatalogDigest(), canonicalPriceInput(serializedSelection),
+    ]);
+    // Older full-JSON inputs fall through to the existing one-time reprice.
+    const reusesPreviousPriceInputs = previous?.v === 1 && Array.isArray(previous.estimates)
+        && previous.priceInputs === readPriceInputs();
     const saved = new Map(reusesPreviousPriceInputs ? previous!.estimates : []);
     const used = new Map<string, UsageModelCostEstimate | null>();
     const previousCalendar = reusesPreviousPriceInputs ? previous!.calendar : undefined;
@@ -103,7 +142,7 @@ export function createUsagePricingReuse(catalog: UsageModelPriceCatalog, overrid
             return selected;
         },
         snapshot() {
-            return { v: 1, priceInputs, ...(targets.size > 0 ? { calendar: {
+            return { v: 1, priceInputs: readPriceInputs(), ...(targets.size > 0 ? { calendar: {
                 populations: Object.fromEntries([...populations].map(([key, input]) => [key, input.population])),
                 targets: Object.fromEntries(targets) } } : {}), estimates: [...used].map(([key, value]) => [key, { value,
                 ...(value ? { money: serializeUsageMoneyProvenance(value),

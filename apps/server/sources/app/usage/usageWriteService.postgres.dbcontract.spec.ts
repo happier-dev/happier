@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
-import { recordUsageEvent } from './usageWriteService';
+import type { Tx } from '@/storage/inTx';
+import { deleteNativeUsageHistory, recordUsageEvent } from './usageWriteService';
 import { UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
 import { writeProviderAccountUsageRecordWithPolicy } from '@/app/api/routes/connect/providerAccountUsage/routeWritePolicy';
@@ -63,6 +64,91 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
         console.log(JSON.stringify({ boundary: 'postgresql-native-witness', statements: statements.length,
             usageSelectColumns: usageSelect?.query.match(/SELECT ([\s\S]*?) FROM/)?.[1] ?? null,
             candidateRows: 1, bodyBytesRead: 0 }));
+    });
+
+    it('deletes a native root above the PostgreSQL bind ceiling and keeps sibling roots', async () => {
+        const machineId = randomUUID();
+        const sourceRootKey = randomUUID();
+        const count = 32_768;
+        await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
+        const subject = { kind: 'native', machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            sourceRootKey, nativeSessionKey: randomUUID() };
+        await db.$executeRaw`
+            INSERT INTO "UsageEvent" ("id", "accountId", "machineId", "observedAt", "updatedAt", "agentId", "source", "scope", "metadata")
+            SELECT ${machineId} || '-' || n, ${accountId}, ${machineId}, NOW(), NOW(), 'codex', 'codex-native', 'turn_delta',
+                CASE WHEN n <= ${count} THEN CAST(${JSON.stringify({ captureOrigin: 'native', accountingSubject: subject })} AS jsonb)
+                    ELSE CAST(${JSON.stringify({ captureOrigin: 'native', accountingSubject: { ...subject, sourceRootKey: 'sibling' } })} AS jsonb) END
+            FROM generate_series(1, ${count + 1}::int) AS n
+        `;
+        statements.length = 0;
+        await expect(deleteNativeUsageHistory(accountId, { machineId, sourceRootKey })).resolves.toEqual({ ok: true, deletedEventCount: count });
+        const deletes = statements.filter(event => /^DELETE\b/i.test(event.query.trimStart()) && event.query.includes('"UsageEvent"'));
+        expect(deletes.length).toBeGreaterThan(1);
+        expect(Math.max(...deletes.map(event => event.query.match(/\$\d+/g)?.length ?? 0))).toBeLessThanOrEqual(999);
+        expect(await db.usageEvent.count({ where: { accountId, machineId } })).toBe(1);
+    }, 120_000);
+
+    it('refreshes only the native history removed by each overlapping delete', async () => {
+        const machineId = randomUUID();
+        const sourceRootKey = randomUUID();
+        const team = await db.team.create({ data: { name: 'Native history overlap' } });
+        const broad = { machineId, sourceRootKey };
+        const firstObservedAt = 100;
+        try {
+            await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
+            const resources = await Promise.all(['first', 'second'].map(displayName => db.teamCredentialResource.create({ data: {
+                teamId: team.id, custodianAccountId: accountId, displayName, sourceBindingJson: '{}',
+                disclosureCeiling: 'brokered_only', sessionUsePolicy: 'team_context_required', allMembersDeliveryMode: 'brokered',
+            } })));
+            await db.usageEvent.createMany({ data: resources.map((resource, index) => ({
+                accountId, machineId, observedAt: new Date(firstObservedAt + index), agentId: 'codex',
+                source: 'codex-native', scope: 'turn_delta', teamCredentialResourceId: resource.id,
+                metadata: { captureOrigin: 'native', accountingSubject: { kind: 'native', machineId, sourceRootKey,
+                    agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, nativeSessionKey: randomUUID() } },
+            })) });
+            const refreshedResources = () => statements
+                .filter(event => /^SELECT\b/i.test(event.query.trimStart()) && event.query.includes('"TeamCredentialResource"'))
+                .flatMap(event => JSON.parse(event.params) as string[]);
+            const transaction = db.$transaction;
+            let overlapped = false;
+            db.$transaction = new Proxy(transaction, { apply(target, receiver, [run, options]) {
+                const observe = (tx: Tx) => run(new Proxy(tx, { get(storage, property, txReceiver) {
+                    if (property !== 'usageEvent') return Reflect.get(storage, property, txReceiver);
+                    return new Proxy(storage.usageEvent, { get(events, member, delegateReceiver) {
+                        if (member !== 'findMany') return Reflect.get(events, member, delegateReceiver);
+                        return async (args: Parameters<typeof events.findMany>[0]) => {
+                            const rows = await events.findMany(args);
+                            if (!overlapped && args?.select?.metadata) {
+                                overlapped = true;
+                                expect(rows).toHaveLength(2);
+                                statements.length = 0;
+                                const narrow = { ...broad, dateRange: { startMs: firstObservedAt, endMs: firstObservedAt } };
+                                await expect(deleteNativeUsageHistory(accountId, narrow))
+                                    .resolves.toEqual({ ok: true, deletedEventCount: 1 });
+                                expect(refreshedResources()).toContain(resources[0]!.id);
+                                statements.length = 0;
+                            }
+                            return rows;
+                        };
+                    } });
+                } }));
+                return Reflect.apply(target, receiver, [observe, options]);
+            } });
+            try {
+                await expect(deleteNativeUsageHistory(accountId, broad)).resolves.toEqual({ ok: true, deletedEventCount: 1 });
+            } finally {
+                db.$transaction = transaction;
+            }
+            expect(overlapped).toBe(true);
+            expect(refreshedResources()).toContain(resources[1]!.id);
+            expect(refreshedResources(), 'the broader delete must not refresh the narrower delete’s resource')
+                .not.toContain(resources[0]!.id);
+            expect(await db.usageEvent.count({ where: { accountId, machineId } })).toBe(0);
+        } finally {
+            await db.usageEvent.deleteMany({ where: { accountId, machineId } });
+            await db.teamCredentialResource.deleteMany({ where: { teamId: team.id } });
+            await db.team.delete({ where: { id: team.id } });
+        }
     });
 
     it('lets an Account writer commit during a material usage write without serialization retries or a second parent update', async () => {

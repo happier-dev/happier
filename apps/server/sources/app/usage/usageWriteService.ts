@@ -14,6 +14,7 @@ import { afterTx, inTx, TransactionReplayRequiredError, type Tx } from "@/storag
 import { db } from "@/storage/db";
 import { requireDbProviderFromEnv } from "@/storage/prisma";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AsyncLock } from "@/utils/runtime/lock";
 import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, legacyUsageReportCanonicalOrder, readLegacyUsageReportKey } from "./legacyUsageReportSchema";
 import {
@@ -661,28 +662,35 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
             where: { accountId, machineId: request.machineId, observedAt: {
                 ...(request.dateRange?.startMs !== undefined ? { gte: new Date(request.dateRange.startMs) } : {}),
                 ...(request.dateRange?.endMs !== undefined ? { lte: new Date(request.dateRange.endMs) } : {}),
-            } },
+            }, AND: [
+                { metadata: jsonPathEquals(['captureOrigin'], 'native') },
+                { metadata: jsonPathEquals(['accountingSubject', 'sourceRootKey'], request.sourceRootKey) },
+            ] },
             select: { id: true, metadata: true, sessionId: true, teamCredentialResourceId: true, observedAt: true },
         });
-        const ids = candidates.filter(({ metadata }) => {
+        const matched = candidates.flatMap(({ metadata, ...row }) => {
             const subject = readStoredNativeSubject(metadata);
-            return subject?.machineId === request.machineId && subject.sourceRootKey === request.sourceRootKey && metadata && typeof metadata === 'object' && Reflect.get(metadata, 'captureOrigin') === 'native';
-        }).map(({ id }) => id);
-        const deleted = ids.length ? await tx.usageEvent.deleteMany({ where: { accountId, id: { in: ids } } }) : { count: 0 };
-        if (deleted.count > 0) await refreshTeamCredentialUsageCountersInTx(tx, {
-            resourceIds: candidates.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),
-            sessionIds: candidates.flatMap(row => {
-                const sessionId = row.sessionId ?? readStoredNativeSubject(row.metadata)?.linkedSessionId;
-                return sessionId ? [sessionId] : [];
-            }),
-            changedObservedAts: candidates.map(row => row.observedAt),
+            if (subject?.machineId !== request.machineId || subject.sourceRootKey !== request.sourceRootKey) return [];
+            return [{ ...row, sessionId: row.sessionId ?? subject.linkedSessionId }];
         });
-        if (deleted.count > 0) afterTx(tx, () => eventRouter.emitEphemeral({
+        if (matched.length === 0) return { ok: true, deletedEventCount: 0 };
+        for (const chunk of portableQueryChunks({ values: matched, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const result = await tx.usageEvent.deleteMany({ where: { accountId, id: { in: chunk.map(row => row.id) } } });
+            // A competing delete changed the selection. Roll back every chunk and
+            // reselect so the refresh scope contains only rows this attempt deleted.
+            if (result.count !== chunk.length) throw new TransactionReplayRequiredError('usage-native-delete-overlap');
+        }
+        await refreshTeamCredentialUsageCountersInTx(tx, {
+            resourceIds: matched.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),
+            sessionIds: matched.flatMap(row => row.sessionId ? [row.sessionId] : []),
+            changedObservedAts: matched.map(row => row.observedAt),
+        });
+        afterTx(tx, () => eventRouter.emitEphemeral({
             userId: accountId,
             payload: buildUsageEphemeral(null, 'native_history_deleted', { total: 0 }, { total: 0 }, undefined, { sessionId: null }),
             recipientFilter: { type: 'user-scoped-only' },
         }));
-        return { ok: true, deletedEventCount: deleted.count };
+        return { ok: true, deletedEventCount: matched.length };
     });
 }
 
@@ -1404,10 +1412,15 @@ export async function recordLegacyUsageReport(
 
         const previousData = LegacyUsageReportDataSchema.safeParse(previous?.data);
         if (previous && previousData.success) {
-            const bridges = await tx.usageEvent.findMany({
-                where: { accountId, sessionId, source: 'legacy_usage_report' }, select: { metadata: true },
+            const scope = { accountId, sessionId, source: 'legacy_usage_report' } as const;
+            const bridge = await tx.usageEvent.findFirst({
+                where: { ...scope, metadata: jsonPathEquals(['legacyKey'], key) }, select: { id: true },
             });
-            if (!bridges.some((bridge) => readLegacyUsageReportKey(bridge.metadata) === key)) {
+            // Early bridge rows could contain a JSON string instead of a JSON object.
+            const stringBridges = bridge ? [] : await tx.usageEvent.findMany({
+                where: { ...scope, metadata: { string_contains: '' } }, select: { metadata: true },
+            });
+            if (!bridge && !stringBridges.some(row => readLegacyUsageReportKey(row.metadata) === key)) {
                 // A retained predecessor counter predates the append-only bridge.
                 // Preserve it before writing the next delta; queries then retire
                 // the raw-format read adapter for this key rather than add both.

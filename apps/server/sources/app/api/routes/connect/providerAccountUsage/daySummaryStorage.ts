@@ -1,8 +1,9 @@
 import type { Prisma } from '@prisma/client';
+import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { getDbProviderFromEnv, prismaRuntime, type TransactionClient } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS, StoredProviderAccountUsageDaySummaryV1Schema,
-    PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
+    PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, matchesProviderAccountUsageDaySummaryIdentityV1,
     type StoredProviderAccountUsageDaySummaryV1,
     type ProviderAccountUsageDaySummaryReadV1Schema, type ProviderAccountUsageDaySummaryResponseV1Schema,
     type ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -181,17 +182,39 @@ async function lockSummary(key: ProviderAccountUsageDayKey, storage: SummaryStor
         data: { dayStartAt: new Date(key.dayStartAtMs) } });
 }
 
-export async function writeProviderAccountUsageDaySummary(params: Readonly<{ accountId: string; value: Write }>, storage: SummaryStorage): Promise<boolean> {
-    const key = { accountId: params.accountId, recordId: params.value.recordId, dayStartAtMs: params.value.dayStartAtMs };
+/** Validate the stored envelope for this day and preserve the Account's admitted content mode. */
+export function daySummaryContentMatches(payload: StoredProviderAccountUsageDaySummaryV1,
+    recordId: string, dayStartAtMs: number, mode: 'plain' | 'encrypted'): boolean {
+    return mode === 'plain' ? payload.content.t === 'plain'
+        && matchesProviderAccountUsageDaySummaryIdentityV1(payload.content.v, { recordId, dayStartAtMs })
+        : payload.content.t === 'encrypted' && isAccountScopedBlobCiphertextForKind({
+            kind: 'provider_account_usage_day_summary', ciphertext: payload.content.c,
+        });
+}
+
+export async function writeProviderAccountUsageDaySummary(params: Readonly<{ accountId: string; value: Write }>,
+    storage: SummaryStorage): Promise<'written' | 'noop' | 'summary_conflict'> {
+    const { value } = params;
+    const key = { accountId: params.accountId, recordId: value.recordId, dayStartAtMs: value.dayStartAtMs };
     await lockProviderAccountUsageCurrentRecord(key, storage);
-    await lockSummary(key, storage);
+    const dayStartAt = new Date(key.dayStartAtMs);
+    const where = { accountId_recordId_dayStartAt: { accountId: key.accountId, recordId: key.recordId, dayStartAt } };
     const coverage = await readProviderAccountUsageHistoryCoverage(dayWhere(key), storage);
-    if (!sameProviderAccountUsageHistoryCoverage(params.value.payload.coverage, coverage)) return false;
-    const data = { accountId: key.accountId, recordId: key.recordId, dayStartAt: new Date(key.dayStartAtMs), payload: params.value.payload as Prisma.InputJsonValue };
-    await storage.providerAccountUsageDaySummary.upsert({ where: { accountId_recordId_dayStartAt: {
-        accountId: key.accountId, recordId: key.recordId, dayStartAt: data.dayStartAt } }, create: data, update: { payload: data.payload } });
+    if (!sameProviderAccountUsageHistoryCoverage(value.payload.coverage, coverage)) return 'summary_conflict';
+    const row = await storage.providerAccountUsageDaySummary.findUnique({ where, select: { payload: true } });
+    const retained = row && StoredProviderAccountUsageDaySummaryV1Schema.safeParse(row.payload);
+    // The current-record lock serializes accepted history, replacement and retention.
+    // Another producer may seal the same coverage with different ciphertext.
+    if (retained?.success && retained.data.encoding === value.payload.encoding
+        && retained.data.clockBoundsVersion === value.payload.clockBoundsVersion
+        && sameProviderAccountUsageHistoryCoverage(retained.data.coverage, coverage)
+        && daySummaryContentMatches(retained.data, key.recordId, key.dayStartAtMs, value.payload.content.t)) return 'noop';
+
+    await lockSummary(key, storage);
+    const data = { accountId: key.accountId, recordId: key.recordId, dayStartAt, payload: value.payload as Prisma.InputJsonValue };
+    await storage.providerAccountUsageDaySummary.upsert({ where, create: data, update: { payload: data.payload } });
     await clearProviderAccountUsagePendingDay(key, storage);
-    return true;
+    return 'written';
 }
 
 export async function readExpiredProviderAccountUsageSummaryDays(params: Readonly<{ cutoff: Date; limit: number; after?: ProviderAccountUsageDayKey }>, storage: SummaryStorage) {

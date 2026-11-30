@@ -81,15 +81,34 @@ describe('qualified usage day summaries', () => {
             expect(secondPublication).toBeGreaterThan(firstPublication);
             const summary = buildProviderAccountUsageDaySummaryV1({ recordId: first.recordId, dayStartAtMs: firstDay, snapshots: [first] });
             const retained = await db.providerAccountUsageHistory.findFirstOrThrow({ where: { accountId: account.id, observedAt: new Date(first.fetchedAtMs) }, select: { id: true } });
-            const summaryReply = await app.inject({ method: 'PUT', url: `${accepted}/day-summaries`, headers, payload: {
+            const writeSummary = () => app.inject({ method: 'PUT', url: `${accepted}/day-summaries`, headers, payload: {
                 recordId: first.recordId, dayStartAtMs: firstDay, payload: { v: 1, coverage: { observationCount: 1,
                     frontier: { id: retained.id, observedAtMs: first.fetchedAtMs } }, content: { t: 'plain', v: summary } },
             } });
+            const summaryReply = await writeSummary();
             expect(summaryReply.statusCode, summaryReply.body).toBe(200);
+            expect(summaryReply.json()).toEqual({ success: true });
             const rewritten = await read(coalesced.nextCursor);
             expect(readProviderAccountUsageDayChangeV1(rewritten.changes)).toEqual({ recordId: first.recordId, dayStartAtMs: firstDay,
                 afterCursor: coalesced.nextCursor, throughCursor: rewritten.nextCursor,
                 publication: { kind: 'summary', afterCursor: coalesced.nextCursor } });
+
+            await db.$executeRaw`CREATE TEMP TABLE summary_payload_updates (written INT)`;
+            await db.$executeRaw`CREATE TEMP TRIGGER count_summary_payload_update
+                AFTER UPDATE OF payload ON ProviderAccountUsageDaySummary
+                BEGIN INSERT INTO summary_payload_updates VALUES (1); END`;
+            try {
+                const replay = await writeSummary();
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toEqual(summaryReply.json());
+                const changes = await read(rewritten.nextCursor);
+                const updates = await db.$queryRaw<Array<{ written: number }>>`SELECT written FROM summary_payload_updates`;
+                expect({ payloadWrites: updates.length, cursorDelta: changes.nextCursor - rewritten.nextCursor, changes: changes.changes.length })
+                    .toEqual({ payloadWrites: 0, cursorDelta: 0, changes: 0 });
+            } finally {
+                await db.$executeRaw`DROP TRIGGER count_summary_payload_update`;
+                await db.$executeRaw`DROP TABLE summary_payload_updates`;
+            }
         });
     });
 

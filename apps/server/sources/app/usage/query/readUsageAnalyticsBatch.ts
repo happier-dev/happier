@@ -1,7 +1,7 @@
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { prepareUsageAnalyticsProjectionSteps, type UsageAnalyticsProjectionContext, type UsageAnalyticsSnapshot } from '../usageQueryService';
-import { captureUsageModelPriceCatalog, captureUsageModelPriceCatalogInTx, resolveCapturedUsageModelPriceCatalog } from '../usageModelPriceCatalog';
+import { captureUsageModelPriceCatalog, resolveCapturedUsageModelPriceCatalog } from '../usageModelPriceCatalog';
 import { hasUsageMessageCountDemand, loadUsageMessageCountsBySessionInTx } from './loadUsageMessageStatsForQuery';
 import { createUsageAnalyticsReplayPreparation, prepareUsageAnalyticsSnapshot, projectUsageAnalyticsPopulationSteps,
     type UsageAnalyticsPopulation, type UsageAnalyticsReplayPreparation } from './projectUsageAnalyticsPopulation';
@@ -116,9 +116,10 @@ async function captureUsageBatchMessageCountsInTx(tx: Tx, accountId: string, que
     return counts;
 }
 
-async function captureUsageBatchSupportInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[]) {
+async function captureUsageBatchSupportInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
+    priceCapture: Promise<CapturedUsageModelPriceCatalog>) {
     const [priceCatalog, counts] = await Promise.all([
-        captureUsageModelPriceCatalogInTx(tx), captureUsageBatchMessageCountsInTx(tx, accountId, queries),
+        priceCapture, captureUsageBatchMessageCountsInTx(tx, accountId, queries),
     ]);
     return { priceCatalog, counts };
 }
@@ -156,7 +157,8 @@ export async function captureUsageAnalyticsBatch(accountId: string, queries: rea
     }
     const summaryQuery = selectUsageActivitySummaryQuery(queries, deliveryDemand);
     if (summaryQuery) {
-        const summaryCapture = inReadSnapshot(tx => captureUsageActivitySummaryInTx(tx, accountId, summaryQuery));
+        const summaryCapture = inReadSnapshot(tx => captureUsageActivitySummaryInTx(tx, accountId, summaryQuery,
+            captureUsageModelPriceCatalog(tx)));
         const remaining = queries.filter(query => query !== summaryQuery);
         if (!remaining.length) {
             const activitySummary = await summaryCapture;
@@ -165,14 +167,20 @@ export async function captureUsageAnalyticsBatch(accountId: string, queries: rea
         }
         // The summary's witness snapshot never encloses another population's full accounting read.
         const [activitySummary, captured] = await Promise.all([
-            summaryCapture, captureUsageAnalyticsBatch(accountId, remaining, isReaderClosed),
+            summaryCapture,
+            capturePostgresUsageBatch(accountId, remaining, summaryCapture.then(summary => summary.snapshot.priceCatalog), isReaderClosed),
         ]);
         captured.snapshots.set(getUsageAnalyticsQueryRequestKey(summaryQuery), activitySummary.snapshot);
         return { ...captured, activitySummary };
     }
+    return capturePostgresUsageBatch(accountId, queries, captureUsageModelPriceCatalog(), isReaderClosed);
+}
+
+async function capturePostgresUsageBatch(accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
+    priceCapture: Promise<CapturedUsageModelPriceCatalog>, isReaderClosed?: () => boolean): Promise<UsageAnalyticsBatchSnapshot> {
     const [packed, priceCatalog, counts] = await Promise.all([
         queries.length ? inReadSnapshot(tx => readPackedUsageAccountingRows(tx, accountId, queries), { singleStatementRead: true }) : [],
-        captureUsageModelPriceCatalog(),
+        priceCapture,
         // Only publication/count demand needs a composing read snapshot.
         queries.some(hasUsageMessageCountDemand)
             ? inReadSnapshot(tx => captureUsageBatchMessageCountsInTx(tx, accountId, queries))
@@ -190,20 +198,23 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     isReaderClosed?: () => boolean,
     deliveryDemand?: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries' | 'sessionQueries'>): Promise<UsageAnalyticsBatchSnapshot> {
     const summaryQuery = selectUsageActivitySummaryQuery(queries, deliveryDemand);
+    const priceCapture = captureUsageModelPriceCatalog(tx);
     if (summaryQuery) {
-        const activitySummary = await captureUsageActivitySummaryInTx(tx, accountId, summaryQuery);
-        const remaining = queries.filter(query => query !== summaryQuery);
-        const captured = remaining.length === 0 ? { snapshots: new Map<string, UsageAnalyticsSnapshot>(),
-            priceCatalog: activitySummary.snapshot.priceCatalog }
-            : await captureUsageAnalyticsBatchInTx(tx, accountId, remaining, isReaderClosed);
+        const activitySummary = await captureUsageActivitySummaryInTx(tx, accountId, summaryQuery, priceCapture);
+        const captured = await captureUsageBatchRowsInTx(tx, accountId, queries.filter(query => query !== summaryQuery),
+            priceCapture, isReaderClosed);
         captured.snapshots.set(getUsageAnalyticsQueryRequestKey(summaryQuery), activitySummary.snapshot);
         return { ...captured, activitySummary };
     }
-    if (queries.length === 0) return { snapshots: new Map<string, UsageAnalyticsSnapshot>(),
-        priceCatalog: await captureUsageModelPriceCatalogInTx(tx) };
+    return captureUsageBatchRowsInTx(tx, accountId, queries, priceCapture, isReaderClosed);
+}
+
+async function captureUsageBatchRowsInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
+    priceCapture: Promise<CapturedUsageModelPriceCatalog>, isReaderClosed?: () => boolean): Promise<UsageAnalyticsBatchSnapshot> {
+    if (queries.length === 0) return { snapshots: new Map<string, UsageAnalyticsSnapshot>(), priceCatalog: await priceCapture };
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') {
         const [captured, support] = await Promise.all([
-            loadUsageAccountingRowsForQuery(tx, accountId, queries), captureUsageBatchSupportInTx(tx, accountId, queries),
+            loadUsageAccountingRowsForQuery(tx, accountId, queries), captureUsageBatchSupportInTx(tx, accountId, queries, priceCapture),
         ]);
         return assemblePostgresUsageBatch(captured, queries, support, isReaderClosed);
     }
@@ -220,7 +231,7 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     const [events, legacyReports, support] = await Promise.all([
         readEvents(),
         loadRetainedLegacyUsageReports(tx, accountId, range),
-        captureUsageBatchSupportInTx(tx, accountId, queries),
+        captureUsageBatchSupportInTx(tx, accountId, queries, priceCapture),
     ]);
     const { priceCatalog, counts } = support;
     if (isReaderClosed?.()) throw new Error('Usage reader closed');

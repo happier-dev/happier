@@ -2,7 +2,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { eventRouter } from "@/app/events/eventRouter";
 import { register } from "@/app/monitoring/metrics/registry";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
+import type { Prisma } from "@prisma/client";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { recordLegacyUsageReport, recordUsageEvent } from "./usageWriteService";
 import { UsageEventIngestRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol';
@@ -498,6 +499,49 @@ describe("usageWriteService", () => {
                 }),
             ]),
         );
+    });
+
+    it.each([false, true])('limits transferred legacy bridge metadata (retained string: %s)', async stringMetadata => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const report = { accountId: account.id, sessionId: null, key: 'known-bridge',
+            tokens: { total: 12, input: 12 }, cost: { total: 0.12 } };
+        const created = await recordLegacyUsageReport(report);
+        if (!created.ok || !created.usageEventId) throw new Error('Expected the real initial bridge');
+        if (stringMetadata) {
+            const row = await db.usageEvent.findUniqueOrThrow({ where: { id: created.usageEventId } });
+            await db.usageEvent.update({ where: { id: row.id }, data: { metadata: JSON.stringify(row.metadata) } });
+        }
+        await db.usageEvent.createMany({ data: Array.from({ length: 20 }, (_, index) => ({
+            accountId: account.id, observedAt: new Date(index + 1), agentId: 'legacy',
+            source: 'legacy_usage_report', scope: 'unknown', metadata: { legacyKey: `other-${index}` },
+        })) });
+
+        let metadataRows = 0;
+        const originalTransaction = db.$transaction;
+        db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, [run, ...options]) {
+            if (typeof run !== 'function') return Reflect.apply(target, receiver, [run, ...options]);
+            return Reflect.apply(target, receiver, [(tx: Tx) => run(new Proxy(tx, { get(transaction, property, txReceiver) {
+                if (property !== 'usageEvent') return Reflect.get(transaction, property, txReceiver);
+                return new Proxy(transaction.usageEvent, { get(events, method, eventsReceiver) {
+                    if (method !== 'findMany') return Reflect.get(events, method, eventsReceiver);
+                    return async (args: Prisma.UsageEventFindManyArgs) => {
+                        const rows = await events.findMany(args);
+                        if (args.select?.metadata && args.where?.source === 'legacy_usage_report') metadataRows += rows.length;
+                        return rows;
+                    };
+                } });
+            } })), ...options]);
+        } });
+        try {
+            await expect(recordLegacyUsageReport({ ...report, tokens: { total: 15, input: 15 } }))
+                .resolves.toMatchObject({ ok: true, changed: true, usageEventId: expect.any(String) });
+        } finally {
+            db.$transaction = originalTransaction;
+        }
+        const query = UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day' });
+        expect((await queryUsageAnalytics(account.id, query)).totals.tokens.total).toBe(15);
+        expect(await db.usageEvent.count({ where: { accountId: account.id, source: 'legacy_usage_report' } })).toBe(22);
+        expect(metadataRows).toBe(stringMetadata ? 1 : 0);
     });
 
     it("writes sessionless legacy usage reports into the append-only ledger", async () => {

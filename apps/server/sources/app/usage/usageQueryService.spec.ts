@@ -298,7 +298,7 @@ describe('captured usage query projection', () => {
                 await projectUsageAnalyticsBatch(capture(), [query], true, true, undefined, input), input, false));
             const coverage = await new Promise<import('node:inspector').Profiler.TakePreciseCoverageReturnType>((resolve, reject) =>
                 inspector.post('Profiler.takePreciseCoverage', (error, result) => error ? reject(error) : resolve(result)));
-            prices = coverage.result.filter(script => script.url.includes('usageCost.'))
+            prices = coverage.result.filter(script => script.url.includes('usageCostProjection.'))
                 .flatMap(script => script.functions).filter(fn => fn.functionName === 'priceUsageObservation')
                 .reduce((count, fn) => count + fn.ranges[0]!.count, 0);
             const calls = (file: string, name: string) => coverage.result.filter(script => script.url.includes(file))

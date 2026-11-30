@@ -14,7 +14,7 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { repriceUsageAnalyticsSummary } from './usageSummary.js';
 import { buildUsagePricedProjectionSteps } from './usagePricingPopulation.js';
 import { usageModelCostOperandKey, type UsagePricingReuse } from './usagePricingReuse.js';
-export { createUsagePricingReuse, type UsagePricingReuse, type UsagePricingReuseCheckpoint } from './usagePricingReuse.js';
+export { createUsagePricingReuse, retainUsageModelPriceCatalog, type UsagePricingReuse, type UsagePricingReuseCheckpoint } from './usagePricingReuse.js';
 export { projectUsageAnalyticsSummary, projectUsageAnalyticsSummarySteps } from './usageSummary.js';
 export { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, readUsageContributionProjection,
     encodeUsageAnalyticsBatchDelivery, readUsageContributionEncoding,

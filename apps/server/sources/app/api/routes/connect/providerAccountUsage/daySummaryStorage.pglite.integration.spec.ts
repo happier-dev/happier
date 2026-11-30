@@ -60,17 +60,17 @@ describe('usage day summaries PostgreSQL storage', () => {
             expect(missing.missingDays).toMatchObject([{ dayStartAtMs, coverage: { observationCount: 1, frontier: { observedAtMs: first.fetchedAtMs } } }]);
             const payload = { v: 1 as const, coverage: missing.missingDays[0]!.coverage,
                 content: { t: 'plain' as const, v: buildProviderAccountUsageDaySummaryV1({ recordId: first.recordId, dayStartAtMs, snapshots: [first] }) } };
-            expect(await writeProviderAccountUsageDaySummary({ accountId: account.id, value: { recordId: first.recordId, dayStartAtMs, payload } }, tx)).toBe(true);
+            expect(await writeProviderAccountUsageDaySummary({ accountId: account.id, value: { recordId: first.recordId, dayStartAtMs, payload } }, tx)).toBe('written');
             const legacy = await readProviderAccountUsageDaySummaries({ ...query, requireClockBounds: true }, tx);
             expect(legacy).toEqual({ summaries: [{ dayStartAtMs, payload }], missingDays: [{ dayStartAtMs, coverage: payload.coverage }] });
             expect(await writeProviderAccountUsageDaySummary({ accountId: account.id, value: { recordId: first.recordId, dayStartAtMs,
-                payload: { ...payload, clockBoundsVersion: 1 } } }, tx)).toBe(true);
+                payload: { ...payload, clockBoundsVersion: 1 } } }, tx)).toBe('written');
             expect(await readProviderAccountUsageDaySummaries({ ...query, requireClockBounds: true }, tx)).toEqual({ summaries: [], missingDays: [] });
             const compact = await readProviderAccountUsageDaySummaries({ ...query, requireCompact: true }, tx);
             expect(compact.missingDays).toEqual([{ dayStartAtMs, coverage: payload.coverage, rewriteOnly: true }]);
             expect(await writeProviderAccountUsageDaySummary({ accountId: account.id, value: { recordId: first.recordId, dayStartAtMs,
                 payload: { ...payload, clockBoundsVersion: 1, encoding: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
-                    content: { t: 'plain', v: packProviderAccountUsageDaySummaryV1(payload.content.v) } } } }, tx)).toBe(true);
+                    content: { t: 'plain', v: packProviderAccountUsageDaySummaryV1(payload.content.v) } } } }, tx)).toBe('written');
             expect(await readProviderAccountUsageDaySummaries({ ...query, requireCompact: true }, tx)).toEqual({ summaries: [], missingDays: [] });
         });
         await inTx(tx => retainProviderAccountUsageHistory(write(later), tx));
@@ -81,7 +81,7 @@ describe('usage day summaries PostgreSQL storage', () => {
             expect(missing.missingDays[0]!.coverage.observationCount).toBe(2);
             const payload = { v: 1 as const, coverage: missing.missingDays[0]!.coverage,
                 content: { t: 'plain' as const, v: buildProviderAccountUsageDaySummaryV1({ recordId: first.recordId, dayStartAtMs, snapshots: [first, later] }) } };
-            expect(await writeProviderAccountUsageDaySummary({ accountId: account.id, value: { recordId: first.recordId, dayStartAtMs, payload } }, tx)).toBe(true);
+            expect(await writeProviderAccountUsageDaySummary({ accountId: account.id, value: { recordId: first.recordId, dayStartAtMs, payload } }, tx)).toBe('written');
             await tx.providerAccountUsageRecord.update({ where: { accountId_recordId: { accountId: account.id, recordId: first.recordId } },
                 data: { metadata: { materialFingerprint: 'keep', pageProjection: { legacy: 'opaque' } } } });
             const cutoff = new Date(dayStartAtMs + 86_400_000);
@@ -124,7 +124,7 @@ describe('usage day summaries PostgreSQL storage', () => {
             await inTx(async tx => {
                 expect(await writeProviderAccountUsageDaySummary({
                     accountId: key.accountId, value: { recordId: key.recordId, dayStartAtMs: 0, payload: legacyPayload },
-                }, tx)).toBe(true);
+                }, tx)).toBe('written');
                 if (hasPendingIndex) await setProviderAccountUsagePendingDays(key, [0], tx);
             });
         }
@@ -199,7 +199,7 @@ describe('usage day summaries PostgreSQL storage', () => {
                     recordId: key.recordId, dayStartAtMs: 0, snapshots: [measured],
                 })) }, encoding: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, clockBoundsVersion: 1 as const };
             expect(await writeProviderAccountUsageDaySummary({ accountId: key.accountId,
-                value: { recordId: key.recordId, dayStartAtMs: 0, payload } }, tx)).toBe(true);
+                value: { recordId: key.recordId, dayStartAtMs: 0, payload } }, tx)).toBe('written');
             if (!hasPendingIndex) {
                 // A subsequent publication initializes the legacy pending leaf.
                 await setProviderAccountUsagePendingDays(key, [], tx);
@@ -215,7 +215,7 @@ describe('usage day summaries PostgreSQL storage', () => {
                 await tx.providerAccountUsageHistory.deleteMany({ where: key });
                 expect(await writeProviderAccountUsageDaySummary({
                     accountId: key.accountId, value: { recordId: key.recordId, dayStartAtMs: 0, payload: legacyPayload },
-                }, tx)).toBe(true);
+                }, tx)).toBe('written');
                 expect(await readProviderAccountUsageDaySummaries(query, tx)).toEqual({
                     summaries: [{ dayStartAtMs: 0, payload: legacyPayload }],
                     missingDays: [{ dayStartAtMs: 0, coverage: legacyPayload.coverage, rewriteOnly: true }],

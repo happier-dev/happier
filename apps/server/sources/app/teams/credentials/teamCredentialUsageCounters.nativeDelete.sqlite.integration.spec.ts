@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { deleteNativeUsageHistory } from '@/app/usage/usageWriteService';
 import { refreshTeamCredentialUsageCountersInTx } from './teamCredentialUsageCounters';
@@ -27,8 +27,35 @@ it('deletes a native history larger than a SQLite statement and refreshes its li
         })) });
         const runtime = await db.usageEvent.create({ data: { ...event, sessionId: session.id,
             observedAt: new Date(1), source: 'runtime' } });
-        await expect(deleteNativeUsageHistory(account.id, { machineId: machine.id, sourceRootKey: subject.sourceRootKey }))
-            .resolves.toEqual({ ok: true, deletedEventCount: eventCount });
+        const transaction = db.$transaction;
+        let transferredCandidates = 0;
+        const deleteWidths: number[] = [];
+        db.$transaction = new Proxy(transaction, { apply(target, receiver, [run, options]) {
+            const observe = (tx: Tx) => run(new Proxy(tx, { get(storage, property, txReceiver) {
+                if (property !== 'usageEvent') return Reflect.get(storage, property, txReceiver);
+                return new Proxy(storage.usageEvent, { get(events, member, delegateReceiver) {
+                    if (member === 'findMany') return async (args: Parameters<typeof events.findMany>[0]) => {
+                        const rows = await events.findMany(args);
+                        if (args?.select?.metadata) transferredCandidates += rows.length;
+                        return rows;
+                    };
+                    if (member === 'deleteMany') return (args: Parameters<typeof events.deleteMany>[0]) => {
+                        const id = args?.where?.id;
+                        if (typeof id === 'object' && Array.isArray(id.in)) deleteWidths.push(id.in.length);
+                        return events.deleteMany(args);
+                    };
+                    return Reflect.get(events, member, delegateReceiver);
+                } });
+            } }));
+            return Reflect.apply(target, receiver, [observe, options]);
+        } });
+        try {
+            await expect(deleteNativeUsageHistory(account.id, { machineId: machine.id, sourceRootKey: subject.sourceRootKey }))
+                .resolves.toEqual({ ok: true, deletedEventCount: eventCount });
+        } finally {
+            db.$transaction = transaction;
+        }
+        expect({ transferredCandidates, deleteWidths }).toEqual({ transferredCandidates: eventCount, deleteWidths: [998, 202] });
         const remaining = await db.usageEvent.findMany({ where: { accountId: account.id }, select: { id: true } });
         expect(remaining).toEqual([{ id: runtime.id }]);
     } finally {

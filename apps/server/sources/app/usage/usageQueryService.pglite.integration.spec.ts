@@ -19,7 +19,7 @@ import { captureUsageAnalyticsInTx, projectUsageAnalytics, projectUsageAnalytics
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { loadRetainedLegacyUsageReports, loadUsageEventsForQuery } from './query/loadUsageEventsForQuery';
-import { captureUsageModelPriceCatalogInTx, USAGE_MODEL_PRICE_CACHE_KEY } from './usageModelPriceCatalog';
+import { captureUsageModelPriceCatalog, USAGE_MODEL_PRICE_CACHE_KEY } from './usageModelPriceCatalog';
 import { loadUsageMessageCountsBySessionInTx } from './query/loadUsageMessageStatsForQuery';
 import { prepareUsageAnalyticsSnapshot, projectUsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
 import { captureUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
@@ -578,7 +578,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
         const fullReplay = await inTx(async tx => ({
             rows: await loadUsageEventsForQuery(tx, account.id, request),
             legacyReports: await loadRetainedLegacyUsageReports(tx, account.id, request),
-            priceCatalog: await captureUsageModelPriceCatalogInTx(tx),
+            priceCatalog: await captureUsageModelPriceCatalog(tx),
             messageCountsBySession: undefined,
         }), { readOnly: true, isolationLevel: 'Serializable' });
         const reference = await projectUsageAnalyticsAsync(fullReplay, request);
@@ -662,7 +662,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
                 reference: {
                     rows: await loadUsageEventsForQuery(tx, account.id, query),
                     legacyReports: await loadRetainedLegacyUsageReports(tx, account.id, query),
-                    priceCatalog: await captureUsageModelPriceCatalogInTx(tx),
+                    priceCatalog: await captureUsageModelPriceCatalog(tx),
                     messageCountsBySession: query.includeMessageStats || query.includeInsights
                         ? await loadUsageMessageCountsBySessionInTx(tx, account.id, query) : undefined,
                 },

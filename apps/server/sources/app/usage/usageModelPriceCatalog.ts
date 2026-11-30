@@ -1,3 +1,4 @@
+import { retainUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageCost';
 import { bundledUsageModelPriceCatalog, LITELLM_MODEL_PRICE_URL, parseLiteLlmModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { UsageModelPriceCatalogSchema, type UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
@@ -14,20 +15,24 @@ async function readStoredCatalog(reader?: Pick<Tx, 'simpleCache'>): Promise<Usag
     return resolveStoredCatalog(await readFromSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY, reader));
 }
 
+let lastStoredCatalog: { stored: string; catalog: UsageModelPriceCatalog } | undefined;
+
 function resolveStoredCatalog(stored: string | null): UsageModelPriceCatalog {
-    if (stored !== null) {
-        try {
-            const parsed = UsageModelPriceCatalogSchema.safeParse(JSON.parse(stored));
-            if (parsed.success) return { ...parsed.data, provenance: { ...parsed.data.provenance,
-                origin: parsed.data.provenance.origin === 'bundled' ? 'bundled' : 'cached' } };
-        } catch { /* The public projection is reconstructible from the bundled source. */ }
-    }
-    return bundledUsageModelPriceCatalog;
+    if (stored === null) return bundledUsageModelPriceCatalog;
+    if (lastStoredCatalog?.stored === stored) return lastStoredCatalog.catalog;
+    let catalog = bundledUsageModelPriceCatalog;
+    try {
+        const parsed = UsageModelPriceCatalogSchema.safeParse(JSON.parse(stored));
+        if (parsed.success) catalog = retainUsageModelPriceCatalog({ ...parsed.data, provenance: { ...parsed.data.provenance,
+            origin: parsed.data.provenance.origin === 'bundled' ? 'bundled' : 'cached' } });
+    } catch { /* The public projection is reconstructible from the bundled source. */ }
+    lastStoredCatalog = { stored, catalog };
+    return catalog;
 }
 
-function disabledCatalog(): UsageModelPriceCatalog {
-    return { ...bundledUsageModelPriceCatalog, provenance: { ...bundledUsageModelPriceCatalog.provenance, fetchStatus: 'disabled' } };
-}
+const disabledCatalog = retainUsageModelPriceCatalog({
+    ...bundledUsageModelPriceCatalog, provenance: { ...bundledUsageModelPriceCatalog.provenance, fetchStatus: 'disabled' },
+});
 
 async function isFetchEnabled(tx?: Tx): Promise<boolean> {
     const env = tx ? await readHomeConfigEnvInTx(tx) : await readHomeConfigEnv();
@@ -44,25 +49,19 @@ export interface CapturedUsageModelPriceCatalog {
     stored: string | null;
 }
 
-/** Current tariff inputs are independent reads; Home configuration owns its coherent singleton snapshot. */
-export async function captureUsageModelPriceCatalog(): Promise<CapturedUsageModelPriceCatalog> {
-    const fetchEnabled = await isFetchEnabled();
-    return { fetchEnabled, stored: fetchEnabled ? await readFromSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY) : null };
-}
-
-/** Composing readers capture tariff bytes in their existing snapshot and decode afterwards. */
-export async function captureUsageModelPriceCatalogInTx(tx: Tx): Promise<CapturedUsageModelPriceCatalog> {
+/** Read the stored tariff only after Home configuration enables fetching. */
+export async function captureUsageModelPriceCatalog(tx?: Tx): Promise<CapturedUsageModelPriceCatalog> {
     const fetchEnabled = await isFetchEnabled(tx);
     return { fetchEnabled, stored: fetchEnabled ? await readFromSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY, tx) : null };
 }
 
 export function resolveCapturedUsageModelPriceCatalog(captured: CapturedUsageModelPriceCatalog): UsageModelPriceCatalog {
-    return captured.fetchEnabled ? resolveStoredCatalog(captured.stored) : disabledCatalog();
+    return captured.fetchEnabled ? resolveStoredCatalog(captured.stored) : disabledCatalog;
 }
 
 /** Only this explicit action accesses the static public source; no Account data enters the request. */
 export async function refreshUsageModelPriceCatalog(): Promise<UsageModelPriceCatalog> {
-    if (!await isFetchEnabled()) return disabledCatalog();
+    if (!await isFetchEnabled()) return disabledCatalog;
     const previous = await readStoredCatalog();
     const outbound = createOutboundFetch({ policy: { address: { kind: 'publicOnly' }, allowedPorts: [443], allowLoopbackHttp: false } });
     let errorCode = 'invalid_catalog';

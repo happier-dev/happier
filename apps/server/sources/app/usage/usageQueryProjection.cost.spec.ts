@@ -53,7 +53,7 @@ it('prices each Work contribution once and folds series money per bucket without
             expect(resolveUsageCostBasis(bucket.cost, 'auto')?.amountUsd).toBe(count / 2 * 0.1);
             expect(bucket.cost.apiEquivalentUsd).toBe(count / 2 * 0.0001);
         }
-        expect.soft(calls('usageCost.', 'priceUsageObservation'), 'actual tariff projection visits each admitted row once').toBe(count);
+        expect.soft(calls('usageCostProjection.', 'priceUsageObservation'), 'actual tariff projection visits each admitted row once').toBe(count);
         expect.soft(calls('buildUsageResultProjection.', 'costFactsForRow'), 'repricing owns the published cost facts').toBe(0);
         expect.soft(calls('usageAggregation.', 'addUsageCostForMode'), 'series must not rebuild and publish money for every input row').toBe(0);
         expect.soft(calls('usageAggregation.', 'aggregateUsageContributionCosts'), 'one raw total and one fold per rendered bucket').toBe(3);

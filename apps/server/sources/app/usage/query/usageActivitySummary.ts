@@ -7,7 +7,7 @@ import { mergeUsageActivityProjectionFacts, projectUsageActivityProjectionDayFac
     readUsageActivityProjectionOperand, type UsageActivityProjectionDayFacts, type UsageActivityProjectionOperand } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
 import type { Tx } from '@/storage/inTx';
 import type { UsageAnalyticsSnapshot } from '../usageQueryService';
-import { captureUsageModelPriceCatalogInTx } from '../usageModelPriceCatalog';
+import type { CapturedUsageModelPriceCatalog } from '../usageModelPriceCatalog';
 import { toScopedUsageEventRow } from './scopedUsageEventRow';
 import { foldScopedUsageContributions } from './scopedUsageContributionFold';
 import { resolveReleasedUsageContributions } from './resolveScopedUsageContributions';
@@ -102,11 +102,11 @@ function projectionShape(query: UsageAnalyticsQueryRequest): string {
 
 /** Witness and selective dependency hydration share the caller's read-only snapshot. */
 export async function captureUsageActivitySummaryInTx(tx: Tx, accountId: string,
-    query: UsageAnalyticsQueryRequest): Promise<CapturedUsageActivitySummary> {
+    query: UsageAnalyticsQueryRequest, priceCapture: Promise<CapturedUsageModelPriceCatalog>): Promise<CapturedUsageActivitySummary> {
     const [expectedHead, changes, priceCatalog] = await Promise.all([
         readUsageActivitySummaryHead(tx, accountId),
         readUsageActivitySourceChanges(tx, accountId, query.dateRange?.endMs),
-        captureUsageModelPriceCatalogInTx(tx),
+        priceCapture,
     ]);
     let head = readHead(expectedHead);
     const stats: CapturedUsageActivitySummary['stats'] = { eventsRead: 0, discoveryEventsRead: 0, historyEventsRead: 0,

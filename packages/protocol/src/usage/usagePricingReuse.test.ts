@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createUsageModelCostEstimator, estimateUsageModelCost, projectUsageAnalyticsSummary, repriceUsageAnalyticsResponse } from './usageCost.js';
-import { createUsagePricingReuse, type UsagePricingReuseCheckpoint } from './usagePricingReuse.js';
+import { createUsagePricingReuse, retainUsageModelPriceCatalog, type UsagePricingReuseCheckpoint } from './usagePricingReuse.js';
 import { readUsageMoney, serializeUsageMoneyProvenance, withUsageMoney } from './usageMoney.js';
 import type { UsageModelPriceCatalog } from './usageModelPriceCatalog.js';
 import { UsageAnalyticsQueryRequestSchema, type UsageAnalyticsContribution, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
@@ -13,11 +13,15 @@ const catalog: UsageModelPriceCatalog = { v: 1, models: { model: { inputUsdPerMi
 const roundTrip = (value: UsagePricingReuseCheckpoint): UsagePricingReuseCheckpoint => JSON.parse(JSON.stringify(value));
 function observedCatalog() {
     let reads = 0;
-    const value = { ...catalog, models: new Proxy(catalog.models, { get(target, key, receiver) {
+    let enumerations = 0;
+    const value = { ...catalog, provenance: { ...catalog.provenance }, models: new Proxy({ model: { ...catalog.models.model! } }, { ownKeys(target) {
+        enumerations++;
+        return Reflect.ownKeys(target);
+    }, get(target, key, receiver) {
         if (key === 'model') reads++;
         return Reflect.get(target, key, receiver);
     } }) };
-    return { value, reads: () => reads, reset() { reads = 0; } };
+    return { value, reads: () => reads, enumerations: () => enumerations, reset() { reads = 0; enumerations = 0; } };
 }
 
 describe('pricing-owner exact tariff reuse', () => {
@@ -63,6 +67,20 @@ describe('pricing-owner exact tariff reuse', () => {
             .toBe(JSON.stringify(expected));
         expect(roundTrip(live.snapshot()), 'a live priced response must still admit its checkpoint operands')
             .toEqual(roundTrip(next.snapshot()));
+    });
+
+    it('holds a fixed-size price fingerprint and does not visit tariffs on a warm checkpoint read', () => {
+        const observed = observedCatalog();
+        retainUsageModelPriceCatalog(observed.value);
+        const first = createUsagePricingReuse(observed.value, {}, 'auto');
+        const expected = createUsageModelCostEstimator(observed.value, {}, first)('model', tokens);
+        const checkpoint = roundTrip(first.snapshot());
+        observed.reset();
+        const next = createUsagePricingReuse(observed.value, {}, 'auto', checkpoint);
+        expect(next.reusesPreviousPriceInputs).toBe(true);
+        expect(createUsageModelCostEstimator(observed.value, {}, next)('model', tokens)).toEqual(expected);
+        expect({ checkpointBytes: checkpoint.priceInputs.length, warmTariffReads: observed.reads(), warmCatalogEnumerations: observed.enumerations() })
+            .toEqual({ checkpointBytes: 64, warmTariffReads: 0, warmCatalogEnumerations: 0 });
     });
 
     it('restores exact tariffs and cache savings from JSON without resolving the model again', () => {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema,
     UsageAnalyticsQueryBatchResponseSchema, getUsageAnalyticsQueryRequestKey,
@@ -17,7 +17,7 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { recordLegacyUsageReport, recordUsageEvent, deleteNativeUsageHistory } from '../usageWriteService';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
-import { USAGE_MODEL_PRICE_CACHE_KEY } from '../usageModelPriceCatalog';
+import { readUsageModelPriceCatalog, USAGE_MODEL_PRICE_CACHE_KEY } from '../usageModelPriceCatalog';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
@@ -953,6 +953,54 @@ describe('compact Usage activity summary read cache', () => {
             historyEventsRead: 1, replayedSubjects: 1, replayedEvents: 2 });
         const warm = await expectControl(account.id, query);
         expect(warm.capture.activitySummary?.stats).toMatchObject({ eventsRead: 0, replayedSubjects: 0 });
+    });
+
+    it('captures one catalog for mixed demands and decodes equal stored bytes once', async () => {
+        const { account } = await seed();
+        const storedCatalog = (inputUsdPerMillion: number) => JSON.stringify({ v: 1,
+            models: { 'captured-model': { inputUsdPerMillion, outputUsdPerMillion: 4 } },
+            provenance: { source: 'litellm', origin: 'fetched', asOfMs: 1, revision: 'capture', fetchStatus: 'ready' } });
+        const stored = storedCatalog(2);
+        await db.simpleCache.create({ data: { key: USAGE_MODEL_PRICE_CACHE_KEY, value: stored } });
+        const summary = compactQuery();
+        const sibling = UsageAnalyticsQueryRequestSchema.parse({ ...summary, includeActivity: false,
+            dateRange: { startMs: startMs + day, endMs: startMs + 2 * day } });
+        const queries = [summary, sibling];
+        let catalogReads = 0;
+        const captureMixedBatch = () => inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(new Proxy(tx, {
+            get(target, property, receiver) {
+                if (property !== 'simpleCache') return Reflect.get(target, property, receiver);
+                return new Proxy(target.simpleCache, { get(cache, method, cacheReceiver) {
+                    if (method !== 'findFirst') return Reflect.get(cache, method, cacheReceiver);
+                    return (args: Prisma.SimpleCacheFindFirstArgs) => {
+                        if (args.where?.key === USAGE_MODEL_PRICE_CACHE_KEY) catalogReads++;
+                        return cache.findFirst(args);
+                    };
+                } });
+            },
+        }), account.id, queries, undefined, { contributionQueries: [], sessionQueries: [summary] }));
+        const captured = await captureMixedBatch();
+        expect(captured.activitySummary).toBeDefined();
+        expect(captured.snapshots.size).toBe(2);
+        const parse = vi.spyOn(JSON, 'parse');
+        try {
+            const batch = await projectUsageAnalyticsBatch(captured, queries, true, true);
+            expect(batch.results).toHaveLength(2);
+            const first = await readUsageModelPriceCatalog();
+            expect(first.models['captured-model']?.inputUsdPerMillion).toBe(2);
+            await db.simpleCache.update({ where: { key: USAGE_MODEL_PRICE_CACHE_KEY }, data: { value: storedCatalog(3) } });
+            expect((await readUsageModelPriceCatalog()).models['captured-model']?.inputUsdPerMillion).toBe(3);
+            expect({ catalogReads, sameInputDecodes: parse.mock.calls.filter(([value]) => value === stored).length })
+                .toEqual({ catalogReads: 1, sameInputDecodes: 1 });
+            vi.stubEnv('HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED', 'false');
+            catalogReads = 0;
+            const disabled = await captureMixedBatch();
+            expect(disabled.priceCatalog).toEqual({ fetchEnabled: false, stored: null });
+            expect(catalogReads, 'disabled pricing must not query SimpleCache').toBe(0);
+        } finally {
+            vi.unstubAllEnvs();
+            parse.mockRestore();
+        }
     });
 
     it('uses the refreshed model price catalog on a warm activity cache without replaying subjects', async () => {
