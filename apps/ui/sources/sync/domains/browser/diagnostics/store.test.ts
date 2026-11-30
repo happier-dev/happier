@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BrowserDiagnosticFamilyV1Schema, BrowserDiagnosticEventV1Schema, type BrowserDiagnosticEventV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { applyBrowserDiagnosticEvents, applyBrowserDiagnosticsSnapshotState, createBrowserDiagnosticsUiStore, selectBrowserDiagnosticsForView,
@@ -217,6 +217,100 @@ function nativePageInfoEvent(overrides: Record<string, unknown> = {}): BrowserDi
 }
 
 describe('browser diagnostics UI store', () => {
+    it('reconciles a snapshot with linear ID visits and one view dictionary copy', () => {
+        let idReads = 0;
+        const events = Array.from({ length: 1002 }, (_, index) => {
+            const event = injectedConsoleEvent({ eventId: `batch_${index}`, capturedAtMs: index + 1 });
+            return { ...event, get eventId() { idReads += 1; return event.eventId; } };
+        });
+        const other = nativePageInfoEvent({ viewId: 'other' });
+        const initial = applyBrowserDiagnosticEvents(createBrowserDiagnosticsUiStore(), { events: [other] });
+        let dictionaryCopies = 0;
+        const state = { viewsByKey: new Proxy(initial.viewsByKey, {
+            ownKeys(target) { dictionaryCopies += 1; return Reflect.ownKeys(target); },
+        }) };
+        const sorts = vi.spyOn(Array.prototype, 'sort');
+        const cold = (() => {
+            try {
+                const next = applyBrowserDiagnosticEvents(state, { events });
+                expect(sorts).toHaveBeenCalledTimes(1);
+                return next;
+            } finally {
+                sorts.mockRestore();
+            }
+        })();
+        expect(cold.viewsByKey[TEST_BROWSER_VIEW_KEY]?.events).toHaveLength(1002);
+        expect(cold.viewsByKey[browserViewKey(other)]).toBe(initial.viewsByKey[browserViewKey(other)]);
+        expect(idReads).toBeLessThanOrEqual(events.length * 3);
+        expect(dictionaryCopies).toBe(1);
+        idReads = 0;
+        expect(applyBrowserDiagnosticEvents(cold, { events })).toBe(cold);
+        expect(idReads).toBeLessThanOrEqual(events.length * 3);
+        const changed = injectedConsoleEvent({ eventId: 'batch_500', capturedAtMs: 501, data: { text: 'changed' } });
+        const late = injectedConsoleEvent({ eventId: 'late', capturedAtMs: 0 });
+        const next = applyBrowserDiagnosticEvents(cold, { events: [changed, late, { ...changed, data: { text: 'last duplicate' } }] });
+        expect(next.viewsByKey[TEST_BROWSER_VIEW_KEY]?.events[0]).toBe(late);
+        expect(next.viewsByKey[TEST_BROWSER_VIEW_KEY]?.events.find(event => event.eventId === changed.eventId)?.data.text).toBe('last duplicate');
+        expect(next.viewsByKey[TEST_BROWSER_VIEW_KEY]?.events[2]).toBe(events[1]);
+    });
+
+    it('sorts each changed view once while preserving generation rejection and snapshot ownership', () => {
+        const first = nativePageInfoEvent();
+        const other = nativePageInfoEvent({ viewId: 'other', eventId: 'other' });
+        let state = applyBrowserDiagnosticEvents(createBrowserDiagnosticsUiStore(), { events: [first, other] });
+        state = applyBrowserDiagnosticsSnapshotState(state, { ...first, connection: 'connected' });
+        let copies = 0;
+        state = { viewsByKey: new Proxy(state.viewsByKey, { ownKeys(target) { copies += 1; return Reflect.ownKeys(target); } }) };
+        const changed = { ...other, data: { url: '/changed' } };
+        const newer = nativePageInfoEvent({ eventId: 'newer', navigationGeneration: 3 });
+        const sorts = vi.spyOn(Array.prototype, 'sort');
+        const next = (() => {
+            try {
+                const result = applyBrowserDiagnosticEvents(state, { events: [changed, newer, first, { ...changed }] });
+                expect(sorts).toHaveBeenCalledTimes(2);
+                return result;
+            } finally { sorts.mockRestore(); }
+        })();
+        expect(copies).toBe(1);
+        expect(next.viewsByKey[TEST_BROWSER_VIEW_KEY]).toMatchObject({ navigationGeneration: 3, events: [newer] });
+        expect(next.viewsByKey[TEST_BROWSER_VIEW_KEY]?.snapshotState).toBeUndefined();
+        expect(next.viewsByKey[browserViewKey(other)]?.events[0]).toBe(changed);
+        expect(applyBrowserDiagnosticEvents(next, { events: [first, newer, changed] })).toBe(next);
+    });
+
+    it('projects only consumed detail and reuses unchanged details across other-family arrivals', () => {
+        let consoleReads = 0;
+        let networkReads = 0;
+        const log = injectedConsoleEvent({ data: { level: 'log', text: 'console' } });
+        // Instrument admitted values after schema parsing, which intentionally materializes getters.
+        Object.defineProperty(log.data, 'text', { enumerable: true, get() { consoleReads += 1; return 'console'; } });
+        const network = nativePageInfoEvent({ eventId: 'network', family: 'network', kind: 'network.finished', data: { requestId: 'r', status: 200 } });
+        Object.defineProperty(network.data, 'url', { enumerable: true, get() { networkReads += 1; return '/network'; } });
+        let state = applyBrowserDiagnosticEvents(createBrowserDiagnosticsUiStore(), { events: [log, network] });
+        consoleReads = 0;
+        const selected = selectBrowserDiagnosticsForView(state, { ...network, consumedFamilies: ['network'] });
+        expect(selected.events.map(event => event.eventId)).toEqual(['network']);
+        expect(consoleReads).toBe(0);
+        expect(networkReads).toBeGreaterThan(0);
+        networkReads = 0;
+        state = applyBrowserDiagnosticEvents(state, { events: [injectedConsoleEvent({ eventId: 'new-console' })] });
+        const refreshed = selectBrowserDiagnosticsForView(state, { ...network, consumedFamilies: ['network'] });
+        expect(refreshed.events[0]).toBe(selected.events[0]);
+        expect(networkReads).toBe(0);
+        expect(refreshed.eventCount).toBe(3);
+        const changed = { ...network, data: { requestId: 'r', status: 503 } };
+        state = applyBrowserDiagnosticEvents(state, { events: [changed] });
+        expect(selectBrowserDiagnosticsForView(state, { ...network, consumedFamilies: ['network'] }).events[0]?.data?.status).toBe(503);
+        expect(selectBrowserDiagnosticsForView(state, network).events).toHaveLength(3);
+        expect(selectBrowserDiagnosticsForView(state, { ...network, consumedFamilies: ['console'] }).events).toHaveLength(2);
+        state = applyBrowserDiagnosticsSnapshotState(state, { ...network, connection: 'disconnected', reasonCode: 'request_failed',
+            evictedEventCount: 5, omittedEventCount: 7 });
+        const selectedShared = selectBrowserDiagnosticsForView(state, { ...network, consumedFamilies: ['network'] });
+        const full = selectBrowserDiagnosticsForView(state, network);
+        expect({ ...selectedShared, events: [] }).toEqual({ ...full, events: [] });
+        expect(selectedShared).toMatchObject({ connection: 'disconnected', evictedEventCount: 5, omittedEventCount: 7 });
+    });
+
     it('retains every admitted event and detail beyond the former client caps', async () => {
         const { selectBrowserDiagnosticsForView } = await import('./store');
         const events = Array.from({ length: 1001 }, (_, index) => injectedConsoleEvent({

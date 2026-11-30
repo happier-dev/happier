@@ -176,6 +176,43 @@ describe('BrowserDiagnosticsDrawer', () => {
         expect(screen.findByTestId('scoped-diagnostics-body-console-row-second')).toBeTruthy();
         expect(detailReads).toBeGreaterThan(closedReads);
     });
+    it('selects section detail before mapping and retains Network detail on Console pushes', async () => {
+        const { BrowserDiagnosticsDrawer: Drawer } = await import('./BrowserDiagnosticsDrawer');
+        const handleRef = React.createRef<BrowserDiagnosticsDrawerHandle>();
+        const view = { browserSessionId: 'browser_session_1', viewId: 'view_consumed_family' };
+        let consoleReads = 0;
+        let networkReads = 0;
+        const base = { v: 1 as const, ...view, navigationGeneration: 2, capturedAtMs: 2000,
+            fidelity: 'cdp' as const, trusted: true, redaction: { level: 'metadataOnly' as const } };
+        const network = { ...base, eventId: 'network', family: 'network' as const, kind: 'network.finished' as const,
+            data: { requestId: 'r', status: 200, url: '/api', get securityState() { networkReads += 1; return 'secure'; } } };
+        const log = (eventId: string) => ({ ...base, eventId, family: 'console' as const, kind: 'console.entry' as const,
+            data: { level: 'log', get text() { consoleReads += 1; return eventId; } } });
+        const source = createStore<BrowserDiagnosticsUiStore>(() => applyBrowserDiagnosticEvents(createBrowserDiagnosticsUiStore(), {
+            events: [network, log('first')],
+        }));
+        const screen = await renderScreen(<Drawer handleRef={handleRef}
+            diagnostics={selectBrowserDiagnosticsForView(createBrowserDiagnosticsUiStore(), view)}
+            eventSource={source} testID="family-diagnostics" />);
+        await act(async () => { handleRef.current?.open(); });
+        await screen.pressByTestIdAsync('family-diagnostics-tab:network');
+        consoleReads = 0;
+        networkReads = 0;
+        await act(async () => { source.setState(state => applyBrowserDiagnosticEvents(state, { events: [log('second')] }), true); });
+        expect(consoleReads).toBe(0);
+        expect(networkReads).toBe(0);
+        expect(screen.findByTestId('family-diagnostics-body-network-panel')).toBeTruthy();
+        await act(async () => { source.setState(state => applyBrowserDiagnosticEvents(state, {
+            events: [{ ...network, data: { ...network.data, status: 503 } }],
+        }), true); });
+        const changedRow = screen.findByTestId('family-diagnostics-body-network-row-network');
+        expect(changedRow?.findAll(node => typeof node.type === 'string' && node.children.includes('503')).length).toBeGreaterThan(0);
+
+        await screen.pressByTestIdAsync('family-diagnostics-tab:console');
+        expect(screen.findByTestId('family-diagnostics-body-console-row-second')).toBeTruthy();
+        expect(consoleReads).toBeGreaterThan(0);
+    });
+
     it('opens from its external handle, resizes, and disappears when closed', async () => {
         const mod = await loadDrawer();
         expect(mod?.BrowserDiagnosticsDrawer).toBeTypeOf('function');

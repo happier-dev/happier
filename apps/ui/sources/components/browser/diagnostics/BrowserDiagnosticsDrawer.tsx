@@ -237,7 +237,11 @@ function BrowserDiagnosticsDrawerBody(props: Readonly<{
     const view = React.useSyncExternalStore(props.eventSource?.subscribe ?? noSubscribe, readView, readView);
     const diagnostics = React.useMemo(() => {
         const storedProjection = props.diagnostics.sourceKind === 'browserDiagnostics' && (props.eventSource || props.state)
-            ? selectBrowserDiagnosticsForView({ viewsByKey: view && viewKey ? { [viewKey]: view } : {} }, props.diagnostics)
+            ? selectBrowserDiagnosticsForView({ viewsByKey: view && viewKey ? { [viewKey]: view } : {} }, {
+                browserSessionId: props.diagnostics.browserSessionId,
+                viewId: props.diagnostics.viewId,
+                ...(props.section && props.section !== PREVIEW_PROXY_SECTION ? { consumedFamilies: [props.section] } : {}),
+            })
             : props.diagnostics;
         const projection = storedProjection.sourceKind === 'browserDiagnostics' && props.diagnosticsAvailability?.status === 'unavailable'
             ? { ...storedProjection, status: 'unavailable' as const, reasonCode: props.diagnosticsAvailability.reasonCode }

@@ -313,10 +313,16 @@ function projectEventDetail(event: BrowserDiagnosticEventV1): BrowserDiagnosticE
     };
 }
 
+// Admitted events are immutable; reconciliation retains them until their values change.
+// Weak keys release detail together with its retained history, without a second event store.
+const projectedEvents = new WeakMap<BrowserDiagnosticEventV1, BrowserDiagnosticEventProjection>();
+
 function projectEvent(event: BrowserDiagnosticEventV1): BrowserDiagnosticEventProjection {
+    const previous = projectedEvents.get(event);
+    if (previous) return previous;
     const summary = summarizeDiagnosticEvent(event);
     const detail = projectEventDetail(event);
-    return {
+    const projection = {
         eventId: event.eventId,
         family: event.family,
         kind: event.kind,
@@ -328,6 +334,8 @@ function projectEvent(event: BrowserDiagnosticEventV1): BrowserDiagnosticEventPr
         ...(summary ? { summary } : {}),
         ...(detail ? { detail } : {}),
     };
+    projectedEvents.set(event, projection);
+    return projection;
 }
 
 function projectFamily(
@@ -377,9 +385,8 @@ function projectFamily(
     };
 }
 
-function sortEvents(events: readonly BrowserDiagnosticEventV1[]): readonly BrowserDiagnosticEventV1[] {
-    return [...events]
-        .sort((a, b) => a.capturedAtMs - b.capturedAtMs || a.eventId.localeCompare(b.eventId));
+function sortEvents(events: BrowserDiagnosticEventV1[]): readonly BrowserDiagnosticEventV1[] {
+    return events.sort((a, b) => a.capturedAtMs - b.capturedAtMs || a.eventId.localeCompare(b.eventId));
 }
 
 function acceptedDiagnosticValuesEqual(left: unknown, right: unknown): boolean {
@@ -422,26 +429,38 @@ function acceptedDiagnosticValuesEqual(left: unknown, right: unknown): boolean {
     return true;
 }
 
-function appendEvent(
+/** Reconcile each affected view once, retaining admitted event identities on equal replay. */
+function reconcileViewEvents(
     view: BrowserDiagnosticsViewState | undefined,
-    event: BrowserDiagnosticEventV1,
-): BrowserDiagnosticsViewState {
-    const previousEvents = view && event.navigationGeneration === view.navigationGeneration
-        ? view.events
-        : [];
-    const previousEvent = previousEvents.find((candidate) => candidate.eventId === event.eventId);
-    // Compare admitted values, not the producer's raw envelope.
-    if (view && previousEvent && acceptedDiagnosticValuesEqual(previousEvent, event)) {
-        return view;
+    incoming: readonly BrowserDiagnosticEventV1[],
+): BrowserDiagnosticsViewState | undefined {
+    let generation = view?.navigationGeneration ?? incoming[0]!.navigationGeneration;
+    const byId = new Map(view?.events.map(event => [event.eventId, event]));
+    let changed = false;
+    let updatedAtMs = view?.updatedAtMs ?? 0;
+    for (const event of incoming) {
+        if (event.navigationGeneration < generation) continue;
+        if (event.navigationGeneration > generation) {
+            generation = event.navigationGeneration;
+            byId.clear();
+            changed = true;
+        }
+        const id = event.eventId;
+        const previous = byId.get(id);
+        if (previous && acceptedDiagnosticValuesEqual(previous, event)) continue;
+        byId.set(id, event);
+        updatedAtMs = Math.max(updatedAtMs, event.capturedAtMs);
+        changed = true;
     }
-    const dedupedEvents = previousEvents.filter((previousEvent) => previousEvent.eventId !== event.eventId);
+    if (!changed) return view;
+    const identity = incoming[0]!;
     return {
-        browserSessionId: event.browserSessionId,
-        viewId: event.viewId,
-        navigationGeneration: event.navigationGeneration,
-        events: sortEvents([...dedupedEvents, event]),
-        updatedAtMs: Math.max(view?.updatedAtMs ?? 0, event.capturedAtMs),
-        ...(view?.navigationGeneration === event.navigationGeneration && view.snapshotState ? { snapshotState: view.snapshotState } : {}),
+        browserSessionId: identity.browserSessionId,
+        viewId: identity.viewId,
+        navigationGeneration: generation,
+        events: sortEvents([...byId.values()]),
+        updatedAtMs,
+        ...(view?.navigationGeneration === generation && view.snapshotState ? { snapshotState: view.snapshotState } : {}),
     };
 }
 
@@ -470,24 +489,23 @@ export function applyBrowserDiagnosticEvents(
         events: readonly BrowserDiagnosticEventV1[];
     }>,
 ): BrowserDiagnosticsUiStore {
-    let viewsByKey = state.viewsByKey;
+    const incomingByView = new Map<string, BrowserDiagnosticEventV1[]>();
     for (const event of input.events) {
-
         const key = browserViewKey(event);
-        const existing = viewsByKey[key];
-        if (existing && event.navigationGeneration < existing.navigationGeneration) {
-            continue;
-        }
-
-        const nextView = appendEvent(existing, event);
-        if (nextView === existing) continue;
-        viewsByKey = {
-            ...viewsByKey,
-            [key]: nextView,
-        };
+        const batch = incomingByView.get(key);
+        if (batch) batch.push(event);
+        else incomingByView.set(key, [event]);
+    }
+    let viewsByKey: Record<string, BrowserDiagnosticsViewState> | undefined;
+    for (const [key, incoming] of incomingByView) {
+        const existing = state.viewsByKey[key];
+        const nextView = reconcileViewEvents(existing, incoming);
+        if (nextView === existing || !nextView) continue;
+        if (!viewsByKey) viewsByKey = { ...state.viewsByKey };
+        viewsByKey[key] = nextView;
     }
 
-    return viewsByKey === state.viewsByKey ? state : { viewsByKey };
+    return viewsByKey ? { viewsByKey } : state;
 }
 
 /**
@@ -524,6 +542,8 @@ export function selectBrowserDiagnosticsForView(
     input: Readonly<{
         browserSessionId: string;
         viewId: string;
+        /** Omit for all detail; shared status, fidelity, family and loss facts always cover the view. */
+        consumedFamilies?: readonly BrowserDiagnosticFamilyV1[];
     }>,
 ): BrowserViewDiagnosticsProjection {
     const view = state.viewsByKey[browserViewKey(input)];
@@ -562,7 +582,7 @@ export function selectBrowserDiagnosticsForView(
             return disconnected && !hasIndependentSource && projection.status !== 'unavailable'
                 ? { ...projection, status: 'stale', reasonCode: view.snapshotState?.reasonCode } : projection;
         }),
-        events: events.map(projectEvent),
+        events: events.filter(event => !input.consumedFamilies || input.consumedFamilies.includes(event.family)).map(projectEvent),
         ...(view.snapshotState ? { connection: view.snapshotState.connection, reasonCode: view.snapshotState.reasonCode,
             ...(view.snapshotState.actionFailure ? { actionFailure: view.snapshotState.actionFailure } : {}),
             evictedEventCount: view.snapshotState.evictedEventCount ?? 0,
