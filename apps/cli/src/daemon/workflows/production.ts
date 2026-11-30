@@ -2750,6 +2750,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...(accepted.workspaceTarget.originalCommittedRevision
           ? { originalCommittedRevision: accepted.workspaceTarget.originalCommittedRevision }
           : {}),
+        ...(claim.signal ? { signal: claim.signal } : {}),
         ...(params.workspaceScm ? { scm: params.workspaceScm } : {}),
       }),
     });

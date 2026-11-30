@@ -653,4 +653,122 @@ describe('exact Workflow recovery observation', () => {
     expect(result).toEqual({ kind: 'unresolved', code: 'execution_run_input_pending' });
     expect(execute.mock.calls.map((call) => call[0])).toEqual(['execution.run.get']);
   });
+
+  it('carries verified Session authorization from prepare to materialize (1 auth check instead of 2) and fails closed on cross-Account or revoked Session', async () => {
+    const sessionId = 'c222222222222222222222222';
+    const machineId = 'machine-auth-carry';
+    const directory = '/repo/auth-carry';
+    const accountACredentials: StoredCredentials = { token: 'token-account-a', encryption: null };
+    const accountBCredentials: StoredCredentials = { token: 'token-account-b', encryption: null };
+    let revoked = false;
+    const sessionReadsByToken: string[] = [];
+
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      const authHeader = String((config?.headers as Record<string, unknown> | undefined)?.Authorization ?? '');
+      const token = authHeader.replace(/^Bearer\s+/i, '');
+      if (path === '/v1/account/encryption/currentness') {
+        return {
+          status: 200,
+          data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+        };
+      }
+      if (path === `/v2/sessions/${sessionId}`) {
+        sessionReadsByToken.push(token);
+        if (revoked || token !== accountACredentials.token) {
+          return { status: 404, data: { error: 'Session not found' } };
+        }
+        return {
+          status: 200,
+          data: {
+            session: createSessionRecordFixture({
+              id: sessionId,
+              encryptionMode: 'plain',
+              active: true,
+              metadata: JSON.stringify({ machineId, path: directory, flavor: 'codex' }),
+            }),
+          },
+        };
+      }
+      if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
+        return { status: 200, data: { sessions: [], hasNext: false, nextCursor: null } };
+      }
+      throw new Error(`Unexpected HTTP boundary: ${path}`);
+    });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { sessions: [] } });
+
+    const unused = async () => { throw new Error('Unexpected fresh/shared/producer conversation call'); };
+    const ownerA = createProductionWorkflowConversationOwner({
+      credentials: accountACredentials,
+      machineId,
+      createFreshConversation: unused,
+      resolveSharedRunConversation: unused,
+      resolveProducerConversation: unused,
+      resolveExistingSessionConversation: params => resolveWorkflowSessionConversation({ credentials: accountACredentials, ...params }),
+    });
+
+    const originRequest: Parameters<typeof ownerA.prepare>[0] = {
+      runId: 'run-auth-carry',
+      step: {
+        kind: 'step',
+        id: 'step-1',
+        document: { text: 'Continue in origin', references: [], attachments: [] },
+        input: [],
+        result: { kind: 'text' },
+      },
+      invocation: {
+        kind: 'happier.workflow-progress.v1',
+        blockKind: 'step',
+        invocationPath: { blockId: 'step-1', scope: [] },
+        logicalInvocationRecordId: 'inv-1',
+        attempt: '0',
+      },
+      execution: { conversation: { kind: 'origin_session' } },
+      executionTarget: { kind: 'session' },
+      originSessionId: sessionId,
+      onOriginInputOffered: async () => {},
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+    };
+
+    // 1. Prepare -> materialize carries verified authorization: 1 session auth fetch, NOT 2.
+    const prepared1 = await ownerA.prepare(originRequest);
+    expect(prepared1.existing).toMatchObject({ sessionId, machineId, directory });
+    expect(sessionReadsByToken).toEqual([accountACredentials.token]);
+
+    const materialized1 = await ownerA.materialize(prepared1, {
+      ...originRequest,
+      input: { text: 'Continue in origin', references: [], attachments: [], values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async () => { throw new Error('Materialization must not accept input'); },
+      workspace: { machineId, directory, checkoutRootPath: directory },
+    });
+    expect(materialized1).toMatchObject({ sessionId, machineId, directory });
+    expect(sessionReadsByToken).toEqual([accountACredentials.token]);
+
+    // 2. Cross-Account boundary: a prepared conversation from Account A cannot satisfy Account B's materialize.
+    const preparedForCrossAccount = await ownerA.prepare(originRequest);
+    const ownerB = createProductionWorkflowConversationOwner({
+      credentials: accountBCredentials,
+      machineId,
+      createFreshConversation: unused,
+      resolveSharedRunConversation: unused,
+      resolveProducerConversation: unused,
+      resolveExistingSessionConversation: params => resolveWorkflowSessionConversation({ credentials: accountBCredentials, ...params }),
+    });
+    await expect(ownerB.materialize(preparedForCrossAccount, {
+      ...originRequest,
+      input: { text: 'Cross-account attempt', references: [], attachments: [], values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async () => { throw new Error('Materialization must not accept input'); },
+      workspace: { machineId, directory, checkoutRootPath: directory },
+    })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
+
+    // 3. Revocation at the next natural boundary (next step prepare) fails closed immediately.
+    revoked = true;
+    await expect(ownerA.prepare({
+      ...originRequest,
+      step: { ...originRequest.step, id: 'step-2' },
+      invocation: { ...originRequest.invocation, invocationPath: { blockId: 'step-2', scope: [] }, logicalInvocationRecordId: 'inv-2' },
+    })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
+  });
 });

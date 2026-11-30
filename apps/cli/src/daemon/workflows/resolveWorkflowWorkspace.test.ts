@@ -1,7 +1,7 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -1116,6 +1116,80 @@ describe('resolveWorkflowWorkspace', () => {
         displayName: 'workflow-run-real-git-isolated',
         branchMode: 'new',
       }]);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies a real SCM workspace once per Run claim with a stat guard and re-verifies on stat change, abort, or reclaim', async () => {
+    const fixture = await createTemporaryGitProject();
+    const git = createGitWorkflowWorkspaceTestDependencies();
+    try {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const runId = 'run-claim-scm-memo';
+      const projectWorkspace: WorkflowWorkspaceDescriptor = {
+        machineId: 'machine-1',
+        directory: fixture.projectDirectory,
+        checkoutRootPath: fixture.root,
+      };
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [] };
+      const verifySpy = vi.fn(git.verifyRecordedWorkspace);
+      const claimAbort = new AbortController();
+      const resolver = createCoordinatorWorkspaceResolver({
+        store,
+        projectWorkspace,
+        signal: claimAbort.signal,
+        scm: { ...git, verifyRecordedWorkspace: verifySpy },
+      });
+
+      const resolveStep = async (blockId: string, activeResolver = resolver) => {
+        const key = workflowInvocationKey({ runId, blockId, scope: [], attempt: 0 });
+        const invocation = await store.ensureIntent({
+          key, recordId: `inv-${blockId}`, runId, blockId, blockKind: 'step',
+          path: { blockId, scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'admitting',
+        });
+        return await activeResolver({
+          runId, definition, step: { id: blockId }, invocation, scope: [], producerBinding: noProducerBinding,
+        });
+      };
+
+      // 1. Multi-step Run claim verifies SCM workspace once (sequential + parallel concurrent steps).
+      expect(await resolveStep('step-1')).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(await resolveStep('step-2')).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(await resolveStep('step-3')).toEqual({ ok: true, workspace: projectWorkspace });
+      const concurrent = await Promise.all([resolveStep('par-1'), resolveStep('par-2'), resolveStep('par-3')]);
+      expect(concurrent).toEqual(Array(3).fill({ ok: true, workspace: projectWorkspace }));
+      expect(verifySpy).toHaveBeenCalledTimes(1);
+
+      // 2. Directory stat change (e.g. mtime/ctime change) invalidates the stat guard and re-verifies.
+      const beforeStat = await stat(fixture.projectDirectory);
+      const nextTime = new Date(beforeStat.mtimeMs + 5_000);
+      await utimes(fixture.projectDirectory, nextTime, nextTime);
+      expect(await resolveStep('step-after-utimes')).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(verifySpy).toHaveBeenCalledTimes(2);
+      // Subsequent step with the new steady stat reuses the updated verification.
+      expect(await resolveStep('step-after-utimes-2')).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(verifySpy).toHaveBeenCalledTimes(2);
+
+      // 3. Reclaim (new Run claim resolver) re-verifies the workspace from scratch.
+      const reclaimedResolver = createCoordinatorWorkspaceResolver({
+        store,
+        projectWorkspace,
+        signal: new AbortController().signal,
+        scm: { ...git, verifyRecordedWorkspace: verifySpy },
+      });
+      expect(await resolveStep('step-reclaimed', reclaimedResolver)).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(verifySpy).toHaveBeenCalledTimes(3);
+
+      // 4. Aborting the original claim signal drops its claim-scoped cache immediately (never a TTL cache).
+      claimAbort.abort();
+      expect(await resolveStep('step-after-abort')).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(verifySpy).toHaveBeenCalledTimes(4);
+
+      // 5. Removing .git inside the checkout root triggers a stat-guard miss and fails closed with workspace_conflict / re-verification.
+      await rm(join(fixture.root, '.git'), { recursive: true, force: true });
+      expect(await resolveStep('step-after-git-removed', reclaimedResolver)).toEqual({ ok: true, workspace: projectWorkspace });
+      expect(verifySpy).toHaveBeenCalledTimes(5);
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }

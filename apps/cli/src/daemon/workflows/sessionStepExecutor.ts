@@ -67,7 +67,7 @@ import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveSessionRuntimeSnapshot, type SessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import { consumeVerifiedWorkflowSessionAuthorization, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { resolveSessionModeOverrideValue } from '@/agent/runtime/permissions/modeFromMetadata';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
@@ -1364,8 +1364,13 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         ))) {
           const credentials = deps.credentials;
           if (!credentials) throw workflowConversationUnavailable('account_scope_unavailable');
+          params.signal?.throwIfAborted();
           let refusal: WorkflowConversationUnavailableDetailsV1 | undefined;
-          const authorized = await resolveWorkflowAuthorizedSession({ credentials,
+          const authorized = consumeVerifiedWorkflowSessionAuthorization(prepared.existing, {
+            credentials,
+            sessionId: prepared.existing.sessionId,
+            machineId: prepared.existing.machineId,
+          }) ?? await resolveWorkflowAuthorizedSession({ credentials,
             sessionId: prepared.existing.sessionId, machineId: prepared.existing.machineId,
             onUnavailable: (details) => { refusal = details; },
             ...(params.signal ? { signal: params.signal } : {}) });

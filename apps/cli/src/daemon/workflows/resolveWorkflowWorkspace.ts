@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import type {
   WorkflowAuthoredProducerRef,
   WorkflowWorkspaceCreationIntentV1,
@@ -505,14 +506,112 @@ type CoordinatorWorkspaceResolveInput = Readonly<{
   publishProjectWorkspaceWithAdmission?: true;
 }>;
 
+async function statDirFingerprint(source: WorkspaceSource, path: string): Promise<string | null> {
+  try {
+    const entry = await source.stat(path);
+    if (!entry.isDirectory()) return null;
+    return `${entry.dev}:${entry.ino}:${entry.mode}:${entry.ctimeMs}:${entry.mtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+async function statGitMarkerFingerprint(source: WorkspaceSource, checkoutRootPath: string): Promise<string> {
+  try {
+    const entry = await source.stat(join(checkoutRootPath, '.git'));
+    if (entry.isDirectory()) return `d:${entry.dev}:${entry.ino}:${entry.mode}`;
+    if (entry.isFile()) return `f:${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.ctimeMs}:${entry.mtimeMs}`;
+    return `o:${entry.dev}:${entry.ino}:${entry.mode}:${entry.ctimeMs}:${entry.mtimeMs}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+async function readWorkspaceStatFingerprint(
+  workspace: WorkflowWorkspaceDescriptor,
+  creationIntent?: WorkflowWorkspaceCreationIntent,
+): Promise<string | null> {
+  const source = currentWorkspaceSource();
+  const dirStat = await statDirFingerprint(source, workspace.directory);
+  if (!dirStat) return null;
+  const rootStat = workspace.checkoutRootPath === workspace.directory
+    ? dirStat
+    : await statDirFingerprint(source, workspace.checkoutRootPath);
+  if (!rootStat) return null;
+  const gitMarker = await statGitMarkerFingerprint(source, workspace.checkoutRootPath);
+  const sourceDirStat = creationIntent?.sourceDirectory
+    ? await statDirFingerprint(source, creationIntent.sourceDirectory)
+    : '';
+  if (sourceDirStat === null) return null;
+  return `${dirStat}|${rootStat}|${gitMarker}|${sourceDirStat}`;
+}
+
 /** Binds the pure workspace policy adapter to the coordinator's one row-local persistence owner. */
 export function createCoordinatorWorkspaceResolver(input: Readonly<{
   store: WorkflowCoordinatorStore;
   projectWorkspace: WorkflowWorkspaceDescriptor;
   workspaceSource?: WorkspaceSource;
   originalCommittedRevision?: string;
+  signal?: AbortSignal;
   scm?: Pick<Dependencies, 'inspectLocation' | 'inspectCommittedRevision' | 'realizeWorktree' | 'verifyRecordedWorkspace'>;
 }>): (params: CoordinatorWorkspaceResolveInput) => Promise<WorkflowWorkspaceResolution & { publishWithAdmission?: true }> {
+  // Claim-scoped, stat-guarded SCM verification cache (strictly bound to this claim & AbortSignal; never a TTL cache).
+  const verifiedWorkspaces = new Map<string, string>();
+  const inFlightVerifications = new Map<string, Promise<'available' | 'missing' | 'conflict'>>();
+  const clearVerifiedWorkspaces = () => {
+    verifiedWorkspaces.clear();
+    inFlightVerifications.clear();
+  };
+  if (input.signal) {
+    if (input.signal.aborted) clearVerifiedWorkspaces();
+    else input.signal.addEventListener('abort', clearVerifiedWorkspaces, { once: true });
+  }
+  const verifyRaw: NonNullable<Dependencies['verifyRecordedWorkspace']> = input.scm?.verifyRecordedWorkspace
+    ?? (async (workspace, creationIntent) => (
+      await verifyWorkflowWorkspaceCurrentness(workspace, {
+        creationIntent,
+        ...(input.scm?.inspectLocation ? { inspectLocation: input.scm.inspectLocation } : {}),
+      })
+    ));
+  const verifyWorkspaceForClaim: NonNullable<Dependencies['verifyRecordedWorkspace']> = async (workspace, creationIntent) => {
+    const cacheKey = JSON.stringify([
+      currentWorkspaceSource().id,
+      workspace.machineId,
+      workspace.directory,
+      workspace.checkoutRootPath,
+      workspace.checkout?.kind ?? '',
+      workspace.checkout?.branchName ?? '',
+      creationIntent?.sourceDirectory ?? '',
+    ]);
+    if (input.signal?.aborted) {
+      clearVerifiedWorkspaces();
+      return await verifyRaw(workspace, creationIntent);
+    }
+    const fingerprint = await readWorkspaceStatFingerprint(workspace, creationIntent);
+    if (fingerprint === null) {
+      verifiedWorkspaces.delete(cacheKey);
+      return await verifyRaw(workspace, creationIntent);
+    }
+    if (verifiedWorkspaces.get(cacheKey) === fingerprint) {
+      return 'available';
+    }
+    verifiedWorkspaces.delete(cacheKey);
+    const inFlightKey = `${cacheKey}\0${fingerprint}`;
+    const existingInFlight = inFlightVerifications.get(inFlightKey);
+    if (existingInFlight) return await existingInFlight;
+    const pending = verifyRaw(workspace, creationIntent).then((result) => {
+      if (result === 'available' && !input.signal?.aborted) {
+        verifiedWorkspaces.set(cacheKey, fingerprint);
+      } else {
+        verifiedWorkspaces.delete(cacheKey);
+      }
+      return result;
+    }).finally(() => {
+      inFlightVerifications.delete(inFlightKey);
+    });
+    inFlightVerifications.set(inFlightKey, pending);
+    return await pending;
+  };
   const resolve = async (params: CoordinatorWorkspaceResolveInput): Promise<WorkflowWorkspaceResolution & { publishWithAdmission?: true }> => {
     const selection: WorkflowWorkspaceSelection = params.step.execution?.workspace ?? { kind: 'inherit' };
     const defaultSelection: WorkflowWorkspaceSelection = params.definition.defaults.workspace ?? { kind: 'project_checkout' };
@@ -562,9 +661,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
       persistWorkspace: async (descriptor) => {
         await persistWorkspaceProgress(owner, { descriptor }, selectedProject);
       },
-      verifyRecordedWorkspace: input.scm?.verifyRecordedWorkspace ?? (async (workspace, creationIntent) => (
-        await verifyWorkflowWorkspaceCurrentness(workspace, { creationIntent })
-      )),
+      verifyRecordedWorkspace: verifyWorkspaceForClaim,
     });
     const resolveForOwner = (
       owner: WorkflowCoordinatorInvocation,

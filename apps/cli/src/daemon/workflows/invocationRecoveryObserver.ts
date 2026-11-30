@@ -114,6 +114,50 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   return { target, metadata, machineId: metadata.machineId };
 }
 
+export type WorkflowAuthorizedSession = NonNullable<Awaited<ReturnType<typeof resolveWorkflowAuthorizedSession>>>;
+
+const verifiedConversationAuthorizations = new WeakMap<
+  WorkflowSessionConversation,
+  Readonly<{ credentials: StoredCredentials; authorized: WorkflowAuthorizedSession }>
+>();
+
+function sameAuthorizedCredentials(left: StoredCredentials, right: StoredCredentials): boolean {
+  if (left === right) return true;
+  if (left.token !== right.token) return false;
+  const leftEnc = left.encryption;
+  const rightEnc = right.encryption;
+  if (leftEnc === rightEnc) return true;
+  if (!leftEnc || !rightEnc || leftEnc.type !== rightEnc.type) return false;
+  if (leftEnc.type === 'legacy' && rightEnc.type === 'legacy') {
+    return Buffer.from(leftEnc.secret).equals(Buffer.from(rightEnc.secret));
+  }
+  if (leftEnc.type === 'dataKey' && rightEnc.type === 'dataKey') {
+    return Buffer.from(leftEnc.publicKey).equals(Buffer.from(rightEnc.publicKey))
+      && Buffer.from(leftEnc.machineKey).equals(Buffer.from(rightEnc.machineKey));
+  }
+  return false;
+}
+
+/**
+ * Consumes the single-use verified Session authorization carried from prepare() to materialize().
+ * Fails closed (returns null) on credential/Account mismatch, identity mismatch, or second use.
+ */
+export function consumeVerifiedWorkflowSessionAuthorization(
+  conversation: WorkflowSessionConversation,
+  expected: Readonly<{ credentials: StoredCredentials; sessionId: string; machineId: string }>,
+): WorkflowAuthorizedSession | null {
+  const entry = verifiedConversationAuthorizations.get(conversation);
+  if (!entry) return null;
+  verifiedConversationAuthorizations.delete(conversation);
+  if (!sameAuthorizedCredentials(entry.credentials, expected.credentials)) return null;
+  if (entry.authorized.target.sessionId !== expected.sessionId
+    || entry.authorized.target.rawSession.id !== expected.sessionId
+    || entry.authorized.machineId !== expected.machineId) {
+    return null;
+  }
+  return entry.authorized;
+}
+
 /** Authorized owner metadata supplies identity and applied Session state, never list presentation. */
 export async function resolveWorkflowSessionConversation(params: Readonly<{
   credentials: StoredCredentials;
@@ -180,7 +224,7 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
     persistedMetadata: metadata,
   }).snapshot;
   const sessionRoles = readSessionRolesV1(metadata);
-  return {
+  const conversation: WorkflowSessionConversation = {
     sessionId: target.sessionId, machineId: authorized.machineId, directory,
     ...(target.rawSession.origin ? { origin: target.rawSession.origin } : {}),
     ...(target.rawSession.workDepth === undefined ? {} : { workDepth: target.rawSession.workDepth }),
@@ -190,6 +234,8 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
     ...(sessionRoles ? { sessionRoles } : {}),
     runtimeSnapshot: { permissionMode, modelSelection, teamModelSelection },
   };
+  verifiedConversationAuthorizations.set(conversation, { credentials: params.credentials, authorized });
+  return conversation;
 }
 
 /** Exact native facts; the Protocol owner decides which controls they permit. */
