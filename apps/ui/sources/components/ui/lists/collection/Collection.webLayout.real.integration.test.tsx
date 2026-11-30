@@ -177,10 +177,11 @@ const groups = {
 const keyOf = (item: Entry) => item.key;
 const neighborSection = <ItemGroup title="Neighbor section"><Item title="Neighbor item"
     icon={<View testID="neighbor-mark" style={{ width: 18, height: 18 }} />} /></ItemGroup>;
-function ToolbarCollection({ presentation }: { presentation: 'list' | 'table' }) {
+function ToolbarCollection({ presentation, withAge = true }: { presentation: 'list' | 'table'; withAge?: boolean }) {
     const model = useHappierCollection({ items, keyOf, window: { kind: 'complete' }, openKey: null, onOpenChange: () => {} });
     return <CoreCollectionScope>
-        <Collection model={model} anatomy={{ ...anatomy, age: () => '6d', peek: () => <PluginText value="Preview" />, testID: keyOf }}
+        <Collection model={model} anatomy={{ ...anatomy, age: () => withAge ? '6d' : null,
+            ...(!withAge ? { titleMeta: () => '6d' } : {}), peek: () => <PluginText value="Preview" />, testID: keyOf }}
             accessibilityLabel="Entries" presentation={presentation} detail="none"
             minListWidth={300} minDetailWidth={300} preferredListRatio={0.5}
             useRowActions={() => ({ secondaryActions: [{ id: 'pin', label: 'Pin' }],
@@ -221,7 +222,9 @@ it('uses the collection header gap between a toolbar and its desktop table', asy
     }
 });
 
-it.each(['list', 'table'] as const)('aligns the %s age to the toolbar and replaces it with overflow', async (presentation) => {
+it.each([
+    ['list', true], ['table', true], ['table', false],
+] as const)('aligns the %s trailing value (age: %s) and replaces it with overflow', async (presentation, withAge) => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -231,7 +234,7 @@ it.each(['list', 'table'] as const)('aligns the %s age to the toolbar and replac
     }));
     try {
         const width = presentation === 'table' ? 1440 : 680;
-        await act(async () => root.render(<View style={{ width, height: 800 }}><ToolbarCollection presentation={presentation} /></View>));
+        await act(async () => root.render(<View style={{ width, height: 800 }}><ToolbarCollection presentation={presentation} withAge={withAge} /></View>));
         expect(host.querySelector('[data-testid="a:peek"]')).toBeNull();
         const options = { viewport: { width, height: 900 }, texts: ['6d'], settle: (replay: () => void) => act(replay) };
         const layout = await measureWebLayout(host, options);

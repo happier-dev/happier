@@ -788,22 +788,6 @@ const TABLE = Object.freeze({
   glyphBadgeCutout: 1.5,
 });
 
-/**
- * A group band (its "Pinned", "Needs you"): a filled surface, so it takes the one radius base (owner 2026-11-10) and
- * the box a row's fill takes, so its ends meet the rows' at both edges (owner 2026-11-11: a one-sided gutter cut its
- * right end off). A breath above and below keeps a selected row's fill off it, inside the band's planned height.
- * Its words stand on `textInsetPx` from the list's edge.
- */
-const GROUP_BAND_GAP = HAPPIER_SPACE_STEPS.s4;
-function groupBandFrame(heightPx: number, textInsetPx: number) {
-  return {
-    height: heightPx - 2 * GROUP_BAND_GAP,
-    marginVertical: GROUP_BAND_GAP,
-    borderRadius: HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
-    paddingHorizontal: textInsetPx,
-  } as const;
-}
-
 const SLOT_COLUMNS = Object.freeze({
   where: { minWidth: 150, priority: 4, maxWidth: 224 },
   reason: { minWidth: 172, priority: 5 },
@@ -815,7 +799,7 @@ const SLOT_COLUMNS = Object.freeze({
 });
 type SlotKey = keyof typeof SLOT_COLUMNS;
 const SLOT_KEYS: readonly SlotKey[] = ['where', 'reason', 'signal', 'agent', 'titleMeta', 'age'];
-const TRAILING_SLOT_KEYS: ReadonlySet<SlotKey> = new Set(['titleMeta', 'age']);
+const TRAILING_SLOT_KEYS: ReadonlySet<string> = new Set<SlotKey>(['titleMeta', 'age']);
 
 type ResolvedColumn<Item> = HappierCollectionTableColumn & Readonly<{
   sizing?: Readonly<{ width: number; minWidth: number; committedWidth: number }>;
@@ -1547,6 +1531,9 @@ function TableCells<Item>(props: Readonly<{
         const isCell = column.key === 'title' || column.fieldKey !== null;
         const selected = isCell && props.cursorColumn !== undefined && props.cursorColumn === cellKey;
         const press = isCell ? pressCell(cellKey) : undefined;
+        const value = item === null ? null : column.render === null
+          ? props.withTitle ? <TableTitle item={item} anatomy={anatomy} /> : null
+          : <TableCellValue value={column.render(item)} tabular={column.key === 'age'} />;
         return (
           <View key={column.key} pointerEvents={column.render === null ? layer?.content : column.control === true ? layer?.control : layer?.leaf}
             {...(!props.withTitle || props.onColumnFocus === undefined ? {} : {
@@ -1563,11 +1550,8 @@ function TableCells<Item>(props: Readonly<{
                 style={[selectedCellRingStyle, { left: column.gutter === true ? TABLE.gap / 2 : -TABLE.gap / 2,
                   borderColor: theme.colors.focus, backgroundColor: theme.colors.surface }]} />
             ) : null}
-            {item === null ? null : column.render === null ? (
-              props.withTitle ? <TableTitle item={item} anatomy={anatomy} /> : null
-            ) : column.key === 'age' && column === props.columns.at(-1) ? (
-              <ListItemTrailingValue><TableCellValue value={column.render(item)} tabular /></ListItemTrailingValue>
-            ) : <TableCellValue value={column.render(item)} tabular={column.key === 'age'} />}
+            {TRAILING_SLOT_KEYS.has(column.key) && column === props.columns.at(-1)
+              ? <ListItemTrailingValue>{value}</ListItemTrailingValue> : value}
           </View>
         );
       })}
@@ -1598,27 +1582,17 @@ function renderTableRowCells<Item>(
 }
 
 /**
- * A data cell with nothing to say draws a quiet dash (lab `.td` "—"), so an empty column reads as "none" rather
- * than as a column that failed to load, and every column keeps its place as values arrive. The dash is visual only:
- * the row's announcement already omits what is not there.
+ * An empty cell in an admitted column draws a quiet dash. The row's announcement already omits empty facts.
  */
-function TableCellValue(props: Readonly<{ value: ReactNode; tabular: boolean }>): ReactElement {
-  const value = props.value;
+function TableCellValue({ value, tabular, textStyle }: Readonly<{
+  value: ReactNode;
+  tabular: boolean;
+  textStyle?: HappierPortableStyle | undefined;
+}>): ReactElement {
   if (isEmptySlot(value)) {
-    return <HappierText accessible={false} variant="meta" tone="muted" numberOfLines={1} style={cellTextStyle}>{EMPTY_CELL_MARK}</HappierText>;
+    return <HappierText accessible={false} variant="meta" tone="muted" numberOfLines={1} style={textStyle ?? cellTextStyle}>—</HappierText>;
   }
-  return <SlotContent value={value} tabular={props.tabular} />;
-}
-
-const EMPTY_CELL_MARK = '—';
-
-/** A list row's end column says nothing the way a table cell does: the same quiet dash (TableCellValue), one rule. */
-function ListColumnValue(props: Readonly<{ value: ReactNode; textStyle: HappierPortableStyle | undefined }>): ReactElement | null {
-  const value = props.value;
-  if (isEmptySlot(value)) {
-    return <HappierText accessible={false} variant="meta" tone="muted" numberOfLines={1} style={props.textStyle ?? cellTextStyle}>{EMPTY_CELL_MARK}</HappierText>;
-  }
-  return <SlotContent value={value} tabular {...(props.textStyle === undefined ? {} : { textStyle: props.textStyle })} />;
+  return <SlotContent value={value} tabular={tabular} {...(textStyle === undefined ? {} : { textStyle })} />;
 }
 
 /** The table's Entry cell: the title, then its designation quietly after it (lab `.tt` + `.nb`). */
@@ -2024,7 +1998,7 @@ function ListCells<Item>(props: Readonly<{
         // cell empty: a missing control is not a missing value, so it draws no dash.
         <View key={field.key} pointerEvents={field.control === true ? layer?.control : layer?.leaf} style={listColumnCellStyle(field, textScale)}
           {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:column:${field.key}` })}>
-          {field.control === true ? field.render(item) : <ListColumnValue value={field.render(item)} textStyle={secondLine} />}
+          {field.control === true ? field.render(item) : <TableCellValue value={field.render(item)} tabular textStyle={secondLine} />}
         </View>
       ))}
       {props.rule || props.divided ? (
@@ -3188,19 +3162,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           store: multipleStore, eligibleKeys: navigationKeys });
       } } : {}) },
     scroll: { offsetRef: scrollOffsetRef, request: view.scrollRequest ?? viewportScrollRequest },
-    ...(pageSections && sheetTable && palette !== null ? {
-      // A page list in the table's sheet: its groups band the sheet the way the wide table bands them, on the page
-      // rows' inset. The sheet is the List's own (`sheet`), so the rows lie in it with no sheet of their own, and its
-      // bar heads the List above the first band.
-      sectionHeaderTitleRole: 'micro' as const,
-      sectionHeaderStyle: {
-        justifyContent: 'center' as const,
-        ...groupBandFrame(metrics.groupHeader, HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx),
-        backgroundColor: paintColor(palette.inset ?? theme.colors.elevatedSurface),
-      },
-      pageSheet: { colors: palette, flatSheet: false },
-    } : pageSections && palette !== null ? {
-      sectionHeaderTitleRole: 'section' as const,
+    ...(pageSections && palette !== null ? {
+      sectionHeaderTitleRole: sheetTable ? 'group' as const : 'section' as const,
       sectionHeaderStyle: {
         ...pageSectionHeadingRhythm,
         // A page-list's group label shares its rows' leading mark edge. Grid headings
@@ -3211,7 +3174,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         columns: directoryColumns,
         columnGapPx: CATALOG_ROW.directoryColumnGap,
         ...(props.testID === undefined ? {} : { lineTestID: `${props.testID}:directory-line` }),
-      } } : { pageSheet: {
+      } } : sheetTable ? { pageSheet: { colors: palette, flatSheet: false } } : { pageSheet: {
         colors: flatBrowseSheet && flatBrowseColors !== null ? flatBrowseColors : palette,
         header: pageSheetHeader,
         // A phone's page list (or one on another section's sheet) lies flat, its rows parted by their text-inset

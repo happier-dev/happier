@@ -4000,7 +4000,7 @@ describe('render scope', () => {
       expect(getComputedStyle(clipping!).minWidth).toBe('0px');
     } finally { view.unmount(); }
   });
-  it.each([[390, false], [1200, true]] as const)('a shared sheet band at %ipx keeps its name on line 1 and its fact with its action %s on the same line', (width, sameLine) => {
+  it.each([[390, false], [1200, true]] as const)('a shared sheet heading at %ipx keeps its name on line 1 and its fact with its action %s on the same line', (width, sameLine) => {
     const view = mount({
       presentation: 'list', scroll: 'page',
       grouping: { ...groups, axis: [{ key: 'needs', title: 'Needs you', description: "Couldn't read services" }, { key: 'rest', title: 'Everything else' }]
@@ -4016,14 +4016,12 @@ describe('render scope', () => {
       const retry = leaf('Retry')!;
       expect(title).toBeDefined();
       expect(retry).toBeDefined();
-      // A phone row puts what the band shares and its action on line 2 (DESIGN "Phones recompose"); wide, one line.
+      // Phones put the shared fact and action on line 2. Wide headings use one line.
       expect(title.parentElement!.contains(retry)).toBe(sameLine);
-      // The band (a phone's sub-heading, a wide table sheet's filled band) holds its name, its fact and its action,
-      // and none of its rows.
-      let band: HTMLElement | null = title.parentElement;
-      while (band !== null && !band.contains(retry)) band = band.parentElement;
-      expect(band?.textContent).toContain("Couldn't read services");
-      expect(band?.textContent).not.toContain('Retry idempotent payment intents');
+      let heading: HTMLElement | null = title.parentElement;
+      while (heading !== null && !heading.contains(retry)) heading = heading.parentElement;
+      expect(heading?.textContent).toContain("Couldn't read services");
+      expect(heading?.textContent).not.toContain('Retry idempotent payment intents');
     } finally { view.unmount(); }
   });
   it('keeps the focused row mounted when a windowed shared sheet recomposes for a phone', async () => {
@@ -4452,8 +4450,6 @@ describe('row hairlines', () => {
   });
 });
 
-// Owner 2026-11-19 (COMPETITOR-1118, BOARD 14:17Z): every table, index pages included, sits in one rounded sheet with
-// its outer edge, and its groups are bands inside it; a phone's rows stay flat. It reverses the bare, ruled index table.
 describe('the table sheet', () => {
   const radius = `${HAPPIER_PAGE_METRICS.sheetRadiusPx}px`;
   /** The rounded, edged box around the collection's rows, or null when the rows lie on the page. */
@@ -4465,10 +4461,8 @@ describe('the table sheet', () => {
     return null;
   };
 
-  it.each([
-    { shape: 'page list (Services, Presets, Workflows)', options: { presentation: 'list', scroll: 'page' } as const },
-  ])('draws a desktop $shape in one rounded sheet, its groups as bands inside it', ({ options }) => {
-    const view = mount({ ...options, detail: 'none' });
+  it('draws a desktop page list in one rounded sheet with plain group headings', () => {
+    const view = mount({ presentation: 'list', scroll: 'page', detail: 'none' });
     try {
       view.measure(1440);
       const sheet = sheetAround(view, 'a');
@@ -4477,15 +4471,14 @@ describe('the table sheet', () => {
       expect(sheet!.contains(view.query('row:c'))).toBe(true);
       expect(sheet!.textContent).toContain('Needs you');
       expect(sheet!.textContent).toContain('Everything else');
-      // The group's name stands on a filled band, not on the page ground.
-      const band = [...sheet!.querySelectorAll<HTMLElement>('*')].find((node) => node.children.length === 0
+      const title = [...sheet!.querySelectorAll<HTMLElement>('*')].find((node) => node.children.length === 0
         && node.textContent === 'Everything else')!;
       let filled = false;
-      for (let node: HTMLElement | null = band; node !== null && node !== sheet; node = node.parentElement) {
+      for (let node: HTMLElement | null = title; node !== null && node !== sheet; node = node.parentElement) {
         const fill = getComputedStyle(node).backgroundColor;
         if (fill !== '' && fill !== 'transparent' && fill !== 'rgba(0, 0, 0, 0)') filled = true;
       }
-      expect(filled).toBe(true);
+      expect(filled).toBe(false);
     } finally {
       view.unmount();
     }
@@ -9033,7 +9026,6 @@ describe('an ungrouped page list (a phone)', () => {
 
   it('draws groups that are parts of one page section under its one heading, on one sheet with their sub-headings', () => {
     const view = mountTree({ presentation: 'list', scroll: 'page', sectioned: true });
-    // A phone's page sections (wider, the list is a table in one sheet, its groups bands: owner 2026-11-19).
     view.measure(390);
     const text = view.container.textContent ?? '';
     // One heading names the section and its quiet fact, once.
@@ -9051,9 +9043,7 @@ describe('an ungrouped page list (a phone)', () => {
     view.unmount();
   });
 
-  // A phone's page sections (owner rule 11-15, MONITOR-ACCEPT F3); wider, the list is a table in one sheet whose groups are
-  // filled bands (owner 2026-11-19), asserted below.
-  it('titles each group sharing a page section with its count on its rows\' edge, never a filled band on a phone; a band in the wide table\'s sheet', () => {
+  it('titles each group sharing a page section with its count and without a fill at both sizes', () => {
     for (const width of [390, 1200]) {
       const view = mountTree({ presentation: 'list', scroll: 'page', sectioned: true });
       view.measure(width);
@@ -9071,7 +9061,7 @@ describe('an ungrouped page list (a phone)', () => {
         const fill = getComputedStyle(node).backgroundColor;
         if (!/^(|transparent|rgba\(0, 0, 0, 0\))$/.test(fill)) fills.push(fill);
       }
-      expect(fills.length > 0).toBe(width > 390);
+      expect(fills).toEqual([]);
       view.unmount();
     }
   });
