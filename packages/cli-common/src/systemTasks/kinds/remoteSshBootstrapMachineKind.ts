@@ -6,7 +6,7 @@ import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV
 import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { ManagedMachineEnrollmentIdentityV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
-import { normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { resolveRemoteHomeApplicationCarrier } from '../../homeEnrollment/homeCarrierPolicy.js';
 import {
   assertResolvedHomeTargetIdentity,
@@ -51,9 +51,20 @@ type RemoteCommandResult = Readonly<{
   data: Record<string, unknown>;
 }>;
 
+// The SSH install path still supports the three pre-alpha lanes.
+export type RemoteSshTaskChannel = Exclude<PublicReleaseRingLabel, 'alpha'>;
+
+export function readRemoteSshTaskChannel(raw: unknown): RemoteSshTaskChannel {
+  const channel = normalizePublicReleaseRingLabel(raw);
+  if (channel === 'alpha') {
+    throw new SystemTaskExecutionError('unsupported', 'Alpha is unavailable for remote SSH setup and management.');
+  }
+  return channel || 'stable';
+}
+
 export type RemoteBootstrapExistingDaemonServiceSummary = Readonly<{
   label: string;
-  releaseChannel: 'stable' | 'preview' | 'dev' | null;
+  releaseChannel: PublicReleaseRingLabel | null;
   targetMode: 'default-following' | 'pinned' | null;
   running: boolean;
 }>;
@@ -174,7 +185,7 @@ function readRemoteServicePlatform(value: unknown): HappierServicePlatform | nul
  */
 function remoteDaemonServicesConflictWithInstallTarget(params: Readonly<{
   data: Record<string, unknown>;
-  targetReleaseChannel: 'stable' | 'preview' | 'dev';
+  targetReleaseChannel: PublicReleaseRingLabel;
   mode: 'user' | 'system';
 }>): boolean {
   const entries = (Array.isArray(params.data.services) ? params.data.services : [])
@@ -230,7 +241,7 @@ function remoteDaemonServicesConflictWithInstallTarget(params: Readonly<{
 export async function preflightRemoteBackgroundServiceReplacement(params: Readonly<{
   ctx: Pick<InteractiveSystemTaskContext, 'prompt'>;
   listServices: () => Promise<Record<string, unknown>>;
-  targetReleaseChannel: 'stable' | 'preview' | 'dev';
+  targetReleaseChannel: PublicReleaseRingLabel;
   targetServerUrl: string | null;
   mode: 'user' | 'system';
   stepId: string;
@@ -284,7 +295,7 @@ export interface RemoteBootstrapMachineParams {
   deploymentAppBinding?: DeploymentAppMachineBindingV1;
   enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
   requireLocalApproval?: boolean;
-  channel?: 'stable' | 'preview' | 'dev';
+  channel?: RemoteSshTaskChannel;
   serviceMode?: 'user' | 'none';
   knownHostsMode?: 'app' | 'system';
   relayRuntime?: Readonly<{
@@ -646,7 +657,7 @@ export function parseRemoteBootstrapMachineParams(params: unknown): RemoteBootst
     ...(value.machineDisplayName !== undefined ? { machineDisplayName: MachinePublishedMetadataV1Schema.shape.displayName.parse(value.machineDisplayName) } : {}),
     ...(value.enrollmentIdentity !== undefined ? { enrollmentIdentity: ManagedMachineEnrollmentIdentityV1Schema.parse(value.enrollmentIdentity) } : {}),
     requireLocalApproval: value.requireLocalApproval === true,
-    channel: normalizePublicReleaseRingLabel(value.channel) || 'stable',
+    channel: readRemoteSshTaskChannel(value.channel),
     serviceMode: value.serviceMode === 'none' ? 'none' : 'user',
     knownHostsMode: value.knownHostsMode === 'system' ? 'system' : 'app',
     ...(relayRuntime

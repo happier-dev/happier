@@ -83,7 +83,7 @@ export interface RemoteFirstPartyInstallDeps {
   }>) => Promise<void>;
   preparePayload?: (params: Readonly<{
     componentId: FirstPartyComponentId;
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     os: 'linux' | 'darwin';
     arch: 'x64' | 'arm64';
     versionId?: string;

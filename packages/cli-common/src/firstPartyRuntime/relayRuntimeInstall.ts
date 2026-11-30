@@ -203,7 +203,7 @@ function parseServiceDefinitionWorkingDirectory(params: Readonly<{
 
 function relayRuntimeStateMatchesRequestedLane(params: Readonly<{
     state: Record<string, unknown>;
-    channel: 'preview' | 'publicdev';
+    channel: Extract<PublicReleaseRingId, 'preview' | 'publicdev'>;
     mode: 'user' | 'system';
 }>): boolean {
     const stateChannel = String(params.state.channel ?? '').trim();
@@ -221,7 +221,8 @@ export async function shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot(param
     homeDir: string;
 }>): Promise<boolean> {
     if (params.mode !== 'user') return false;
-    if (params.channel === 'stable') return false;
+    // Only the two historical non-stable rings used the unsuffixed install root.
+    if (params.channel !== 'preview' && params.channel !== 'publicdev') return false;
 
     const defaults = resolveRelayRuntimeDefaults({
         platform: params.platform,

@@ -707,6 +707,14 @@ async function waitForResult(
 }
 
 describe('createRemoteSshBootstrapMachineTaskKind', () => {
+  it('rejects an alpha SSH bootstrap request before contacting the host', () => {
+    expect(() => parseRemoteBootstrapMachineParams({
+      ssh: { target: 'dev@example.test', auth: 'agent' },
+      relay: { relayUrl: 'https://home.example.test' },
+      channel: 'alpha',
+    })).toThrow(expect.objectContaining({ code: 'unsupported' }));
+  });
+
   it.each([
     { serviceMode: 'none', relayRuntime: false },
     { serviceMode: 'user', relayRuntime: false },

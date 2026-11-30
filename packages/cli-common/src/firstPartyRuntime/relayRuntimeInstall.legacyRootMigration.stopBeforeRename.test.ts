@@ -49,6 +49,22 @@ vi.mock('../service/index.js', async (importOriginal) => {
 });
 
 describe('installOrUpdateRelayRuntimeLocal legacy root migration', () => {
+    it('never adopts an unclaimed legacy stable relay root for alpha', async () => {
+        const homeDir = await mkdtemp(join(tmpdir(), 'happier-relay-runtime-alpha-'));
+        try {
+            const { resolveRelayRuntimeDefaults } = await import('./relayRuntime.js');
+            const { shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot } = await import('./relayRuntimeInstall.js');
+            const scope = { platform: 'linux', mode: 'user', homeDir } as const;
+            const stable = resolveRelayRuntimeDefaults({ ...scope, channel: 'stable' });
+            await mkdir(stable.installRoot, { recursive: true });
+
+            await expect(shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot({ ...scope, channel: 'alpha' }))
+                .resolves.toBe(false);
+        } finally {
+            await rm(homeDir, { recursive: true, force: true });
+        }
+    }, 60_000);
+
     it('fails before migrating the legacy install root when the new server binary is missing', async () => {
         events.length = 0;
 

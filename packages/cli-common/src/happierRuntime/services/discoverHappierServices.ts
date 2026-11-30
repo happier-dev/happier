@@ -147,7 +147,7 @@ function resolveDefaultFollowingServiceRing(definition: ServiceDefinition): Publ
     return resolvePublicReleaseRingLabelForId(readDefaultManagedReleaseChannelSync({ processEnv: { HAPPIER_HOME_DIR: happierHomeDir } }));
 }
 
-function resolveDaemonIdentity(label: string, definition: ServiceDefinition): DiscoveredServiceIdentity | null {
+function readDaemonLabel(label: string) {
     const prefix = daemonServicePrefixes
         .find((candidate) => label === candidate || label.startsWith(`${candidate}.`));
     if (!prefix) return null;
@@ -155,6 +155,13 @@ function resolveDaemonIdentity(label: string, definition: ServiceDefinition): Di
     const isAlphaService = prefix === alphaDaemonServiceNamespace.launchd || prefix === alphaDaemonServiceNamespace.unit;
     const labelRing = parts.length > 1 && (isAlphaService ? parts[0] === 'alpha' : parts[0] !== 'alpha')
         ? parseReleaseRingLabel(parts[0]) : null;
+    return { parts, isAlphaService, labelRing };
+}
+
+function resolveDaemonIdentity(label: string, definition: ServiceDefinition): DiscoveredServiceIdentity | null {
+    const daemonLabel = readDaemonLabel(label);
+    if (!daemonLabel) return null;
+    const { parts, isAlphaService, labelRing } = daemonLabel;
     const serviceInstanceId = (labelRing ? parts.slice(1) : parts).join('.') || 'default';
     const targetMode = resolveDaemonServiceTargetMode(
         definition.env.HAPPIER_DAEMON_SERVICE_TARGET_MODE,
@@ -361,7 +368,8 @@ function inventoryUnavailable(subject: string, cause: unknown): Error {
 }
 
 function isKnownHappierLabel(label: string): boolean {
-    return /^(?:com\.happier\.cli\.daemon|happier-daemon|dev\.happier\.stack)(?:\.|$)/iu.test(label)
+    return readDaemonLabel(label.toLowerCase()) !== null
+        || /^dev\.happier\.stack(?:\.|$)/iu.test(label)
         || /^happier-server(?:[._-]|$)/iu.test(label);
 }
 
@@ -439,10 +447,10 @@ function isWindowsLauncherActionHealthy(definition: WindowsScheduledTaskDefiniti
 function syntheticTaskDefinition(file: ServiceDefinitionFile): ParsedWindowsScheduledTaskWrapperPs1 {
     const home = file.path.replace(/[\\/]services[\\/][^\\/]+$/iu, '');
     // A missing wrapper has no channel declaration; retain the ring encoded by its installed name.
-    const daemonParts = splitLabelAfterPrefix(file.label, DAEMON_SYSTEMD_LABEL_PREFIX);
+    const daemonLabel = readDaemonLabel(file.label);
     const env = {
-        ...(file.label.startsWith(DAEMON_SYSTEMD_LABEL_PREFIX)
-            ? { HAPPIER_PUBLIC_RELEASE_CHANNEL: (daemonParts.length > 1 ? parseReleaseRingLabel(daemonParts[0]) : null) ?? 'stable' }
+        ...(daemonLabel
+            ? { HAPPIER_PUBLIC_RELEASE_CHANNEL: daemonLabel.isAlphaService ? 'alpha' : daemonLabel.labelRing ?? 'stable' }
             : {}),
         ...(home === file.path ? {} : { HAPPIER_HOME_DIR: home }),
     };

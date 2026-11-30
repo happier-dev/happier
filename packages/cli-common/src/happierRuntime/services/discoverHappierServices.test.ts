@@ -135,10 +135,12 @@ describe('discoverHappierServices', () => {
     });
 
     it.each([
-        { label: 'happier-daemon.default', instanceId: null, targetMode: 'default-following' },
-        { label: 'happier-daemon.company.profile', instanceId: 'company.profile', targetMode: 'pinned' },
-        { label: 'happier-daemon.dev', instanceId: 'dev', targetMode: 'pinned' },
-    ])('discovers named Scheduler task $label when its wrapper and services directory are absent', async ({ label, instanceId, targetMode }) => {
+        { label: 'happier-daemon.default', instanceId: null, targetMode: 'default-following', ring: 'stable' },
+        { label: 'happier-daemon.company.profile', instanceId: 'company.profile', targetMode: 'pinned', ring: 'stable' },
+        { label: 'happier-daemon.dev', instanceId: 'dev', targetMode: 'pinned', ring: 'stable' },
+        { label: 'happier-daemon-alpha.default', instanceId: null, targetMode: 'default-following', ring: 'alpha' },
+        { label: 'happier-daemon-alpha.alpha.company.profile', instanceId: 'company.profile', targetMode: 'pinned', ring: 'alpha' },
+    ])('discovers named Scheduler task $label when its wrapper and services directory are absent', async ({ label, instanceId, targetMode, ring }) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-runtime-task-only-'));
         try {
             const definitionPath = `C:\\Users\\tester\\.happier\\services\\${label}.ps1`;
@@ -147,7 +149,7 @@ describe('discoverHappierServices', () => {
                 if (args.includes('/XML')) return `<Task><Actions><Exec><Command>powershell.exe</Command><Arguments>-File "${definitionPath}"</Arguments></Exec></Actions></Task>`;
                 return `TaskName: \\Happier\\${label}\r\nStatus: Ready\r\n`;
             } } });
-            expect(inventory.services).toEqual([expect.objectContaining({ serviceType: 'daemon', label, instanceId, definitionPath, happierHomeDir: 'C:\\Users\\tester\\.happier', ring: 'stable', targetMode, verification: 'candidate', installed: true })]);
+            expect(inventory.services).toEqual([expect.objectContaining({ serviceType: 'daemon', label, instanceId, definitionPath, happierHomeDir: 'C:\\Users\\tester\\.happier', ring, targetMode, verification: 'candidate', installed: true })]);
         } finally {
             await rm(root, { recursive: true, force: true });
         }

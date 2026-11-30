@@ -12,6 +12,11 @@ describe('parseRelayRuntimeTaskParams', () => {
     expect(parsed.channel).toBe('dev');
   });
 
+  it('rejects alpha at task admission with a typed refusal', () => {
+    expect(() => parseRelayRuntimeTaskParams({ target: { kind: 'local' }, channel: 'alpha' }))
+      .toThrow(expect.objectContaining({ code: 'unsupported' }));
+  });
+
   it('rejects Personal Home purpose over SSH instead of silently installing a generic relay', () => {
     expect(() => parseRelayRuntimeTaskParams({
       target: {
