@@ -103,7 +103,7 @@ export function parseStorageParams(raw: Readonly<Record<string, string | undefin
 // Metro inlines named imports at their first use. Read each closed tab's component only when the page needs it,
 // so switching tabs and opening a link still render synchronously.
 export const MACHINE_PAGE_TABS: readonly MachinePageTabEntry[] = [
-    { id: 'overview', icon: 'desktop', titleKey: 'machineDetailPage.tabs.overview', Body: MachineOverview, parseParams: () => OVERVIEW_PARAMS },
+    { id: 'overview', icon: 'desktop', titleKey: 'machineDetailPage.tabs.overview', Body: MachineOverview, hiddenMode: 'activity', parseParams: () => OVERVIEW_PARAMS },
     { id: 'services', icon: 'stack', titleKey: 'machineServices.tab', get Body() { return MachineServicesTab; }, suspendWhenHidden: true, parseParams: parseServicesParams },
     { id: 'scheduled', icon: 'clock', titleKey: 'machineScheduled.title', get Body() { return MachineScheduledTab; }, suspendWhenHidden: true, parseParams: () => SCHEDULED_PARAMS },
     { id: 'processes', icon: 'cpu', titleKey: 'machineProcesses.tab', get Body() { return MachineProcessesTab; }, hiddenMode: 'activity', parseParams: raw => parseMachineProcessesParams(raw) },

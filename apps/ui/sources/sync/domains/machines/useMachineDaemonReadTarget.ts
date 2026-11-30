@@ -37,9 +37,17 @@ export function useMachineDaemonRevisionObserver(
     const { expectedAccountId, machineId, serverId } = key;
     React.useEffect(() => {
         if (!expectedAccountId || !machineId) return;
-        const publish = () => report(resolveServerScopedMachine(storage.getState(), serverId, machineId)?.daemonStateVersion);
+        let hasReported = false;
+        let lastReported: number | undefined;
+        const publish = () => {
+            const next = resolveServerScopedMachine(storage.getState(), serverId, machineId)?.daemonStateVersion;
+            if (hasReported && next === lastReported) return;
+            hasReported = true;
+            lastReported = next;
+            report(next);
+        };
         publish();
-        return storage.subscribe(publish, { machines: true, machineListByServerId: true, machineRecordsByServerId: true });
+        return storage.subscribe(publish, { machines: [machineId], machineListByServerId: true, machineRecordsByServerId: true });
     }, [expectedAccountId, machineId, report, serverId]);
 }
 

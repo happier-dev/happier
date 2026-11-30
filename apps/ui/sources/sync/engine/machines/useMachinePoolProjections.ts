@@ -17,10 +17,13 @@ import {
     useMachinePoolListStatusByServerId,
 } from '@/sync/domains/state/storage';
 import type { MachinePoolListStatus } from '@/sync/store/domains/machinePools';
-import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
-import { useMachinePoolProjectionSync } from './machinePoolSyncRuntime';
+import {
+    readCanonicalMachinePoolLifecycleSnapshot,
+    readCanonicalMachinePoolMachines,
+    useMachinePoolProjectionSync,
+} from './machinePoolSyncRuntime';
 
 /**
  * The Machine lifecycle facts a Home uses to recompute Pool availability. Presentation, metadata and
@@ -71,16 +74,6 @@ const MACHINE_POOL_CREDENTIAL_SCOPE_LIFECYCLE: ServerCredentialAccountScopeProje
     },
 };
 
-function buildMachineLifecycleRevisionKey(scope: MachinePoolProjectionScope): string {
-    return scope.machines.map((machine) => [
-            machine.id,
-            machine.kind ?? '',
-            readMachineActivity(machine).active ? '1' : '0',
-            machine.revokedAt ?? '',
-            machine.replacedByMachineId ?? '',
-        ].join(':')).join('|');
-}
-
 /**
  * The single owner of a Home's Machine Pool projection: its feature decision, its refresh
  * invalidation, and the rows consumers render. Settings, the Pool editor and New Session all read
@@ -106,10 +99,19 @@ export function useMachinePoolProjections(
         scopeIds,
         MACHINE_POOL_CREDENTIAL_SCOPE_LIFECYCLE,
     );
-    const readMachines = React.useCallback(() => scopes.flatMap(scope => scope.machines), [scopes]);
-    const readLifecycleKeys = React.useCallback(() => scopes.map(buildMachineLifecycleRevisionKey), [scopes]);
-    const presenceTargets = React.useMemo(() => scopes.map(scope => ({ serverId: scope.serverId,
-        machineIds: scope.machines.map(machine => machine.id) })), [scopes]);
+    const readMachines = React.useCallback(
+        () => scopeIds.flatMap((scopeId) => readCanonicalMachinePoolMachines(scopeId)),
+        [scopeIds],
+    );
+    const readLifecycleKeys = React.useCallback(
+        () => scopeIds.map((scopeId) => readCanonicalMachinePoolLifecycleSnapshot(scopeId).token),
+        // Re-seed pool member activity when hydrated pool membership changes.
+        [scopeIds, poolListByServerId],
+    );
+    const presenceTargets = React.useMemo(
+        () => scopeIds.map((serverId) => ({ serverId })),
+        [scopeIds],
+    );
     const lifecycleKeys = useMachinePresenceSnapshot(readMachines, readLifecycleKeys, presenceTargets, shallow);
 
     const projections = React.useMemo<readonly MachinePoolProjection[]>(() => scopes.map((scope, index) => {

@@ -3,20 +3,17 @@ import type { SystemTaskResult } from '@happier-dev/protocol/system/tasks/spec';
 
 import { getSystemTasksRunner as getDefaultSystemTaskRunner } from '@/components/systemTasks/systemTasksRuntime';
 import { useSystemTaskSnapshot } from '@/components/systemTasks/useSystemTaskSnapshot';
-import { waitForSystemTaskResult } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunState, SystemTaskRunner } from '@/components/systemTasks/types';
 import { isSystemTaskBridgeUnavailableError, readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { t } from '@/text';
 
-import {
-    buildLocalDaemonServiceSystemTaskSpec,
-    type LocalDaemonServiceScope,
-} from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
+import type { LocalDaemonServiceScope } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import {
     adoptLocalComputerSetup,
     publishLocalDaemonStatus,
     readLocalDaemonSharedState,
+    startCoalescedLocalDaemonStatusRead,
     subscribeLocalDaemonSharedState,
     type LocalDaemonSharedState,
 } from './localDaemonSharedState';
@@ -187,11 +184,31 @@ export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options
     if (runner.mode === 'unavailable') return;
     throwIfAborted(options.signal);
     if (options.isCurrent?.() === false) return;
-    const taskId = await runner.start(buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1', options.scope));
-    const result = await waitForSystemTaskResult(runner, taskId, { signal: options.signal }).catch(async (error: unknown) => {
-        if (options.signal?.aborted) await runner.cancel(taskId);
+    const read = startCoalescedLocalDaemonStatusRead(runner, options.scope);
+    let result: SystemTaskResult;
+    try {
+        if (options.signal) {
+            const signal = options.signal;
+            result = await new Promise<SystemTaskResult>((resolve, reject) => {
+                if (signal.aborted) {
+                    reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                    return;
+                }
+                const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                signal.addEventListener('abort', onAbort, { once: true });
+                read.resultPromise.then(
+                    (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+                    (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+                );
+            });
+        } else {
+            result = await read.resultPromise;
+        }
+    } catch (error: unknown) {
+        await read.release(options.signal?.aborted === true);
         throw error;
-    });
+    }
+    await read.release(false);
     const status = readLocalDaemonStatusData(result);
     throwIfAborted(options.signal);
     if (options.isCurrent?.() === false) return;
@@ -268,12 +285,13 @@ export function useLocalDaemonControl(options: Readonly<{
             return null;
         }
         let result: SystemTaskResult;
+        const read = startCoalescedLocalDaemonStatusRead(runner, scope);
         try {
-            const taskId = await runner.start(buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1', scope));
+            const taskId = await read.taskIdPromise;
             setBridgeUnavailable(false);
             setLastErrorMessage(null);
             setStatusTaskId(taskId);
-            result = await waitForSystemTaskResult(runner, taskId);
+            result = await read.resultPromise;
         } catch (error) {
             const message = readSystemTaskStartErrorMessage(error);
             const unavailable = isSystemTaskBridgeUnavailableError(error);
@@ -282,6 +300,8 @@ export function useLocalDaemonControl(options: Readonly<{
                 ? t('settings.systemTaskBridgeUnavailable')
                 : (message ?? t('settings.systemTaskStartFailed')));
             return null;
+        } finally {
+            void read.release(false);
         }
         const nextStatus = readLocalDaemonStatusData(result);
         if (nextStatus) {

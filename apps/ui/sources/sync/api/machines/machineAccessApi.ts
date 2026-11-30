@@ -45,8 +45,11 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
         const prepare = async () => {
             const owner = await import('./machineDataKeyEnvelopesApi');
             check();
+            const initialMachineRow = owner.readObservedMachinePublishedRow(params.scope, target.machineId);
             return owner.prepareMachineDataKeyEnvelopesForScope({ scope: params.scope,
-                machineId: target.machineId, isCurrent, signal });
+                machineId: target.machineId,
+                ...(initialMachineRow ? { initialMachineRow } : {}),
+                isCurrent, signal });
         };
         if (actionId === 'machines.access.prepareKeys') return prepare();
         const bound = bindMachineAccessActionHttpRequestV1(actionId, input);

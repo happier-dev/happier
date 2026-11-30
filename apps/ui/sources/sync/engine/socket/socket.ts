@@ -2134,6 +2134,7 @@ export async function handleUpdateContainer(params: {
                     ...updatedMachine,
                     ...(access.success ? { access: access.data, isShared: access.data.custodian.accountId !== viewerAccountId } : {}),
                 }], false, { sourceServerId });
+                return;
             }
             invalidateMachines(machineId);
             return;

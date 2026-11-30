@@ -11,9 +11,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { selectMachineAgentUpdateFacts, useMachineAgentsByMachine } from '@/agents/machineAgents/useMachineAgents';
-import { useMachineUpdateFactsBackground } from './useMachineUpdateFactsBackground';
 import { useActiveMachineFacts, useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
@@ -122,12 +120,8 @@ export function useUpdatesContentModel(options: Readonly<{
 
     const installables = React.useMemo(readUpdatableInstallables, []);
 
-    const onlineMachineIds = React.useMemo(() => {
-        const ids = machines.filter((machine) => machine.id !== thisComputer.machineId && isMachineSelectableForFleet(updateScope, machine, presenceNowMs)).map((machine) => machine.id);
-        if (thisComputer.machineId && (only === null || only === thisComputer.machineId)) ids.unshift(thisComputer.machineId);
-        return ids;
-    }, [machines, only, thisComputer.machineId, updateScope, reachabilityRevision, presenceNowMs]);
-    // Every machine's cached detect (offline ones keep their last-known rows); only online ones are asked.
+    // Every machine's cached detect (offline ones keep their last-known rows); only online ones are asked
+    // by the always-mounted UpdateFactsBackgroundRuntime owner.
     const machineIds = React.useMemo(() => machines.map((machine) => machine.id), [machines]);
     // Only the open surface displays last-seen values. Canonical presence
     // summaries publish those timestamps only while a Machine is unreachable.
@@ -136,8 +130,6 @@ export function useUpdatesContentModel(options: Readonly<{
     const machineAgents = useMachineAgentsByMachine({ serverId, machineIds, load: only === null,
         alwaysOnlineMachineId: thisComputer.machineId }, selectMachineAgentUpdateFacts);
     const snapshots = useMachinesCapabilitySnapshots(serverId, machineIds, activeHomeScope?.accountId);
-    // Opening the surface asks each online machine through the cache's existing freshness policy.
-    useMachineUpdateFactsBackground({ serverId, accountId: activeHomeScope?.accountId, machineIds: onlineMachineIds });
 
     // This computer's group belongs to the surface only when it is the selected Machine (or no Machine is).
     const ownsThisComputer = only === null || only === thisComputer.machineId;

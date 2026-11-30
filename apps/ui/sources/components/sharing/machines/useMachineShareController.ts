@@ -110,6 +110,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     }));
     const lifetimeRef = React.useRef<AbortController | null>(null);
     const pending = React.useRef<AbortController | null>(null);
+    const inFlightLoadRef = React.useRef<Promise<void> | null>(null);
     const [state, setState] = React.useState<State>({ response: null, phase: 'initial', operations: {} });
     const [query, setQuery] = React.useState('');
     const [revision, setRevision] = React.useState(0);
@@ -163,6 +164,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         serverId: scope?.serverId, expectedAccountId: scope?.accountId }), [scope?.serverId, scope?.accountId]);
 
     const clearProjection = React.useCallback((issue: ShareUiError) => {
+        inFlightLoadRef.current = null;
         pending.current?.abort();
         intents.current.clear();
         names.current.clear();
@@ -171,48 +173,57 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         setRevision(value => value + 1);
     }, []);
     const load = React.useCallback(async () => {
-        pending.current?.abort();
         const lifetime = lifetimeRef.current;
         if (!scope || !target || !lifetime || lifetime.signal.aborted) return;
-        const unknownIntents = Object.entries(stateRef.current.operations).flatMap(([key, operation]) => {
-            const intent = intents.current.get(key);
-            return operation.kind === 'error' && operation.error.code === 'outcome_unknown' && intent
-                ? [{ key, operation, intent }] : [];
-        });
-        const request = new AbortController();
-        pending.current = request;
-        const result = await execute('machines.access.grants.list', target, { ...context, signal: request.signal }).catch(() => null);
-        if (request.signal.aborted || lifetime.signal.aborted) return;
-        const parsed = result?.ok ? MachineAccessGrantsListResponseV1Schema.safeParse(result.result) : null;
-        if (parsed?.success && parsed.data.machineId === machineId) {
-            responseIdentity.current = identity;
-            // Only the requested outcome in the authoritative census resolves an
-            // unacknowledged write. A different or partial result keeps the intent.
-            const confirmedOperations = unknownIntents.filter(({ key, intent }) => {
-                if (intents.current.get(key) !== intent) return false;
-                const grant = parsed.data.grants.find(row => sessionAccessSubjectKey(row.principal) === key);
-                return intent.actionId === 'machines.access.grant.set' ? grant?.level === intent.level
-                    : intent.actionId === 'machines.access.grant.remove' ? grant === undefined
-                        : intent.actionId === 'machines.access.leave' ? !parsed.data.ownDirectGrant : false;
+        if (inFlightLoadRef.current) return inFlightLoadRef.current;
+        const promise = (async () => {
+            const unknownIntents = Object.entries(stateRef.current.operations).flatMap(([key, operation]) => {
+                const intent = intents.current.get(key);
+                return operation.kind === 'error' && operation.error.code === 'outcome_unknown' && intent
+                    ? [{ key, operation, intent }] : [];
             });
-            for (const { key } of confirmedOperations) intents.current.delete(key);
-            setState(previous => {
-                const operations = { ...previous.operations };
-                for (const { key, operation } of confirmedOperations) {
-                    if (operations[key] === operation) delete operations[key];
+            const request = new AbortController();
+            pending.current = request;
+            try {
+                const result = await execute('machines.access.grants.list', target, { ...context, signal: request.signal }).catch(() => null);
+                if (request.signal.aborted || lifetime.signal.aborted) return;
+                const parsed = result?.ok ? MachineAccessGrantsListResponseV1Schema.safeParse(result.result) : null;
+                if (parsed?.success && parsed.data.machineId === machineId) {
+                    responseIdentity.current = identity;
+                    // Only the requested outcome in the authoritative census resolves an
+                    // unacknowledged write. A different or partial result keeps the intent.
+                    const confirmedOperations = unknownIntents.filter(({ key, intent }) => {
+                        if (intents.current.get(key) !== intent) return false;
+                        const grant = parsed.data.grants.find(row => sessionAccessSubjectKey(row.principal) === key);
+                        return intent.actionId === 'machines.access.grant.set' ? grant?.level === intent.level
+                            : intent.actionId === 'machines.access.grant.remove' ? grant === undefined
+                                : intent.actionId === 'machines.access.leave' ? !parsed.data.ownDirectGrant : false;
+                    });
+                    for (const { key } of confirmedOperations) intents.current.delete(key);
+                    setState(previous => {
+                        const operations = { ...previous.operations };
+                        for (const { key, operation } of confirmedOperations) {
+                            if (operations[key] === operation) delete operations[key];
+                        }
+                        return retainDeep<State>(previous, { ...previous, response: parsed.data, phase: 'ready', issue: undefined, operations });
+                    });
+                } else {
+                    const refusal = result?.ok ? MachineAccessRefusalV1Schema.safeParse(result.result) : null;
+                    const code = result?.ok ? refusal?.success ? refusal.data.code : 'machine_access_invalid_response' : errorCode(result);
+                    const issue = failure(code, machineName);
+                    // Only transport unavailability permits retaining the old privileged census.
+                    if (code === 'machine_unavailable' || code === 'machine_access_request_failed') {
+                        setState(previous => ({ ...previous, phase: 'error', issue: { ...issue,
+                            message: t('machines.sharing.readError', { machine: machineName }) } }));
+                    } else clearProjection(issue);
                 }
-                return retainDeep<State>(previous, { ...previous, response: parsed.data, phase: 'ready', issue: undefined, operations });
-            });
-        } else {
-            const refusal = result?.ok ? MachineAccessRefusalV1Schema.safeParse(result.result) : null;
-            const code = result?.ok ? refusal?.success ? refusal.data.code : 'machine_access_invalid_response' : errorCode(result);
-            const issue = failure(code, machineName);
-            // Only transport unavailability permits retaining the old privileged census.
-            if (code === 'machine_unavailable' || code === 'machine_access_request_failed') {
-                setState(previous => ({ ...previous, phase: 'error', issue: { ...issue,
-                    message: t('machines.sharing.readError', { machine: machineName }) } }));
-            } else clearProjection(issue);
-        }
+            } finally {
+                if (pending.current === request) pending.current = null;
+                if (inFlightLoadRef.current === promise) inFlightLoadRef.current = null;
+            }
+        })();
+        inFlightLoadRef.current = promise;
+        return promise;
     }, [execute, target, context, machineId, machineName, clearProjection, scope?.serverId, scope?.accountId, identity]);
     React.useEffect(() => {
         if (!scope) return;
@@ -242,7 +253,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             }
         });
         void load();
-        return () => { unsubscribe(); stopCredentials(); lifetime.abort(); pending.current?.abort(); };
+        return () => { unsubscribe(); stopCredentials(); lifetime.abort(); inFlightLoadRef.current = null; pending.current?.abort(); };
     }, [load, scope?.serverId, scope?.accountId, machineId, machineName, clearProjection]);
     // A read that failed while the Home was still being reached (right after a restart) has not settled into a
     // failure: it reads as loading, and is read again once the Home answers.

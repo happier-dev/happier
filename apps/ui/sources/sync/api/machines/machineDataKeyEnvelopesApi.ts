@@ -179,6 +179,26 @@ const machineRecipientPreparations = new Map<string, Readonly<{
     result: Promise<void>;
 }> & { invalidated: boolean; unprepared: boolean }>();
 
+const observedPublishedRows = new Map<string, Readonly<{
+    row: MachinePublishedRowV1;
+    isCurrent: () => boolean;
+}>>();
+
+/** Returns the latest authenticated list observation for `(scope, machineId)` while its scope is still current. */
+export function readObservedMachinePublishedRow(
+    scope: ServerAccountScope,
+    machineId: string,
+): MachinePublishedRowV1 | undefined {
+    const key = serverAccountScopedResourceKey(scope, 'machine-data-key-envelopes', machineId);
+    const entry = observedPublishedRows.get(key);
+    if (!entry) return undefined;
+    if (!entry.isCurrent()) {
+        observedPublishedRows.delete(key);
+        return undefined;
+    }
+    return entry.row;
+}
+
 /** Refresh admission is keyed by owner-envelope/access/mode inputs and recipient-access change cursors,
  * not presence or row sequence. Only successful preparation is retained across reads; failed/pending
  * work remains retryable by the next admitted census (a recipient's missing Account binding can be
@@ -194,7 +214,27 @@ export async function prepareMachineDataKeyEnvelopesForMachines(params: Readonly
     for (const [key, entry] of machineRecipientPreparations) {
         if (!entry.isCurrent()) machineRecipientPreparations.delete(key);
     }
-    const publishedRows = new Map(params.publishedRows?.filter(row => !row.historicalContentOmitted).map(row => [row.id, row]));
+    for (const [key, entry] of observedPublishedRows) {
+        if (!entry.isCurrent()) observedPublishedRows.delete(key);
+    }
+    const publishedRows = new Map<string, MachinePublishedRowV1>();
+    for (const row of params.publishedRows ?? []) {
+        if (row.historicalContentOmitted) {
+            observedPublishedRows.delete(serverAccountScopedResourceKey(params.scope, 'machine-data-key-envelopes', row.id));
+            continue;
+        }
+        const parsed = MachinePublishedRowV1Schema.safeParse({
+            ...row,
+            daemonState: row.daemonState ?? null,
+            daemonStateVersion: row.daemonStateVersion ?? 0,
+        });
+        if (!parsed.success) continue;
+        publishedRows.set(row.id, parsed.data);
+        observedPublishedRows.set(
+            serverAccountScopedResourceKey(params.scope, 'machine-data-key-envelopes', row.id),
+            { row: parsed.data, isCurrent: params.isCurrent },
+        );
+    }
     await Promise.all(params.machines.map(async machine => {
         const key = serverAccountScopedResourceKey(params.scope, 'machine-data-key-envelopes', machine.id);
         if (isMachineRetiredForKeyPreparationV1(machine)
@@ -228,8 +268,7 @@ export async function prepareMachineDataKeyEnvelopesForMachines(params: Readonly
                 invalidated: false, unprepared: false });
             return;
         }
-        const initialMachineRow = publishedRow ? MachinePublishedRowV1Schema.parse({ ...publishedRow,
-            daemonState: publishedRow.daemonState ?? null, daemonStateVersion: publishedRow.daemonStateVersion ?? 0 }) : undefined;
+        const initialMachineRow = publishedRow;
         const result: Promise<void> = prepareMachineDataKeyEnvelopesDetachedForScope({ scope: params.scope, machineId: machine.id,
             ...(initialMachineRow ? { initialMachineRow } : {}),
             isCurrent: params.isCurrent }).then(prepared => {

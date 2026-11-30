@@ -183,6 +183,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
     const daemonVersions = new Map<string, number | null | undefined>();
     // One static publication per Machine, including before observation begins.
     const publishedHosts = new Map<string, MachineVitalsHostFactsV1>();
+    const publishedAttentions = new Map<string, MachineResourceAttentionV1>();
     // These are live consumer/read demands, never retained snapshots or a second transport owner.
     const views = new Map<string, { summary: number; overview: number; legacyWatch?: boolean }>();
     const serviceHistoryDemands = new Map<string, Map<string, { input: HistoryInput; count: number }>>();
@@ -240,7 +241,11 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                 // A push accepted while this read was in flight owns the newer
                 // observation. Wall timestamps cannot order replies after a clock step.
                 if (current.snapshot?.sample !== state.snapshot?.sample) return current;
-                return applySnapshot(current, result.value, nowMs(), input.view === 'summary');
+                const publishedAttention = publishedAttentions.get(machineKey(input));
+                const incomingSnapshot = publishedAttention
+                    ? { ...result.value, attention: publishedAttention }
+                    : result.value;
+                return applySnapshot(current, incomingSnapshot, nowMs(), input.view === 'summary');
             }
             if (result.reason === 'older_happier') markUnsupported(input, result);
             return applyUpdate(current, { kind: result.reason === 'older_happier' ? 'not_reported' : 'error',
@@ -268,7 +273,9 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                 if (clients.streamClient && activeViews && !activeViews.legacyWatch) {
                     const stream = await clients.streamClient({ ...input, signal, onDispatched: markDispatched,
                         onUpdate(update) {
-                            publish(update.kind === 'snapshot' ? { kind: 'snapshot', snapshot: update.snapshot, retainDetails }
+                            const publishedAttention = publishedAttentions.get(machineKey(input));
+                            publish(update.kind === 'snapshot'
+                                ? { kind: 'snapshot', snapshot: publishedAttention ? { ...update.snapshot, attention: publishedAttention } : update.snapshot, retainDetails }
                                 : { kind: 'samples', samples: [update.sample], retainDetails });
                         },
                     }).catch(error => ({ kind: 'closed' as const, reasonCode: projectMachineDaemonRpcFailure(error).errorCode ?? 'live_stream_relay_start_failed' }));
@@ -340,7 +347,13 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
         observeRefreshing: store.observeRefreshing,
         observe: store.observe,
         setPublishedAttention(input: MachineResourceKey, attention: MachineResourceAttentionV1) {
-            store.publish({ ...input, view: 'summary' }, { kind: 'published_attention', attention }, { resumeWatch: false });
+            const key = machineKey(input);
+            const previous = publishedAttentions.get(key);
+            const next = retainDeep(previous, attention);
+            if (next === previous) return;
+            publishedAttentions.set(key, next);
+            if (!store.getState({ ...input, view: 'summary' }).snapshot) return;
+            store.publish({ ...input, view: 'summary' }, { kind: 'published_attention', attention: next }, { resumeWatch: false });
         },
         setPublishedHost(input: MachineResourceKey, host: MachineVitalsHostFactsV1 | undefined) {
             const key = machineKey(input);

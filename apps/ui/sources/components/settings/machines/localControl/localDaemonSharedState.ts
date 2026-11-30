@@ -3,7 +3,10 @@ import type { SystemTaskResult, SystemTaskSpec } from '@happier-dev/protocol/sys
 import { waitForSystemTaskResult } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { isSystemTaskBridgeUnavailableError, readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
-import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
+import {
+    buildLocalDaemonServiceSystemTaskSpec,
+    type LocalDaemonServiceScope,
+} from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import { t } from '@/text';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -44,9 +47,16 @@ export type LocalDaemonSharedState<TStatus> = Readonly<{
     }>;
 }>;
 
+type InFlightLocalDaemonStatusRead = {
+    readonly taskIdPromise: Promise<string>;
+    readonly resultPromise: Promise<SystemTaskResult>;
+    waiters: number;
+};
+
 type Store<TStatus> = {
     state: LocalDaemonSharedState<TStatus>;
     listeners: Set<() => void>;
+    inFlightStatusReads: Map<string, InFlightLocalDaemonStatusRead>;
 };
 
 const storesByRunner = new WeakMap<SystemTaskRunner, Store<unknown>>();
@@ -58,9 +68,60 @@ function resolveStore<TStatus>(runner: SystemTaskRunner): Store<TStatus> {
         state: { status: null, serviceStart: null, setup: { taskId: null, rereading: false, errorMessage: null, scope: null },
             cliUpdate: { taskId: null, starting: false, errorMessage: null, rereading: false } },
         listeners: new Set(),
+        inFlightStatusReads: new Map(),
     };
     storesByRunner.set(runner, created);
     return created as Store<TStatus>;
+}
+
+/**
+ * Coalesces concurrent `daemon.service.status.v1` reads per `(runner, scope)` so multiple
+ * simultaneous UI mounts share one OS-service + HTTP control probe instead of launching duplicates.
+ */
+export function startCoalescedLocalDaemonStatusRead(
+    runner: SystemTaskRunner,
+    scope?: LocalDaemonServiceScope,
+): Readonly<{
+    taskIdPromise: Promise<string>;
+    resultPromise: Promise<SystemTaskResult>;
+    release: (aborted?: boolean) => Promise<void>;
+}> {
+    const store = resolveStore(runner);
+    const spec = buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1', scope);
+    const key = JSON.stringify(spec.params ?? null);
+    let entry = store.inFlightStatusReads.get(key);
+    if (!entry) {
+        const taskIdPromise = runner.start(spec);
+        const resultPromise = taskIdPromise.then((taskId) => waitForSystemTaskResult(runner, taskId));
+        const created: InFlightLocalDaemonStatusRead = { taskIdPromise, resultPromise, waiters: 0 };
+        store.inFlightStatusReads.set(key, created);
+        const cleanup = () => {
+            if (store.inFlightStatusReads.get(key) === created) {
+                store.inFlightStatusReads.delete(key);
+            }
+        };
+        void resultPromise.then(cleanup, cleanup);
+        entry = created;
+    }
+    entry.waiters += 1;
+    let released = false;
+    const currentEntry = entry;
+    return {
+        taskIdPromise: currentEntry.taskIdPromise,
+        resultPromise: currentEntry.resultPromise,
+        release: async (aborted = false) => {
+            if (released) return;
+            released = true;
+            currentEntry.waiters = Math.max(0, currentEntry.waiters - 1);
+            if (aborted && currentEntry.waiters === 0) {
+                if (store.inFlightStatusReads.get(key) === currentEntry) {
+                    store.inFlightStatusReads.delete(key);
+                }
+                const taskId = await currentEntry.taskIdPromise.catch(() => null);
+                if (taskId) await runner.cancel(taskId).catch(() => {});
+            }
+        },
+    };
 }
 
 function update<TStatus>(runner: SystemTaskRunner, next: (state: LocalDaemonSharedState<TStatus>) => LocalDaemonSharedState<TStatus>): void {

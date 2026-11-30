@@ -640,9 +640,13 @@ export async function fetchAndApplyMachines(params: {
     });
     machines = machines.map((machine) => {
         if (machine.access === undefined) return machine;
-        const access = AccessibleMachineAccessStoredReadV1Schema.safeParse(machine.access);
-        return { ...machine, access: access.success ? access.data : undefined,
-            isShared: !isMachineRowOwnedBy(machine, viewerAccountId) };
+        const parsedAccess = AccessibleMachineAccessStoredReadV1Schema.safeParse(machine.access);
+        const access = parsedAccess.success ? parsedAccess.data : undefined;
+        return {
+            ...machine,
+            access,
+            isShared: !(access !== undefined && access.custodian.accountId === viewerAccountId),
+        };
     });
     const accessLockedReason = (machine: FetchedMachineRow): MachineLockedReason | null => {
         if (!machine.isShared && machine.access === undefined) return null;

@@ -170,11 +170,13 @@ function matchesProcess(row: ProcessRowV1, query: string): boolean {
 }
 
 /** The root a person thinks of as the owner itself (a session's runner): the earliest of its top-level processes. */
-function resolveOwnerRoot(owner: OwnerRowV1): ProcessRowV1 | null {
+function resolveOwnerRoot(owner: OwnerRowV1, memberIds?: ReadonlySet<string>): ProcessRowV1 | null {
+  const ids = memberIds ?? new Set(owner.members.map((row) => row.rowId));
   const top = owner.members.filter(
     (row) =>
       row.parentRowId === owner.rowId ||
-      !owner.members.some((other) => other.rowId === row.parentRowId),
+      row.parentRowId == null ||
+      !ids.has(row.parentRowId),
   );
   return (
     [...top].sort(
@@ -246,12 +248,14 @@ function buildOwner(
   query: string,
 ): OwnerBuild | null {
   const ownerKey = ownerKeyOf(owner);
-  const root = resolveOwnerRoot(owner);
+  const memberIds = new Set(owner.members.map((row) => row.rowId));
+  const root = resolveOwnerRoot(owner, memberIds);
   // The root folds into its owner row when it is the owner's only top-level process.
   const topLevel = owner.members.filter(
     (row) =>
       row.parentRowId === owner.rowId ||
-      !owner.members.some((other) => other.rowId === row.parentRowId),
+      row.parentRowId == null ||
+      !memberIds.has(row.parentRowId),
   );
   const absorbedRoot = topLevel.length === 1 ? root : null;
   const parentOf = (row: ProcessRowV1): string => {
@@ -261,7 +265,7 @@ function buildOwner(
       row.parentRowId === absorbedRoot?.rowId
     )
       return ownerKey;
-    return owner.members.some((other) => other.rowId === row.parentRowId)
+    return memberIds.has(row.parentRowId)
       ? `p:${row.parentRowId}`
       : ownerKey;
   };
@@ -271,7 +275,12 @@ function buildOwner(
   const children = new Map<string, ProcessRowV1[]>();
   for (const row of members) {
     const parent = parentOf(row);
-    children.set(parent, [...(children.get(parent) ?? []), row]);
+    let list = children.get(parent);
+    if (!list) {
+      list = [];
+      children.set(parent, list);
+    }
+    list.push(row);
   }
   const ownerTitle = input.ownerTitle?.(owner)?.toLocaleLowerCase() ?? '';
   const ownerMatches =
@@ -397,6 +406,7 @@ export function buildMachineProcessesView(
   } else {
     const shownOwners =
       input.limit === undefined ? owners : owners.slice(0, input.limit);
+    const shownOwnerByKey = new Map(shownOwners.map((build) => [build.owner.key, build] as const));
     const { shown, folded } = foldIdle(
       shownOwners.map((build) => build.owner),
       input,
@@ -407,9 +417,7 @@ export function buildMachineProcessesView(
     for (const owner of shown) {
       items.push(owner);
       if (owner.kind !== 'owner') continue;
-      const build = shownOwners.find(
-        (candidate) => candidate.owner.key === owner.key,
-      )!;
+      const build = shownOwnerByKey.get(owner.key)!;
       if (folded.has(owner.key)) continue;
       items.push(...build.descendants);
       if (query && build.matched > 0 && build.descendants.length > 0)

@@ -25,12 +25,21 @@ function installationFacts(result: CapabilityDetectResult | undefined): readonly
         Array.isArray(data.kinds) ? data.kinds.filter((kind): kind is string => typeof kind === 'string').sort() : null];
 }
 
+function readMachineUpdateIdentity(target: Target): readonly unknown[] {
+    const machine = resolveServerScopedMachine(getStorage().getState(), target.serverId, target.machineId);
+    return [
+        machine?.daemonState?.runtimeId ?? null,
+        machine?.daemonState?.startedAt ?? null,
+        machine?.daemonState?.pid ?? null,
+        machine?.metadata?.platform ?? null,
+        machine?.metadata?.arch ?? null,
+        machine?.metadata?.agentInventory ? [...machine.metadata.agentInventory.installedAgentIds].sort() : null,
+    ];
+}
+
 /** Capture the actual inputs; an unrelated registry publication is not a new installation. */
 export function createMachineUpdateFactsCacheInputKey(target: Target): (response?: CapabilitiesDetectResponse) => string {
-    const machine = resolveServerScopedMachine(getStorage().getState(), target.serverId, target.machineId);
-    const identity = [machine?.daemonState?.runtimeId ?? null, machine?.daemonState?.startedAt ?? null,
-        machine?.daemonState?.pid ?? null, machine?.metadata?.platform ?? null, machine?.metadata?.arch ?? null,
-        machine?.metadata?.agentInventory ? [...machine.metadata.agentInventory.installedAgentIds].sort() : null];
+    const identity = readMachineUpdateIdentity(target);
     const observed = (buildMachineUpdateFactsRequest().requests ?? []).map(({ id }) => {
         const state = getLatestMachineCapabilityCacheState(target.machineId, target.serverId, id, target.accountId);
         const result = state && 'snapshot' in state ? state.snapshot?.response.results[id] : undefined;
@@ -44,8 +53,13 @@ export function createMachineUpdateFactsCacheInputKey(target: Target): (response
 export function subscribeMachineUpdateFactsInputs(target: Target, listener: () => void): () => void {
     const disposers = (buildMachineUpdateFactsRequest().requests ?? []).map(({ id }) =>
         subscribeLatestMachineCapabilityCacheState(target.machineId, target.serverId, id, listener, target.accountId));
+    let lastIdentityKey = JSON.stringify(readMachineUpdateIdentity(target));
     disposers.push(subscribeMachineUpdates((serverId, ids) => {
-        if (areServerProfileIdentifiersEquivalent(serverId, target.serverId) && ids.includes(target.machineId)) listener();
+        if (!areServerProfileIdentifiersEquivalent(serverId, target.serverId) || !ids.includes(target.machineId)) return;
+        const nextIdentityKey = JSON.stringify(readMachineUpdateIdentity(target));
+        if (nextIdentityKey === lastIdentityKey) return;
+        lastIdentityKey = nextIdentityKey;
+        listener();
     }));
     return () => { for (const dispose of disposers) dispose(); };
 }

@@ -109,11 +109,13 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
   );
   const anatomy = useProcessesCollectionAnatomy(anatomyInput);
   const { sample } = props;
+  const usedMemoryBytes = sample.memory.reported ? sample.memory.usedBytes : null;
+  const cpuBusyPercent = sample.cpu.reported ? sample.cpu.busyPct : null;
   const summaryRows = React.useMemo(() => {
     if (!answer) return [];
     const totals = selectMachineProcessesTotals(answer, {
-      usedMemoryBytes: sample.memory.reported ? sample.memory.usedBytes : null,
-      cpuBusyPercent: sample.cpu.reported ? sample.cpu.busyPct : null,
+      usedMemoryBytes,
+      cpuBusyPercent,
     });
     return buildProcessesSummaryRows({
       totals,
@@ -129,7 +131,7 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
         />
       ),
     });
-  }, [language, answer, onOpenProcesses, props.machineName, sample]);
+  }, [language, answer, onOpenProcesses, props.machineName, usedMemoryBytes, cpuBusyPercent]);
 
   // The section keeps its place: while the census is first read, when it cannot be read, or when a finished read
   // found nothing Happier started, it says so in one quiet line instead of disappearing (and moving the page when

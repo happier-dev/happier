@@ -132,7 +132,7 @@ export function useMachineResourceSummary(input: MachineResourceKey): MachineRes
     }, [key, publishedHost, target.accountMatches]);
     React.useEffect(() => {
         if (publishedAttention) machineResourceStore.setPublishedAttention(key, publishedAttention);
-    }, [key, publishedAttention, state.snapshot?.attention, state.snapshot?.sample?.sampledAt]);
+    }, [key, publishedAttention]);
     useMachineDaemonRevisionObserver(key, React.useCallback(version => {
         machineResourceStore.daemonStateChanged(key, version);
     }, [key]));

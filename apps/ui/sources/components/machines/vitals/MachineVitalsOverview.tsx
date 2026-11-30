@@ -245,7 +245,7 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
 });
 
 /** Storage publications belong to the disk tile, not its CPU, memory and network siblings. */
-function MachineOverviewDiskTile(props: Omit<React.ComponentProps<typeof DiskTile>, 'happierBytesByVolume'> & Readonly<{
+const MachineOverviewDiskTile = React.memo(function MachineOverviewDiskTile(props: Omit<React.ComponentProps<typeof DiskTile>, 'happierBytesByVolume'> & Readonly<{
   serverId: string;
   machineId: string;
   online: boolean | null;
@@ -260,10 +260,10 @@ function MachineOverviewDiskTile(props: Omit<React.ComponentProps<typeof DiskTil
   const happierBytesByVolume = React.useMemo(() => summary
     ? new Map(summary.volumes.map(entry => [entry.volume.volumeId, entry.happierBytes])) : null, [summary]);
   return <DiskTile sample={props.sample} attention={props.attention} happierBytesByVolume={happierBytesByVolume} />;
-}
+});
 
 /** Observe the existing owners projection where it is displayed; a process tick never redraws the vitals body. */
-function MachineOverviewProcesses(props: Omit<React.ComponentProps<typeof MachineUsingTheMost>, 'processes' | 'processesStatus'> & Readonly<{
+const MachineOverviewProcesses = React.memo(function MachineOverviewProcesses(props: Omit<React.ComponentProps<typeof MachineUsingTheMost>, 'processes' | 'processesStatus'> & Readonly<{
   online: boolean | null;
 }>) {
   const { online, ...presentation } = props;
@@ -276,7 +276,7 @@ function MachineOverviewProcesses(props: Omit<React.ComponentProps<typeof Machin
     enabled: online === true,
   });
   return <MachineUsingTheMost {...presentation} processes={processes.answer} processesStatus={processes.status} />;
-}
+});
 
 /** The first sample cross-fades in over its reserved boxes; a retained Overview draws at once. */
 function ArrivalFade(props: Readonly<{ enabled: boolean; children: React.ReactNode }>) {

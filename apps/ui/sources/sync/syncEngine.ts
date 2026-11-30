@@ -1544,12 +1544,18 @@ class Sync {
       private sessionDataKeys = new Map<string, Uint8Array>(); // Store session data encryption keys internally
       private sessionDataKeyEnvelopes = new Map<string, string>(); // Track wrapped DEK envelopes so unchanged keys can be reused safely
       private machineDataKeys = new Map<string, MachineDataKeyCacheEntry>(); // Unwrapped machine data keys + the envelope each came from, so an unchanged envelope is never re-opened
+      getMachineDataKeysForScope(serverId: string, accountId: string): Map<string, MachineDataKeyCacheEntry> | null {
+          const active = getActiveServerAccountScope();
+          if (!active || active.accountId !== accountId || !areServerProfileIdentifiersEquivalent(active.serverId, serverId)) {
+              return null;
+          }
+          return this.machineDataKeys;
+      }
       private machineRecipientChangeCursors = new Map<string, number>();
       private artifactDataKeys: ArtifactDataKeyCache = new Map(); // Unwrapped artifact data keys + the envelope each came from, so an unchanged envelope is never re-opened
       private artifactBodyHydrations = createScopedBatchResolutionSingleFlight<PromiseSettledResult<void>>();
     private settingsSync: InvalidateSync;
     private profileSync: InvalidateSync;
-    private purchasesSync: ViewDemandSync;
     private machinesSync: InvalidateSync;
     private machineCensusValidator: { value: string; isCurrent(): boolean } | null = null;
     // Selection belongs to the incumbent invalidation queue; null demands discovery.
