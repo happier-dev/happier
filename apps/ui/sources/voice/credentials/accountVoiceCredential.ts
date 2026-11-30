@@ -1,3 +1,4 @@
+import type { VoiceProviderRegistryEntry } from '@/voice/registry/providerRegistry';
 import { applyAccountSettingsSavedSecretMutation, applyAccountSettingsVoiceCredentialSourceMutation, resolveAccountSettingsVoiceCredentialSecret, resolveAccountSettingsVoiceCredentialSource, type AccountSettingsSavedSecretMutation, type AccountSettingsVoiceCredentialSourceMutation, type AccountSettingsVoiceCredentialSourceMutationResult, type VoiceCredentialSourceSelection } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveVoiceCredentialMediatedGrantDeclarationsV1, type VoiceProviderContribution, type VoiceRawCredentialGrantDeclaration } from '@happier-dev/protocol/plugins/contributions/voice';
@@ -115,6 +116,27 @@ export function resolveAccountVoiceCredentialSourceSelection(params: Readonly<{
       params.contribution,
       params.credentialSlotId,
     ),
+  });
+}
+
+/** Current references for the provider entries a surface actually consumes. */
+export function listVoiceCredentialSavedSecretReferences(input: Readonly<{
+  entries: readonly VoiceProviderRegistryEntry[];
+  settings: Pick<Settings, 'voiceSettingsV1' | 'secrets'>;
+  connectedPurposes: ConnectedPurposeCatalogV1 | null;
+  machineId?: string | null;
+}>): readonly string[] {
+  return input.entries.flatMap(entry => {
+    const declaration = entry.kind === 'voice.conversation-provider.v1' || entry.kind === 'voice.speech-engine.v1'
+      ? entry.declaration : null;
+    const credentials = declaration?.credentials;
+    if (!declaration || !credentials) return [];
+    const contribution = { pluginId: entry.pluginId, localId: declaration.id };
+    try {
+      const source = resolveAccountVoiceCredentialSourceSelection({ ...input, contribution,
+        credentialSlotId: credentials.slot.id, purpose: { consumer: contribution, purpose: credentials.slot.purpose } });
+      return source.savedSecret ? [source.savedSecret.secretId] : [];
+    } catch { return []; } // Unavailable source coverage has no selected material to observe.
   });
 }
 

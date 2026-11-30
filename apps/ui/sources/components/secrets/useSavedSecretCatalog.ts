@@ -15,6 +15,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
 import {
   awaitActionApprovalResult,
@@ -22,7 +23,7 @@ import {
 } from '@/components/approvals/actionApprovalContinuation';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { runTeamAction, type TeamActionOutcome } from '@/sync/ops/teams/teamActionClient';
-import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1, PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
   type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import type { SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -45,11 +46,12 @@ import {
   deleteSavedSecretResource,
   updateSavedSecretResource,
   projectSavedSecretResourceOperationFailure,
+  projectSavedSecretResourceOperationError,
   projectSavedSecretResourceUpdateFailure,
   type SavedSecretCreationResult,
   type SavedSecretResourceDeleteResult,
 } from '@/sync/ops/settings/savedSecretResourceOperations';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type SavedSecretCatalogCorruptOwnerEntry = Extract<
   SavedSecretCatalogCorruptEntryV1,
@@ -217,7 +219,7 @@ export function useSavedSecretCatalogName(
 
 export type SavedSecretReferenceReader = Readonly<{
   resolve: (ref: string) => SavedSecretReferenceResolution;
-  /** Advances only when a reference this reader resolved changed; usable as a memo or check key. */
+  /** Advances when the active reference set or one of its resolutions changes; usable as a memo or check key. */
   revision: number;
 }>;
 
@@ -232,66 +234,47 @@ function sameReferenceResolution(
 
 /**
  * Reference resolution for mounted readers that consume a few refs, not the inventory.
- * The reader changes only when a reference it resolved changes resolution; catalog
+ * The reader follows only its current refs and changes when their resolutions change; catalog
  * lifecycle, observation time and unrelated rows never re-render it. Resolution itself
  * remains `resolveSavedSecretReference`, so material authority is unchanged.
  */
 export function useSavedSecretReferenceResolver(
-  options?: Readonly<{ scope?: AccountSettingsScope | null; includeMaterial?: boolean }>,
+  options: Readonly<{ scope?: AccountSettingsScope | null; includeMaterial?: boolean; refs: readonly string[] }>,
 ): SavedSecretReferenceReader {
-  // Demand follows consumption: only a resolved shared reference needs the Account catalog. A reader that
-  // binds no Saved Secret (for example a revealed transcript row's Voice readiness) never loads it.
-  const [demanded, setDemanded] = React.useState(false);
-  const demandRef = React.useRef(false);
+  const refsKey = JSON.stringify([...new Set(options.refs)].sort());
+  const refs = React.useMemo<readonly string[]>(() => JSON.parse(refsKey), [refsKey]);
+  const demanded = refs.some(ref => {
+    try { return parseSavedSecretRefV1(ref).kind === 'shared_resource'; }
+    catch { return false; } // Invalid selections remain unavailable through the resolution owner.
+  });
   const { scope, catalogEnabled, serverId, accountId } = useSavedSecretCatalogSource({ ...options, demanded });
-  React.useEffect(() => { if (demandRef.current && !demanded) setDemanded(true); });
-  const includeMaterial = options?.includeMaterial !== false;
+  const includeMaterial = options.includeMaterial !== false;
   const source = catalogEnabled ? scope : null;
-  const sourceRef = React.useRef(source);
-  sourceRef.current = source;
   const readerRef = React.useRef<Readonly<{
     key: string;
     reader: SavedSecretReferenceReader;
-    resolved: Map<string, SavedSecretReferenceResolution>;
+    resolved: ReadonlyMap<string, SavedSecretReferenceResolution>;
   }> | null>(null);
-  const key = JSON.stringify([catalogEnabled ? serverId : null, catalogEnabled ? accountId : null, includeMaterial]);
-  const resolveNow = React.useCallback((ref: string) => {
-    const resolution = resolveSavedSecretReference(sourceRef.current, EMPTY_MATERIALIZED_SECRETS, ref, { includeMaterial });
-    if (resolution.kind === 'shared_resource' && sourceRef.current) demandRef.current = true;
-    return resolution;
-  }, [includeMaterial]);
-  const createReader = React.useCallback((revision: number) => {
-    const resolved = new Map<string, SavedSecretReferenceResolution>();
-    const reader = Object.freeze({
-      revision,
-      resolve: (ref: string) => {
-        const next = resolveNow(ref);
-        const previous = resolved.get(ref);
-        if (previous && sameReferenceResolution(previous, next)) return previous;
-        resolved.set(ref, next);
-        return next;
-      },
-    });
-    return { key, reader, resolved };
-  }, [key, resolveNow]);
+  const key = JSON.stringify([catalogEnabled ? serverId : null, catalogEnabled ? accountId : null, includeMaterial, refsKey]);
   const read = React.useCallback(() => {
     const current = readerRef.current;
-    if (!current || current.key !== key) {
-      readerRef.current = createReader((current?.reader.revision ?? -1) + 1);
-      return readerRef.current.reader;
+    const resolved = new Map(refs.map(ref => [ref,
+      resolveSavedSecretReference(source, EMPTY_MATERIALIZED_SECRETS, ref, { includeMaterial })]));
+    if (current?.key === key && refs.every(ref => sameReferenceResolution(current.resolved.get(ref)!, resolved.get(ref)!))) {
+      return current.reader;
     }
-    for (const [ref, previous] of current.resolved) {
-      if (sameReferenceResolution(previous, resolveNow(ref))) continue;
-      readerRef.current = createReader(current.reader.revision + 1);
-      return readerRef.current.reader;
-    }
-    return current.reader;
-  }, [createReader, key, resolveNow]);
-  return React.useSyncExternalStore(
-    catalogEnabled ? subscribeSavedSecretCatalogSnapshots : subscribeNoop,
-    read,
-    read,
-  );
+    const reader = Object.freeze({
+      revision: (current?.reader.revision ?? -1) + 1,
+      resolve: (ref: string) => resolved.get(ref)
+        ?? resolveSavedSecretReference(source, EMPTY_MATERIALIZED_SECRETS, ref, { includeMaterial }),
+    });
+    readerRef.current = { key, reader, resolved };
+    return reader;
+  }, [key, refs, source, includeMaterial]);
+  const subscribe = React.useCallback((listener: () => void) => catalogEnabled && demanded
+    ? subscribeSavedSecretCatalogSnapshots(listener, { scope, refs, includeResolution: true }) : subscribeNoop(),
+    [catalogEnabled, demanded, scope, refs]);
+  return React.useSyncExternalStore(subscribe, read, read);
 }
 
 /** Private resources the active Account may use, classified once for the full catalog and narrow readers. */
@@ -449,12 +432,15 @@ export function useSavedSecretCatalog(
           result.failure.kind === 'outcome_unknown'
         )
           await refreshSavedSecretCatalog(scope).catch(() => undefined);
+        if (result.kind === 'failed' && !isActionApprovalDeclinedErrorCode(result.failure.code))
+          throw createActionExecuteFailureError(homeDomainActionFailureFromDomainFailure('secrets.update', result.failure));
         return result.kind === 'succeeded';
       } catch (error) {
-        Modal.alert(
-          t('common.error'),
-          resolveActionExecutionErrorMessage(error, t('secrets.catalog.operationFailed')),
-        );
+        const failure = projectSavedSecretResourceOperationError(error).failure;
+        alertActionFailure({ reason: resolveActionExecutionErrorMessage(error, t('secrets.catalog.operationFailed')),
+          code: failure?.code ?? null, requestId: failure?.actionFailure?.requestId,
+          failureCause: failure?.actionFailure?.failureCause, context: { ...failure?.context,
+            ...(failure?.actionFailure?.effectAttempted === undefined ? {} : { effectAttempted: failure.actionFailure.effectAttempted }) } });
         return false;
       }
     },
@@ -478,7 +464,7 @@ export function useSavedSecretCatalog(
           onApprovalSucceeded: (
             result: Extract<SavedSecretCreationResult, { ok: true }>,
           ) => void;
-          onApprovalFailed: (code: string) => void;
+          onApprovalFailed: (code: string, failure?: ActionExecuteFailure) => void;
         }>,
       ): Promise<SavedSecretCreationResult> => {
         const result = await runTeamAction<SavedSecretCreateActionResult>({
@@ -536,9 +522,9 @@ export function useSavedSecretCatalog(
               }
             },
             succeeded: (value) => value,
-            failed: (code) => {
+            failed: (code, failure) => {
               noteDeclinedApproval(code);
-              return projectSavedSecretResourceOperationFailure(homeDomainFailureFromActionFailure({ errorCode: code }));
+              return projectSavedSecretResourceOperationFailure(homeDomainFailureFromActionFailure(failure ?? { errorCode: code }), failure);
             },
             aborted: () => ({ ok: false, reason: 'changed' }),
           })
@@ -548,7 +534,7 @@ export function useSavedSecretCatalog(
           () => undefined,
         );
       if (!result.ok && result.failure && !isActionApprovalDeclinedErrorCode(result.failure.code)) {
-        throw new HappyError('Saved Secret creation refused', false, { code: result.failure.code });
+        throw new HappyError('Saved Secret creation refused', false, { ...result.failure.actionFailure, code: result.failure.code });
       }
       return result.ok ? result.resourceRef : null;
     },

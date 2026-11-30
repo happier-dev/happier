@@ -1,3 +1,4 @@
+import { listVoiceCredentialSavedSecretReferences } from '@/voice/credentials/accountVoiceCredential';
 import * as React from 'react';
 import type { Href } from 'expo-router';
 
@@ -259,6 +260,8 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         { enabled: hasCredentialSlot }, selectPurposeValue);
     const savedSecretReferences = useSavedSecretReferenceResolver({
         scope: hasCredentialSlot ? currentAccountScope : null, includeMaterial: false,
+        refs: listVoiceCredentialSavedSecretReferences({ entries: credentialEntry ? [credentialEntry] : [],
+            settings: { voiceSettingsV1, secrets }, connectedPurposes }),
     });
     const { executeValue, isCurrent } = useMountedActionExecution(currentAccountScope);
     const commandBridge = useCurrentUiContextCommandBridge();

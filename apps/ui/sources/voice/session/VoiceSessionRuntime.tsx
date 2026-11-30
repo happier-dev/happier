@@ -1,3 +1,4 @@
+import { listVoiceCredentialSavedSecretReferences } from '@/voice/credentials/accountVoiceCredential';
 import * as React from 'react';
 import { getSharedVoiceAudioSessionCoordinator } from '@happier-dev/audio-stream-native';
 
@@ -78,7 +79,6 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
   const canonicalVoiceSettings = useSetting('voiceSettingsV1');
   const declarationSources = useAppShellPluginUiDeclarationSources();
   // Always mounted: read only the selected credential's reference, never the Saved Secret inventory.
-  const savedSecretReferences = useSavedSecretReferenceResolver();
   const profile = useProfile(profile => ({
     connectedServicesV2: profile.connectedServicesV2,
     connectedServiceCredentialRevisionsV1: profile.connectedServiceCredentialRevisionsV1,
@@ -110,6 +110,10 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     'session',
   );
   const selectedProviderEntry = providerId ? voiceProviderRegistry.get(providerId) : null;
+  const savedSecretReferences = useSavedSecretReferenceResolver({ refs: listVoiceCredentialSavedSecretReferences({
+    entries: selectedProviderEntry ? [selectedProviderEntry] : [],
+    settings: { voiceSettingsV1: canonicalVoiceSettings, secrets: [] }, connectedPurposes, machineId: executionMachineId,
+  }) });
   const credentialSlotId = selectedProviderEntry?.kind === 'voice.conversation-provider.v1'
     ? selectedProviderEntry.declaration?.credentials?.slot.id ?? null
     : null;

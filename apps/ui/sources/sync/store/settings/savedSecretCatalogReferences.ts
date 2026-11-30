@@ -14,6 +14,8 @@ export type SavedSecretCatalogNameReading =
 export type SavedSecretCatalogReferenceSelection = Readonly<{
     scope: ServerAccountScope | null | undefined;
     refs: readonly string[];
+    /** Resolution readers also consume material, errors and catalog currentness. */
+    includeResolution?: boolean;
 }>;
 const LOADING_NAME: SavedSecretCatalogNameReading = Object.freeze({ status: 'loading', name: null, resolving: true });
 const ABSENT_NAME: SavedSecretCatalogNameReading = Object.freeze({ status: 'unavailable', name: null, resolving: false,
@@ -31,7 +33,7 @@ export function createSavedSecretCatalogReferences() {
         absentName: SavedSecretCatalogNameReading;
     }>;
     const scopes = new Map<string, Indexed>();
-    const listeners = new Map<string, Map<string, Set<() => void>>>();
+    const listeners = new Map<string, Map<string, Set<Readonly<{ listener: () => void; includeResolution: boolean }>>>>();
     const indexed = (scope: ServerAccountScope | null | undefined) => scope
         ? scopes.get(serverAccountScopeKeySuffix(scope)) : undefined;
 
@@ -50,18 +52,19 @@ export function createSavedSecretCatalogReferences() {
         subscribe(selection: SavedSecretCatalogReferenceSelection, listener: () => void): () => void {
             if (!selection.scope || selection.refs.length === 0) return () => {};
             const key = serverAccountScopeKeySuffix(selection.scope);
-            const byRef = listeners.get(key) ?? new Map<string, Set<() => void>>();
+            const byRef = listeners.get(key) ?? new Map<string, Set<Readonly<{ listener: () => void; includeResolution: boolean }>>>();
             listeners.set(key, byRef);
             const refs = [...new Set(selection.refs)];
+            const subscription = { listener, includeResolution: selection.includeResolution === true };
             for (const ref of refs) {
-                const held = byRef.get(ref) ?? new Set<() => void>();
-                held.add(listener);
+                const held = byRef.get(ref) ?? new Set<Readonly<{ listener: () => void; includeResolution: boolean }>>();
+                held.add(subscription);
                 byRef.set(ref, held);
             }
             return () => {
                 for (const ref of refs) {
                     const held = byRef.get(ref);
-                    held?.delete(listener);
+                    held?.delete(subscription);
                     if (held?.size === 0) byRef.delete(ref);
                 }
                 if (byRef.size === 0) listeners.delete(key);
@@ -124,7 +127,17 @@ export function createSavedSecretCatalogReferences() {
                         || (previous?.snapshot.data != null) !== (snapshot.data !== null))) changed.add(ref);
             }
             const notify = new Set<() => void>();
-            for (const ref of changed) for (const listener of byRef.get(ref) ?? []) notify.add(listener);
+            for (const [ref, held] of byRef) {
+                // Metadata readers stay idle when only material/currentness changes.
+                const resolutionChanged = previous?.material.get(ref) !== material.get(ref)
+                    || previous?.snapshot.materialErrors?.[ref] !== snapshot.materialErrors?.[ref]
+                    || previous?.snapshot.stale !== snapshot.stale
+                    || previous?.snapshot.status !== snapshot.status
+                    || previous?.snapshot.error !== snapshot.error;
+                for (const subscription of held) {
+                    if (changed.has(ref) || (subscription.includeResolution && resolutionChanged)) notify.add(subscription.listener);
+                }
+            }
             for (const listener of notify) listener();
         },
         reset(): void { scopes.clear(); listeners.clear(); },

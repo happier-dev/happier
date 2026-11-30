@@ -34,7 +34,7 @@ export function observeSavedSecretUsedBySources(scope: ServerAccountScope): () =
     const releases = [observeProfileCatalog(scope), observeProviderCatalog(scope), observeMcpServerCatalog(scope), observeAcpCatalog(scope),
         observeConnectedAccountCatalog(scope, 'configurations'), observeConnectedAccountCatalog(scope, 'purposes'),
         observeNotificationChannelCatalog(scope), observePromptLibraryCatalog(scope), observeRemoteHostCatalog(scope), observeConnectedMetadataCatalog(scope),
-        observeSavedSecretCatalog(scope, { includeMaterial: false })];
+        observeSavedSecretCatalog(scope, { includeMaterial: false, includeReferenceCensus: true })];
     return () => { for (const release of releases) release(); };
 }
 

@@ -86,7 +86,7 @@ export type SecretSettingsTestHarness = {
     replaceSettings(next: Settings, options?: Readonly<{ version?: number; publish?: boolean }>): void;
     readonly persistedSettings: Settings;
     readonly persistedRawSettings: OpenedAccountSettingsStoredContent['raw'];
-    addOwnerResource(resourceMode?: 'plain' | 'e2ee'): Promise<{
+    addOwnerResource(resourceMode?: 'plain' | 'e2ee', resourceId?: string): Promise<{
         entry: ReturnType<typeof SavedSecretCatalogEntryV1Schema.parse>;
         resourceDataKey: Uint8Array;
     }>;
@@ -400,7 +400,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         get persistedRawSettings() {
             return openAccountSettingsStoredContent({ content: settingsContent, encryption, expectedMode: mode }).raw;
         },
-        async addOwnerResource(resourceMode: 'plain' | 'e2ee' = mode) {
+        async addOwnerResource(resourceMode: 'plain' | 'e2ee' = mode, resourceId = 'resource-a') {
             const resourceDataKey = getRandomBytes(32);
             if (resourceMode === 'e2ee' && !encryption) throw new Error('E2EE fixture requires actual Account material');
             const recipientEnvelope = encryption && resourceMode === 'e2ee' ? {
@@ -409,14 +409,14 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
             } : null;
             const content = { v: 1 as const, name: 'Shared token', kind: 'token' as const, value: 'shared-value' };
             const storedContent = resourceMode === 'plain'
-                ? sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId: 'resource-a', content })
-                : sealSavedSecretResourceStoredContentV1({ mode: 'e2ee', resourceId: 'resource-a', content, resourceDataKey, randomBytes: getRandomBytes });
-            const entry = SavedSecretCatalogEntryV1Schema.parse({ ref: 'happier:shared-secret:v1:resource-a',
+                ? sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId, content })
+                : sealSavedSecretResourceStoredContentV1({ mode: 'e2ee', resourceId, content, resourceDataKey, randomBytes: getRandomBytes });
+            const entry = SavedSecretCatalogEntryV1Schema.parse({ ref: `happier:shared-secret:v1:${resourceId}`,
                 source: 'shared_resource', relationship: 'owner', name: content.name, kind: content.kind,
                 encryptionMode: resourceMode, ownerAccountId: accountId, revision: 3, materialStatus: 'ready',
                 capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true },
             });
-            resources.push(SavedSecretResourceMaterialV1Schema.parse({ resourceId: 'resource-a', encryptionMode: resourceMode, entry, storedContent, recipientEnvelope }));
+            resources.push(SavedSecretResourceMaterialV1Schema.parse({ resourceId, encryptionMode: resourceMode, entry, storedContent, recipientEnvelope }));
             notify();
             return { entry, resourceDataKey };
         },

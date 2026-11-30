@@ -71,7 +71,6 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
     resolveSavedSecretReference: (ref: string) => SavedSecretReferenceResolution;
 }> {
     // The composer stays mounted on Home: it consumes only the references it resolves.
-    const savedSecretReferences = useSavedSecretReferenceResolver();
     const [selectedSecretIdByProfileIdByEnvVarName, setSelectedSecretIdByProfileIdByEnvVarName] = React.useState<SecretChoiceByProfileIdByEnvVarName>(() => {
         const raw = params.persistedDraft?.selectedSecretIdByProfileIdByEnvVarName;
         if (!raw || typeof raw !== 'object') return {};
@@ -213,6 +212,12 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
         }));
     }, [params.selectedProfileId, primarySecretEnvVarName]);
 
+    const savedSecretReferences = useSavedSecretReferenceResolver({ refs: secretRequirements.flatMap(({ name }) => {
+        if (!params.selectedProfileId) return [];
+        const ref = selectedSecretIdByProfileIdByEnvVarName[params.selectedProfileId]?.[name]
+            ?? params.secretBindingsByProfileId[params.selectedProfileId]?.[name];
+        return ref ? [ref] : [];
+    }) });
     const selectedSavedSecret = React.useMemo(() => {
         if (!selectedSecretId) return null;
         return savedSecretReferences.resolve(selectedSecretId).secret;

@@ -35,13 +35,14 @@ const targetFor = (scope: ServerAccountScope): Target => ({
 
 /** Material consumers share the same loader and snapshot as metadata-only pickers. */
 const materialDemand = new Map<string, number>();
-function retainMaterialDemand(scope: ServerAccountScope): () => void {
+const referenceCensusDemand = new Map<string, number>();
+function retainDemand(demand: Map<string, number>, scope: ServerAccountScope): () => void {
     const key = targetFor(scope).key;
-    materialDemand.set(key, (materialDemand.get(key) ?? 0) + 1);
+    demand.set(key, (demand.get(key) ?? 0) + 1);
     return () => {
-        const remaining = (materialDemand.get(key) ?? 1) - 1;
-        if (remaining > 0) materialDemand.set(key, remaining);
-        else materialDemand.delete(key);
+        const remaining = (demand.get(key) ?? 1) - 1;
+        if (remaining > 0) demand.set(key, remaining);
+        else demand.delete(key);
     };
 }
 
@@ -57,6 +58,7 @@ const loader = createScopedSnapshotLoader<Target>({
         // Maintenance belongs to the foreground read that acquired this demand.
         // A one-shot refresh may release its caller before maintenance settles.
         const includeMaterial = materialDemand.has(targetFor(scope).key);
+        const includeReferenceCensus = referenceCensusDemand.has(targetFor(scope).key);
         beginSavedSecretCatalogLoad(scope);
         return context.readWithMaintenance<CatalogProjection>({
             read: async publication => {
@@ -91,7 +93,7 @@ const loader = createScopedSnapshotLoader<Target>({
                                 contents: new Map(),
                             }, observedAt: Date.now() };
                         }
-                        const outcome = await readSavedSecretCatalogInContext(captured, context.signal, { includeReferenceCensus: true });
+                        const outcome = await readSavedSecretCatalogInContext(captured, context.signal, includeReferenceCensus ? { includeReferenceCensus: true } : undefined);
                         if (!outcome.ok) return { ok: false, error: {
                             kind: outcome.failure.kind === 'conflict' || outcome.failure.kind === 'outcome_unknown'
                                 ? 'unknown' : outcome.failure.kind,
@@ -178,18 +180,23 @@ const loader = createScopedSnapshotLoader<Target>({
         && homeAccountChangeAffectsSavedSecretCatalog(event),
 });
 
-export function observeSavedSecretCatalog(scope: ServerAccountScope, options?: Readonly<{ includeMaterial?: boolean }>): () => void {
+export function observeSavedSecretCatalog(scope: ServerAccountScope, options?: Readonly<{ includeMaterial?: boolean; includeReferenceCensus?: boolean }>): () => void {
     const includeMaterial = options?.includeMaterial !== false;
     const upgrade = includeMaterial && !materialDemand.has(targetFor(scope).key)
         && getSavedSecretCatalogSnapshot(scope)?.includesMaterial === false;
-    const releaseMaterial = includeMaterial ? retainMaterialDemand(scope) : () => {};
+    const releaseMaterial = includeMaterial ? retainDemand(materialDemand, scope) : () => {};
+    const censusUpgrade = options?.includeReferenceCensus === true
+        && !referenceCensusDemand.has(targetFor(scope).key)
+        && getSavedSecretCatalogSnapshot(scope)?.includesMaterial === true;
+    const releaseCensus = options?.includeReferenceCensus === true ? retainDemand(referenceCensusDemand, scope) : () => {};
     const releaseObservation = loader.observe(targetFor(scope));
-    if (upgrade) fireAndForget(loader.invalidate(targetFor(scope)), { tag: 'savedSecretCatalog.materialDemand' });
+    if (upgrade || censusUpgrade) fireAndForget(loader.invalidate(targetFor(scope)), { tag: 'savedSecretCatalog.materialDemand' });
     let released = false;
     return () => {
         if (released) return;
         released = true;
         releaseMaterial();
+        releaseCensus();
         releaseObservation();
     };
 }
@@ -198,7 +205,7 @@ export function observeSavedSecretCatalog(scope: ServerAccountScope, options?: R
 export async function awaitSavedSecretCatalogMaterial(scope: ServerAccountScope): Promise<void> {
     const upgrade = !materialDemand.has(targetFor(scope).key)
         && getSavedSecretCatalogSnapshot(scope)?.includesMaterial === false;
-    const releaseMaterial = retainMaterialDemand(scope);
+    const releaseMaterial = retainDemand(materialDemand, scope);
     try {
         await (upgrade ? loader.invalidate(targetFor(scope)) : loader.refresh(targetFor(scope)));
     } finally { releaseMaterial(); }
@@ -207,7 +214,7 @@ export async function awaitSavedSecretCatalogMaterial(scope: ServerAccountScope)
 export async function refreshSavedSecretCatalog(scope: ServerAccountScope, options?: Readonly<{ includeMaterial?: boolean }>): Promise<void> {
     // Mutation completions also use this entry point. A read begun before the
     // write must not satisfy their reload; the loader owns the trailing reread.
-    const releaseMaterial = options?.includeMaterial !== false ? retainMaterialDemand(scope) : () => {};
+    const releaseMaterial = options?.includeMaterial !== false ? retainDemand(materialDemand, scope) : () => {};
     try { await loader.invalidate(targetFor(scope)); }
     finally { releaseMaterial(); }
 }
@@ -238,4 +245,5 @@ export async function applySavedSecretCatalogDeletion(scope: ServerAccountScope,
 export function resetSavedSecretCatalogEngineForTests(): void {
     loader.resetForTests();
     materialDemand.clear();
+    referenceCensusDemand.clear();
 }

@@ -1,3 +1,4 @@
+import { listVoiceCredentialSavedSecretReferences } from '@/voice/credentials/accountVoiceCredential';
 import { refreshMachineAgents, useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { getVoiceSessionActiveAgentRuntime, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
@@ -370,7 +371,6 @@ export function useVoiceConversationsReadinessModel(props: {
   const connectedPurposes = purposes.status === 'ready' && !purposes.stale ? purposes.value : null;
   const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
   // Home's setup tile mounts this model: it consumes only the references its rows resolve.
-  const savedSecretReferences = useSavedSecretReferenceResolver();
   const accountProfile = useProfile();
   const activeAccountScopeLifetime = captureActiveServerAccountScopeLifetime();
   const accountGroupsEnabled = useFeatureEnabled('connectedServices.accountGroups');
@@ -450,6 +450,10 @@ export function useVoiceConversationsReadinessModel(props: {
   const selectionRows = React.useMemo(() => projectVoiceProviderSelectionRows(voice,
     props.rowScope === 'selected' ? selectedVoiceProviderRegistryView(voice.providerId) : registry),
   [voice, props.rowScope, registryRevision]);
+  const savedSecretReferences = useSavedSecretReferenceResolver({ refs: listVoiceCredentialSavedSecretReferences({
+    entries: selectionRows.map(row => row.entry), settings: accountSettings, connectedPurposes,
+    machineId: props.executionMachineId,
+  }) });
   const selectedProviderDescriptor = selectionRows.find((row) => row.selected) ?? null;
   const unavailableDescriptor = projectSelectedUnavailableVoiceProvider(voice, registry);
   const selectedAgentRealtimeExecution = selectedProviderDescriptor?.entry.kind === 'voice.conversation-provider.v1'

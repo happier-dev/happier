@@ -38,6 +38,47 @@ afterEach(async () => {
 });
 
 describe('useSavedSecretCatalog resource authority', () => {
+    it('discloses the answered private mutation refusal instead of only returning false', async () => {
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        let refuse = false;
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path =>
+            refuse && path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']
+                ? Response.json({ error: 'resource_changed' }, { status: 409 }) : null });
+        const { entry } = await home.addOwnerResource();
+        home.resources[0] = SavedSecretResourceMaterialV1Schema.parse({ ...home.resources[0],
+            entry: { ...entry, audience: { accounts: [], teams: [], groups: [] } } });
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const hook = await renderHook(() => useSavedSecretCatalog({ scope: home!.scope }));
+        await act(async () => hook.getCurrent().reload());
+        await act(async () => expect(await hook.getCurrent().personalMutations.rename(
+            hook.getCurrent().picker.personalSecrets[0]!, 'Control name')).toBe(true));
+        vi.mocked(Modal.alert).mockClear();
+        refuse = true;
+        await act(async () => expect(await hook.getCurrent().personalMutations.rotate(
+            hook.getCurrent().picker.personalSecrets[0]!, 'private-draft-value')).toBe(false));
+        const alert = vi.mocked(Modal.alert).mock.calls.at(-1);
+        const details = alert?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(details).toBeDefined();
+        details?.onPress?.();
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('resource_changed');
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('dispatch');
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).not.toContain('private-draft-value');
+    });
+
+    it('keeps the private creation Home cause when rejecting the promise consumed by editors', async () => {
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path =>
+            path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']
+                ? Response.json({ error: 'resource_changed' }, { status: 409 }) : null });
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const hook = await renderHook(() => useSavedSecretCatalog({ scope: home!.scope }));
+        await expect(hook.getCurrent().personalMutations.create({ name: 'Kept draft', value: 'private-secret-value' }))
+            .rejects.toMatchObject({ code: 'resource_changed', requestId: expect.any(String),
+                failureCause: expect.objectContaining({ errorCode: 'resource_changed', phase: 'dispatch' }) });
+    });
+
     it.each(['denied', 'private_error'] as const)('retains only typed currentness failure metadata before personal rename (%s)', async refusal => {
         // 1b8f0850661b: only a connected observation refreshes after invalidation.
         installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
@@ -104,6 +145,9 @@ describe('useSavedSecretCatalog resource authority', () => {
         expect(refusedReads).toBeGreaterThan(0);
         expect(getSavedSecretCatalogSnapshot(scope)?.error).toEqual({ kind: 'forbidden', code: 'forbidden', retryable: false });
         expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        expect(screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'saved-secret-catalog-failed')
+            ?.props.diagnosticDetail).toContain('forbidden');
         expect(screen.findByTestId(`saved-secret:${entry.ref}`)).toBeNull();
 
         refused = false;
@@ -627,11 +671,11 @@ describe('useSavedSecretCatalog resource authority', () => {
         // A runtime with no Saved Secret bound resolves nothing during render.
         const unusedReader = await renderHook(() => {
             useRenderCommitCounter(unused);
-            return useSavedSecretReferenceResolver({ scope });
+            return useSavedSecretReferenceResolver({ scope, refs: [] });
         });
         const selectedReader = await renderHook(() => {
             useRenderCommitCounter(selected);
-            return useSavedSecretReferenceResolver({ scope }).resolve(entry.ref);
+            return useSavedSecretReferenceResolver({ scope, refs: [entry.ref] }).resolve(entry.ref);
         });
         const personalReader = await renderHook(() => {
             useRenderCommitCounter(personal);
@@ -665,6 +709,65 @@ describe('useSavedSecretCatalog resource authority', () => {
         expect(unused.read()).toEqual({ renders: 0, commits: 0 });
     });
 
+    it('keeps reference census demand separate from credential material demand', async () => {
+        let deploymentReferenceState: 'referenced' | 'unavailable' = 'referenced';
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path => {
+            if (path === '/v1/account/saved-secrets/resources') return Response.json({
+                resources: home!.resources.map(row => ({ ...row.entry, deploymentReferenceState })),
+            });
+            if (!path.startsWith('/v1/account/saved-secrets/resources/materials?includeReferenceCensus=true')) return null;
+            // HTTP boundary models the server's global census, including a foreign deployment or unknown capture.
+            return Response.json({ resources: home!.resources.map(row => ({ ...row, entry: { ...row.entry, deploymentReferenceState } })) });
+        } });
+        const { entry } = await home.addOwnerResource();
+        const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+        const scope = home.scope;
+        const reads = () => home!.request.mock.calls.map(([url]) => new URL(String(url)))
+            .filter(url => url.pathname === '/v1/account/saved-secrets/resources/materials');
+        const { observeSavedSecretUsedBySources } = await import('@/sync/store/settings/savedSecretUsedBy');
+        const release = observeSavedSecretUsedBySources(scope);
+        await act(async () => refreshSavedSecretCatalog(scope, { includeMaterial: false }));
+        expect(reads()).toHaveLength(0);
+        expect(home.request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/account/saved-secrets/resources')).toBe(true);
+        expect(getSavedSecretCatalogSnapshot(scope)?.data?.find(row => row.ref === entry.ref)?.deploymentReferenceState).toBe(deploymentReferenceState);
+        deploymentReferenceState = 'unavailable';
+        await act(async () => refreshSavedSecretCatalog(scope));
+        expect(reads().length).toBeGreaterThan(0);
+        expect(reads().at(-1)?.searchParams.get('includeReferenceCensus')).toBe('true');
+        expect(getSavedSecretCatalogSnapshot(scope)?.data?.find(row => row.ref === entry.ref)?.deploymentReferenceState).toBe(deploymentReferenceState);
+        release();
+        const readsWithCensus = reads().length;
+        await act(async () => refreshSavedSecretCatalog(scope));
+        expect(reads().length).toBeGreaterThan(readsWithCensus);
+        expect(reads().at(-1)?.searchParams.has('includeReferenceCensus')).toBe(false);
+    });
+
+    it('releases current reference material demand on deselection and follows only the replacement', async () => {
+        home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
+        const { entry } = await home.addOwnerResource();
+        const { entry: other } = await home.addOwnerResource('plain', 'resource-b');
+        const { useSavedSecretReferenceResolver } = await import('./useSavedSecretCatalog');
+        const { invalidateSavedSecretCatalogProjection } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+        const scope = home.scope;
+        const hook = await renderHook(({ refs }: { refs: string[] }) => {
+            const reader = useSavedSecretReferenceResolver({ scope, refs });
+            return refs.map(ref => reader.resolve(ref));
+        }, { initialProps: { refs: [entry.ref] } });
+        await vi.waitFor(() => expect(hook.getCurrent()[0]?.status).toBe('ready'));
+        await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.legacyImport).not.toBeNull());
+        await hook.rerender({ refs: [] });
+        const count = () => home!.request.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/resources/materials')).length;
+        const before = count();
+        for (let wake = 0; wake < 3; wake++) await act(async () => invalidateSavedSecretCatalogProjection(scope));
+        expect(count() - before).toBe(0);
+        await hook.rerender({ refs: [other.ref] });
+        await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({ status: 'ready', secret: { id: other.ref } }));
+        const resource = home.resources.find(row => row.entry.ref === other.ref)!;
+        resource.entry.name = 'Changed selected name';
+        await act(async () => invalidateSavedSecretCatalogProjection(scope));
+        expect(hook.getCurrent()[0]?.entry?.name).toBe('Changed selected name');
+    });
+
     it('reads the catalog only for a reader that resolves a shared reference, not on every mount of an idle reader', async () => {
         home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }) });
         const { entry } = await home.addOwnerResource();
@@ -675,12 +778,12 @@ describe('useSavedSecretCatalog resource authority', () => {
         const before = catalogReads();
         // A revealed transcript row mounts a readiness reader that binds no Saved Secret; each reveal remounts it.
         for (let reveal = 0; reveal < 5; reveal++) {
-            const idle = await renderHook(() => useSavedSecretReferenceResolver({ scope }));
+            const idle = await renderHook(() => useSavedSecretReferenceResolver({ scope, refs: [] }));
             await idle.unmount();
         }
         expect(catalogReads() - before).toBe(0);
         // A reader that resolves a shared reference still demands and follows it.
-        const reader = await renderHook(() => useSavedSecretReferenceResolver({ scope }).resolve(entry.ref));
+        const reader = await renderHook(() => useSavedSecretReferenceResolver({ scope, refs: [entry.ref] }).resolve(entry.ref));
         await vi.waitFor(() => expect(reader.getCurrent()).toMatchObject({ status: 'ready', secret: { id: entry.ref } }));
         expect(catalogReads() - before).toBeGreaterThan(0);
     });
