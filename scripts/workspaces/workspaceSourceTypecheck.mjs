@@ -157,10 +157,12 @@ export async function planWorkspaceSourceTypecheckProjects(projects, cwd) {
     if ((useDeclarations && Object.keys(sources.declarationPaths).length)
       || Object.keys(workspaceDeclarationPaths(options, original, sources)).length) {
       const componentDir = dirname(resolve(cwd, project.authoredProject ?? original));
-      const imports = declarationImports.get(componentDir) ?? new Set();
+      const imports = declarationImports.get(componentDir)
+        ?? { workspaceImports: new Set(), importsFromProjectRoots: new Set() };
       const selection = project.workspaceImports ?? readWorkspaceTypecheckProjectImports(original, sources, options);
       for (const name of selection) {
-        imports.add(name);
+        imports.workspaceImports.add(name);
+        if (!project.workspaceImports) imports.importsFromProjectRoots.add(name);
       }
       declarationImports.set(componentDir, imports);
     }
@@ -193,10 +195,10 @@ export async function publishWorkspaceSourceTypecheckProjects(plan) {
   if (!plan) return [];
   const { declarationImports, preparedProjects } = plan;
   const failures = [];
-  for (const [componentDir, workspaceImports] of declarationImports) {
-    if (!workspaceImports.size) continue;
+  for (const [componentDir, imports] of declarationImports) {
+    if (!imports.workspaceImports.size) continue;
     const { prepareWorkspaceTypecheckDeclarations } = await import('./prepareReferencedTypecheckDeclarations.mjs');
-    const result = await prepareWorkspaceTypecheckDeclarations(componentDir, { workspaceImports });
+    const result = await prepareWorkspaceTypecheckDeclarations(componentDir, imports);
     if (!result.ok) failures.push({ component: componentDir, ...result.failure });
   }
   for (const { project, target, config } of preparedProjects.values()) {

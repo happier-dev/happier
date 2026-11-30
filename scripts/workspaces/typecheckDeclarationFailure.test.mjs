@@ -64,6 +64,52 @@ test('consumer diagnostics survive an upstream declaration emission error', asyn
   assert.doesNotMatch(recovered.stderr, /typecheck-declaration-failure/);
 });
 
+for (const importsForeignSource of [false, true]) test(
+  importsForeignSource ? 'typecheck prepares declarations needed by imported workspace source'
+    : 'typecheck prepares declarations published by the package build configuration',
+  async t => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-custom-declaration-publisher-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { strict: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', types: [] };
+    const files = {
+      'package.json': '{"private":true}',
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\nimporters: {}\n",
+      'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
+      'apps/ui/package.json': '{"name":"@fixture/ui"}',
+      'apps/cli/package.json': '{"name":"@fixture/cli"}',
+      'apps/server/package.json': JSON.stringify({ name: '@fixture/server',
+        dependencies: importsForeignSource ? {} : { '@fixture/builder': 'workspace:*' } }),
+      'packages/source/package.json': JSON.stringify({ name: '@fixture/source',
+        dependencies: { '@fixture/builder': 'workspace:*' } }),
+      'packages/source/src/index.ts': 'import { value } from "@fixture/builder"; export const checked: number = value;',
+      'apps/server/tsconfig.json': JSON.stringify({ compilerOptions: { ...options, noEmit: true,
+        paths: { '@fixture/builder': ['../../packages/builder/dist/index.d.mts'] } }, files: ['index.ts'] }),
+      'apps/server/index.ts': importsForeignSource ? 'export { checked } from "../../packages/source/src/index";'
+        : 'import { value } from "@fixture/builder"; export const checked: number = value;',
+      'packages/builder/package.json': JSON.stringify({ name: '@fixture/builder', type: 'module',
+        scripts: { build: buildScript.replace('tsconfig.json', 'tsconfig.publish.json') },
+        exports: { import: { 'happier-source': './src/index.mts', types: './dist/index.d.mts', default: './dist/index.mjs' } } }),
+      'packages/builder/tsconfig.json': JSON.stringify({ compilerOptions: { ...options, declaration: true, noEmit: true },
+        files: ['src/index.mts'] }),
+      'packages/builder/tsconfig.publish.json': JSON.stringify({ extends: './tsconfig.json',
+        compilerOptions: { noEmit: false, rootDir: 'src', outDir: 'dist' } }),
+      'packages/builder/src/index.mts': 'export const value = 42;',
+    };
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }
+    const env = { ...buildNativeAdmissionFixtureEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
+      HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
+    delete env.HAPPIER_DEV_TARGET_EXECUTION;
+    delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url)),
+      '-p', 'tsconfig.json', '--pretty', 'false'], { cwd: join(root, 'apps/server'), env, encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(await readFile(join(root, 'packages/builder/dist/index.d.mts'), 'utf8'), /value = 42/);
+  });
+
 test('finite UI typecheck prepares an imported package without building unrelated runtime packages', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-ui-declaration-demand-'));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -1,33 +1,31 @@
-import { existsSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readTypecheckProject, readWorkspaceTypecheckProjectImports } from './deriveTypecheckProjects.mjs';
+import { readWorkspaceTypecheckProjectImports } from './deriveTypecheckProjects.mjs';
 import { requiresTypeScriptAdmission, typecheckCompilerOptions } from './resolveTypeScriptCliInvocation.mjs';
 import { ensureWorkspacePackagesBuiltByName, readWorkspaceComponentDependencyGraph } from './ensureWorkspacePackagesBuilt.mjs';
 import { WorkspacePackageBuildError } from './buildInputConvergence.mjs';
 import { runCommand, exitWithCommandResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { coerceHappyMonorepoRootFromPath } from '../../apps/stack/scripts/utils/paths/paths.mjs';
 import { readWorkspaceTypecheckSources } from './workspaceSourceTypecheck.mjs';
-import { resolvePackageDeclarationTarget } from './packageBuildOutputTargets.mjs';
+import { collectPackageBuildOutputTargets, isPackageBuildDistOutputTarget } from './packageBuildOutputTargets.mjs';
 
-function workspaceDeclarationPackageNames(repoDir, graph, workspaceImports) {
+function workspaceDeclarationPackageNames(repoDir, graph, workspaceImports, importsFromProjectRoots) {
   const names = [];
-  for (const name of graph.closure) {
-    if (!workspaceImports.has(name)) continue;
+  // Keep the component's dependency order for builds that form a cycle.
+  // A project's own source traversal can also follow imports through another
+  // workspace's source. Derived partition inventories include ambient
+  // discovery and do not widen the declaring component's dependency closure.
+  const candidates = new Set([...graph.closure].filter(name => workspaceImports.has(name)));
+  for (const name of importsFromProjectRoots) candidates.add(name);
+  for (const name of candidates) {
     const dir = graph.packageDirsByName.get(name);
-    if (!relative(repoDir, dir).replaceAll('\\', '/').startsWith('packages/')) continue;
-    const configPath = resolve(dir, 'tsconfig.json');
-    if (!existsSync(configPath)) continue;
-    const { parsed: { options } } = readTypecheckProject(configPath);
-    if (!options.outDir || !options.declaration) continue;
+    if (!dir || !relative(repoDir, dir).replaceAll('\\', '/').startsWith('packages/')) continue;
     const manifest = graph.packageJsonByDir.get(dir);
-    const exports = manifest.exports;
-    const entries = Object.keys(exports ?? {}).some(key => key.startsWith('.'))
-      ? Object.values(exports) : [exports ?? manifest.types];
-    if (entries.some(value => {
-      const target = resolvePackageDeclarationTarget(value);
-      return target && !relative(options.outDir, resolve(dir, target)).startsWith('..');
-    })) names.push(name);
+    // The package build owns published declarations, including builds with a
+    // separate compiler configuration or a bundler-provided declaration emit.
+    const publishesDeclarations = collectPackageBuildOutputTargets(manifest)
+      .some(target => isPackageBuildDistOutputTarget(target) && /\.d\.[cm]?ts$/u.test(target));
+    if (publishesDeclarations) names.push(name);
   }
   return names;
 }
@@ -36,7 +34,7 @@ function workspaceDeclarationPackageNames(repoDir, graph, workspaceImports) {
  * receipts, emission and staging. The compiler's own project declarations
  * retain their private output paths. */
 export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
-  env = process.env, withinTypecheckAdmission = false, signal, workspaceImports,
+  env = process.env, withinTypecheckAdmission = false, signal, workspaceImports, importsFromProjectRoots = [],
 } = {}) {
   const started = performance.now();
   const repoDir = coerceHappyMonorepoRootFromPath(componentDir);
@@ -45,7 +43,7 @@ export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
     throw Object.assign(new Error(`Cannot determine workspace declaration imports for ${componentDir}`),
       { code: 'TYPECHECK_WORKSPACE_IMPORTS_UNAVAILABLE' });
   }
-  const names = graph ? workspaceDeclarationPackageNames(repoDir, graph, workspaceImports) : [];
+  const names = graph ? workspaceDeclarationPackageNames(repoDir, graph, workspaceImports, importsFromProjectRoots) : [];
   const failed = [];
   const failure = (status, projects) => ({ ok: false, failure: { step: 'declaration-emission', status, projects } });
   let built = [];
@@ -93,7 +91,8 @@ if (process.argv[2] === '--prepare-for-typecheck' && process.argv[1]
     const sources = await readWorkspaceTypecheckSources(resolve(componentDir));
     const workspaceImports = readWorkspaceTypecheckProjectImports(options?.configFilePath, sources, options);
     const result = await prepareWorkspaceTypecheckDeclarations(resolve(componentDir), {
-      withinTypecheckAdmission: true, signal: cancellation.signal, workspaceImports,
+      withinTypecheckAdmission: true, signal: cancellation.signal,
+      workspaceImports, importsFromProjectRoots: workspaceImports,
     });
     cancellation.signal.throwIfAborted();
     process.stderr.write(`[typecheck-preparation] ${JSON.stringify({ component: componentDir, packageBuilds: result.built?.length ?? 0,
