@@ -1776,6 +1776,56 @@ describe('ActivitySurfacesRuntime', () => {
         });
     });
 
+    it('retries the lowered preview ceiling on the next reconcile after registration fails', async () => {
+        liveActivityHandleTokenApiState.enabled = true;
+        liveActivityHandleTokenApiState.currentPushToken = 'raw-activitykit-token-current';
+        registerLiveActivityTarget
+            .mockResolvedValueOnce({ targetId: 'target-direct-1' })
+            .mockRejectedValueOnce(new Error('temporary registration failure'))
+            .mockResolvedValueOnce({ targetId: 'target-direct-1' });
+        await configureDirectApnsRemoteUpdatesForServer('server-a');
+        localSettingsState.value = createLocalSettingsState({
+            attentionDeviceOverridesV1: { v: 1, liveActivities: { privacyMode: 'include_preview' } },
+        });
+        const session = createSessionFixture({
+            id: 'permission',
+            serverId: 'server-a',
+            encryptionMode: 'plain',
+            active: true,
+            presence: 'online',
+            pendingPermissionRequestCount: 1,
+        });
+        sessionsState.value = [session];
+
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(<ActivitySurfacesRuntime />);
+        await act(async () => {});
+        expect(registerLiveActivityTarget).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            previewCeiling: 'include_preview',
+        }));
+
+        localSettingsState.value = createLocalSettingsState({
+            attentionDeviceOverridesV1: { v: 1, liveActivities: { privacyMode: 'status_only' } },
+        });
+        const reconcile = async (revision: number) => {
+            sessionsState.value = [{ ...session, updatedAt: session.updatedAt + revision }];
+            await act(async () => {
+                await screen.update(<ActivitySurfacesRuntime />);
+            });
+        };
+        await reconcile(1);
+        expect(registerLiveActivityTarget).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            previewCeiling: 'status_only',
+        }));
+        await reconcile(2);
+        expect(registerLiveActivityTarget).toHaveBeenNthCalledWith(3, expect.objectContaining({
+            previewCeiling: 'status_only',
+            rawToken: 'raw-activitykit-token-current',
+        }));
+        await reconcile(3);
+        expect(registerLiveActivityTarget).toHaveBeenCalledTimes(3);
+    });
+
     it('marks the current-token target ended when a later native token event replaces it', async () => {
         liveActivityHandleTokenApiState.enabled = true;
         liveActivityHandleTokenApiState.currentPushToken = 'raw-activitykit-token-current';

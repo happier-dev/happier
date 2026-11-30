@@ -33,7 +33,6 @@ export type LiveActivityHandleWithRemoteTargetSupport = Readonly<{
 
 export type LiveActivityPushTokenSubscription = Readonly<{
     remove: () => void;
-    previewCeiling?: LiveActivitySnapshot['previewCeiling'];
 }>;
 
 const DEFAULT_LIVE_ACTIVITY_APNS_ENVIRONMENT: LiveActivityRemoteClientMetadata['environment'] = 'sandbox';
@@ -338,7 +337,7 @@ export function reconcileLiveActivityRemoteTargetRegistration(params: Readonly<{
     }
     const existingSubscription = params.pushTokenSubscriptions.get(activityKey);
     if (existingSubscription) {
-        if (existingSubscription.previewCeiling === params.snapshot.previewCeiling) return;
+        if (existingTarget?.previewCeiling === params.snapshot.previewCeiling) return;
         removeLiveActivityPushTokenSubscription(params.pushTokenSubscriptions, activityKey);
     }
 
@@ -356,10 +355,7 @@ export function reconcileLiveActivityRemoteTargetRegistration(params: Readonly<{
     } catch {
         return;
     }
-    params.pushTokenSubscriptions.set(activityKey, {
-        remove: () => subscription.remove(),
-        previewCeiling: params.snapshot.previewCeiling,
-    });
+    params.pushTokenSubscriptions.set(activityKey, subscription);
     registerCurrentLiveActivityPushToken({
         handle: params.handle,
         snapshot: params.snapshot,

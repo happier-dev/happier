@@ -13,11 +13,6 @@ import { buildActivityNotificationContent } from '../buildActivityNotificationCo
 
 type LiveActivityInterruptiveAlert =
   NonNullable<Extract<LiveActivityRemoteUpdateRequestV1, { event: 'update' }>['interruptiveAlert']>;
-type LiveActivityNotificationEvent = Exclude<
-  ActivityNotificationEvent,
-  Readonly<{ topic: 'service_health' | 'plugin_notification' | 'follow_update' | 'workflow_run_update' | 'notify_me' | 'connected_service_usage' | 'guard_stop_warning' | 'guard_attention' | 'machine_guard_activity' | 'resource_limit' }>
->;
-
 function normalizeText(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const normalized = value.replace(/\s+/g, ' ').trim();
@@ -39,15 +34,6 @@ function resolveAttentionState(event: ActivityNotificationEvent): HappierFocusLi
   if (event.topic === 'permission_request') return 'permission_required';
   if (event.topic === 'user_action_request') return 'action_required';
   return 'unread';
-}
-
-function resolveTitle(params: Readonly<{
-  event: LiveActivityNotificationEvent;
-  previewBehavior: AttentionDeliveryDecision['previewBehavior'];
-}>): string {
-  if (params.previewBehavior === 'status_only') return '';
-  return normalizeText(params.event.sessionTitle)
-    ?? HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title;
 }
 
 function resolveSubtitle(params: Readonly<{
@@ -171,10 +157,7 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
     generatedAt: params.nowMs,
     staleAt,
     sessionId: event.sessionId,
-    title: resolveTitle({
-      event,
-      previewBehavior: params.decision.previewBehavior,
-    }),
+    title: normalizeText(event.sessionTitle) ?? HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title,
     subtitle: cleared ? null : resolveSubtitle({
       event,
       previewBehavior: params.decision.previewBehavior,
@@ -186,12 +169,11 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
       previewBehavior: params.decision.previewBehavior,
     }),
     statusText: null,
-    ...(params.decision.previewBehavior === 'status_only' ? { titleKey: 'liveActivity.state' as const } : {}),
     attentionState,
     work: { bucket, tone },
     turnStartedAtMs: requestFacts?.turnStartedAtMs ?? null,
     ask,
-  }, { serverId, allowActionButtons: ask !== null });
+  }, { serverId, allowActionButtons: ask !== null, previewCeiling: params.decision.previewBehavior });
   if (!contentState) return null;
 
   const interruptiveAlert = cleared ? undefined : resolveInterruptiveAlert({

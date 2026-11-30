@@ -33,7 +33,6 @@ export type LiveActivitySessionFacts = Readonly<{
     ask: LiveActivityAsk | null;
     identity: Readonly<{ kind: 'agent' | 'bot' | 'planet'; assetKey: string }>;
     pendingAction: LiveActivityPendingAction | null;
-    requiresUnlock: true;
     previewCeiling: AttentionPreviewBehavior;
 }>;
 
@@ -103,7 +102,6 @@ export function buildLiveActivitySessionFacts(params: Readonly<{
         turnStartedAtMs: readSessionTurnStartedAtMs(candidate.presentationSource?.lifecycle ?? candidate.session),
         identity,
         pendingAction: request ? params.readPendingAction?.(request.id) ?? null : null,
-        requiresUnlock: true,
         previewCeiling: params.previewCeiling,
     } as const;
     if (!request) return { ...facts, ask: null };

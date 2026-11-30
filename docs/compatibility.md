@@ -15309,8 +15309,11 @@ iOS registers the Live Activity's effective preview ceiling with each remote
 target. The receiving Home applies that ceiling before direct APNs, hosted relay,
 or Expo background-wake delivery. Missing ceilings on retained targets resolve to
 `status_only`. A title-only target receives the permitted Session title and a
-status-only target receives a generic title. Both omit the preview, contextual
-subtitle, and ask. An interruptive APNs alert uses generic text. The new app
+status-only target receives a generic title and opens its Home-qualified Session.
+Both omit previews, detail subtitles, and asks. The phone's status-only projection
+keeps the safe Home, audience, responsibility and availability labels when
+available. Remote notification writers supply no such context labels. An
+interruptive APNs alert uses generic text. The new app
 sends the ceiling on registration, so a Home running the older strict wire
 schema refuses that registration and the phone continues with its local activity.
 
@@ -15323,7 +15326,9 @@ can use direct APNs when enrolled. iOS resolves labels from the widget extension
 string catalog. The remote writer sends null for unknown attention counts and
 omits the local pending action. A replacement can hide an in-flight sending
 line or the overflow row until the next on-device snapshot. The current Home
-and client still read the older 0.3 content shape with pretranslated labels.
+and client still read the older 0.3 content shape with pretranslated labels and
+the optional always-true `requiresUnlock` flag. New writers omit that flag
+because native permission intents always require authentication.
 An older strict Home may reject the new remote shape, leaving on-device updates
 available.
 

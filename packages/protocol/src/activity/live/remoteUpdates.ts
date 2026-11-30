@@ -237,6 +237,7 @@ export const HappierFocusLiveActivityContentStateV1Schema = lazyZodSchema(() => 
     })),
     turnStartedAtMs: z.optional(z.nullable(TimestampMsSchema)),
     ask: z.optional(z.nullable(LiveActivityAskSchema)),
+    // Older 0.3 writers supplied this flag. Native permission intents always require authentication.
     requiresUnlock: z.optional(z.literal(true)),
     titleKey: z.optional(z.literal('liveActivity.state')),
     // Older 0.3 senders supplied pretranslated copy.
@@ -255,6 +256,27 @@ type LiveActivityDisplay = Pick<HappierFocusLiveActivityContentStateV1,
 type LiveActivityContentContext = Pick<HappierFocusLiveActivityContentStateV1,
   'overflowCount' | 'totalAttentionCount' | 'allowActionButtons'>;
 
+function restrictLiveActivityContentPreview<T extends LiveActivityDisplay & Pick<HappierFocusLiveActivityContentStateV1,
+  'ask' | 'allowActionButtons' | 'titleKey' | 'labels'>>(
+  content: T,
+  ceiling: AttentionPreviewBehavior | undefined,
+  contextSubtitle: string | null,
+) {
+  if (!ceiling || ceiling === 'include_preview') return content;
+  const statusOnly = ceiling === 'status_only';
+  return {
+    ...content,
+    ...(statusOnly && (content.labels
+      ? { title: liveActivityGenericStatus(content.attentionState) }
+      : { title: '', titleKey: 'liveActivity.state' as const })),
+    subtitle: contextSubtitle,
+    previewText: null,
+    statusText: null,
+    allowActionButtons: false,
+    ask: null,
+  };
+}
+
 /** Assembles the render contract after the caller supplies the display facts it owns. */
 export function projectHappierFocusLiveActivityContent<
   TDisplay extends LiveActivityDisplay & Partial<Pick<HappierFocusLiveActivityContentStateV1,
@@ -262,23 +284,31 @@ export function projectHappierFocusLiveActivityContent<
   TContext extends Partial<LiveActivityContentContext>,
 >(
   display: TDisplay,
-  context: TContext & Readonly<{ serverId?: string | null; openInbox?: boolean }>,
+  context: TContext & Readonly<{
+    serverId?: string | null;
+    openInbox?: boolean;
+    previewCeiling?: AttentionPreviewBehavior;
+    contextSubtitle?: string | null;
+  }>,
 ) {
   const sessionTarget = createActivityLiveSessionTarget(display.sessionId, context.serverId);
   const { bucket, tone } = readSessionPresentationStateWorkStatusV1(display.attentionState);
-  return fitLiveActivityContent({
+  const content = {
     ...display,
     work: display.work ?? { bucket, tone },
     turnStartedAtMs: display.turnStartedAtMs ?? null,
     ask: display.ask ?? null,
-    requiresUnlock: true as const,
     version: 1 as const,
     sessionTarget,
     defaultTarget: context.openInbox ? 'open-inbox' : sessionTarget,
     overflowCount: context.overflowCount ?? null,
     totalAttentionCount: context.totalAttentionCount ?? null,
     allowActionButtons: context.allowActionButtons ?? false,
-  }, encodeHappierFocusLiveActivityContent);
+  };
+  return fitLiveActivityContent(
+    restrictLiveActivityContentPreview(content, context.previewCeiling, context.contextSubtitle ?? null),
+    encodeHappierFocusLiveActivityContent,
+  );
 }
 
 export const LiveActivityRemoteUpdateActivityKeySchema = lazyZodSchema(() => z.strictObject({
@@ -348,6 +378,13 @@ export const LiveActivityRemoteUpdateRequestV1Schema = lazyZodSchema(() => z
 export type LiveActivityRemoteUpdateRequestV1 =
   z.infer<typeof LiveActivityRemoteUpdateRequestV1Schema>;
 
+function liveActivityGenericStatus(attentionState: HappierFocusLiveActivityAttentionState): string {
+  const { bucket } = readSessionPresentationStateWorkStatusV1(attentionState);
+  if (bucket === 'needs_you') return 'A Session needs you';
+  if (bucket === 'working') return 'Working';
+  return HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title;
+}
+
 /** The Home applies the registered device ceiling before any remote transport sees content. */
 export function projectLiveActivityRemoteUpdateForPreview(
   request: LiveActivityRemoteUpdateRequestV1,
@@ -355,27 +392,22 @@ export function projectLiveActivityRemoteUpdateForPreview(
 ): LiveActivityRemoteUpdateRequestV1 {
   if (ceiling === 'include_preview' || !request.contentState) return request;
   const { contentState } = request;
-  const { bucket } = readSessionPresentationStateWorkStatusV1(contentState.attentionState);
-  const status = bucket === 'needs_you' ? 'A Session needs you' : bucket === 'working'
-    ? 'Working' : HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title;
-  const projected = {
+  const sessionTarget = createActivityLiveSessionTarget(request.activityKey.sessionId, request.activityKey.serverId);
+  const projected = restrictLiveActivityContentPreview({
     ...contentState,
-    title: ceiling === 'status_only' ? (contentState.labels ? status : '') : contentState.title,
-    ...(ceiling === 'status_only' && !contentState.labels ? { titleKey: 'liveActivity.state' as const } : {}),
-    subtitle: null,
-    previewText: null,
-    statusText: null,
-    allowActionButtons: false,
-    ask: null,
-    defaultTarget: 'open-inbox',
-    sessionTarget: createActivityLiveSessionTarget(request.activityKey.sessionId, request.activityKey.serverId),
-  };
+    defaultTarget: ceiling === 'status_only' ? sessionTarget : 'open-inbox',
+    sessionTarget,
+  }, ceiling, null);
   if (request.event === 'end') return { ...request, contentState: projected };
   return {
     ...request,
     contentState: projected,
     ...(request.interruptiveAlert && {
-      interruptiveAlert: { title: HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title, body: status, sound: request.interruptiveAlert.sound },
+      interruptiveAlert: {
+        title: HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title,
+        body: liveActivityGenericStatus(contentState.attentionState),
+        sound: request.interruptiveAlert.sound,
+      },
     }),
   };
 }

@@ -144,8 +144,7 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
             sessionId: card.sessionId,
             activityName: identity.activityName,
             activityInstanceKey: buildLiveActivityInstanceKey(identity),
-            title: card.liveActivity.previewCeiling === 'status_only' ? '' : card.title,
-            ...(card.liveActivity.previewCeiling === 'status_only' ? { titleKey: 'liveActivity.state' as const } : {}),
+            title: card.title,
             subtitle: card.contextLine ?? card.subtitle,
             previewText: card.previewText,
             statusText: null,
@@ -156,6 +155,8 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
         }, {
             serverId: identity.serverId,
             openInbox: params.policy.tapTarget === 'open_sessions',
+            previewCeiling: card.liveActivity.previewCeiling === 'status_only' ? 'status_only' : undefined,
+            contextSubtitle: card.contextLine,
             overflowCount: slots.overflowCount,
             totalAttentionCount: overview.counts.totalAttention,
             allowActionButtons: params.policy.liveActivities.allowActionButtons,

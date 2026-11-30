@@ -27,7 +27,7 @@ describe('Live Activity content contract', () => {
             pendingAction: null,
         });
         expect(snapshot('status_only')).toMatchObject({
-            ask: { summary: null },
+            ask: null,
             identity: { kind: 'planet', assetKey: 'planet' },
             previewText: null,
         });

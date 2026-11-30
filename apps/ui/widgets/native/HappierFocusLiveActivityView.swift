@@ -23,7 +23,7 @@ struct LiveActivityChoice: Decodable, Hashable {
   let labelKey: String?
   /// The permission-choice owner's primary (Allow once); it gets the one filled button.
   let primary: Bool?
-  /// "approve" or "deny" (getSessionPermissionChoiceKind); question answers carry "option".
+  /// "approve" or "deny" (getSessionPermissionChoiceKind).
   let kind: String?
   /// The interaction target the runtime parses; a choice without one renders no button.
   let target: String?
@@ -65,8 +65,6 @@ struct LiveActivitySnapshot: Decodable, Hashable {
   let identity: ActivityIdentity?
   let overflowIdentities: [ActivityIdentity]?
   let pendingAction: LiveActivityPendingAction?
-  /// Every ask action requires an unlocked device (LiveActivitySessionFacts.requiresUnlock).
-  let requiresUnlock: Bool?
 
   static func decode(_ props: String) -> LiveActivitySnapshot? {
     guard let data = props.data(using: .utf8) else { return nil }
@@ -193,12 +191,6 @@ struct LiveActivityModel {
   var canAct: Bool { snapshot.allowActionButtons == true }
 
   var choices: [LiveActivityChoice] { canAct ? (snapshot.ask?.choices ?? []).filter { $0.target != nil } : [] }
-
-  /// The unlock requirement belongs to the snapshot; a missing fact fails closed to unlock.
-  func intentKind(for choice: LiveActivityChoice) -> LiveActivityIntentKind {
-    if snapshot.requiresUnlock == false, choice.kind == "deny" { return .plain }
-    return .requiresUnlock
-  }
 
   var isQuestion: Bool { snapshot.ask?.kind == "question" }
 
@@ -373,8 +365,6 @@ struct LiveActivityButtonLabel: View {
 }
 
 enum LiveActivityIntentKind {
-  /// Refusing or opening; runs without unlock.
-  case plain
   /// Grants or answers on the person's behalf; the system asks for unlock first.
   case requiresUnlock
   /// Continues in the app (Reply, Open); opening the app needs an unlocked device.
@@ -392,8 +382,6 @@ struct LiveActivityIntentButton<Label: View>: View {
     if #available(iOS 17.0, *) {
       Group {
         switch kind {
-        case .plain:
-          Button(intent: LiveActivityUserInteraction(source: activityName, target: target), label: label)
         case .requiresUnlock:
           Button(intent: LiveActivityAuthenticatedUserInteraction(source: activityName, target: target), label: label)
         case .opensApp:
@@ -433,7 +421,7 @@ struct LiveActivityPermissionRow: View {
         LiveActivityIntentButton(
           activityName: model.activityName,
           target: choice.target ?? "",
-          kind: model.intentKind(for: choice),
+          kind: .requiresUnlock,
           accessibilityLabel: choice.displayAccessibilityLabel
         ) {
           LiveActivityButtonLabel(text: choice.displayLabel, symbol: primary ? "checkmark" : nil, primary: primary, height: height)
@@ -443,29 +431,13 @@ struct LiveActivityPermissionRow: View {
   }
 }
 
-/// A question: at most two short answers, then Reply, which continues in the composer.
+/// Reply continues in the composer.
 struct LiveActivityQuestionRow: View {
   let model: LiveActivityModel
   let height: CGFloat
 
-  private var options: [LiveActivityChoice] {
-    let options = model.choices.filter { $0.kind == "option" }
-    guard options.count <= 2, options.allSatisfy({ $0.displayLabel.count <= 12 }) else { return [] }
-    return options
-  }
-
   var body: some View {
     HStack(spacing: 8) {
-      ForEach(options, id: \.id) { option in
-        LiveActivityIntentButton(
-          activityName: model.activityName,
-          target: option.target ?? "",
-          kind: model.intentKind(for: option),
-          accessibilityLabel: option.displayAccessibilityLabel
-        ) {
-          LiveActivityButtonLabel(text: option.displayLabel, primary: false, height: height).fixedSize()
-        }
-      }
       Spacer(minLength: 0)
       if let reply = model.snapshot.ask?.replyTarget {
         let label = liveActivityString("liveActivity.reply")

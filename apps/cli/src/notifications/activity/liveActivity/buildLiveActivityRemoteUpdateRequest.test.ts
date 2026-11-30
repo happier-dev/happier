@@ -51,9 +51,21 @@ describe('Live Activity request content budget', () => {
       { id: 'refuse', kind: 'deny', labelKey: 'liveActivity.deny', primary: false },
     ]);
     expect(request.contentState.ask?.summary).toBe('echo hello');
-    expect(projectLiveActivityRemoteUpdateForPreview(request, 'status_only').contentState).toMatchObject({
+    const localStatus = projectHappierFocusLiveActivityContent({
+      generatedAt: nowMs, staleAt: request.contentState.staleAt,
+      sessionId: 'one', title: 'Review', subtitle: 'Bash', previewText: 'echo hello', statusText: null,
+      attentionState: 'permission_required', turnStartedAtMs: nowMs - 200,
+      ask: request.contentState.ask,
+    }, { serverId: 'home', allowActionButtons: true, previewCeiling: 'status_only' });
+    expect(localStatus).toMatchObject({
       title: '', titleKey: 'liveActivity.state', ask: null, subtitle: null, previewText: null, allowActionButtons: false,
+      defaultTarget: localStatus?.sessionTarget,
     });
+    expect(projectLiveActivityRemoteUpdateForPreview(request, 'status_only').contentState).toEqual(localStatus);
+    expect(projectHappierFocusLiveActivityContent({
+      ...request.contentState,
+    }, { serverId: 'home', previewCeiling: 'status_only', contextSubtitle: 'Home · Assigned to you' }))
+      .toMatchObject({ ...localStatus, subtitle: 'Home · Assigned to you' });
     const cleared = buildLiveActivityRemoteUpdateRequest({
       decision, nowMs, serverId: 'home',
       event: {
