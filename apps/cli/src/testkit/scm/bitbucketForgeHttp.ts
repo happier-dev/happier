@@ -1,3 +1,4 @@
+import { ScmHostingProviderContributionSchema } from '@happier-dev/protocol';
 import { createScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
 import { createBitbucketApiAdapter } from '../../../../../packages/plugins/scm-bitbucket/src/operations/bitbucketApiAdapter';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/scm-bitbucket/src/manifest';
@@ -22,7 +23,7 @@ export function createBitbucketForgeHttpFixture(input: Readonly<{ nameWithOwner:
     return { ok: repositoryCreated, status: repositoryCreated ? 200 : 404, statusText: 'Fixture',
       json: async () => body, text: async () => JSON.stringify(body) };
   } });
-  const declaration = PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!;
+  const declaration = ScmHostingProviderContributionSchema.parse(PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!);
   const { title, ...definition } = declaration;
   const hosting = createScmHostingProviderRegistry({ providers: [{ ...definition, pluginId: PLUGIN_MANIFEST.id,
     displayName: typeof title === 'string' ? title : title.fallback }], runtimeRegistrations: [{

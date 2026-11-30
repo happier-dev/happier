@@ -1,6 +1,7 @@
 import { describeApprovalRequestFields, projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { expect, it, vi } from 'vitest';
 import { SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1, SessionPullRequestBindingInputV1Schema } from '@happier-dev/channels-protocol/v1';
@@ -9,7 +10,7 @@ import { PLUGIN_MANIFEST as CHANNELS_MANIFEST } from '../../../../../../packages
 import { GITHUB_TRIAGE_ACTION_IDS_V1, PLUGIN_MANIFEST } from '../../../../../../packages/plugins/scm-github/src/manifest';
 import { createTargetActionCurrentIntentAdapter } from './targetActionCurrentIntent';
 
-const action = PLUGIN_MANIFEST.contributes.actions.find(({ id }) => id === GITHUB_TRIAGE_ACTION_IDS_V1.create)!;
+const action = PluginActionContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === GITHUB_TRIAGE_ACTION_IDS_V1.create));
 const token = 'fake-private-source-configuration';
 const fields = { scopeId: 'github:1424792902', title: 'QB-50 sandbox issue', body: 'Projection regression' };
 const input = { v: 1, instance: { configuration: { v: 1, token }, locator: { displayLabel: 'Sandbox GitHub' } }, kindId: 'issue', fields };
@@ -36,8 +37,9 @@ it.each([
     contributes: { ...CHANNELS_MANIFEST.contributes, actions: [binding] },
   });
   if (!parsed.ok) throw new Error(parsed.diagnostics.map(({ message }) => message).join('\n'));
-  const action = parsed.manifest.contributes.actions?.[0];
-  if (!action) throw new Error('Expected the normalized PR binding Action');
+  const rawAction = parsed.manifest.contributes.actions?.[0];
+  if (!rawAction) throw new Error('Expected the normalized PR binding Action');
+  const action = PluginActionContributionV2Schema.parse(rawAction);
 
   const artifactId = 'channels-pr-attach-approval';
   const create = vi.fn(async (request: TargetActionApprovalRequestV1) => {

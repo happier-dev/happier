@@ -1,3 +1,4 @@
+import { ScmHostingProviderContributionSchema } from '@happier-dev/protocol';
 import type { ScmPullRequestSummary } from '@happier-dev/protocol/scm/pullRequests';
 import { createScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
 import { createGithubRestAdapter } from '../../../../../packages/plugins/scm-github/src/pullRequests/restAdapter';
@@ -53,7 +54,7 @@ export function createGithubForgeHttpFixture(input: Readonly<{
       clone_url: input.cloneUrl, visibility: input.repositoryVisibility ?? 'private', default_branch: 'main' }) : response({}, 404);
   };
   const resolveToken = async () => { tokenRequests += 1; return { kind: 'available' as const, token: 'fixture' }; };
-  const declaration = PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!;
+  const declaration = ScmHostingProviderContributionSchema.parse(PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!);
   const { title, ...definition } = declaration;
   const hosting = createScmHostingProviderRegistry({ providers: [{ ...definition, pluginId: PLUGIN_MANIFEST.id,
     displayName: typeof title === 'string' ? title : title.fallback }], runtimeRegistrations: [{

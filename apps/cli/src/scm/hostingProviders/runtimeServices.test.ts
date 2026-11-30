@@ -92,9 +92,9 @@ it('refuses an unmapped Azure Team selection before native effects while preserv
   const registry = await services.resolveScmHostingProviderRegistry!();
   selectionReads = 0;
   const list = registry.getPullRequests(providerId)!.listPullRequests;
-  const input = { provider: { id: providerId, kind: 'azure-devops', displayName: 'Azure DevOps',
+  const input = { provider: { id: providerId, kind: 'azure-devops' as const, displayName: 'Azure DevOps',
       baseUrl: 'https://dev.azure.com/team', nameWithOwner: 'team/project/repository', urlSafety: { allowedSchemes: ['https:'] } }, head: 'feature',
-    runtimeServices: { executeCommand: async () => { nativeEffects += 1; return { ok: true, stdout: '[]', stderr: '', exitCode: 0 }; } } } as const;
+    runtimeServices: { executeCommand: async () => { nativeEffects += 1; return { ok: true, stdout: '[]', stderr: '', exitCode: 0 }; } } };
   await expect(list(input)).rejects.toMatchObject({ code: 'plugin_connected_account_team_resource_unavailable' });
   expect(nativeEffects).toBe(0);
   expect(selectionReads).toBe(1);

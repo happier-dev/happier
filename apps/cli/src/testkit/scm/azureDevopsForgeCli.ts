@@ -1,3 +1,4 @@
+import { ScmHostingProviderContributionSchema } from '@happier-dev/protocol';
 import { createScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
 import { createAzureDevopsOperationsAdapter } from '../../../../../packages/plugins/scm-azure-devops/src/operations/azureDevopsAdapter';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/scm-azure-devops/src/manifest';
@@ -22,7 +23,7 @@ export function createAzureDevopsForgeCliFixture(input: Readonly<{ cloneUrl: str
     return { name: 'bakery', project, webUrl: input.cloneUrl, remoteUrl: input.cloneUrl, defaultBranch: 'refs/heads/main' };
   });
   const adapter = createAzureDevopsOperationsAdapter();
-  const declaration = PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!;
+  const declaration = ScmHostingProviderContributionSchema.parse(PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!);
   const { title, ...definition } = declaration;
   const providerId = `${PLUGIN_MANIFEST.id}/${declaration.id}`;
   const hosting = createScmHostingProviderRegistry({ providers: [{ ...definition, pluginId: PLUGIN_MANIFEST.id,

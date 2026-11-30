@@ -139,9 +139,9 @@ export function createActionExecutionHookDeps(): Pick<
           executionRunTargetMachineId, defaultSessionMachineId } = observation.context;
         if (!hasInstalledRuntimeAccountCustody(machineAdmission, externalActionExecutionAuthorization)) return;
         // A provider read can return from the Account runtime to the Machine that admitted the Review.
-        actionMachineId = machineAdmission?.machineId
+        actionMachineId = (machineAdmission?.machineId
           ?? (externalActionTarget?.kind === 'machine' ? externalActionTarget.machineId : undefined)
-          ?? executionRunTargetMachineId ?? defaultSessionMachineId;
+          ?? executionRunTargetMachineId ?? defaultSessionMachineId) ?? undefined;
       }
       const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
       if (!lease) return;

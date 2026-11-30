@@ -296,8 +296,7 @@ describe('captured SCM comparison storage', () => {
         sessionId, comparisonId: scoped.comparison.id });
       const content = await readFile(scopedPath);
       try {
-        const stored: Record<string, unknown> = await readStoredScmComparison(scopedPath);
-        delete stored.sessionId;
+        const { sessionId: _removed, ...stored } = await readStoredScmComparison(scopedPath);
         await writeStoredScmComparison(scopedPath, stored);
         await expect(readCapturedScmComparison({ cwd: fixture.rootPath, sessionId, comparisonId: scoped.comparison.id }))
           .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });

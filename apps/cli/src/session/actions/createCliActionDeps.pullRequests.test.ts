@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, WorkflowActionInputSchemasV1 } from '@happier-dev/protocol';
 import { AutomationConversationActionInputSchemasV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema,
   AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -110,7 +110,7 @@ describe('CLI session pull request binding', () => {
     const targets: Array<{ accountId: string | undefined; sessionId: string | undefined }> = [];
     const reads = vi.spyOn(state, 'query');
     const { executor } = createCliActionExecutorHarness({
-      token, credentials: { token, encryption: null }, sessionId, mode: 'plain', ctx: null, serverId,
+      token, credentials: { token, encryption: null }, sessionId, mode: 'plain', ctx: null,
     }, {
       listContributedActionDefinitions: () => [definition],
       // Model the authenticated Home membership boundary. Both rows exist in
@@ -120,7 +120,7 @@ describe('CLI session pull request binding', () => {
         return id === sessionId && context.runtimeAccountId === requesterAccountId
           ? { kind: 'unique', address: { serverId, sessionId: id } } : { kind: 'none' };
       },
-      invokeContributedAction: async ({ input, context }) => ({ ok: true, result: await kit.invokeAction(declaration.id, input, {
+      invokeContributedAction: async ({ input, context }) => ({ ok: true, result: await kit.invokeAction(declaration.id, input as JsonValue, {
         surface: context.surface === 'agent' ? 'agent' : 'ui',
         accountScope: { serverId, accountId: context.runtimeAccountId ?? installedAccountId },
         sessionTargetsV1: context.sessionTargetsV1,
@@ -386,7 +386,7 @@ describe('CLI session pull request binding', () => {
         return { ok: true, result: { kind: 'verified' } };
       }
       if (actionId === 'workflow.trigger.list' && readWorkflowTriggers && context) {
-        const result = await readWorkflowTriggers({ actionId, input: rawInput, context });
+        const result = await readWorkflowTriggers({ actionId, input: WorkflowActionInputSchemasV1['workflow.trigger.list'].parse(rawInput), context });
         return parseActionExecuteFailure(result) ?? { ok: true, result };
       }
       throw new Error(`Unexpected external host Action ${actionId}`);
@@ -491,7 +491,7 @@ describe('CLI session pull request binding', () => {
           channelsContext = { ...seed, invokedAtMs: Date.now(), services: { ...services, actions: { ...services.actions,
             getCurrentExecutionRouting: async () => ({ serverIdentityId: linkedSession.serverId,
               machineId: providerMaterialization.materialization.machineId, pluginId: CHANNELS_MANIFEST.id }),
-          } } };
+          } } } as unknown as PluginInvocationContext;
         }
         return services;
       },
@@ -536,7 +536,7 @@ describe('CLI session pull request binding', () => {
       invokeContributedAction: async function dispatchAfterCommittedSave({ action, input, context }) {
         expect(action).toEqual({ pluginId: CHANNELS_MANIFEST.id, localId: SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1 });
         const binding = SessionPullRequestBindingInputV1Schema.parse(input);
-        if (reopenAfterTriggerDeletion && binding.kind === 'attach' && binding.target === undefined) {
+        if (reopenAfterTriggerDeletion && binding.kind === 'attach' && !('target' in binding && binding.target !== undefined)) {
           const result = await invokeCore(action.localId, binding);
           return parseActionExecuteFailure(result) ?? { ok: true as const, result };
         }
@@ -639,10 +639,10 @@ describe('CLI session pull request binding', () => {
         credentialConnected = authority !== 'unconnected workflow trigger';
         const receipt = await deps.workflowAction!({
           actionId: 'workflow.trigger.add',
-          input: { lifetimeSession: { sessionId }, project: { machineId: 'session-machine', directory: '/repo' },
+          input: WorkflowActionInputSchemasV1['workflow.trigger.add'].parse({ lifetimeSession: { sessionId }, project: { machineId: 'session-machine', directory: '/repo' },
             target: { kind: 'inline', definition: { version: 1, blocks: [{ kind: 'action', id: 'notify',
               actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Ready' } } }] } },
-            trigger: { kind: 'prComment', enabled: true, pullRequest: qualified.pullRequest } },
+            trigger: { kind: 'prComment', enabled: true, pullRequest: qualified.pullRequest } }),
           context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: linkRequestId },
         });
         expect(receipt).toMatchObject({ set: { revision: 1 }, triggerRevision: 0 });
@@ -683,7 +683,7 @@ describe('CLI session pull request binding', () => {
             // A second saved PR trigger in the same set must survive removing the first.
             const sibling = { ...savedRow.triggers[0], id: siblingId,
               triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
-                binding: { v: 1, automationId, triggerId: siblingId, triggerRevision: 0, triggerKind: 'prComment' },
+                binding: { v: 1, automationId, triggerId: siblingId as typeof triggerId, triggerRevision: 0, triggerKind: 'prComment' },
                 definition: { kind: 'prComment', pullRequest: qualified.pullRequest },
               })) };
             savedRow = AutomationDefinitionDetailSchema.parse({ ...savedRow, triggers: [...savedRow.triggers, sibling] });

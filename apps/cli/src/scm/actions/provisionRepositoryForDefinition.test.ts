@@ -6,6 +6,7 @@ import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createLocalGitForgeHostConfig, createLocalGitForgeTransport } from '@/testkit/scm/localGitForgeTransport';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { ScmHostingProviderContributionSchema } from '@happier-dev/protocol';
 import { createScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { createGithubRepositoryRestAdapter } from '../../../../../packages/plugins/scm-github/src/repositoryProvisioning/githubRepositoryRestAdapter';
@@ -65,7 +66,7 @@ describe('new repository for a stored definition', () => {
         return { ok: status === 200, status, statusText: status === 200 ? 'OK' : 'Forbidden',
           json: async () => body, text: async () => JSON.stringify(body) };
       } });
-    const declaration = PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!;
+    const declaration = ScmHostingProviderContributionSchema.parse(PLUGIN_MANIFEST.contributes.scmHostingProviders![0]!);
     const { title, ...definition } = declaration;
     const hosting = createScmHostingProviderRegistry({ providers: [{ ...definition, pluginId: PLUGIN_MANIFEST.id,
       displayName: typeof title === 'string' ? title : title.fallback }], runtimeRegistrations: [{

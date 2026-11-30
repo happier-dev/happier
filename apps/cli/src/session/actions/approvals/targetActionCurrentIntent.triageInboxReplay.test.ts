@@ -3,6 +3,7 @@ import { GITHUB_TRIAGE_ACTION_IDS_V1, PLUGIN_MANIFEST } from '@happier-dev/plugi
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -11,7 +12,7 @@ import { settleTargetActionExecution } from './targetActionSettlement';
 
 it('replays a GitHub issue write approved from the Inbox after the Agent turn ends', async () => {
   const localId = GITHUB_TRIAGE_ACTION_IDS_V1.create;
-  const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === localId)!;
+  const declaration = PluginActionContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === localId));
   const input = {
     v: 1,
     instance: {

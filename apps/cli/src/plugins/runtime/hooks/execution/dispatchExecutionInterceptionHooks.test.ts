@@ -57,7 +57,7 @@ function runtimeRegistry(
   };
 }
 
-function actionBeforeEvent(input: unknown) {
+function actionBeforeEvent(input: Record<string, string>) {
   return {
     hookVersion: 1 as const,
     eventId: 'action.execute.before' as const,
@@ -66,12 +66,12 @@ function actionBeforeEvent(input: unknown) {
     happySessionId: 'session-1',
     timestampMs: 1,
     payload: {
-      actionId: 'session.title.set',
+      actionId: 'session.title.set' as const,
       input,
       invocation: {
-        surface: 'plugin',
+        surface: 'plugin' as const,
         sessionId: 'session-1',
-        caller: { kind: 'plugin', pluginId: 'caller.plugin' },
+        caller: { kind: 'plugin' as const, pluginId: 'caller.plugin' },
       },
       timestampMs: 1,
     },
@@ -211,16 +211,18 @@ describe('execution interception through the canonical plugin hook dispatcher', 
 
   it('releases an in-flight Action After dispatch when the caller cancels', async () => {
     const controller = new AbortController();
-    const entered = Promise.withResolvers<unknown>();
-    const pending = Promise.withResolvers<void>();
+    let resolveEntered!: (value: unknown) => void;
+    const enteredPromise = new Promise<unknown>((resolve) => { resolveEntered = resolve; });
+    let resolvePending!: () => void;
+    const pendingPromise = new Promise<void>((resolve) => { resolvePending = resolve; });
     const handler = resolvedHook({
       pluginId: 'observer.plugin',
       hookId: 'action.execute.after',
       priority: 0,
       registrationIndex: 0,
       handler: async (_event, context) => {
-        entered.resolve(context);
-        await pending.promise;
+        resolveEntered(context);
+        await pendingPromise;
       },
     });
     const request = {
@@ -236,12 +238,12 @@ describe('execution interception through the canonical plugin hook dispatcher', 
     let settled = false;
     void dispatch.then(() => { settled = true; });
     try {
-      const context = await entered.promise;
+      const context = await enteredPromise;
       controller.abort();
       expect(context).toMatchObject({ signal: controller.signal });
       await vi.waitFor(() => expect(settled).toBe(true));
     } finally {
-      pending.resolve();
+      resolvePending();
       await dispatch;
     }
   });

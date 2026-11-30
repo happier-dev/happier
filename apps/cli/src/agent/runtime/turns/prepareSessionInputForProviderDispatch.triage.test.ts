@@ -215,7 +215,7 @@ describe('Triage attachment context through real provider preparation (QB43 char
             const attachment = fixture.attachments.find(item => item.instanceId === outcome.instanceId)!;
             resolved.push({ attachment: ResolvedComposerAttachmentDispatchV1Schema.parse({ ...attachment,
               ...(outcome.data === undefined ? {} : { data: outcome.data }),
-              ...(outcome.forgeEvidence === undefined ? {} : { forgeEvidence: outcome.forgeEvidence }) }),
+              ...('forgeEvidence' in outcome && outcome.forgeEvidence !== undefined ? { forgeEvidence: outcome.forgeEvidence } : {}) }),
               ...(outcome.context === undefined ? {} : { context: outcome.context }) });
           }
           return result;

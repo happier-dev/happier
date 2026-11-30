@@ -56,7 +56,6 @@ export function createMemberScmComparisonOperations(binding: Readonly<{ native: 
       services,
     });
   const shelf = (scope: Readonly<{ comparisonId: string; sessionId?: string }>, remove = false): comparison.ScmComparisonShelf => {
-    let legacy: StoredScmComparison | undefined;
     const check = (candidate: typeof scope) => {
       if (candidate.comparisonId !== scope.comparisonId || candidate.sessionId !== scope.sessionId) throw unavailable();
     };
@@ -66,14 +65,9 @@ export function createMemberScmComparisonOperations(binding: Readonly<{ native: 
         return inAccount(() => comparison.hostScmComparisonShelf.materializeEndpoints(scope, writer)); },
       withStored: (candidate, consume) => {
         check(candidate);
-        return inAccount(() => comparison.hostScmComparisonShelf.withStored(scope, (reader, sessionId) => {
-          legacy = reader.legacy ? reader.stored : undefined;
-          return consume(reader, sessionId);
-        }));
+        return inAccount(() => comparison.hostScmComparisonShelf.withStored(scope, consume));
       },
-      // The only read-side write is the canonical legacy upgrade: retain the host's original bytes.
-      write: candidate => { check(candidate); if (!legacy) throw unavailable();
-        return inAccount(() => comparison.hostScmComparisonShelf.write(scope, legacy!)); },
+      write: candidate => { check(candidate); throw unavailable(); },
       remove: (candidate, stored) => { check(candidate); if (!remove) throw unavailable();
         return inAccount(() => comparison.hostScmComparisonShelf.remove(scope, stored)); },
     };

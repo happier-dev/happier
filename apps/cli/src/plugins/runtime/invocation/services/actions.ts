@@ -813,8 +813,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             }) ?? actionExecutor
             : actionExecutor;
         const executionRunWorkflowRunId = readWorkflowRunId();
-        const pressedSend = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isJsonObject(parsedPluginInput.data)
-            ? claimSend?.(parsedPluginInput.data.sessionId, sessionAddress?.serverId ?? source?.serverId)
+        const pressedSend = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isJsonObject(parsedPluginInput.data as JsonValue | undefined)
+            ? claimSend?.((parsedPluginInput.data as Readonly<Record<string, JsonValue>>).sessionId, (sessionAddress?.serverId ?? source?.serverId) ?? undefined)
             : undefined;
         const sessionInputSource = readAgentInputSource(agentWitness);
         const executionContext = {
@@ -906,7 +906,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // An exact service read on the Action's installed Machine uses its captured
         // service owner. Relaying it would spend the root proof on a different RPC effect.
         const executeLocalServiceDetail = executionMachineId && spec.bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL
-            && isJsonObject(parsedPluginInput.data) && parsedPluginInput.data.machineId === executionMachineId
+            && isJsonObject(parsedPluginInput.data as JsonValue | undefined) && (parsedPluginInput.data as Readonly<Record<string, JsonValue>>).machineId === executionMachineId
             ? source?.executeHostReviewedChildAction : undefined;
         const execute = () => params.seed.reviewedParent && issueReviewedChild ? invokeHostReviewedChildV1({
             parent: params.seed.reviewedParent,

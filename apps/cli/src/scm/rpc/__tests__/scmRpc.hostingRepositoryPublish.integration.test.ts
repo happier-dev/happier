@@ -4,6 +4,7 @@ import { basename, join } from 'node:path';
 
 import {
     SCM_OPERATION_ERROR_CODES,
+    ScmHostingProviderContributionSchema,
     type ScmHostingRepositoryDescribePublishTargetsRequest,
     type ScmHostingRepositoryDescribePublishTargetsResponse,
     type ScmHostingRepositoryPublishRequest,
@@ -55,8 +56,9 @@ describe('git RPC handlers (hosting repository publish)', () => {
                 return { ok: true, status: 200, statusText: 'OK', json: async () => body, text: async () => JSON.stringify(body) };
             },
         });
-        const declaration = PLUGIN_MANIFEST.contributes.scmHostingProviders?.[0];
-        if (!declaration) throw new Error('GitHub declaration missing');
+        const rawDeclaration = PLUGIN_MANIFEST.contributes.scmHostingProviders?.[0];
+        if (!rawDeclaration) throw new Error('GitHub declaration missing');
+        const declaration = ScmHostingProviderContributionSchema.parse(rawDeclaration);
         const { title, ...definition } = declaration;
         const hosting = createScmHostingProviderRegistry({
             providers: [{ ...definition, pluginId: PLUGIN_MANIFEST.id,

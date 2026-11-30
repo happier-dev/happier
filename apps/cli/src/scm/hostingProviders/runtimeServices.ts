@@ -427,7 +427,7 @@ export function createHostScmHostingProviderRuntimeServices(
             );
             if (!target) return { kind: 'missing', reason: 'credential_unavailable' };
             // The executing OS user's native login is never another person's credential.
-            if (target.kind === 'unbound' && (requestSnapshot.boundAccountOnly || readScmRequesterCredentials())) {
+            if (target.kind === 'unbound' && (('boundAccountOnly' in requestSnapshot && requestSnapshot.boundAccountOnly) || readScmRequesterCredentials())) {
                 return { kind: 'missing', reason: 'account_unbound' };
             }
             const nativeService = target.kind === 'unbound'
