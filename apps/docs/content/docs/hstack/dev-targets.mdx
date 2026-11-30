@@ -81,7 +81,7 @@ hstack dev-targets show linux --stack=repo-dev
 For a macOS or Linux target reachable over SSH, `add --host` owns the complete connection setup:
 
 ```bash
-node ./apps/stack/scripts/repo_local.mjs dev-targets add mac --host=100.98.30.76 --user=leeroy
+node ./apps/stack/scripts/repo_local.mjs dev-targets add mac --host='<host>' --user='<user>'
 ```
 
 The command:
@@ -103,10 +103,10 @@ By default the mirror is `<remote-home>/happier-dev` and target-local state is
 
 ```bash
 node ./apps/stack/scripts/repo_local.mjs dev-targets add mac \
-  --host=100.98.30.76 \
-  --user=leeroy \
-  --repo-dir=/Volumes/Work/happier-dev \
-  --cli-home-dir=/Volumes/Work/.happier-mac
+  --host='<host>' \
+  --user='<user>' \
+  --repo-dir='<absolute-repo-path>' \
+  --cli-home-dir='<absolute-cli-home-path>'
 ```
 
 The discovered PATH is persisted with the target, so non-interactive commands can use installations
@@ -170,7 +170,7 @@ Unmanaged SSH enrollment never grows the root filesystem or installs passwordles
 Choose the workers and the changes you want:
 
 ```bash
-hstack dev-targets host prepare linux1 linux2 linux3 --grow-root --no-sleep --stack=repo-dev
+hstack dev-targets host prepare linux-worker-a linux-worker-b linux-worker-c --grow-root --no-sleep --stack=repo-dev
 ```
 
 Use `--all-linux` instead of names to prepare every configured Linux target;
@@ -185,12 +185,12 @@ available while changing authentication or the firewall. The first command enrol
 the second explicitly chooses the machine changes:
 
 ```bash
-hstack dev-targets add nl1 --host=<ip> --user=root
-hstack dev-targets host prepare nl1 \
+hstack dev-targets add linux-worker-a --host='<host>' --user=root
+hstack dev-targets host prepare linux-worker-a \
   --create-user=happier --toolchain --tailscale --lockdown=tailscale-only \
   --passwordless-sudo --no-sleep --disk-tmp --inotify --fleet-ssh --auto-updates
-hstack dev-targets qa setup nl1
-./apps/stack/bin/hstack-exec --target=nl1 -- true
+hstack dev-targets qa setup linux-worker-a
+./apps/stack/bin/hstack-exec --target=linux-worker-a -- true
 ```
 
 In the 0.3 development checkout, `--toolchain` reuses the Ubuntu worker provisioning profile:
@@ -212,17 +212,17 @@ dependency bootstrap installs the exact, integrity-checked pnpm version from the
 `--create-user=happier` creates the non-root account, installs this target's dedicated public key,
 enables passwordless sudo for that account, and switches the target's SSH configuration to it.
 This account has general root access through sudo. For a matching home across your development
-machines, use `--create-user=leeroy.guest --home=/home/leeroy.guest`; `--home` must be absolute.
+machines, use `--create-user='<user>' --home='<absolute-home-path>'`; `--home` must be absolute.
 For a second worker with that account and home, run the same explicit recipe:
 
 ```bash
-hstack dev-targets add nl2 --host=<ip> --user=root
-hstack dev-targets host prepare nl2 \
-  --create-user=leeroy.guest --home=/home/leeroy.guest \
+hstack dev-targets add linux-worker-b --host='<host>' --user=root
+hstack dev-targets host prepare linux-worker-b \
+  --create-user='<user>' --home='<absolute-home-path>' \
   --toolchain --tailscale --lockdown=tailscale-only \
   --passwordless-sudo --no-sleep --disk-tmp --inotify --fleet-ssh --auto-updates
-hstack dev-targets qa setup nl2
-./apps/stack/bin/hstack-exec --target=nl2 -- true
+hstack dev-targets qa setup linux-worker-b
+./apps/stack/bin/hstack-exec --target=linux-worker-b -- true
 ```
 
 The default home is `/home/NAME`. An existing account must already use that home; preparation
@@ -230,7 +230,7 @@ refuses to move its data. It also refuses an existing UID-zero account alias or 
 already used by another account, including dot-path and symlink aliases, before changing SSH keys.
 Default mirror and CLI-home paths follow the new account's home, while
 explicit paths are preserved. The sudoers filename encodes the account name without dots, so names
-such as `leeroy.guest` work with sudo's included-directory rules. Before switching the target,
+such as `dev.user` work with sudo's included-directory rules. Before switching the target,
 preparation proves both fresh key login and `sudo -n true` through the candidate account.
 
 `--tailscale` installs through the official Tailscale package repository and joins the tailnet.
@@ -261,9 +261,10 @@ same preparation checks existing state and keeps the requested configuration.
 `qa setup` prepares the Agent CLIs, managed JavaScript runtime, and browser through the existing QA
 owner. The final exact-target command proves that the enrolled worker can execute a routed command.
 Choose its command or QA placement afterward through the existing placement settings on this page.
-New QA stacks created with `--qa` or an `agent-qa-` name include `nl1` and `nl2` among the default daemon and
-browser candidates. The daemon gets one initial Machine pin; browser lifetimes rank the candidate
-pool independently. Existing Machine pins and explicitly configured candidate pools are preserved.
+New QA stacks created with `--qa` or an `agent-qa-` name use the default daemon pool
+unless the repository stack supplies a default target. The daemon gets one initial Machine pin.
+Browser lifetimes rank their candidate pool independently. Existing Machine pins and explicitly
+configured candidate pools are preserved.
 
 #### Recover a key installation hidden by an SSH master
 
@@ -276,7 +277,7 @@ configuration and test a new key-only connection:
 ssh -F /absolute/path/to/generated/ssh.config \
   -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
   -o PreferredAuthentications=publickey -o IdentityAgent=none \
-  happier-dev-target-nl1 true
+  happier-dev-target-linux-worker-a true
 ```
 
 If that fails, rerun the target's `add --host` command while password login is available. If password
@@ -293,7 +294,7 @@ For a development fleet whose connections share one Tailscale source address,
 opt into its SSH server policy separately:
 
 ```bash
-hstack dev-targets host prepare linux1 linux2 linux3 --fleet-ssh --stack=repo-dev
+hstack dev-targets host prepare linux-worker-a linux-worker-b linux-worker-c --fleet-ssh --stack=repo-dev
 ```
 
 `--fleet-ssh` installs `/etc/ssh/sshd_config.d/50-happier-fleet.conf` with
@@ -316,7 +317,7 @@ Run `ssh -O stop <alias>` with the same SSH configuration to make subsequent
 commands open a new connection:
 
 ```bash
-ssh -F /absolute/path/to/generated/ssh.config -O stop happier-dev-target-linux1
+ssh -F /absolute/path/to/generated/ssh.config -O stop happier-dev-target-linux-worker-a
 ```
 
 This [stops the master accepting new multiplexed sessions](https://man.openbsd.org/ssh#O)
@@ -332,7 +333,7 @@ For existing Linux workers or WSL Linux guests running many Agent processes,
 opt into persisted inotify instance capacity separately:
 
 ```bash
-hstack dev-targets host prepare linux1 windows1-linux --inotify --stack=repo-dev
+hstack dev-targets host prepare linux-worker-a wsl-worker-a --inotify --stack=repo-dev
 ```
 
 Use the enrolled Linux guest's target name, not a native Windows host entry.
@@ -365,7 +366,7 @@ For Linux workers where systemd mounts `/tmp` as a RAM-backed filesystem, opt
 into disk-backed scratch separately:
 
 ```bash
-hstack dev-targets host prepare linux1 linux2 linux3 --disk-tmp --stack=repo-dev
+hstack dev-targets host prepare linux-worker-a linux-worker-b linux-worker-c --disk-tmp --stack=repo-dev
 ```
 
 `--disk-tmp` masks `tmp.mount` and installs `/etc/tmpfiles.d/tmp.conf` containing
@@ -405,7 +406,7 @@ Initial unattended browser setup also needs package installation. Enable that
 separately and explicitly:
 
 ```bash
-hstack dev-targets host prepare linux1 --no-sleep --passwordless-sudo --passwordless-provisioning --stack=repo-dev
+hstack dev-targets host prepare linux-worker-a --no-sleep --passwordless-sudo --passwordless-provisioning --stack=repo-dev
 ```
 
 `--passwordless-provisioning` requires `--passwordless-sudo` and is effectively
@@ -484,16 +485,16 @@ rather than one new authenticated connection for every readiness probe.
 The convenience command is a thin wrapper over the existing exact-target executor:
 
 ```bash
-hstack dev-targets ssh linux1 --stack=repo-dev
-hstack dev-targets exec linux1 --tty --stack=repo-dev -- bash -l
+hstack dev-targets ssh linux-worker-a --stack=repo-dev
+hstack dev-targets exec linux-worker-a --tty --stack=repo-dev -- bash -l
 ```
 
 Both use the configured target, source-sync barrier, and execution transport.
-If the mirror is unavailable, inspect `dev-targets show linux1 --stack=repo-dev`
+If the mirror is unavailable, inspect `dev-targets show linux-worker-a --stack=repo-dev`
 for its SSH configuration file and alias, then connect directly:
 
 ```bash
-ssh -F /absolute/path/to/generated/ssh.config happier-dev-target-linux1
+ssh -F /absolute/path/to/generated/ssh.config happier-dev-target-linux-worker-a
 ```
 
 ### Apply native NAT to a retained Lima worker
@@ -546,7 +547,7 @@ this policy.
 Configure both presets the first time and select the mode that should be active:
 
 ```bash
-hstack dev-targets capacity set mac3-linux dedicated \
+hstack dev-targets capacity set linux-vm-b dedicated \
   --shared-cpus=8 \
   --shared-memory-gib=24 \
   --dedicated-cpus=12 \
@@ -558,9 +559,9 @@ hstack dev-targets capacity set mac3-linux dedicated \
 After both presets exist, switching modes only needs the target, mode, and `--force`:
 
 ```bash
-hstack dev-targets capacity set mac3-linux shared --force --stack=repo-dev
-hstack dev-targets capacity set mac3-linux dedicated --force --stack=repo-dev
-hstack dev-targets capacity show mac3-linux --stack=repo-dev
+hstack dev-targets capacity set linux-vm-b shared --force --stack=repo-dev
+hstack dev-targets capacity set linux-vm-b dedicated --force --stack=repo-dev
+hstack dev-targets capacity show linux-vm-b --stack=repo-dev
 ```
 
 `--force` authorizes the exact managed worker VM to stop, apply its selected CPU and RAM values,
@@ -616,7 +617,7 @@ JSON:
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set expo mac
 
 # Route common commands across the least-loaded healthy targets.
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto --targets=mac,mac2 --fallback=local
+node ./apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto --targets=mac,mac-worker-b --fallback=local
 
 # Optional capabilities; keep the server local until its persistence is target-ready.
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set daemon mac
@@ -629,11 +630,11 @@ node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build linux
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build ordered --targets=linux,mac --fallback=local
 
 # Development-only: build on a worker; pin a QA Machine only when explicitly needed.
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build mac2-linux --stack=<producer>
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set daemon mac3-linux --stack=<qa>
+node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build linux-vm-a --stack=<producer>
+node ./apps/stack/scripts/repo_local.mjs dev-targets placement set daemon linux-vm-b --stack=<qa>
 
 # Override only this consumer, or restore its local execution.
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set qa ordered --targets=linux3,linux2 --fallback=local --stack=<qa>
+node ./apps/stack/scripts/repo_local.mjs dev-targets placement set qa ordered --targets=linux-worker-c,linux-worker-b --fallback=local --stack=<qa>
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set qa local --stack=<qa>
 
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement show
@@ -642,8 +643,8 @@ node ./apps/stack/scripts/repo_local.mjs dev-targets placement show
 Runtime surfaces accept `local` or one configured target name. `build` and `qa` also accept `ordered`
 with `--targets=NAME,...` and local fallback. `qa` additionally accepts `auto` over its configured
 pool, using the existing least-load command selector without competing local execution.
-New `--qa` and `agent-qa-*` stacks compare available memory after live reservations across linux3,
-linux2 and linux1. The placement owner chooses once before runtime selection and persists
+New `--qa` and `agent-qa-*` stacks compare available memory after live reservations across their initial
+daemon candidates. The placement owner chooses once before runtime selection and persists
 an explicit daemon pin. Existing stacks retain their placement until their owner changes it before
 the next restart. A daemon is the Machine identity for sessions,
 resume and writable workspaces; it cannot follow a command pool between starts. An explicit per-stack
@@ -740,18 +741,18 @@ incomplete for descendants that ignore termination: without a strong process-inc
 delayed forced cancellation is skipped rather than risking a reused process ID.
 
 A synchronized target does not have to participate in automatic command
-execution. For example, a `mac-host` target can remain configured as the
+execution. For example, a `macos-worker` target can remain configured as the
 Mutagen mirror and macOS service-placement endpoint while the automatic pool
 uses only Linux workers plus local fallback:
 
 ```bash
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto \
-  --targets=mac2-linux,mac3-linux \
+  --targets=linux-vm-a,linux-vm-b \
   --include-local \
   --fallback=local
 ```
 
-An exact `dev-targets exec mac-host` remains available when a command genuinely
+An exact `dev-targets exec macos-worker` remains available when a command genuinely
 requires macOS. Omitting it from `--targets` only removes it from automatic
 selection; it does not remove the target, synchronization, or service
 placement.
@@ -839,8 +840,8 @@ authority. A network database does not remove the light-server/SQLite placement 
 
 A [controlled QA stack](/hstack/stacks#controlled-stacks-for-agent-qa) started with
 `stack start --runtime` resolves `runtimePlacement.qa` from its own dev-targets
-config, defaulting to local server placement. New QA creation requests rank linux3, linux2,
-linux1, nl1 and nl2 by observed unreserved memory once and persist an explicit consumer `daemon` pin,
+config, defaulting to local server placement. New QA creation requests rank their daemon candidates
+by observed unreserved memory once and persist an explicit consumer `daemon` pin,
 independently of QA and command pools.
 Unmarked existing consumers keep their existing Machine placement.
 Build placement belongs to the producer: changing a consumer's `qa` chooses its runtime host,
@@ -878,10 +879,10 @@ preparation. In 0.3 development, run `dev-targets browser start <lane-session> -
 handle to start Chromium on the QA pool host with the most actually available memory after live
 reservations, without initializing or changing daemon placement. It uses
 `HAPPIER_STACK_QA_BROWSER_TARGETS` when nonempty, otherwise `HAPPIER_STACK_QA_DAEMON_TARGETS`,
-defaulting to the configured members of nl1, nl2, linux3, linux2,
-linux1, in that order. Explicit candidate lists remain exact and reject unknown targets; an empty default pool
-fails without a controller-local browser. Windows1 remains excluded while outer Windows C: disk
-health is unverified. Browser selection is only for that foreground
+defaulting to the configured members of the built-in browser pool.
+Explicit candidate lists remain exact and reject unknown targets. An empty default pool
+fails without a controller-local browser. Automatic QA placement currently excludes WSL targets.
+Browser selection is only for that foreground
 lifetime and writes no persistent pin. Use the returned `cdpUrl` with agent-browser on the controller;
 Playwright accepts `cdpUrl` or `cdpHttpUrl`. Open the returned browser-facing `url` with lane-owned ports.
 Memory ranking is a launch-time observation: running browsers stay on their selected host as
@@ -923,7 +924,7 @@ In current 0.3 development, request a headed GPU browser on a specific configure
 with an active graphical login/display and hardware GPU:
 
 ```bash
-node ./apps/stack/scripts/repo_local.mjs dev-targets browser start design-gpu --stack=agent-qa-example --target=mac-host --gpu
+node ./apps/stack/scripts/repo_local.mjs dev-targets browser start design-gpu --stack=agent-qa-example --target=macos-worker --gpu
 ```
 
 `--target` selects only that host for the browser lifetime, without changing the Machine pin or
@@ -972,7 +973,7 @@ builds:
 
 ```bash
 node ./apps/stack/scripts/repo_local.mjs dev-targets status linux
-node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux -- rg -n "RunnerAgentExecutionGrant" apps packages .project/plans
+node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux -- rg -n "RunnerAgentExecutionGrant" apps packages
 node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux --cwd=apps/cli -- pnpm run test
 node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux --env=CI=1 -- pnpm run typecheck
 ```
@@ -1026,8 +1027,8 @@ On platforms without `flock`, each command performs its own flush.
 
 In current development, you can run commands from a sibling checkout through
 the 0.3 executor by putting `--repo=/absolute/path/to/checkout` before its other
-options. The sibling uses command-only mirrors on `nl3` and
-`windows2-linux` by default. Both endpoints use `no-watch`; new mirrors need one
+options. The sibling uses command-only mirrors on its configured default workers.
+These endpoints use `no-watch`. New mirrors need one
 initial synchronization, and each dispatch crosses the selected target's normal
 flush barrier. Dependencies and mandatory UI postinstall outputs are prepared
 from that checkout's own lockfile and source.
@@ -1043,7 +1044,7 @@ Set a different subset from 0.3 through the existing placement command:
 
 ```bash
 node apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto \
-  --repo=/absolute/path/to/0.2 --targets=nl3,windows2-linux --fallback=local
+  --repo=/absolute/path/to/0.2 --targets=linux-worker-c,wsl-worker-b --fallback=local
 ```
 
 The optional 0.2 `./apps/stack/bin/hstack-exec -- <command> [args...]` wrapper
@@ -1059,7 +1060,7 @@ local implementations.
 For a broad command without a public package entry point, use the launcher directly:
 
 ```bash
-./apps/stack/bin/hstack-exec -- rg -n "RunnerAgentExecutionGrant" apps packages .project/plans
+./apps/stack/bin/hstack-exec -- rg -n "RunnerAgentExecutionGrant" apps packages
 ```
 
 `./apps/stack/bin/hstack-exec --local -- <command> [args...]` keeps one invocation local without
@@ -1220,10 +1221,10 @@ and already-running jobs are not resized. The reservation queue and PSI checks r
 
 Current development admission observes the Darwin host and its controller VM as one physical CPU
 domain. Darwin checks host-wide load, including its hypervisor; local VM admission reads that same
-configured `mac-host` through the existing read-only SSH probe when available. At the existing severe
+configured macOS host through the existing read-only SSH probe when available. At the existing severe
 two-runnable-tasks-per-CPU boundary, heavyweight work waits visibly before dispatch. An unavailable
 host observation does not fabricate pressure; the VM still applies its own memory and PSI guard.
-Independent Linux workers do not consume this host observation, and `mac-host` remains excluded from
+Independent Linux workers do not consume this host observation, and the macOS host remains excluded from
 the automatic command pool.
 
 Stack port allocation, listener discovery, Metro status, daemon ping, HTTP health and credential
@@ -1367,7 +1368,7 @@ and proof that no live same-UID process holds the root. Cache cleanup preserves 
 configured mirror sharing that cache, including the 0.2 command mirror, and retained build
 workspaces. Unknown UID or same-UID process visibility or unavailable lockfiles preserve data; a full worker may
 therefore require maintenance with sufficient process-observation permissions. Checkout-local
-logs and temporary outputs under `.project/logs` and `.project/tmp` are excluded from synchronization.
+development logs and temporary outputs are excluded from synchronization.
 Current development dispatch rescans reported scan and transition problems through the
 existing causal flush barrier, including cached errors for paths that have since been removed.
 If a problem remains after the requested cycle, the barrier requests
@@ -1455,14 +1456,14 @@ ordinary `dist` directories, `.happier`, coverage output, Rust targets, CocoaPod
 review/build artifacts. Dependencies and build output are produced independently on every operating
 system. Tracked `dist` content used by the packed external-plugin test fixture is explicitly retained.
 
-The whole `.project` tree is not synchronized because this checkout can contain extremely large
+Synchronization excludes the full local project-state tree because a checkout can contain extremely large
 generated maps, transient state, binary QA evidence, and sensitive local journals. The searchable,
 source-like surfaces agents need are retained selectively:
 
-- `.project/*.md`;
-- `.project/plans/**`;
-- `.project/tasks/**`;
-- `.project/scripts/**`.
+- Markdown files at the root of the local project-state tree
+- plans
+- tasks
+- scripts
 
 Known giant generated maps, the local audit journal, images, recordings, HAR files, bytecode, logs,
 traces, and Finder metadata inside plans remain excluded. This keeps plan and task discovery usable
