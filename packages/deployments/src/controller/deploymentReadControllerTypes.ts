@@ -158,7 +158,10 @@ export type DeploymentReadOptionsV1 = Readonly<{ signal: AbortSignal }>;
 /** The host binds this network boundary to its current authenticated Home. */
 export type DeploymentReadTransportV1 = Readonly<{
     listDomainPage?(scope: DeploymentReadScopeV1, query: DeploymentAccountDomainPageQueryV1, options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<DeploymentAccountReadPageV1<DeploymentAccountDomainReadItemV1>>>;
-    listDataServicePage?(scope: DeploymentReadScopeV1, query: DeploymentDataServiceQueryV1, options: DeploymentReadOptionsV1 & Readonly<{ previousItems?: readonly DeploymentDataServiceReadItemV1[] }>): Promise<DeploymentReadResultV1<DeploymentAccountReadPageV1<DeploymentDataServiceReadItemV1>>>;
+    listDataServicePage?(scope: DeploymentReadScopeV1, query: DeploymentDataServiceQueryV1, options: DeploymentReadOptionsV1 & Readonly<{
+        previousItems?: readonly DeploymentDataServiceReadItemV1[];
+        onAdmittedPage?(page: DeploymentAccountReadPageV1<DeploymentDataServiceReadItemV1>): void;
+    }>): Promise<DeploymentReadResultV1<DeploymentAccountReadPageV1<DeploymentDataServiceReadItemV1>>>;
     /** One selected Domain page, opened by the host's mode-aware Artifact owner. */
     listDomains?(scope: DeploymentReadScopeV1, environmentId: string, query: DeploymentHistoryQueryV1,
         options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<DeploymentDomainPageV1>>;

@@ -447,6 +447,12 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     projectSourceName: sourceNames.get(environment.projectSourceId) ?? null }];
             });
             if (operationalFacts === false) return { ok: true, value: { items: rows, nextCursor: page.nextCursor, coverage } };
+            if (options.onAdmittedPage) {
+                if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
+                account.assertCurrent();
+                options.signal.throwIfAborted();
+                options.onAdmittedPage({ items: rows, nextCursor: page.nextCursor, coverage });
+            }
             const databaseEnvironmentIds = rows.flatMap(({ environment, content }) => content.template?.data?.length
                 ? [environment.id] : []);
             const pageMetadata = selectedMetadata === undefined && databaseEnvironmentIds.length > 0

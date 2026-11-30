@@ -20,7 +20,7 @@ import type {
     DeploymentReadSnapshotV1, DeploymentReadTransportV1, DeploymentHistoryPageV1,
     DeploymentEnvironmentReadDetailV1, DeploymentEnvironmentReadCollectionV1, DeploymentReceiptReadDetailV1,
     DeploymentDomainReadPageV1, DeploymentAccountDomainReadPageV1, DeploymentDataServiceReadPageV1,
-    DeploymentAccountDomainPageQueryV1, DeploymentDataServiceQueryV1, DeploymentDataServiceReadItemV1,
+    DeploymentAccountDomainPageQueryV1, DeploymentDataServiceQueryV1, DeploymentAccountReadPageV1, DeploymentDataServiceReadItemV1,
 } from './deploymentReadControllerTypes.js';
 
 type Resource = Readonly<{
@@ -30,7 +30,7 @@ type Resource = Readonly<{
     environmentIds?: ReadonlySet<string>;
     deploymentId?: string;
     previousPage?: boolean;
-    read(signal: AbortSignal): Promise<DeploymentReadResultV1<unknown>>;
+    read(signal: AbortSignal, publishInitial: (value: unknown) => void): Promise<DeploymentReadResultV1<unknown>>;
     admit(value: unknown): unknown;
 }>;
 type Entry = {
@@ -231,8 +231,8 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         previous?.abort.abort();
         previous?.stop?.();
     }
-    function publishValue(entry: Entry, value: unknown) {
-        entry.dirty = false;
+    function publishValue(entry: Entry, value: unknown, settled = true) {
+        if (settled) entry.dirty = false;
         if (entry.resource.kind === 'domains') {
             const page = value as DeploymentDomainReadPageV1;
             const previous = entry.projection.getSnapshot().value as DeploymentDomainReadPageV1 | null;
@@ -307,7 +307,12 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         };
         const perform = async () => {
             try {
-                const response = await entry.resource.read(abort.signal);
+                const response = await entry.resource.read(abort.signal, value => {
+                    // Show admitted rows while enrichment shares this read's lifetime.
+                    if (current() && active(entry) && entry.projection.getSnapshot().value === null) {
+                        publishValue(entry, value, false);
+                    }
+                });
                 if (!current()) return;
                 // A failed older read says nothing while the newer one can still answer.
                 if (!response.ok && entry.abort === abort && entry.overlap) return;
@@ -422,7 +427,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
             nextCursor: cursor => entries.get(key(cursor))?.nextCursor ?? null,
             acquire: (cursor, pageDemand) => acquire<T>({ key: key(cursor), kind, previousPage: cursor !== undefined,
                 ...(query.environmentId !== undefined ? { environmentId: query.environmentId } : {}),
-                read: async signal => {
+                read: async (signal, publishInitial) => {
                     const unavailable = { ok: false as const,
                         failure: withActionFailureDiagnostic({ code: 'deployment_unavailable', retryable: false },
                             { phase: `deployment.read.${kind}`, causeKind: 'client_required' }) };
@@ -446,15 +451,22 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     // empty only when no Environment after it holds one (owner D3, 11-16).
                     let at = cursor;
                     let partial = false;
+                    function project(page: DeploymentAccountReadPageV1<DeploymentDataServiceReadItemV1>) {
+                        return { ...page, items: page.items.filter(holdsDatabases),
+                            ...(partial ? { coverage: 'partial' as const } : {}) };
+                    }
                     for (;;) {
-                        const result = await read(scope, { ...query, cursor: at }, { signal, ...(prior ? { previousItems: prior.items } : {}) });
+                        const result = await read(scope, { ...query, cursor: at }, { signal,
+                            ...(prior ? { previousItems: prior.items } : { onAdmittedPage: page => {
+                                const projected = project(page);
+                                if (projected.items.length > 0) publishInitial(projected);
+                            } }),
+                        });
                         if (!result.ok) return result;
-                        partial ||= result.value.coverage === 'partial';
-                        const items = result.value.items.filter(holdsDatabases);
-                        if (items.length > 0 || result.value.nextCursor === null) {
-                            return { ...result, value: { ...result.value, items, ...(partial ? { coverage: 'partial' as const } : {}) } };
-                        }
-                        at = result.value.nextCursor;
+                        const value = project(result.value);
+                        if (value.items.length > 0 || value.nextCursor === null) return { ok: true, value };
+                        partial ||= value.coverage === 'partial';
+                        at = value.nextCursor;
                     }
                 },
                 // Typed host transport owns wire and opened Artifact admission.

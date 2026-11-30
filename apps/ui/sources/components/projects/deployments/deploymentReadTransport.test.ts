@@ -451,18 +451,30 @@ describe('deployment scoped read transport', () => {
                 return;
             }
             if (parallelSizes) {
-                const read = transport.listDataServicePage!(lifetime.scope, {}, { signal: new AbortController().signal });
+                const controller = createDeploymentReadControllerV1({ scope: lifetime.scope, transport });
+                const lease = controller.acquireDataServicePage({}, { mounted: true, visible: true, focused: true });
+                const read = lease.refresh();
                 try {
-                    // Both requests must reach the Action boundary before either response is released.
-                    await vi.waitFor(() => expect(sizeInputs).toHaveLength(2));
-                } finally {
-                    actionsMaySettle.resolve();
-                    const page = await read;
-                    expect(page).toMatchObject({ ok: true, value: { items: [{ databaseSizes: [
+                    try {
+                        // Both actions must start while the admitted page is visible and neither has settled.
+                        await vi.waitFor(() => expect(sizeInputs).toHaveLength(2));
+                        expect(lease.getSnapshot()).toMatchObject({ status: 'ready', value: { items: [{
+                            environment: { id: detail.environment.id },
+                            content: { template: { data: [{ service }, { service: 'analytics' }] } },
+                        }] } });
+                        expect(lease.getSnapshot().value?.items[0]?.databaseSizes).toBeUndefined();
+                    } finally {
+                        actionsMaySettle.resolve();
+                        await read;
+                    }
+                    expect(lease.getSnapshot()).toMatchObject({ status: 'ready', value: { items: [{ databaseSizes: [
                         { service, size: { status: 'available' } },
                         { service: 'analytics', size: { status: 'unavailable', reason: 'machine_unavailable' } },
                     ] }] } });
                     expect(sizeInputs).toHaveLength(2);
+                } finally {
+                    lease.release();
+                    controller.retire();
                 }
                 return;
             }
