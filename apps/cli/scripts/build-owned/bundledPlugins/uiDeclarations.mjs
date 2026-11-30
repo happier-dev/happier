@@ -35,6 +35,23 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   };
 }
 
+/** A read of a foreign target needs only the bound Actions when this source
+ * cannot mount a renderer or supply another foreign target's children. */
+export function projectBundledPluginUiExternalOperationDeclaration({ normalizedManifest }) {
+  const { id, contributes } = normalizedManifest;
+  const external = (contributes.targetedPluginContributions ?? []).filter(row => row.target.pluginId !== id);
+  const targetPluginId = external[0]?.target.pluginId;
+  if (!targetPluginId || external.some(row => row.target.pluginId !== targetPluginId
+    || Object.keys(row.surfaces ?? {}).length > 0)) return null;
+  const actionIds = new Set(external.flatMap(row => Object.values(row.operations)));
+  return { targetPluginId, manifest: { id, contributes: {
+    actions: (contributes.actions ?? []).filter(action => actionIds.has(action.id)),
+    targetedPluginContributions: external,
+    pluginContributionPoints: [],
+    ui: { renderers: [] },
+  } } };
+}
+
 /** Discovery is a projection of the admitted declaration, never an executable manifest. */
 export async function projectBundledPluginUiFirstPaintDeclaration(declaration) {
   const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
