@@ -10,7 +10,7 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { openManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import type { SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import { readSessionPlacementProjectFilesV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { ManagedMachineFullV1, ManagedMachineV1, ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -259,13 +259,17 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                     if (!machine.enrolledMachineId) {
                         throw Object.assign(new Error('intent_changed'), { code: 'intent_changed' });
                     }
-                    const sessionPlacement = agentStart.sessionPlacement;
-                    const selectedProjectFiles = sessionPlacement?.kind === 'in_place' ? undefined
-                        : sessionPlacement?.projectFiles ?? projectFiles;
+                    const authoredPlacement = agentStart.sessionPlacement;
+                    const { projectFiles: selectedProjectFiles, projectFilesSource } =
+                        readSessionPlacementProjectFilesV1(authoredPlacement, projectFiles);
+                    // Acquisition consumed the preset selector. The guest keeps the authored file source.
+                    const placement = authoredPlacement?.kind === 'preset'
+                        ? { kind: 'managed' as const, ...(projectFilesSource ? { projectFilesSource } : {}) }
+                        : authoredPlacement;
+                    const enrolledPlacement = selectedProjectFiles && placement?.kind !== 'in_place'
+                        ? { ...(placement ?? { kind: 'managed' as const }), projectFiles: selectedProjectFiles } : placement;
                     const result = await executeSessionStart({ ...agentStart,
-                        ...(selectedProjectFiles && sessionPlacement?.kind !== 'in_place' ? { sessionPlacement: {
-                            ...(sessionPlacement ?? { kind: 'managed' as const }), projectFiles: selectedProjectFiles,
-                        } } : {}),
+                        ...(enrolledPlacement ? { sessionPlacement: enrolledPlacement } : {}),
                         executionTarget: { serverId: params.serverId, machineId: machine.enrolledMachineId },
                         managedCreation: { homeId: machine.homeId, managedId: machine.id, controller: machine.controller },
                     }, context, machine);

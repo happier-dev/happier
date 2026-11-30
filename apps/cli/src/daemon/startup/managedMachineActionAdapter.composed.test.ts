@@ -2270,7 +2270,7 @@ describe('daemon managed Machine Action factory', () => {
         ]);
     });
 
-    it.each([false, true])('re-enters ordinary Session admission with the actual enrolled Machine and retained private input (override=%s)', async overrideProjectFiles => {
+    it.each(['default', 'managed', 'preset'] as const)('re-enters ordinary Session admission with the actual enrolled Machine and retained private input (%s)', async placementKind => {
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
             capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
@@ -2317,14 +2317,25 @@ describe('daemon managed Machine Action factory', () => {
             return { type: 'success', disposition: 'created', sessionId: 'session', executionTarget: input.executionTarget,
                 organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'message' } };
         } });
+        const copyOnce = { kind: 'copy_once' as const };
+        const projectFilesSource = { target: { serverId: configuration.activeServerId, machineId: 'controller' }, directory: '/repo' };
+        const sessionPlacement = placementKind === 'preset'
+            ? { kind: 'preset' as const, homeId: selection.homeId, presetId, projectFiles: copyOnce, projectFilesSource }
+            : placementKind === 'managed' ? { kind: 'managed' as const, projectFiles: copyOnce } : undefined;
         const start = { creationKey: SessionCreationKeyV1Schema.parse('start'), directory: { kind: 'managed' as const },
-            ...(overrideProjectFiles ? { sessionPlacement: { kind: 'managed' as const, projectFiles: { kind: 'copy_once' as const } } } : {}),
+            ...(sessionPlacement ? { sessionPlacement } : {}),
             agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } }, initialInput: { text: 'Private task' } };
         const accountToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 0,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
         const native = nativeFixture({ privateNative: true, credentialPurposes: [] });
-        const managedMachineAction = adapter(true, (input, context) => executor.execute('session.spawn_new', input, context),
-            undefined, 'not-used-by-this-test', { token: accountToken, encryption: null },
+        const managedMachineAction = adapter(true, async (input, context) => {
+            if (placementKind !== 'preset') return executor.execute('session.spawn_new', input, context);
+            // The cross-Machine case ends at the signed guest dispatch boundary.
+            started.push(input);
+            return { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'session',
+                executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+                initialInput: { status: 'accepted', localId: 'message' } } };
+        }, undefined, 'not-used-by-this-test', { token: accountToken, encryption: null },
             undefined, undefined, undefined, native.runtimeRegistry);
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account', generateOperationId: () => 'operation' });
         await expect(operations.observeExecution({ actionId: 'machines.managed.acquire', input: { ...acquisition, agentStart: start }, actionRequestId: 'request',
@@ -2342,9 +2353,10 @@ describe('daemon managed Machine Action factory', () => {
         if (terminal.kind === 'found') expect(terminal.operation.error).toBeUndefined();
         expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
         expect(started).toMatchObject([{ executionTarget: { serverId: configuration.activeServerId, machineId: 'actual-guest' },
-            sessionPlacement: { kind: 'managed', projectFiles: overrideProjectFiles ? { kind: 'copy_once' } : projectFiles },
-            actionCaller: { kind: 'session', sessionId: 'lead' }, workDepth: 1, initialInput: start.initialInput,
-            managedCreation: { homeId: enrolled.homeId, managedId: enrolled.id, controller: enrolled.controller } }]);
+            sessionPlacement: { kind: 'managed', projectFiles: placementKind === 'default' ? projectFiles : copyOnce,
+                ...(placementKind === 'preset' ? { projectFilesSource } : {}) },
+            ...(placementKind === 'preset' ? {} : { actionCaller: { kind: 'session', sessionId: 'lead' }, workDepth: 1 }),
+            initialInput: start.initialInput, managedCreation: { homeId: enrolled.homeId, managedId: enrolled.id, controller: enrolled.controller } }]);
         expect(JSON.stringify(bodies)).not.toContain('Private task');
     });
 
