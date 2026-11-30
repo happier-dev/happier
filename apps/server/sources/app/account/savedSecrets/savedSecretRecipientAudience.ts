@@ -51,25 +51,43 @@ function savedSecretAudienceQuery() {
         SELECT id, revision, ${id("ownerAccountId")} AS owner_id
         FROM ${id("SavedSecretResource")}
         WHERE ${id("ownerAccountId")} = ${accountId} AND ${id("encryptionMode")} = 'e2ee'`;
-    return { dialect, id, audience, ownedEncrypted };
+    const authorized = (resourceIds: readonly string[]) => sql`
+        WITH resources AS (
+            SELECT id, ${id("ownerAccountId")} AS owner_id FROM ${id("SavedSecretResource")} WHERE id IN (${join([...resourceIds])})
+        ), audience AS (${audience()})
+        SELECT DISTINCT recipient_id FROM audience`;
+    return { dialect, id, audience, ownedEncrypted, authorized };
 }
 
 export async function readSavedSecretAuthorizedAccountIdsInTx(
     tx: Tx,
     resourceIds: readonly string[],
 ): Promise<readonly string[]> {
-    const { id, audience } = savedSecretAudienceQuery();
-    const { sql, join } = prismaRuntime;
+    const { authorized } = savedSecretAudienceQuery();
     const accounts = new Set<string>();
     for (const ids of portableQueryChunks({ values: [...new Set(resourceIds)], bindingsPerValue: 1, fixedBindings: TEAM_PRINCIPAL_ROLES_V1.length })) {
-        const rows = await tx.$queryRaw<{ recipient_id: string }[]>(sql`
-            WITH resources AS (
-                SELECT id, ${id("ownerAccountId")} AS owner_id FROM ${id("SavedSecretResource")} WHERE id IN (${join([...ids])})
-            ), audience AS (${audience()})
-            SELECT DISTINCT recipient_id FROM audience`);
+        const rows = await tx.$queryRaw<{ recipient_id: string }[]>(authorized(ids));
         for (const row of rows) accounts.add(row.recipient_id);
     }
     return [...accounts];
+}
+
+/** Cursor and order share byte ordering (JS string comparison for ASCII Account IDs). */
+export async function readSavedSecretAuthorizedAccountIdPageInTx(
+    tx: Tx,
+    input: Readonly<{ resourceId: string; cursor?: string; limit: number }>,
+): Promise<readonly string[]> {
+    const { dialect, authorized } = savedSecretAudienceQuery();
+    const { sql, empty } = prismaRuntime;
+    const ordered = (value: ReturnType<typeof sql>) => dialect === "mysql"
+        ? sql`CAST(${value} AS BINARY)`
+        : dialect === "postgres" ? sql`${value} COLLATE "C"` : sql`${value} COLLATE BINARY`;
+    const recipient = ordered(sql`recipient_id`);
+    const rows = await tx.$queryRaw<{ recipient_id: string }[]>(sql`
+        SELECT recipient_id FROM (${authorized([input.resourceId])}) authorized
+        ${input.cursor === undefined ? empty : sql`WHERE ${recipient} > ${ordered(sql`${input.cursor}`)}`}
+        ORDER BY ${recipient} LIMIT ${input.limit + 1}`);
+    return rows.map(row => row.recipient_id);
 }
 
 export async function readOwedSavedSecretCandidateAccountIdsInTx(tx: Tx, accountId: string): Promise<readonly string[]> {

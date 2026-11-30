@@ -106,6 +106,7 @@ import {
     readOwedSavedSecretCandidateAccountIdsInTx,
     readOwedSavedSecretRecipientsInTx,
     readSavedSecretAuthorizedAccountIdsInTx,
+    readSavedSecretAuthorizedAccountIdPageInTx,
 } from './savedSecretRecipientAudience';
 
 type StoredResourceRow = Readonly<{
@@ -1156,9 +1157,7 @@ export async function listSavedSecretResourceEnvelopeCensusInTx(
     if (resource.ownerAccountId !== input.accountId) return { ok: false, error: await refuseSavedSecretNonOwnerInTx(tx, input) };
     if (resource.encryptionMode !== "e2ee") return { ok: false, error: "invalid_resource" };
 
-    const authorizedIds = (await listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId))
-        .filter((id) => input.cursor === undefined || id > input.cursor)
-        .sort((left, right) => left.localeCompare(right));
+    const authorizedIds = await readSavedSecretAuthorizedAccountIdPageInTx(tx, input);
     const pageIds = authorizedIds.slice(0, input.limit);
     const accounts = await tx.account.findMany({
         where: { id: { in: pageIds }, status: "active" },
@@ -1171,9 +1170,13 @@ export async function listSavedSecretResourceEnvelopeCensusInTx(
         },
         orderBy: { id: "asc" },
     });
-    const recipients = accounts.map(account => projectStoredResourceRecipientEnvelopeCensusV1(
-        account, account.savedSecretResourceKeyEnvelopes[0]?.recipientContentPublicKeyFingerprint ?? null,
-    ));
+    const accountsById = new Map(accounts.map(account => [account.id, account]));
+    const recipients = pageIds.flatMap(id => {
+        const account = accountsById.get(id);
+        return account ? [projectStoredResourceRecipientEnvelopeCensusV1(
+            account, account.savedSecretResourceKeyEnvelopes[0]?.recipientContentPublicKeyFingerprint ?? null,
+        )] : [];
+    });
     return {
         ok: true,
         value: {
