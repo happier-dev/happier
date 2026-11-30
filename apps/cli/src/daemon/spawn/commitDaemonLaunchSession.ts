@@ -114,7 +114,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     ? SessionCreationTagV1Schema.parse(options.sessionCreationTag)
     : randomUUID();
   const mintedIdentity = resolveConnectedServiceMaterializationIdentityForSpawn({ options });
-  const accountSettings = input.accountSettings ?? await resolveAvailableAccountSettings({ credentials: input.credentials });
+  const accountSettings = input.accountSettings ?? await resolveAvailableAccountSettings({
+    credentials: input.credentials, publication: 'invocation', signal: options.projectSetupOperation?.signal,
+  });
   let created: Awaited<ReturnType<ApiClient['getOrCreateSession']>>;
   try {
     created = await input.api.getOrCreateSession({

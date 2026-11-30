@@ -556,8 +556,10 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
       });
       return resolvePermissionIntentFromSessionMetadata(metadata)?.intent ?? null;
     }),
-    resolveCurrentSessionAgentSpawnPolicyV1: input.resolveCurrentSessionAgentSpawnPolicyV1 ?? (async () => {
-      const settings = await resolveAvailableAccountSettings({ credentials: input.credentials });
+    resolveCurrentSessionAgentSpawnPolicyV1: input.resolveCurrentSessionAgentSpawnPolicyV1 ?? (async (_origin, signal) => {
+      const settings = await resolveAvailableAccountSettings({
+        credentials: input.credentials, publication: 'invocation', signal,
+      });
       return settings?.sessionAgentSpawnPolicyV1 ?? null;
     }),
   });

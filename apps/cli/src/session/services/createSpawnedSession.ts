@@ -724,7 +724,9 @@ async function createSeededSpawnedSession(args: Readonly<{
   // `legacyMetadataLabel` is the predecessor approval-artifact replay's private
   // label and writes the same `tag` metadata field this creation already owns.
   // The two never co-occur: that replay path carries no source recipe.
-  const accountSettings = params.accountSettings ?? await resolveAvailableAccountSettings({ credentials: params.credentials });
+  const accountSettings = params.accountSettings ?? await resolveAvailableAccountSettings({
+    credentials: params.credentials, publication: 'invocation', signal: params.signal,
+  });
   const isWorker = Boolean(params.initialSessionRolesV1 || params.manager);
   const replayMetadata = { ...seededCreation.metadata };
   // Workers use their own Profile, including an explicit or implicit no-Profile choice.

@@ -167,7 +167,9 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
       || operation.actionId === 'machines.managed.bootstrap.retry';
     const accountSettings = managedContinuation
       ? requesterRuntime?.readAccountSettingsSnapshot().settings
-        ?? await resolveAvailableAccountSettings({ credentials })
+        ?? await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAvailableAccountSettings({
+          credentials, publication: 'invocation', signal: authority.signal,
+        }))
       : null;
     const acceptedCurrentness = managedContinuation
       ? createDaemonApprovalExecutionOriginCurrentnessFromCredentials({

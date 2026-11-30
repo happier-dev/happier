@@ -108,7 +108,7 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
         runtimeDescriptorV1: readRuntimeDescriptorV1FromMetadata(metadata) ?? undefined,
         cwd: metadata.path, credentials: env.credentials, signal: env.signal, modelId,
         accountSettings: env.readAccountSettings ? env.readAccountSettings()
-          : await resolveAvailableAccountSettings({ credentials: env.credentials }),
+          : await resolveAvailableAccountSettings({ credentials: env.credentials, publication: 'invocation', signal: env.signal }),
       });
       if (catalog.source !== 'unavailable') {
         model = findModelOptionForEffectiveModelId(catalog.availableModels, modelId, candidate => candidate.id);
