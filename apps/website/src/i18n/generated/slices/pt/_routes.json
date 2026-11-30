@@ -60,12 +60,10 @@
   "pageProse"
  ],
  "vs--claude-code-remote-control": [
-  "agents",
   "comparison",
   "pageProse"
  ],
  "vs--codex-remote": [
-  "agents",
   "codexRemote",
   "pageProse"
  ],
