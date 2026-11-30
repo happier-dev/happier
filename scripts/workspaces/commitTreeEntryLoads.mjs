@@ -473,7 +473,8 @@ async function compareSelectedEntryLoads({ repo, base, tree, installDir, root, s
     : new Set();
   const failing = candidate.failures.filter(failure => comparable.has(failure.graph)).map(failure => failure.graph);
   const baseFailures = failing.length
-    ? new Set((await loadTreeGraphs({ repo, tree: base, ids: failing, installDir, root, env, signal, timings: {}, waitForDependencies })).failures.map(keyOf))
+    ? new Set((base === tree ? candidate.failures
+      : (await loadTreeGraphs({ repo, tree: base, ids: failing, installDir, root, env, signal, timings: {}, waitForDependencies })).failures).map(keyOf))
     : new Set();
   const findings = [];
   const preexisting = [];

@@ -56,8 +56,8 @@ const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 /** App workspaces the rolling HEAD typecheck follows, one scope each. */
 export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'apps/ui']);
 const BROAD_SCOPE = 'broad';
-const ENTRY_LOAD_SCOPE = 'entry-loads';
-const ROLLING_TURN_SCOPES = [ENTRY_LOAD_SCOPE, ...ROLLING_APP_SCOPES, BROAD_SCOPE];
+const RUNTIME_ENTRY_LANE = 'entryloads';
+const ROLLING_TURN_SCOPES = [...ROLLING_APP_SCOPES, BROAD_SCOPE];
 const isAppScope = dir => ROLLING_APP_SCOPES.includes(dir);
 const PACKAGE_PATH = /^packages\/([^/]+)\//u;
 const GLOBAL_DIAGNOSTIC = /^error TS(\d+): (.+)$/u;
@@ -1017,6 +1017,16 @@ function postBoardEntry(repo, entry) {
   }
 }
 
+function postRollingStall(repo, head, subject, detail) {
+  const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
+  try {
+    postBoardEntry(repo, `### ${stamp} UTC — P03-COMMIT-CHECKS → Systemic, P03 ORCH — URGENT — ${subject} at ${head.slice(0, 11)}\n\n`
+      + `${detail} See the rolling log for ${head}.\n\n`);
+  } catch (error) {
+    console.error(`[rolling-head-typecheck] could not post stall for ${head}: ${error.message}`);
+  }
+}
+
 /** Each scope records its own last checked HEAD; the packages scope keeps its original file. */
 const rollingHeadPath = (state, scope) => join(state, scope === 'packages' ? ROLLING_HEAD : `${ROLLING_HEAD}-${scope.replaceAll('/', '__')}`);
 // Without a recorded baseline the whole scope compiles: a range-filtered first pass could record
@@ -1044,12 +1054,13 @@ export function readRollingRuntimeEntryVerdict({ repo, env = process.env }) {
 
 /** Verify the newest exact tree. On red, probe the introducing commit against its own parent. */
 export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, log = console.error,
-  post = entry => postBoardEntry(repo, entry), probe }) {
+  post = entry => postBoardEntry(repo, entry), onAttribution, probe }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   const git = gitAt(repo);
   const prior = readRollingRuntimeEntryVerdict({ repo, env });
   const base = rollingBase(repo, prior?.status === 'RED' ? prior.base : prior?.revision, head);
-  const run = probe ?? runtimeEntryLoadWorker({ repo, state, env, log });
+  const headTree = git(['rev-parse', `${head}^{tree}`]).trim();
+  const run = probe ?? runtimeEntryLoadWorker({ repo, state, env, log, toolingTree: headTree });
   try {
     // A first run has no verified base. While red, recheck the full graph set
     // so an unrelated commit cannot skip an inherited failure.
@@ -1062,12 +1073,23 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
       if (!graph) throw new Error(`could not match a failed graph to ${failure}`);
       let exact = current;
       let parent;
+      const judged = new Map([[headTree, current]]);
+      let announced = false;
       // Replay this graph even across commits that would not select it from
       // their changed paths. The first clear parent proves the transition.
       for (culprit = head; ; culprit = parent) {
         [, parent] = git(['rev-list', '--first-parent', '--max-count=2', culprit]).trim().split('\n');
         if (!parent) break;
-        const previous = await run(parent, parent, [graph]);
+        const parentTree = git(['rev-parse', `${parent}^{tree}`]).trim();
+        if (!judged.has(parentTree)) {
+          // The first distinct parent is the first potentially blocking worker call.
+          if (!announced) {
+            onAttribution?.(graph);
+            announced = true;
+          }
+          judged.set(parentTree, await run(parent, parent, [graph]));
+        }
+        const previous = judged.get(parentTree);
         if (![...previous.findings, ...(previous.preexisting ?? [])].includes(failure)) break;
         exact = previous;
       }
@@ -1421,14 +1443,14 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
   };
   const ref = lane ? `rolling-${lane}` : 'rolling';
   const git = gitAt(repo);
-  return async (treeIds, { label, args, unavailable }) => {
+  return async (treeIds, { label, args, unavailable, toolingTree }) => {
     const connections = transport ? undefined : typecheckWorkerConnections(repo, env, resourceClass);
     const [worker] = transport ? filterExecutionWorkers(workers ?? [], env)
       : workers ? workers.filter(worker => connections.has(worker)) : connections.keys();
     if (!worker) return unavailable('worker-unavailable');
     const ssh = transport ? io.ssh(worker) : connections.get(worker);
     if (!ssh) return unavailable('worker-unavailable');
-    const controllerTree = transport ? undefined : git(['rev-parse', 'HEAD^{tree}']).trim();
+    const controllerTree = transport ? undefined : toolingTree ?? git(['rev-parse', 'HEAD^{tree}']).trim();
     // Each candidate tree, and the Git-only runner, must be reachable from the
     // one published tip. Append the runner first so the tip remains a judged tree.
     const publishedTrees = controllerTree && !treeIds.includes(controllerTree) ? [controllerTree, ...treeIds] : treeIds;
@@ -1458,8 +1480,9 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     }
     writeFileSync(`${tipPath}.${process.pid}`, commit);
     renameSync(`${tipPath}.${process.pid}`, tipPath);
-    return await io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${ref}`,
+    const result = await io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${ref}`,
       ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree);
+    return { ...result, worker };
   };
 }
 
@@ -1493,13 +1516,13 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
     if (typeof run === 'string') return unavailable(run);
     const line = run.status === 0 && run.stdout?.split('\n').find(entry => entry.startsWith(WORKER_ROWS));
     if (!line) {
-      log(`[rolling-head-typecheck] worker ${worker} returned no rows for ${label} (${run.failure?.code ?? run.status ?? run.signal})`);
+      log(`[rolling-head-typecheck] worker ${run.worker} returned no rows for ${label} (${run.failure?.code ?? run.status ?? run.signal})`);
       return unavailable('worker-no-rows');
     }
     let fetched;
     try { fetched = JSON.parse(line.slice(WORKER_ROWS.length)); }
     catch (error) {
-      log(`[rolling-head-typecheck] worker ${worker} returned invalid rows for ${label}: ${error.message}`);
+      log(`[rolling-head-typecheck] worker ${run.worker} returned invalid rows for ${label}: ${error.message}`);
       return unavailable('worker-invalid-rows');
     }
     const byTree = new Map();
@@ -1687,10 +1710,10 @@ async function compileControllerDeclarations({ repo, trees, packages, sides, scr
 
 /** Worker side of workerTreeRows: compile the shipped tree in this host's warm worktree under its own broker. A lane
  * (`--lane=gate`) has its own worktree, lock and incremental state under the slug, beside the shared bare repository. */
-function runtimeEntryLoadWorker({ repo, state, env, log }) {
+function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree }) {
   const git = gitAt(repo);
   const workers = ['nl1', 'nl3'].map(worker => gitTreeWorker({ repo, state, env, log, workers: [worker],
-    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads' }));
+    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', lane: RUNTIME_ENTRY_LANE }));
   return async (base, head, forcedGraphs) => {
     const plan = await selectCommitTreeEntryGraphs({ repo, base, tree: head, phase: 'commit',
       fullCommitScope: forcedGraphs === 'all' });
@@ -1698,7 +1721,7 @@ function runtimeEntryLoadWorker({ repo, state, env, log }) {
     if (!selected.length) return { findings: [], results: [] };
     const trees = git(['rev-parse', `${base}^{tree}`, `${head}^{tree}`]).trim().split('\n');
     for (const dispatch of workers) {
-      const run = await dispatch(trees, { label: `entry loads ${head}`, unavailable: () => null,
+      const run = await dispatch([...new Set(trees)], { label: `entry loads ${head}`, unavailable: () => null, toolingTree,
         args: ['--worker-runtime-entry-loads', `--base=${trees[0]}`, `--tree=${trees[1]}`, `--graphs=${JSON.stringify(selected)}`] });
       const line = run?.status === 0 && run.stdout.split('\n').find(row => row.startsWith(ROLLING_ENTRY_LOAD_RESULT));
       if (!line) continue;
@@ -1719,10 +1742,12 @@ async function workerRuntimeEntryLoads(argv, entry) {
   const tree = option('tree');
   const controllerTree = option('tooling-tree');
   const graphs = option('graphs');
-  if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || ref !== 'rolling'
+  if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || ref !== `rolling-${RUNTIME_ENTRY_LANE}`
     || !graphs || ![base, tree, controllerTree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
-  const state = join(homedir(), WORKER_STATE, slug);
-  const repo = join(state, 'repo.git');
+  const slugState = join(homedir(), WORKER_STATE, slug);
+  const repo = join(slugState, 'repo.git');
+  // A pending entry load must never hold the compiler's warm worktree.
+  const state = join(slugState, `lane-${RUNTIME_ENTRY_LANE}`);
   const worktree = join(state, 'worktree');
   mkdirSync(state, { recursive: true });
   return await withWorkspaceBundleLock(async () => {
@@ -1856,8 +1881,8 @@ export async function attributeRollingRange({ repo, env = process.env, scope = '
 
 /**
  * Commit paths call this after HEAD moved (commit-partial.sh, commitFromPrivateIndex, the coherence
- * finalizer). It never waits: it starts the single rolling owner detached, which exits at once when a
- * check already holds the warm worktree (that holder re-reads HEAD before it lets go).
+ * finalizer). It never waits: the two detached passes use separate locks. If a pass is already
+ * running, its holder re-reads HEAD before exiting.
  */
 export function kickRollingHeadTypecheck({ repo, env = process.env }) {
   // A repository without a requested report or a typecheckable workspace has nothing to follow.
@@ -1870,7 +1895,11 @@ export function kickRollingHeadTypecheck({ repo, env = process.env }) {
   mkdirSync(join(state, 'runs'), { recursive: true });
   const descriptor = openSync(join(state, 'runs', 'rolling.log'), 'a');
   try {
-    spawn(process.execPath, [fileURLToPath(import.meta.url), '--rolling'], { cwd: repo, env: childEnv, detached: true, stdio: ['ignore', descriptor, descriptor] }).unref();
+    for (const mode of ['--rolling', '--rolling-entry-loads']) {
+      spawn(process.execPath, [fileURLToPath(import.meta.url), mode], {
+        cwd: repo, env: childEnv, detached: true, stdio: ['ignore', descriptor, descriptor],
+      }).unref();
+    }
   } finally {
     closeSync(descriptor);
   }
@@ -1898,7 +1927,7 @@ export function nextRollingScope({ pending, lastScope, lastApp }) {
 }
 
 /** Run each pending scope against the current HEAD, refreshing it after every pass. */
-export async function runRollingVerdictRound({ scopes, head, recorded, run, log, drainExact }) {
+export async function runRollingVerdictRound({ scopes, head, recorded, run, log, drainExact, onStalled }) {
   const stalled = new Set();
   let lastApp, lastScope;
   for (;;) {
@@ -1915,7 +1944,44 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
     if (recorded(scope) === before) {
       log(`[rolling-head-typecheck] ${scope} pass exit=${status} recorded nothing; waiting for the next HEAD move`);
       stalled.add(`${scope}@${current}`);
+      onStalled?.({ scope, head: current, status });
     }
+  }
+}
+
+async function rollingEntryLoads(repo) {
+  const state = commitPackageTypecheckStateDir(repo);
+  const head = () => gitAt(repo)(['rev-parse', 'HEAD']).trim();
+  let announced = false;
+  for (;;) {
+    let attempted;
+    try {
+      await withWorkspaceBundleLock(async () => {
+        attempted = head();
+        if (readRollingRuntimeEntryVerdict({ repo })?.revision === attempted) return;
+        const status = await rollingRuntimeEntryLoads({
+          repo, head: attempted,
+          onAttribution: graph => {
+            if (announced) return;
+            announced = true;
+            postRollingStall(repo, attempted, 'Runtime entry-load attribution pending',
+              `The ${graph} graph failed. Historical replay is still pending and this tree cannot advance the QA green pointer.`);
+          },
+        });
+        if (status === 0) {
+          const { kickQaGreenCheck } = await import('../../apps/stack/scripts/stack/qa_green.mjs');
+          console.error(await kickQaGreenCheck({ repoDir: repo }));
+        } else if (status === 75) {
+          postRollingStall(repo, attempted, 'Runtime entry-load verdict stalled', 'The runtime pass left no verdict.');
+        }
+      }, { lockPath: join(state, 'runtime-entry-loads.lock'), timeoutMs: null, wait: false });
+    } catch (error) {
+      if (error?.code === WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) return 0;
+      postRollingStall(repo, attempted ?? head(), 'Runtime entry-load verdict stalled', 'The runtime pass exited before recording a verdict.');
+      throw error;
+    }
+    // A commit can arrive while the previous lock holder is releasing the lock.
+    if (attempted === head()) return 0;
   }
 }
 
@@ -1923,9 +1989,8 @@ async function rolling(repo) {
   const state = commitPackageTypecheckStateDir(repo);
   const worktree = join(state, 'worktree');
   const scopes = ['packages', ...ROLLING_TURN_SCOPES];
-  const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', env: gitEnv() }).trim();
+  const head = () => gitAt(repo)(['rev-parse', 'HEAD']).trim();
   const recorded = scope => {
-    if (scope === ENTRY_LOAD_SCOPE) return readRollingRuntimeEntryVerdict({ repo })?.revision ?? '';
     const path = rollingHeadPath(state, scope);
     return existsSync(path) ? readFileSync(path, 'utf8').trim() : '';
   };
@@ -1945,15 +2010,9 @@ async function rolling(repo) {
         }
         const stalled = await runRollingVerdictRound({
           scopes, head, recorded, log: console.error, drainExact: () => drainCommitGateReports({ repo }),
+          onStalled: ({ scope, head: current, status }) => postRollingStall(repo, current,
+            `Rolling ${scope} verdict stalled`, `The pass exited with status ${status} and left its previous verdict in place.`),
           run: async (scope, before, current) => {
-            if (scope === ENTRY_LOAD_SCOPE) {
-              const status = await rollingRuntimeEntryLoads({ repo, head: current });
-              if (status === 0) {
-                const { kickQaGreenCheck } = await import('../../apps/stack/scripts/stack/qa_green.mjs');
-                console.error(await kickQaGreenCheck({ repoDir: repo }));
-              }
-              return status;
-            }
             if (scope === BROAD_SCOPE) return rollingBroadReport({ repo, recorded: before, head: current });
             ensureWorktree(repo, worktree);
             const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_ROLLING: '1', HAPPIER_COMMIT_TYPECHECK_REPO: repo,
@@ -2059,6 +2118,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
     return 0;
   }
   if (argv.includes('--rolling')) { rollingOwner = true; return await rolling(repo); }
+  if (argv.includes('--rolling-entry-loads')) return await rollingEntryLoads(repo);
   // By hand: one or more packets, each against its parent (or --base/--tree).
   const rev = spec => execFileSync('git', ['rev-parse', '--verify', spec], { cwd: repo, encoding: 'utf8' }).trim();
   const option = name => argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);

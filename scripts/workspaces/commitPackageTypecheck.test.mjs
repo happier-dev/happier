@@ -527,10 +527,11 @@ test('a failed app pass yields the next app turn even as HEAD keeps moving', asy
   const scopes = ['packages', 'apps/server', 'apps/cli', 'apps/ui'];
   const checkpoints = new Map();
   const order = [];
+  const stalled = [];
   let revision = 0;
   await runRollingVerdictRound({
     scopes, head: () => String(revision), recorded: scope => checkpoints.get(scope),
-    log: () => {},
+    log: () => {}, onStalled: event => stalled.push(event),
     run: (scope, _before, head) => {
       order.push(scope);
       if (order.length === 6) for (const dir of scopes) checkpoints.set(dir, head);
@@ -541,7 +542,53 @@ test('a failed app pass yields the next app turn even as HEAD keeps moving', asy
       return scope === 'packages' ? 0 : 2;
     },
   });
+  assert.deepEqual(stalled, [
+    { scope: 'apps/server', head: '1', status: 2 },
+    { scope: 'apps/cli', head: '3', status: 2 },
+  ]);
   assert.deepEqual(order, ['packages', 'apps/server', 'packages', 'apps/cli', 'packages', 'apps/ui']);
+});
+
+test('a pending runtime attribution cannot hold the UI verdict for a newer HEAD', async t => {
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') };
+  const parent = await commit('README.md', 'base');
+  const failed = await commit('apps/cli/src/index.ts', 'throw new Error("unknown route");');
+  const newer = await commit('docs/new-head.md', 'next HEAD');
+  const { promise: blocked, resolve: release } = Promise.withResolvers();
+  const { promise: started, resolve: attributionStarted } = Promise.withResolvers();
+  const attribution = rollingRuntimeEntryLoads({
+    repo, env, head: failed, log: () => {}, post: () => {},
+    probe: async (_base, revision) => {
+      if (revision === parent) {
+        attributionStarted();
+        await blocked;
+        return { findings: [], results: [{ graph: 'cli', status: 'passed' }] };
+      }
+      return { findings: ['cli: unknown route'], results: [{ graph: 'cli', status: 'failed' }] };
+    },
+  });
+  await started;
+  const checkpoints = new Map();
+  let head = failed;
+  const compiler = runRollingVerdictRound({
+    scopes: ['packages', 'entry-loads', 'apps/ui'],
+    head: () => head, recorded: scope => checkpoints.get(scope), log: () => {},
+    run: async (scope, _before, current) => {
+      if (scope === 'entry-loads') return await attribution;
+      checkpoints.set(scope, current);
+      head = newer;
+      return 0;
+    },
+  });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(checkpoints.get('apps/ui'), newer, 'UI must publish while first-parent attribution is pending');
+    assert.equal(readRollingRuntimeEntryVerdict({ repo, env }), null, 'the pending graph has no certified verdict');
+  } finally {
+    release();
+    await Promise.all([compiler, attribution]);
+  }
 });
 
 // P03-GATE-TC 2026-11-18: 5f6edbb072d (Protocol TS4104) and e3f191e6bc4 (scm-gitlab TS2322) passed the commit gate and
@@ -1356,6 +1403,30 @@ test('the first rolling probe attributes an inherited runtime failure to its act
   assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).culprit, red);
   assert.match(posted[0], /Registration Lane, Systemic — URGENT/u);
   assert.equal(posted[0].includes(parent), false);
+});
+
+test('runtime attribution reuses an already judged Git tree across identical first parents', async t => {
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') };
+  const green = await commit('README.md', 'base');
+  const red = await commit('apps/cli/src/index.ts', 'throw new Error("unknown route");', 'registration');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('commit', '--allow-empty', '-qm', 'same failed tree');
+  const same = git('rev-parse', 'HEAD');
+  const head = await commit('docs/new-head.md', 'next HEAD');
+  const checked = [];
+  const status = await rollingRuntimeEntryLoads({
+    repo, env, head, log: () => {}, post: () => {},
+    probe: async (_base, revision) => {
+      checked.push(revision);
+      const failed = revision !== green;
+      return { findings: failed ? ['cli: unknown route'] : [],
+        results: [{ graph: 'cli', status: failed ? 'failed' : 'passed' }] };
+    },
+  });
+  assert.equal(status, 10);
+  assert.deepEqual(checked, [head, same, green]);
+  assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).culprit, red);
 });
 
 test('the synchronous gate lands a candidate without any runtime probe admission', { skip: process.platform === 'win32' }, async t => {

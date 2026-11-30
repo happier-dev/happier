@@ -746,7 +746,13 @@ loads. The rolling worker owns package typechecks.
 
 The 0.3 rolling scheduler compiles affected packages, including directly
 changed plugins, at the newest HEAD when their turn starts. It probes
-intermediate revisions only to attribute new diagnostics. The broad entry,
+intermediate revisions only to attribute new diagnostics. The runtime entry
+check and its first-parent attribution use a separate rolling lock and worker
+worktree, sharing the worker's Git object store and existing `gate-entry-loads`
+admission. Attribution reuses judgments for identical Git trees. The board
+reports a pass that leaves its previous verdict in place and reports pending
+runtime attribution. Only a green runtime verdict can advance the QA green
+check. The broad entry,
 bundle, and export report compares HEAD with its last checked revision. If
 it finds a new failure, the scheduler checks the candidate against its exact
 parent before attributing the failure.
