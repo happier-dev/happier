@@ -1,32 +1,12 @@
-import { useEffect, useState } from 'react';
 import { HappierMark } from '../components/HappierMark';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { useGitHubStars } from '../components/useGitHubStars';
 // Same-origin anchors are deliberately ignored by useLinkClicks (an in-page jump
 // is not an exit), so the nav CTA needs its own emitter or it is invisible.
 import { trackCtaClicked } from '../analytics/events';
 import { rich } from '../i18n/rich';
 import { useSiteData } from '../i18n/siteData';
 import { useLocalePath } from '../i18n';
-
-function useGitHubStars(): string | null {
-    const [stars, setStars] = useState<string | null>(null);
-
-    useEffect(() => {
-        fetch('https://api.github.com/repos/happier-dev/happier', {
-            headers: { Accept: 'application/vnd.github.v3+json' },
-        })
-            .then((r) => r.json())
-            .then((data) => {
-                const count = data?.stargazers_count;
-                if (typeof count === 'number') {
-                    setStars(count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count));
-                }
-            })
-            .catch(() => {});
-    }, []);
-
-    return stars;
-}
 
 type NavProps = {
     /**

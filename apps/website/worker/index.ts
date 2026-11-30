@@ -3,14 +3,13 @@
  *
  * The site itself is fully prerendered: every route is a real file under dist/,
  * served by the Workers static-asset layer without ever invoking this script.
- * Those requests are free and unlimited. The only thing that reaches this code
- * is /ingest/*, because `run_worker_first` in wrangler.toml names that prefix.
+ * Those requests are free and unlimited. The Worker receives /ingest/*
+ * and /api/github/stars through run_worker_first in wrangler.toml.
  *
  * ---------------------------------------------------------------------------
  * First-party analytics ingest
  *
- * `/ingest/*` on this origin is forwarded to PostHog Cloud EU; nothing else on
- * the site makes a third-party request.
+ * `/ingest/*` on this origin is forwarded to PostHog Cloud EU.
  *
  * Why this exists rather than pointing posthog-js at eu.i.posthog.com:
  *   - The audience is developers. EasyPrivacy (uBlock Origin's default list)
@@ -37,6 +36,8 @@
  * Pages. Workers static assets has no file-based function routing, so the same
  * proxy lives here behind an explicit path check instead.
  */
+
+import { handleGitHubStars } from './githubStars';
 
 const API_ORIGIN = 'https://eu.i.posthog.com';
 const ASSETS_ORIGIN = 'https://eu-assets.i.posthog.com';
@@ -80,8 +81,11 @@ export default {
             return proxyToPostHog(request, url);
         }
 
-        // Anything else that reaches the script (it should not, given
-        // run_worker_first) falls back to the asset layer, which applies
+        if (request.method === 'GET' && url.pathname === '/api/github/stars') {
+            return handleGitHubStars(url);
+        }
+
+        // Other requests fall back to the asset layer, which applies
         // _headers, _redirects and not_found_handling exactly as configured.
         return env.ASSETS.fetch(request);
     },

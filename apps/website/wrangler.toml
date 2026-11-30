@@ -5,9 +5,7 @@
 # served by the static-asset layer and are free and unlimited on every plan;
 # they never invoke the Worker script.
 #
-# The Worker script exists for exactly one path, /ingest/*, which proxies
-# first-party analytics to PostHog (see worker/index.ts). Only those requests
-# are billable invocations.
+# The Worker handles /ingest/* for first-party analytics and /api/github/stars for the nav.
 #
 # Deployment is driven by .github/workflows/promote-website.yml, which builds
 # the candidate in a secret-free job and uploads dist/ across the trust
@@ -48,9 +46,8 @@ not_found_handling = "404-page"
 # /agents and /agents/ both resolve to dist/agents/index.html.
 html_handling = "auto-trailing-slash"
 
-# Everything except this prefix is served straight from assets without a
-# billable invocation.
-run_worker_first = ["/ingest/*"]
+# Static pages serve from assets.
+run_worker_first = ["/ingest/*", "/api/github/stars"]
 
 # Before 0.3 launches, keep happier.dev on the main/0.2 deployment.
 # Environment routes replace the top-level routes; next never claims happier.dev.
