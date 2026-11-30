@@ -11,8 +11,8 @@ import {
     configuredExternalSessionSourcesUseConnectedProfiles,
     materializeConfiguredExternalSessionSourceCandidates,
 } from '@/session/external/configuredSourceMaterializer';
+import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import { ExternalSessionProviderFailureError, type IndexedExternalSessionCandidate } from '@/session/external/providerOps';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { localHistorySourceKey, type LocalHistorySource } from './inventory';
 
 function mergeCandidateFacts(
@@ -46,7 +46,7 @@ export async function discoverLocalHistorySources(
 ): Promise<readonly LocalHistorySource[]> {
     const { signal } = input;
     signal?.throwIfAborted();
-    const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+    const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ signal });
     try {
         const selected = input.agentIds ? new Set(input.agentIds.map(normalizeBundledAgentRoutingId)) : null;
         const candidates = lease.registry.contributes.agents.filter(agent =>
@@ -57,7 +57,7 @@ export async function discoverLocalHistorySources(
         }));
         const agents = capabilities.flatMap(agent => agent ? [agent] : []);
         if (agents.length === 0) return [];
-        const settings = getActiveAccountSettingsSnapshot();
+        const configuredSettings = await readConfiguredExternalSessionSettings({ agents, registry: lease.registry, signal });
         const credentials = await input.readCredentials();
         const account = credentials && configuredExternalSessionSourcesUseConnectedProfiles(agents)
             ? await fetchAccountProfile({ token: credentials.token, signal }).catch(() => {
@@ -67,7 +67,7 @@ export async function discoverLocalHistorySources(
             })
             : { connectedServicesV2: [] };
         const configured = materializeConfiguredExternalSessionSourceCandidates({
-            agents, account, agentSettings: settings?.settings, activeServerId: input.serverId,
+            agents, account, configuredSettings, activeServerId: input.serverId,
         });
         const admitted = new Map<string, LocalHistorySource>();
         for (const candidate of configured) {

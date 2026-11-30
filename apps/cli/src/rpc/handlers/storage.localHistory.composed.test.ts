@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -15,6 +16,51 @@ const context = (): RpcHandlerContext => ({
     machineAdmission: { ...identity, actorAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
     callerAuthority: 'present_user',
     verifyMachineAdmissionCurrent: async () => true,
+});
+
+it('discovers the Account-configured OpenCode endpoint and fails closed when its settings become unreadable', async () => {
+    const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+    const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+    const { discoverLocalHistorySources } = await import('@/storage/agentSessions/discoverSources');
+    const endpoint = createServer((request, response) => {
+        response.setHeader('content-type', 'application/json');
+        if (request.url === '/global/health') {
+            response.end(JSON.stringify({ healthy: true, version: '1.2.20' }));
+            return;
+        }
+        response.writeHead(404).end('{}');
+    });
+    await new Promise<void>((resolve, reject) => {
+        endpoint.once('error', reject);
+        endpoint.listen(0, '127.0.0.1', resolve);
+    });
+    let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    let recordUnavailable = false;
+    try {
+        const address = endpoint.address();
+        if (!address || typeof address === 'string') throw new Error('Expected the OpenCode test endpoint port');
+        const baseUrl = `http://127.0.0.1:${address.port}`;
+        runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.opencode'], accountSettingsRecordAdapter: {
+                bindOperation: async () => ({
+                    readRecord: async () => recordUnavailable ? { status: 'unavailable' } : {
+                        status: 'present', revision: 1,
+                        values: { opencodeServerBaseUrl: baseUrl, opencodeCliGeneration: 'stable' },
+                    },
+                    writeRecord: async () => { throw new Error('Discovery must only read Account settings'); },
+                }),
+            } } });
+        const discover = () => discoverLocalHistorySources({ machineId: identity.machineId, serverId: identity.serverId,
+            agentIds: ['opencode'], readCredentials: async () => null });
+        await expect(discover()).resolves.toMatchObject([
+            { key: { agentId: 'opencode' }, externalSource: { kind: 'opencodeServer', baseUrl } },
+        ]);
+        recordUnavailable = true;
+        await expect(discover()).rejects.toMatchObject({ code: 'plugin_settings_persistence_unavailable' });
+    } finally {
+        await runtime?.dispose();
+        await new Promise<void>((resolve, reject) => endpoint.close(error => error ? reject(error) : resolve()));
+    }
 });
 
 it('lists and snoozes while refusing unsafe native retention writes through the registered Manage routes and real Claude provider', async () => {
