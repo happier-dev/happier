@@ -43,7 +43,7 @@ it.each(['off', 'ask', 'team-off', 'team-waive', 'shared-waive', 'shared-off', '
   } } } });
   const session = createSessionFixture({ id: 'bound-session', serverId,
     access: createSessionAccessFixture(policy.startsWith('shared-') ? 'edit' : 'owner'),
-    metadata: { approvalProfileId: 'profile', approvalProfileTeamOrGroupDerived: policy.startsWith('team-'), work: { memoryEnabled: true, promptStack: [{ id: 'memory', ref, enabled: true, placement: 'system_append' }] } } });
+    metadata: { ...createSessionFixture().metadata, approvalProfileId: 'profile', approvalProfileTeamOrGroupDerived: policy.startsWith('team-'), work: { memoryEnabled: true, promptStack: [{ id: 'memory', ref, enabled: true, placement: 'system_append' }] } } });
   storage.getState().applySessions([session]);
   homes.answer(serverId, `GET /v2/sessions/${session.id}`, policy === 'unreadable'
     ? { status: 404, body: { error: 'not_found' } } : { body: policy.startsWith('shared-') ? { session: { ...createPlainSessionByIdResponseFixture(session).session, metadataLayoutVersion: 0, metadata: JSON.stringify(session.metadata), ownerMetadata: undefined } } : createPlainSessionByIdResponseFixture(session) });
@@ -99,7 +99,7 @@ it('native spoken permission answers respect the bound Session Off profile', asy
   } } } });
   storage.getState().applySettingsLocal({ voice: { ...storage.getState().settings.voice, canApproveRequests: true, privacy: { ...settingsDefaults.voice.privacy, sharePermissionRequests: true } } });
   const session = createSessionFixture({ id: 'permission-target', serverId, active: true, metadataLayoutVersion: 1,
-    ownerMetadataView: { approvalProfileId: 'permission-profile' }, metadata: {},
+    ownerMetadataView: { ...createSessionFixture().metadata, approvalProfileId: 'permission-profile' }, metadata: createSessionFixture().metadata,
     agentState: { requests: { request: { kind: 'permission', tool: 'WriteFile', arguments: { filePath: '/project/a' }, createdAt: 1 } } } });
   storage.getState().applySessions([session]);
   homes.answer(serverId, `GET /v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
@@ -140,7 +140,7 @@ it('live Voice target policy wins over the stale turn address', async () => {
   const { createVoiceToolHandlers } = await import('./handlers');
   const serverId = await homes.addHome({ name: 'Retarget policy', serverUrl: 'https://retarget-policy.test', accountId: 'alice', currentAccount: true });
   const stale = createSessionFixture({ id: 'stale-target', serverId });
-  const live = createSessionFixture({ id: 'live-target', serverId, metadata: { approvalProfileId: 'live-profile' } });
+  const live = createSessionFixture({ id: 'live-target', serverId, metadata: { ...createSessionFixture().metadata, approvalProfileId: 'live-profile' } });
   for (const session of [stale, live]) homes.answer(serverId, `GET /v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
   const profile = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: {
     name: 'Live Off', actions: { 'artifact.get': { disabledSurfaces: ['voice'] } },
@@ -163,7 +163,7 @@ it.each(['direct', 'generic'] as const)('SDK %s reads inherit the live working S
   homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {} } } });
   homes.answer(serverId, 'GET /v1/public-shares', { body: { publicShares: [] } });
   homes.answer(serverId, 'GET /v2/sessions', { body: { sessions: [], hasNext: false } });
-  const session = createSessionFixture({ id: 'sdk-target', serverId, metadata: { approvalProfileId: 'sdk-profile' } });
+  const session = createSessionFixture({ id: 'sdk-target', serverId, metadata: { ...createSessionFixture().metadata, approvalProfileId: 'sdk-profile' } });
   storage.getState().applySessions([session, createSessionFixture({ id: 'sdk-carrier', serverId })]);
   homes.answer(serverId, `GET /v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
   const profile = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: {
@@ -173,7 +173,7 @@ it.each(['direct', 'generic'] as const)('SDK %s reads inherit the live working S
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(profile)),
     body: encodePlainArtifactStoredContent({ body: JSON.stringify(profile) }),
   }) });
-  const allowedSession = createSessionFixture({ id: 'sdk-allowed', serverId, metadata: { approvalProfileId: 'sdk-allowed-profile' } });
+  const allowedSession = createSessionFixture({ id: 'sdk-allowed', serverId, metadata: { ...createSessionFixture().metadata, approvalProfileId: 'sdk-allowed-profile' } });
   storage.getState().applySessions([allowedSession]);
   homes.answer(serverId, `GET /v2/sessions/${allowedSession.id}`, { body: createPlainSessionByIdResponseFixture(allowedSession) });
   const allowedProfile = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: {

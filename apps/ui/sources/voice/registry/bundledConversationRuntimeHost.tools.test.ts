@@ -1,3 +1,4 @@
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as React from 'react';
@@ -341,9 +342,9 @@ describe('bundled Conversation runtime host tool projection', () => {
   });
 
   it('keeps Home Voice current-UI reads subject to Account Off', async () => {
-    storage.getState().applySettingsLocal({ actionsSettingsV1: { v: 1, actions: {
+    storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
       'ui.current_context.read': { enabled: false },
-    } } });
+    } }) });
     const currentUiContext = await mountCurrentUiPort();
     const lease = createBundledConversationRuntimeHostLease({ currentUiContext });
     try {

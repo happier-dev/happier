@@ -481,7 +481,7 @@ describe('VoiceProviderSection', () => {
             const inspected = await inspectVoiceSettingsSemanticReadiness({ settings: accountFixture.settings,
                 purpose: 'conversation', machine: { machineId: null, selectedMachineId: null,
                     machineLabel: null, selectionKind: 'none' }, isCurrent: () => true,
-                context: { readSettings: async () => accountFixture.settings, isFeatureEnabled: async () => false,
+                context: { isCurrent: () => true, readSettings: async () => accountFixture.settings, isFeatureEnabled: async () => false,
                     mutateSettings: async () => { throw new Error('Readiness must not mutate Settings'); },
                     services: { readConnectedAccountPurposes: async () => {
                         await accountFixture.purposes.hydrate(accountFixture.scope);

@@ -27,7 +27,7 @@ describe('Home Voice setup demand', () => {
     it('mounts no microphone or AppState work while Voice is disabled, then observes setup when enabled', async () => {
         const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { ...platform, value: 'ios' });
-        onTestFinished(() => Object.defineProperty(Platform, 'OS', platform));
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', platform); });
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ featureToggles: { voice: false } }));
         onTestFinished(account.dispose);
         const appState = vi.spyOn(AppState, 'addEventListener');
@@ -75,7 +75,7 @@ describe('Home Voice setup demand', () => {
     it('reads a cold saved dismissal before mounting setup work and observes its removal', async () => {
         const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { ...platform, value: 'ios' });
-        onTestFinished(() => Object.defineProperty(Platform, 'OS', platform));
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', platform); });
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ featureToggles: { voice: true } }));
         onTestFinished(account.dispose);
         const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
@@ -122,7 +122,7 @@ describe('Home Voice setup demand', () => {
     it('skips completed retained setup until its panel is opened', async () => {
         const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { ...platform, value: 'ios' });
-        onTestFinished(() => Object.defineProperty(Platform, 'OS', platform));
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', platform); });
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ featureToggles: { voice: true } }));
         onTestFinished(account.dispose);
         const { storage } = await import('@/sync/domains/state/storage');
@@ -173,7 +173,7 @@ describe('Home Voice setup demand', () => {
     it('keeps setup available when the dismissal Artifact cannot be read', async () => {
         const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { ...platform, value: 'ios' });
-        onTestFinished(() => Object.defineProperty(Platform, 'OS', platform));
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', platform); });
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ featureToggles: { voice: true } }));
         onTestFinished(account.dispose);
         const request = account.request.getMockImplementation()!;

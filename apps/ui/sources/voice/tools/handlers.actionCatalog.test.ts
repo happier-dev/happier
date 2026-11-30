@@ -70,7 +70,7 @@ describe('Voice Action reference catalog', () => {
     const session = createSessionFixture({ id: 'voice-memory-target', serverId });
     const { storage } = await import('@/sync/domains/state/storage');
     const setMemory = (memoryEnabled: boolean) => {
-      const current = { ...session, metadata: { ...session.metadata, work: { memoryEnabled } } };
+      const current = { ...session, metadata: { ...createSessionFixture().metadata, ...session.metadata, work: { memoryEnabled } } };
       storage.getState().applySessions([current]);
       home.answer(serverId, `GET /v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(current) });
     };

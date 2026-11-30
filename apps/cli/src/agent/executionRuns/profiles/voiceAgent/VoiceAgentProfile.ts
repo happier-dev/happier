@@ -6,7 +6,7 @@ import { VoiceAgentError } from '@/agent/voice/agent/voiceAgentTypes';
 import { readStoredCredentials } from '@/persistence';
 import type { ReplaySeedDraftResolution } from '@/session/replay/resolveReplaySeedDraft';
 
-function isVoiceSessionReplay(value: unknown): value is ExecutionRunReplaySeedRequest {
+function isVoiceSessionReplay(value: unknown): value is Extract<ExecutionRunReplaySeedRequest, { kind: 'voice_session.v1' }> {
   return Boolean(
     value
     && typeof value === 'object'

@@ -108,7 +108,7 @@ describe('Voice setup try turn', () => {
 
         const said: Message = { ...user, id: 'said', createdAt: 100, text: queued.text, meta: spokenMeta } as Message;
         const first: Message = { ...reply, id: 'first', createdAt: 110, text: 'Pulling the rundown now.', meta: undefined } as Message;
-        const answer: Message = { ...reply, id: 'answer', createdAt: 130, text: 'You have one live session.', meta: undefined } as Message;
+        const answer = { ...reply, kind: 'agent-text', id: 'answer', createdAt: 130, text: 'You have one live session.', meta: undefined } satisfies Message;
         expect(readVoiceSetupTryTurn({ messages: [answer, said, first], pending: [], since: 50 })).toEqual({ said: queued.text, reply: answer.text });
     });
 

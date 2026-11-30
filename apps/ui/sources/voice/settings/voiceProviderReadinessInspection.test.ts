@@ -41,7 +41,7 @@ describe('Voice semantic readiness independent reads', () => {
         if (blockedProbe === 'provider') {
             const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
             const entry = createDefaultVoiceProviderRegistry().get('happier.voice.google/gemini-stt');
-            if (!entry?.declaration?.credentials) throw new Error('Expected bundled speech credential declaration');
+            if (entry?.kind !== 'voice.speech-engine.v1' || !entry.declaration?.credentials) throw new Error('Expected bundled speech credential declaration');
             account.replaceSettings(await withVoiceSettingsCredentialResource(account, { settings: account.settings,
                 declaration: entry.declaration, pluginId: entry.pluginId, resourceId: 'readiness-speech-key', machineId }));
         }

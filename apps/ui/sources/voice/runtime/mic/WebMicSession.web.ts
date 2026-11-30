@@ -124,7 +124,7 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
             return;
         }
         const floatSamples = levelBuffer instanceof Float32Array;
-        if (floatSamples) analyserNode.getFloatTimeDomainData(levelBuffer);
+        if (levelBuffer instanceof Float32Array) analyserNode.getFloatTimeDomainData(levelBuffer);
         else analyserNode.getByteTimeDomainData(levelBuffer);
         let sumSquares = 0;
         for (let i = 0; i < levelBuffer.length; i += 1) {

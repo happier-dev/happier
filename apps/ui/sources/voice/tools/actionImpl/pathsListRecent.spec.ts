@@ -65,7 +65,7 @@ describe('listRecentPathsForVoiceTool', () => {
     it('reads owner metadata once per session across twenty recent paths', async () => {
         const sessions = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`s${i}`, createSessionFixture({
             id: `s${i}`, serverId, updatedAt: i + 1,
-            metadata: { machineId: 'm1', path: `/repo/p${i % 20}` },
+            metadata: { ...createSessionFixture().metadata, machineId: 'm1', path: `/repo/p${i % 20}` },
         })]));
         storage.setState({ sessions });
         setRecentPaths(Array.from({ length: 20 }, (_, i) => ({ machineId: 'm1', path: `/repo/p${i}` })));

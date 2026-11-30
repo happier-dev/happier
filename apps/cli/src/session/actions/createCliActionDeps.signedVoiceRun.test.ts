@@ -9,7 +9,8 @@ import { createActionExecutor, FeaturesResponseSchema, readBackendTargetRefV2, v
 import { ExternalActionMachineBootstrapV1Schema, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
-import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, projectAutomationActionTriggerStructuralV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, projectAutomationActionTriggerStructuralV1, type AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -287,11 +288,14 @@ describe('Account Run Start Automation admission', () => {
     const receiver = createExecutionRunRpcActionExecutor(receiverParams);
     const rpc = new RpcHandlerManager({
       scopePrefix: scope ?? target.machineId, localMachineId: target.machineId, encryptionMode: 'plain',
-      prepareRequesterAccountContext: args => prepareRequesterAccountActionContext({
-        ...args, machineId: target.machineId, installationId, installationPrivateKey: keys.secretKey,
+      prepareRequesterAccountContext: args => {
+        if (!args.purpose) throw new Error('Expected RPC requester purpose');
+        return prepareRequesterAccountActionContext({
+        ...args, purpose: args.purpose, machineId: target.machineId, installationId, installationPrivateKey: keys.secretKey,
         serverId, serverIdentityId: serverId, serverHttpBaseUrl, ownCredentials: credentials,
         isCurrent: async () => true, createExecutor: () => receiver,
-      }),
+        });
+      },
     });
     registerExecutionRunActionRpcHandlers(rpc, { executor: receiver, defaultSessionId: scope, machineId: target.machineId, serverId });
     if (direct) {
@@ -329,7 +333,7 @@ describe('Account Run Start Automation admission', () => {
     const trigger = {
       kind: 'action', phase: 'before', actionIds: [actionId],
       ...(refuse ? { mode: 'wait', onFailure: 'refuse' } : { mode: 'notify' }),
-    } as const;
+    } satisfies AutomationActionTrigger;
     const fixtureTrigger = { ...trigger, actionIds: [...trigger.actionIds] };
     const { kind: _kind, ...indexTrigger } = projectAutomationActionTriggerStructuralV1(fixtureTrigger);
     const definition = AutomationDefinitionDetailSchema.parse({
@@ -339,7 +343,7 @@ describe('Account Run Start Automation admission', () => {
       triggers: [{ id: 'before', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
         kind: 'action', ...indexTrigger,
         triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
-          binding: { v: 1, automationId: 'before-start', triggerId: 'before', triggerRevision: 1, triggerKind: 'action' },
+          binding: { v: 1, automationId: 'before-start', triggerId: AutomationTriggerIdSchema.parse('before'), triggerRevision: 1, triggerKind: 'action' },
           definition: fixtureTrigger })) }],
     });
     vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
@@ -348,7 +352,7 @@ describe('Account Run Start Automation admission', () => {
       if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
         phases.push('index');
         return { status: 200, data: { v: 1, rows: [{
-          automationId: 'before-start', triggerId: 'before', triggerRevision: 1,
+          automationId: 'before-start', triggerId: AutomationTriggerIdSchema.parse('before'), triggerRevision: 1,
           workflowId: 'workflow-before', workflowRevision: 1, ownerAccountId: 'owner',
           ...indexTrigger,
         }] } };
@@ -449,7 +453,7 @@ describe('Account Run Start Automation admission', () => {
     const runActions = createExecutionRunRpcActionDeps(receiverParams);
     await expect(runActions.executionRunAction!(sessionId, { runId, actionId: 'browser.navigate',
       input: { kind: 'navigate', commandId: 'navigate', browserSessionId: 'browser', viewId: 'run-view', url: 'https://example.test/' } },
-    { ...rootContext, externalActionContinuation: true }))
+    rootContext))
       .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
   });
 });

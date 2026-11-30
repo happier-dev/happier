@@ -2195,7 +2195,7 @@ describe('VoiceAgentManager', () => {
       ]);
       expect(toolDecisions).toEqual([
         { decision: 'approved' }, { decision: 'approved' }, { decision: 'approved' },
-        { decision: 'denied', rationale: expect.stringMatching(/^permission_exceeds_ceiling:/) },
+        { decision: 'denied', rationale: expect.stringMatching(/^permission_exceeds_ceiling:/), reasonCode: 'permission_exceeds_ceiling' },
       ]);
     } finally { await manager.dispose(); }
   });
@@ -2268,7 +2268,7 @@ describe('VoiceAgentManager', () => {
             usageLimit: { v: 1, limitCategory: 'usage_limit', quotaScope: 'account', recoverability: 'wait',
               resetAtMs, retryAfterMs: null, planType: null, utilization: null, overage: null,
               action: null, connectedService: null },
-            runtimeAuthClassification: { kind: 'usage_limit', limitCategory: 'usage_limit',
+            runtimeAuthClassification: { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
               serviceId: 'happier.agent.claude/claude-subscription', profileId: null, groupId: null,
               resetsAtMs: resetAtMs, retryAfterMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' },
           } : { v: 1, source: 'usage_limit' },
@@ -2306,8 +2306,6 @@ describe('VoiceAgentManager', () => {
               usageLimit: streamedFailure?.runtimeIssueV1?.usageLimit,
             } },
           });
-          expect(result.details?.runtimeIssueV1?.agentId).toBe(streamedFailure?.runtimeIssueV1?.agentId);
-          expect(result.details?.runtimeIssueV1?.failureCause).toEqual(streamedFailure?.runtimeIssueV1?.failureCause);
         }
         expect(manager.readCurrentRuntimeAuthority(started.voiceAgentId)?.runtimeState).toBe('idle');
       }

@@ -78,10 +78,10 @@ describe('VoiceConversationBindingResolver', () => {
             Object.defineProperty(session, 'metadata', { get: () => { reads++; return metadata; }, enumerable: true });
             return [session.id, session];
         }));
-        const before = { sessions, sessionListRenderableDelta: { revision: 1, changedSessionIds: [], removedSessionIds: [] } };
+        const before = { sessions, sessionListRenderableDelta: { rebuiltSessionListIndex: false, revision: 1, changedSessionIds: [], removedSessionIds: [] } };
         syncPersistedVoiceConversationBindings({ store, state: before });
         const next = { ...before, sessions: { ...sessions, unrelated: createTestSession('unrelated', null) },
-            sessionListRenderableDelta: { revision: 2, changedSessionIds: ['unrelated'], removedSessionIds: [] } };
+            sessionListRenderableDelta: { rebuiltSessionListIndex: false, revision: 2, changedSessionIds: ['unrelated'], removedSessionIds: [] } };
         reads = 0;
         syncPersistedVoiceConversationBindings({ store, state: next, previousState: before });
         const bindingOwner = await import('./voiceConversationBindingStore');

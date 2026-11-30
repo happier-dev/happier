@@ -34,7 +34,7 @@ async function withLegacyFetchFixture<T>(
     JSON.stringify(manifestFixture(packId)),
     { status: 200, headers: { 'content-type': 'application/json' } },
   ));
-  globalThis.fetch = legacyFetch;
+  vi.stubGlobal('fetch', legacyFetch);
   try {
     return await work(legacyFetch);
   } finally {

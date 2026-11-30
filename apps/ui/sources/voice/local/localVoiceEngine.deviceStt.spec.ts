@@ -177,6 +177,7 @@ describe('local voice engine device STT (experimental)', () => {
             import('@/hooks/session/useSessionRealtimeTranscriptConsumer'),
             import('@/voice/adapters/localDirect/localDirectAdapter'),
         ]);
+        if (!engine.toggleLocalVoiceTurn) throw new Error('Expected local voice turn control');
         const transcriptDetail = await renderHook(() => useSessionRealtimeTranscriptConsumer('s1', localVoiceHomeId));
         const adapter = createLocalDirectVoiceAdapter();
         const statuses: string[] = [];

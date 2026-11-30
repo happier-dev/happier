@@ -31,7 +31,9 @@ describe('canonical voice transcript event retention', () => {
         expect(projector.project(openDelta).status).toBe('applied');
         const eventMapCall = mapSet.mock.calls.findIndex(([key]) => key === openDelta.eventId);
         expect(eventMapCall).toBeGreaterThanOrEqual(0);
-        retainedEventIds = mapSet.mock.contexts[eventMapCall]!;
+        const retained = mapSet.mock.contexts[eventMapCall];
+        if (!(retained instanceof Map)) throw new Error('Expected the retained event map');
+        retainedEventIds = retained;
       } finally {
         mapSet.mockRestore();
       }

@@ -36,6 +36,7 @@ import {
 import { useVoiceHomeConversationAddress } from '@/voice/persistence/useVoiceHomeConversationAddress';
 import { useVoiceConversationsReadinessModel } from '@/voice/settings/panels/VoiceProviderSection';
 import { resolveVoiceProviderReadinessPresentation, translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
+import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import { useVoiceSettingsReadinessInputs } from '@/voice/settings/useVoiceSettingsReadinessInputs';
 import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
 import { resolveVoiceSettingsRecoveryTarget } from '@/voice/settings/voiceSettingsRouteFocus';
@@ -171,7 +172,8 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
     }), [allow, closePanel, dismiss, executeValue, readinessModel.selectService, recoveryAction, router, tryIt, voiceSettings.providerId]);
 
     // Step 2 names its fact once ready: where the speech models live, when the service keeps them on a machine.
-    const speechModelsMachine = inputs.requiresDaemonModels ? inputs.executionMachine.machineLabel : null;
+    const executionMachinePresentation = useVoiceExecutionMachinePresentation();
+    const speechModelsMachine = inputs.requiresDaemonModels ? executionMachinePresentation.machineLabel : null;
     const model = React.useMemo((): VoiceSetupPanelModel => ({
         facts: setup.facts,
         serviceTitle,
