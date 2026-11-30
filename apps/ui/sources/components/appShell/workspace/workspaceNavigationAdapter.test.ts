@@ -142,6 +142,21 @@ describe('workspace navigation adapter', () => {
     expect(Object.keys(persisted?.tabs ?? {})).toEqual([h.active().id]);
   });
 
+  it.each(['promote', 'pin'] as const)('keeps parked previews out of the strip when the shown preview is kept by %s', (action) => {
+    const keep = loadSyncTuning({ env: {} }).sessionTranscriptRetentionRecentKeepCount;
+    const state = createWorkspaceState({
+      id: 'parked', target: { kind: 'session', params: { id: 'A1', serverId: 'home-a' } }, pinned: false, preview: true,
+    });
+    const h = harness([], { serverId: 'home-a', accountId: 'alice' }, state, keep);
+    expect(h.adapter.openHref('/session/B1?serverId=home-a')).toBe(true);
+    const shown = h.active().id;
+    expect(h.state().tabs.parked).toBeDefined();
+
+    h.adapter.dispatch(action === 'promote' ? { type: 'promoteTab', tabId: shown } : { type: 'setPinned', tabId: shown, pinned: true });
+    const kept = h.state();
+    expect(selectWorkspaceVisibleGroup(kept, kept.groups[kept.focusedGroupId]).tabIds).toEqual([shown]);
+  });
+
   it('keeps the presented preview when cold restore finds a saved tab for its Session', () => {
     const tab = (id: string, sessionId: string, preview: boolean) => ({
       id, target: { kind: 'session', params: { id: sessionId, serverId: 'home-a' } }, pinned: !preview, preview,

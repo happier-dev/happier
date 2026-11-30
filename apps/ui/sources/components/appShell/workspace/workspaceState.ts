@@ -183,6 +183,22 @@ export function projectWorkspaceSplitTabPairs(state: Pick<WorkspaceState, 'root'
     return ids.length >= 2 ? [ids] : [];
 }
 
+function discardParkedPreviewsFor(state: WorkspaceState, group: WorkspaceGroup, tab: WorkspaceTab) {
+    return tab.preview && group.mru.find(id => state.tabs[id]?.preview) === tab.id
+        ? removeGroupPreviewTabs(group, state.tabs, tab.id) : { group, removedTabIds: [] };
+}
+
+function keepPreviewTab(state: WorkspaceState, group: WorkspaceGroup, tab: WorkspaceTab, pinned: boolean): WorkspaceState {
+    const parked = discardParkedPreviewsFor(state, group, tab);
+    return {
+        ...state,
+        tabs: { ...withoutTabs(state.tabs, parked.removedTabIds), [tab.id]: { ...tab, pinned, preview: false } },
+        groups: parked.group === group ? state.groups : { ...state.groups, [group.id]: parked.group as WorkspaceGroup },
+        fallbackTitlesByTabId: withoutTabs(state.fallbackTitlesByTabId, parked.removedTabIds),
+        tabPairs: removePairMembers(state, parked.removedTabIds),
+    };
+}
+
 function removePairMembers(state: WorkspaceState, ids: readonly string[]): WorkspaceState['tabPairs'] {
     if (!state.tabPairs.some(pair => pair.some(id => ids.includes(id)))) return state.tabPairs;
     return state.tabPairs.map(pair => pair.filter(id => !ids.includes(id))).filter(pair => pair.length >= 2);
@@ -311,8 +327,7 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
             const group = state.groups[action.groupId];
             if (!group?.tabIds.includes(action.tabId)) return state;
             const tab = state.tabs[action.tabId];
-            const pruned = tab.preview && group.mru.find(id => state.tabs[id]?.preview) === tab.id
-                ? removeGroupPreviewTabs(group, state.tabs, tab.id) : { group, removedTabIds: [] };
+            const pruned = discardParkedPreviewsFor(state, group, tab);
             const removed = [tab.id, ...pruned.removedTabIds];
             const tabs = withoutTabs(state.tabs, removed);
             const titles = withoutTabs(state.fallbackTitlesByTabId, removed);
@@ -478,15 +493,16 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
         }
         case 'promoteTab': {
             const tab = state.tabs[action.tabId];
-            if (!tab?.preview || !groupContaining(state, action.tabId)) return state;
-            return { ...state, tabs: { ...state.tabs, [tab.id]: { ...tab, preview: false } } };
+            const group = groupContaining(state, action.tabId);
+            return tab?.preview && group ? keepPreviewTab(state, group, tab, tab.pinned) : state;
         }
         case 'setPinned': {
             const tab = state.tabs[action.tabId];
-            if (!tab || !groupContaining(state, action.tabId)) return state;
-            const preview = action.pinned ? false : tab.preview;
-            if (tab.pinned === action.pinned && tab.preview === preview) return state;
-            return { ...state, tabs: { ...state.tabs, [tab.id]: { ...tab, pinned: action.pinned, preview } } };
+            const group = groupContaining(state, action.tabId);
+            if (!tab || !group) return state;
+            if (action.pinned && tab.preview) return keepPreviewTab(state, group, tab, true);
+            if (tab.pinned === action.pinned) return state;
+            return { ...state, tabs: { ...state.tabs, [tab.id]: { ...tab, pinned: action.pinned } } };
         }
     }
 }
