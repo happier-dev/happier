@@ -175,6 +175,10 @@ export function createSessionHandoffStartActionHandler(
       return { ok: false, errorCode: 'handoff_existing_state_update_required' } as const;
     }
     const sameMachine = parsed.data.sourceMachineId === parsed.data.targetMachineId;
+    if (!sameMachine && parsed.data.stateTransfer !== 'existing'
+      && readServerEnabledBit(serverFeatures, 'machines.transfer') !== true) {
+      return { ok: false, errorCode: 'transport_unavailable', error: 'Machine transfer is disabled on the selected server' } as const;
+    }
     // Keep the V3 wire label until the receiving daemon acquires the actual payload transport.
     let request: SessionHandoffStartRequest = { ...parsed.data, negotiatedTransportStrategy: 'direct_peer' };
 

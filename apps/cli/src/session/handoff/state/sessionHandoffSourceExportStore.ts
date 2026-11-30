@@ -268,6 +268,7 @@ export function createSessionHandoffSourceExportStore(input: Readonly<{ activeSe
         handoffId,
         ...(record.sessionId ? { sessionId: record.sessionId } : {}),
         ...(record.sourceMachineId ? { sourceMachineId: record.sourceMachineId } : {}),
+        ...(record.sourceInstallationId ? { sourceInstallationId: record.sourceInstallationId } : {}),
         ...(record.targetMachineId ? { targetMachineId: record.targetMachineId } : {}),
         ...(record.stateTransfer ? { stateTransfer: record.stateTransfer } : {}),
         exportedAtMs: record.exportedAtMs,

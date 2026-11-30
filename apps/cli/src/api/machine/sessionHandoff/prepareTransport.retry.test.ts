@@ -57,7 +57,8 @@ describe('prepared HTTP transfer recovery for handoff bytes', () => {
           await expect(result).rejects.toThrow('Invalid direct peer transfer response');
           expect(opens).toBe(1);
         } else if (mode === 'persistent-reset') {
-          await expect(result).rejects.toThrow('Direct peer transfer is unavailable');
+          await expect(result).rejects.toMatchObject({ cause: { code: 'UND_ERR_SOCKET' } });
+          await expect(readFile(destinationPath)).rejects.toMatchObject({ code: 'ENOENT' });
           expect(opens).toBe(3);
         } else {
           await result;

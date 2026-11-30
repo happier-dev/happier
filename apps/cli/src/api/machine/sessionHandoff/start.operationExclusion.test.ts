@@ -74,7 +74,7 @@ describe('session handoff start operation exclusion', () => {
     } finally { await retained?.release(); await rm(activeServerDir, { recursive: true, force: true }); }
   });
 
-  it('replaces an unavailable negotiated transport with the first available preference before source preparation', async () => {
+  it('defers transport acquisition to the receiver even when an older caller prefers the V1 relay', async () => {
     const prepareStartedState = vi.fn(async ({ handoffId, request }: {
       handoffId: string;
       request: { negotiatedTransportStrategy?: 'direct_peer' | 'server_routed_stream' };
@@ -125,58 +125,15 @@ describe('session handoff start operation exclusion', () => {
       targetMachineId: 'machine-target',
       sessionStorageMode: 'persisted',
       preferredTransportStrategies: ['direct_peer', 'server_routed_stream'],
-      negotiatedTransportStrategy: 'direct_peer',
+      negotiatedTransportStrategy: 'server_routed_stream',
     })).resolves.toMatchObject({
-      status: { transportStrategy: 'server_routed_stream' },
+      status: { transportStrategy: 'direct_peer' },
     });
     expect(prepareStartedState).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
-        negotiatedTransportStrategy: 'server_routed_stream',
+        negotiatedTransportStrategy: 'direct_peer',
       }),
     }));
-  });
-
-  it('returns transport_unavailable before metadata, claim, stop, or prepare when no preferred transport is available', async () => {
-    const loadSessionMetadata = vi.fn(async () => ({ path: '/tmp/project' }));
-    const acquire = vi.fn();
-    const stopSessionForHandoff = vi.fn(async () => 'already_inactive' as const);
-    const prepareStartedState = vi.fn();
-    const handler = createSessionHandoffStartActionHandler({
-      activeServerDir: '/tmp/happier-handoff-transport-unavailable-test',
-      createUuid: () => 'transport-unavailable',
-      loadSessionMetadata,
-
-      resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
-      stopSessionForHandoff,
-      prepareJobStore: { write: vi.fn() },
-      sourceExportStore: { save: vi.fn(), writeAgentBundleFile: vi.fn() } as never,
-      prepareStartedState: prepareStartedState as never,
-      exportSessionBundle: vi.fn() as never,
-      buildStartPendingStatus: vi.fn() as never,
-      buildStartRecoveryStatus: vi.fn() as never,
-      buildPrepareJobRecord: vi.fn() as never,
-      invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }),
-      sessionOperationExclusion: { acquire } as never,
-      retainSessionOperationClaim: vi.fn(),
-      releaseSessionOperationClaim: vi.fn(async () => undefined),
-    });
-
-    await expect(handler({
-      sessionId: 'session-1',
-      sourceMachineId: 'machine-source',
-      targetMachineId: 'machine-target',
-      sessionStorageMode: 'persisted',
-      preferredTransportStrategies: ['direct_peer', 'server_routed_stream'],
-      negotiatedTransportStrategy: 'direct_peer',
-    })).resolves.toEqual({
-      ok: false,
-      errorCode: 'transport_unavailable',
-      error: 'transport_unavailable',
-    });
-    expect(loadSessionMetadata).not.toHaveBeenCalled();
-    expect(acquire).not.toHaveBeenCalled();
-    expect(stopSessionForHandoff).not.toHaveBeenCalled();
-    expect(prepareStartedState).not.toHaveBeenCalled();
   });
 
   it('cancels transport wait behind passive repair without starting handoff effects after release', async () => {
@@ -323,7 +280,7 @@ describe('session handoff start operation exclusion', () => {
     expect(acquireOperation).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'handoff',
       semanticRequest: JSON.stringify({
-        negotiatedTransportStrategy: 'server_routed_stream',
+        negotiatedTransportStrategy: 'direct_peer',
         preferredTransportStrategies: ['server_routed_stream'],
         sessionId: 'session-1',
         sessionStorageMode: 'persisted',
@@ -439,7 +396,7 @@ describe('session handoff start operation exclusion', () => {
       negotiatedTransportStrategy: 'direct_peer',
     })).resolves.toEqual({
       ok: false,
-      errorCode: 'transfer_disabled',
+      errorCode: 'transport_unavailable',
       error: 'Machine transfer is disabled on the selected server',
     });
     expect(loadSessionMetadata).not.toHaveBeenCalled();

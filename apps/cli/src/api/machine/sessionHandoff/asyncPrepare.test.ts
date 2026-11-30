@@ -7,7 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import type { MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
+import { requestServerRoutedTransferToFile, type MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
+import type { HandoffPayloadTransport } from './prepareTransport';
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -43,6 +44,15 @@ function createAvailableMachineTransferChannel(): MachineTransferChannel {
   };
 }
 
+function acquireTestRelay(machineTransferChannel: MachineTransferChannel) {
+  return async ({ sourceMachineId }: { sourceMachineId: string }): Promise<HandoffPayloadTransport> => ({
+    strategy: 'server_routed_stream',
+    requestPayload: async request => {
+      await requestServerRoutedTransferToFile({ ...request, sourceMachineId, machineTransferChannel });
+    },
+    release: async () => {},
+  });
+}
 
 const enabledServerFeaturesSnapshot = {
   status: 'ready' as const,
@@ -1337,7 +1347,9 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         };
       });
 
+      const machineTransferChannel = createAvailableMachineTransferChannel();
       registerMachineSessionHandoffRpcHandlers({
+        localMachineId: 'machine_source',
         resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
         rpcHandlerManager: {
           registerHandler: (method: string, handler: (params: unknown) => Promise<any>) => {
@@ -1358,7 +1370,8 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           },
           targetPath: '/repo',
         }),
-        machineTransferChannel: createAvailableMachineTransferChannel(),
+        machineTransferChannel,
+        acquirePayloadTransport: acquireTestRelay(machineTransferChannel),
         importSessionBundle,
       });
 
@@ -1485,7 +1498,9 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         };
       });
 
+      const machineTransferChannel = createAvailableMachineTransferChannel();
       registerMachineSessionHandoffRpcHandlers({
+        localMachineId: 'machine_source',
         resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
         rpcHandlerManager: {
           registerHandler: (method: string, handler: (params: unknown) => Promise<any>) => {
@@ -1506,7 +1521,8 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           },
           targetPath: '/repo',
         }),
-        machineTransferChannel: createAvailableMachineTransferChannel(),
+        machineTransferChannel,
+        acquirePayloadTransport: acquireTestRelay(machineTransferChannel),
         importSessionBundle,
       });
 

@@ -1879,8 +1879,8 @@ describe('requester Session lifecycle custody', () => {
       expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
       expect(await sourceExports.load('handoff')).toMatchObject({ sessionId: 'other-session', sourceMachineId: 'other-source' });
     } else {
-      // The existing workflow owns the transport refusal after requester custody is bound.
-      expect(result).toMatchObject({ ok: false, errorCode: 'direct_peer_transfer_unavailable' });
+      // The target enforces requester placement after binding the caller's custody.
+      expect(result).toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
     }
     const reads = host.requests.slice(before).filter(request => request.path !== '/v1/machines/machine/admission/verify');
     expect(reads.some(request => request.path.startsWith('/v2/sessions/session'))).toBe(true);
