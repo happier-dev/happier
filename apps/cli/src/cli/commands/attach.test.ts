@@ -542,9 +542,11 @@ describe('happier attach', () => {
     resolveBackendExecutionSurfaces.mockImplementation(createMockBackendExecutionSurfaces);
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })));
 
+    const readCredentialsFn = vi.fn(async () => credentials);
+    const readActiveMachineIdFn = vi.fn(async () => 'machine-local');
     await (handleAttachCommand as any)([], {
-      readCredentialsFn: async () => credentials,
-      readActiveMachineIdFn: async () => 'machine-local',
+      readCredentialsFn,
+      readActiveMachineIdFn,
       fetchSessionsPageFn,
       fetchSessionByIdFn: async ({ sessionId }: { sessionId: string }) => {
         const page = await fetchSessionsPageFn();
@@ -571,6 +573,8 @@ describe('happier attach', () => {
     expect(runTmuxAttachFn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sid_attachable_1' }));
     expect(resolveBackendExecutionSurfaces).toHaveBeenCalled();
     expect(fetchAccountEncryptionCurrentness).toHaveBeenCalledOnce();
+    expect(readCredentialsFn).toHaveBeenCalledOnce();
+    expect(readActiveMachineIdFn).toHaveBeenCalledOnce();
   });
 
   it('uses host comparison to show likely local sessions when the current machine id is unavailable', async () => {

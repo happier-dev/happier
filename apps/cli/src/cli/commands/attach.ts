@@ -11,7 +11,6 @@ import {
   type AttachSessionMetadataV1,
 } from '@happier-dev/agents';
 
-import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { probeSessionRunnerPresence } from '@/daemon/sessions/isSessionRunnerActive';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { configuration } from '@/configuration';
@@ -50,9 +49,7 @@ import { runZellijAttach } from '@/terminal/attachment/zellijAttach';
 import { runTerminalHostAttach } from '@/terminal/attachment/runTerminalHostAttach';
 import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
 import { windowsHostedAttachmentMatchesRunner } from '@/daemon/platform/windows/windowsHostedSessionRuntime';
-import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSessionActionSelector';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
-import { buildAttachSelectionModel, formatAttachIneligibilityFooter } from './attachInteractiveSelection';
 import { explainAttachIneligibility, type AgentAttachStrategyForExplainer } from '@/session/attach/explainAttachIneligibility';
 
 import type { CommandContext } from '@/cli/commandRegistry';
@@ -281,9 +278,10 @@ function shouldRefreshRemoteControlOnAttach(metadata: Record<string, unknown> | 
 
 async function resolveAttachContext(
   sessionIdOrPrefix: string,
+  credentials: StoredCredentials | null,
   deps: AttachCommandDeps,
 ): Promise<ResolvedAttachContext | null> {
-  const readCredentialsFn = deps.readCredentialsFn ?? readStoredCredentials;
+  if (!credentials) return null;
   const fetchSessionByIdFn = deps.fetchSessionByIdFn ?? fetchSessionById;
   const resolveSessionIdOrPrefixFn = deps.resolveSessionIdOrPrefixFn ?? resolveSessionIdOrPrefix;
   const tryDecryptSessionOwnerMetadataViewFn =
@@ -291,9 +289,6 @@ async function resolveAttachContext(
   const getAccountEncryptionCurrentnessFn = deps.getAccountEncryptionCurrentnessFn
     ?? (async (credentials: StoredCredentials) =>
       await fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token }));
-
-  const credentials = await readCredentialsFn();
-  if (!credentials) return null;
 
   let rawSession = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: sessionIdOrPrefix });
   if (!rawSession) {
@@ -340,6 +335,7 @@ async function selectAttachableSessionId(params: Readonly<{
   | { type: 'none' }
 > {
   if (params.rows.length === 0) return { type: 'none' };
+  const { runSessionActionSelector } = await import('@/ui/ink/runSessionActionSelector');
   return await runSessionActionSelector({
     title: 'Attach to a running session',
     actionVerb: 'attach',
@@ -382,6 +378,7 @@ export async function handleAttachCommand(
   const runPtyAttachFn = deps.runPtyAttachFn ?? runPtyAttach;
   const runZellijAttachFn = deps.runZellijAttachFn ?? runZellijAttach;
   const runProviderAttachFn = deps.runProviderAttachFn ?? (async ({ backendId, sessionId, metadata, managedObservation }) => {
+    const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
     const providerAttachSurface = (await getSessionHostBridge().resolveExecutionSurfaces(backendId)).attach;
     if (!providerAttachSurface) return 1;
     const result = managedObservation
@@ -393,7 +390,6 @@ export async function handleAttachCommand(
       ? result.value.exitCode
       : 1;
   });
-  const canUseInkSelectorFn = deps.canUseInkSelectorFn ?? canUseInkSelector;
   const selectAttachableSessionIdFn = deps.selectAttachableSessionIdFn ?? selectAttachableSessionId;
   const getAccountEncryptionCurrentnessFn = deps.getAccountEncryptionCurrentnessFn
     ?? (async (credentials: StoredCredentials) =>
@@ -409,10 +405,12 @@ export async function handleAttachCommand(
   };
 
   const isInteractive = sessionIdOrPrefix.length === 0;
+  const readCredentialsFn = deps.readCredentialsFn ?? readStoredCredentials;
   let credentialsForInteractive: StoredCredentials | null = null;
   let currentMachineId: string | null = null;
 
   if (isInteractive) {
+    const canUseInkSelectorFn = deps.canUseInkSelectorFn ?? (await import('@/ui/ink/runSessionActionSelector')).canUseInkSelector;
     if (!canUseInkSelectorFn()) {
       console.error(fail('Interactive attach is not available (raw TTY mode not supported).'));
       console.log('');
@@ -420,7 +418,7 @@ export async function handleAttachCommand(
       process.exit(1);
     }
 
-    credentialsForInteractive = await (deps.readCredentialsFn ?? readStoredCredentials)();
+    credentialsForInteractive = await readCredentialsFn();
     if (!credentialsForInteractive) {
       console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
       process.exit(1);
@@ -438,6 +436,7 @@ export async function handleAttachCommand(
     const accountEncryptionCurrentness = await getCommandAccountEncryptionCurrentness(
       credentialsForInteractive,
     );
+    const { buildAttachSelectionModel, formatAttachIneligibilityFooter } = await import('./attachInteractiveSelection');
     const selectionModel = await buildAttachSelectionModel({
       credentials: credentialsForInteractive,
       currentMachineId,
@@ -472,7 +471,8 @@ export async function handleAttachCommand(
     process.exit(1);
   }
 
-  const context = await resolveAttachContext(sessionIdOrPrefix, {
+  const credentials = isInteractive ? credentialsForInteractive : await readCredentialsFn();
+  const context = await resolveAttachContext(sessionIdOrPrefix, credentials, {
     ...deps,
     getAccountEncryptionCurrentnessFn:
       getCommandAccountEncryptionCurrentness,
@@ -484,7 +484,9 @@ export async function handleAttachCommand(
   });
 
   if (context) {
-    const effectiveMachineId = deps.admittedForegroundMachineId ?? await readActiveMachineIdFn();
+    const effectiveMachineId = deps.admittedForegroundMachineId
+      ?? (isInteractive ? currentMachineId : await readActiveMachineIdFn());
+    const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
     const eligibility = await getSessionHostBridge().evaluateAttachEligibility({
       credentials: context.credentials,
       rawSession: context.rawSession,
