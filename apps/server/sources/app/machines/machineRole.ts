@@ -81,8 +81,13 @@ export function contributions(row: MachinePermissionFacts | MachineAdmissionFact
             })) })] })),
     ];
 }
+export function readMachineCustodianRole(row: Pick<MachinePermissionFacts, 'accountId' | 'account'>,
+    actorAccountId: string): 'manage' | null {
+    return row.accountId === actorAccountId && row.account.status === 'active' ? 'manage' : null;
+}
+
 function directRole(row: MachinePermissionFacts, actorAccountId: string, sources?: readonly Contribution[]): MachineAccessRoleV1 | null {
-    if (row.accountId === actorAccountId) return row.account.status === 'active' ? 'manage' : null;
+    if (row.accountId === actorAccountId) return readMachineCustodianRole(row, actorAccountId);
     if (row.kind !== 'persistent') return null;
     let role: MachineAccessRoleV1 | null = null;
     for (const source of sources ?? contributions(row)) if (source.accountIds.includes(actorAccountId)) {

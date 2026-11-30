@@ -995,6 +995,8 @@ export function machineLiveStreamRelayHandler(
             };
             let admissionCancelled = false;
             let releaseAdmissionAccessLoss: (() => void) | undefined;
+            let releaseViewerDisconnect: (() => void) | undefined;
+            let viewerDisconnected = false;
             const admission = (async () => {
                 if (
                     startRequest.routeKind !== 'server_relay'
@@ -1026,7 +1028,7 @@ export function machineLiveStreamRelayHandler(
                 if (authorizationPayload.v === 2 && !sessionBrowserAccess) {
                     // Access loss can arrive while admission awaits network or storage boundaries.
                     releaseAdmissionAccessLoss = eventRouter.onMachineAccessLoss(input => {
-                        if (admissionCancelled || input.accountId !== authorizationPayload.viewerAccountId
+                        if (admissionCancelled || viewerDisconnected || input.accountId !== authorizationPayload.viewerAccountId
                             || input.machineId !== envelope.sourceMachineId) return;
                         admissionCancelled = true;
                         socket.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, createControlEnvelope(envelope, {
@@ -1039,6 +1041,7 @@ export function machineLiveStreamRelayHandler(
                         accountId: authorizationPayload.v === 2 ? authorizationPayload.viewerAccountId : userId,
                         socketId: viewerSocketId,
                     };
+                    const localViewer = socket.nsp?.sockets.get(viewer.socketId);
                     if (sessionBrowserAccess) viewerSessionAuthentication = await ctx.readViewerSessionAuthentication?.(viewer) ?? null;
                     const viewerOwned = sessionBrowserAccess ? viewerSessionAuthentication !== null
                         : await ctx.verifyViewerSocketOwnership?.(viewer);
@@ -1051,6 +1054,19 @@ export function machineLiveStreamRelayHandler(
                         });
                         refuseStart('viewer_socket_not_owned');
                         return;
+                    }
+                    if (localViewer) {
+                        // This exact socket may close while START awaits storage or credential checks.
+                        const onViewerDisconnect = () => {
+                            if (viewerDisconnected || disconnected) return;
+                            viewerDisconnected = true;
+                            if (admissionCancelled) return;
+                            verifiedViewerSocketId = '';
+                            refuseStart('viewer_disconnected');
+                        };
+                        if (!localViewer.connected) { onViewerDisconnect(); return; }
+                        localViewer.once('disconnect', onViewerDisconnect);
+                        releaseViewerDisconnect = () => localViewer.off('disconnect', onViewerDisconnect);
                     }
                     verifiedViewerSocketId = viewerSocketId;
                 }
@@ -1092,12 +1108,13 @@ export function machineLiveStreamRelayHandler(
                         encryptionMode = session?.encryptionMode === 'plain' || session?.encryptionMode === 'e2ee' ? session.encryptionMode : null;
                     } else encryptionMode = await ctx.resolveAccountEncryptionMode?.() ?? null;
                 } catch { /* Fail closed. */ }
-                if (disconnected) return;
+                if (disconnected || viewerDisconnected) return;
                 if (encryptionMode !== 'plain' && encryptionMode !== 'e2ee') {
                     refuseStart('stream_encryption_mode_unavailable');
                     return;
                 }
                 const installations = await readCurrentInstallations(envelope.sourceMachineId, envelope.targetMachineId, streamStateByKey.get(streamKey));
+                if (viewerDisconnected) return;
                 if (!installations || disconnected || admissionCancelled || (authorizationPayload.v === 2
                     && installations.sourceMachineInstallationId !== authorizationPayload.sourceMachineInstallationId)) {
                     refuseStart('machine_unavailable');
@@ -1110,6 +1127,7 @@ export function machineLiveStreamRelayHandler(
                     const decision = await resolveSessionAccessForOperation(db, { accountId: sessionBrowserAccess.actorAccountId,
                         sessionId: sessionBrowserAccess.sessionId, authentication: viewerSessionAuthentication,
                         capability: sessionBrowserAccess.effectiveAccess.capabilities.submitAgentInput ? 'submitAgentInput' : 'readTranscript' });
+                    if (viewerDisconnected) return;
                     if (decision.status !== 'allowed') { refuseStart('capture_source_denied'); return; }
                     if (disconnected) return;
                 }
@@ -1212,7 +1230,10 @@ export function machineLiveStreamRelayHandler(
                     });
                 }
             })();
-            return admission.finally(() => { releaseAdmissionAccessLoss?.(); });
+            return admission.finally(() => {
+                releaseAdmissionAccessLoss?.();
+                releaseViewerDisconnect?.();
+            });
         }
 
         if (envelope.message.kind === 'renew') {

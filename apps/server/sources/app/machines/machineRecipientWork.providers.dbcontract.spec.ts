@@ -105,7 +105,23 @@ describe.skipIf(provider === 'mysql')('Machine recipient work (real provider)', 
             pointReads: reads.filter(read => read === 'machine.findUnique').length,
         }));
         expect(reads).not.toContain('machine.findUnique');
-        expect(reads).toHaveLength(3);
+        // Role and custody are model reads. Audience is acquired separately in one raw set query.
+        expect(reads).toEqual(['machine.findMany', 'machine.findMany']);
+    });
+
+    it('answers pending work without verifying or projecting three unwrapped recipients', async () => {
+        const { owner, machine } = await fixture();
+        const recipients = await Promise.all([account(), account(), account()]);
+        await db.machineGrant.createMany({ data: recipients.map(recipient => ({ principalKind: 'account',
+            machineId: machine.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id })) });
+        const verify = vi.spyOn(bindingCrypto, 'verifyAccountContentKeyBindingV1');
+        try {
+            const openings = await inTx(tx => access.readAccessibleMachineOpeningsInTx(tx, {
+                actorAccountId: owner.id, machineIds: [machine.id], includeRecipientWork: true,
+            }));
+            expect(openings.get(machine.id)).toMatchObject({ recipientWorkPending: true, recipientWorkCursor: 0 });
+            expect(verify).toHaveBeenCalledTimes(0);
+        } finally { verify.mockRestore(); }
     });
 
     it('reuses only cryptographic verification across recipient work reads', async () => {

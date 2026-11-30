@@ -3151,6 +3151,61 @@ describe('machineLiveStreamRelayHandler', () => {
     }));
   });
 
+  it('relays one frame to a live viewer and none when the viewer disconnects during admission', async () => {
+    const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
+    const { EventEmitter } = await import('node:events');
+    const emit = vi.fn();
+    const localViewer = Object.assign(new EventEmitter(), { connected: true });
+    const source = Object.assign(createFakeSocket({ id: 'source-socket' }), {
+      nsp: { sockets: new Map([['viewer-socket-1', localViewer]]) },
+    });
+    source.data = { clientType: 'machine-scoped', machineId: 'machine-source',
+      verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID };
+    const viewer = createFakeSocket({ emit: vi.fn(), id: 'viewer-socket-1' });
+    viewer.data = { clientType: 'user-scoped' };
+    const modeStarted = Promise.withResolvers<void>();
+    const pendingMode = Promise.withResolvers<'plain'>();
+    let holdMode = false;
+    const ctx = {
+      io: { to: () => ({ emit }) },
+      resolveAccountEncryptionMode: async (): Promise<'plain'> => {
+        if (!holdMode) return 'plain';
+        modeStarted.resolve();
+        return pendingMode.promise;
+      },
+      serverRoutedLiveStreamEnabled: true,
+      relayCaps,
+      relayAuthorizationTrustRoots,
+      verifyViewerSocketOwnership: verifyUserOneViewerSocketOwnership,
+      nowMs: () => 1_000,
+    };
+    machineLiveStreamRelayHandler('user-1', source as unknown as LiveStreamRelaySocket, ctx);
+    machineLiveStreamRelayHandler('user-1', viewer as unknown as LiveStreamRelaySocket, ctx);
+    const send = getSocketHandler(source, MACHINE_LIVE_STREAM_SOCKET_EVENT);
+    const sendFrame = (streamId: string) => send({
+      v: 1, sourceMachineId: 'machine-source', targetMachineId: 'machine-target', viewerSocketId: viewer.id,
+      message: { kind: 'frame', frame: frame({ streamId }) },
+    });
+
+    await send(viewerStartMessage(viewer.id, 'stream_1'));
+    await sendFrame('stream_1');
+    expect(emittedFrames(emit).map(frame => frame.streamId)).toEqual(['stream_1']);
+
+    holdMode = true;
+    const admitting = send(viewerStartMessage(viewer.id, 'stream_2'));
+    await modeStarted.promise;
+    localViewer.connected = false;
+    localViewer.emit('disconnect');
+    getSocketHandler(viewer, 'disconnect')();
+    pendingMode.resolve('plain');
+    await admitting;
+    await sendFrame('stream_2');
+    expect(emittedFrames(emit).map(frame => frame.streamId)).toEqual(['stream_1']);
+    expect(source.emit).toHaveBeenCalledWith(MACHINE_LIVE_STREAM_SOCKET_EVENT, expect.objectContaining({
+      message: { kind: 'control', control: expect.objectContaining({ kind: 'stop', streamId: 'stream_2', reasonCode: 'viewer_disconnected' }) },
+    }));
+  });
+
   it('notifies the minted viewer socket when the source machine disconnects', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
     const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();

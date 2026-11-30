@@ -16,6 +16,7 @@ import {
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { db } from '@/storage/db';
+import { eventRouter } from '@/app/events/eventRouter';
 import * as inTxModule from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -41,12 +42,12 @@ import { registerMachineSessionMessageReplyRoutes } from './registerMachineSessi
 
 function countModels<T>(run: () => Promise<T>): Promise<{
     value: T;
-    requests: Array<{ model: string | undefined; action: string }>;
+    requests: Array<{ model: string | undefined; action: string; args: unknown }>;
 }> {
-    const requests: Array<{ model: string | undefined; action: string }> = [];
+    const requests: Array<{ model: string | undefined; action: string; args: unknown }> = [];
     const stop = observeSqliteRequests({
         before: request => {
-            requests.push({ model: request.model, action: request.action });
+            requests.push({ model: request.model, action: request.action, args: request.args });
         },
     });
     return run().then(
@@ -318,6 +319,7 @@ describe('Machines Server Wave 2 Perf & DB Waterfall Cost Contracts (SQLite)', (
         const stateHandler = handlers.get('machine-update-state')!;
         const metadataHandler = handlers.get('machine-update-metadata')!;
 
+        const emitUpdate = vi.spyOn(eventRouter, 'emitUpdate');
         // Unchanged state: 1 Machine read
         const unchanged = await countModels(() => new Promise<any>(resolve => {
             void stateHandler({
@@ -328,7 +330,23 @@ describe('Machines Server Wave 2 Perf & DB Waterfall Cost Contracts (SQLite)', (
             }, resolve);
         }));
         expect(unchanged.value).toMatchObject({ result: 'success', version: 1 });
-        expect(unchanged.requests.filter(r => r.model === 'Machine' && r.action.startsWith('find'))).toHaveLength(1);
+        const stateReads = unchanged.requests.filter(r => r.model === 'Machine' && r.action.startsWith('find'));
+        expect(stateReads).toHaveLength(1);
+        expect(stateReads[0]?.args).toMatchObject({ select: { id: true, metadata: true, daemonState: true,
+            dataEncryptionKey: true, installationId: true } });
+        expect.soft(stateReads[0]?.args).not.toHaveProperty('select.grants');
+        expect.soft(stateReads[0]?.args).not.toHaveProperty('select.operationProtocolCapabilities');
+
+        const sameStateInDifferentOrder = encodePlainMachineStoredContent({
+            startedAt: 1000, httpPort: 3000, pid: 1234, status: 'running',
+        });
+        expect(sameStateInDifferentOrder).not.toBe(initialState);
+        const equivalent = await new Promise(resolve => {
+            void stateHandler({ machineId: machine.id, daemonState: sameStateInDifferentOrder,
+                expectedVersion: 1, expectedDataEncryptionKey: plainKeyB64 }, resolve);
+        });
+        expect(emitUpdate.mock.calls.filter(([update]) => update.payload.body.t === 'update-machine')).toHaveLength(0);
+        expect(equivalent).toMatchObject({ result: 'success', version: 1 });
 
         // Changed state on standalone machine: <= 2 Machine reads (down from 5)
         const changed = await countModels(() => new Promise<any>(resolve => {
@@ -341,6 +359,8 @@ describe('Machines Server Wave 2 Perf & DB Waterfall Cost Contracts (SQLite)', (
         }));
         expect(changed.value).toMatchObject({ result: 'success', version: 2 });
         expect(changed.requests.filter(r => r.model === 'Machine' && r.action.startsWith('find')).length).toBeLessThanOrEqual(2);
+
+        expect(emitUpdate.mock.calls.filter(([update]) => update.payload.body.t === 'update-machine')).toHaveLength(1);
 
         // Metadata update on standalone machine: <= 2 Machine reads (down from 4; 1 lock audience + 1 facts)
         const metaUpdated = await countModels(() => new Promise<any>(resolve => {
@@ -531,6 +551,35 @@ describe('Machines Server Wave 2 Perf & DB Waterfall Cost Contracts (SQLite)', (
         } finally {
             await app.close();
         }
+    });
+
+    it('opens Machine census rows without selecting internal sign-in or plugin materialization facts', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'census-host' }),
+            dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+        } });
+        const app = createAuthenticatedTestApp();
+        machinesRoutes(app);
+        await app.ready();
+        try {
+            const measured = await countModels(() => app.inject({ method: 'GET', url: '/v1/machines', headers: {
+                'x-test-user-id': owner.id,
+                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            } }));
+            expect(measured.value.statusCode).toBe(200);
+            expect(measured.value.json()).toEqual([expect.objectContaining({ id: machine.id, metadata: machine.metadata })]);
+            const openings = measured.requests.filter(request => {
+                if (request.model !== 'Machine' || request.action !== 'findMany') return false;
+                const args = request.args as { select?: { metadata?: boolean }; include?: unknown };
+                return args.include !== undefined || args.select?.metadata === true;
+            });
+            expect(openings).toHaveLength(1);
+            expect(openings[0]?.args).toMatchObject({ select: { metadata: true, daemonState: true, dataEncryptionKey: true } });
+            expect(openings[0]?.args).not.toMatchObject({ select: { signInId: true } });
+            expect(openings[0]?.args).not.toMatchObject({ select: { pluginMaterializationRevision: true } });
+        } finally { await app.close(); }
     });
 
     it('SRV-3: POST /v1/machines avoids duplicate registration lock acquisition and child===null access lookup', async () => {

@@ -1,9 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Socket } from 'socket.io';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { MachineUpdateStateRequestSchema, type MachineUpdateStateResponse } from '@happier-dev/protocol/machines/metadataUpdate';
-import { machineUpdateMatchesStoredMode, machineStoredContentMatchesAccountMode } from '@happier-dev/protocol/machines/machineStoredContent';
-import { readMachineAdmissionFactsInTx, resolveMachineAdmissionFromFactsInTx, resolveMachineAccessForActorsInTx } from '@/app/machines/machineAccess';
+import { decodePlainMachineStoredContent, machineUpdateMatchesStoredMode } from '@happier-dev/protocol/machines/machineStoredContent';
+import { readDaemonStatePublicationMachineInTx, resolveMachineAccessForActorsInTx } from '@/app/machines/machineAccess';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { recordMachineAliveInTx } from '@/app/presence/presenceRecorder';
 import { readMachineDevcontainerChildInTx } from '@/app/machines/managed/managedRows';
@@ -40,24 +41,11 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
             }
             const response = (value: MachineUpdateStateResponse) => ({ kind: 'response' as const, value });
             const readContent = async (tx: Tx) => {
-                const machine = await readMachineAdmissionFactsInTx(tx, { actorAccountId: userId, machineId });
-                const admission = await resolveMachineAdmissionFromFactsInTx(tx, machine, { actorAccountId: userId, machineId });
-                if (!machine
-                    || admission.kind !== 'admitted'
-                    || admission.custodianAccountId !== userId
-                    || !hasCurrentMachineSocketInstallation(socket, admission.installationId)) {
+                const publication = await readDaemonStatePublicationMachineInTx(tx, { actorAccountId: userId, machineId });
+                if (!publication || !hasCurrentMachineSocketInstallation(socket, publication.machine.installationId)) {
                     return response({ result: 'error', message: 'Forbidden' });
                 }
-                const machineState = classifyMachineAvailabilityState(machine);
-                if (machineState === "revoked") {
-                    return response({ result: 'error', message: 'Machine revoked' });
-                }
-                if (machineState === "replaced") {
-                    return response({ result: 'error', message: 'Machine replaced' });
-                }
-                if (!hasCurrentMachineSocketInstallation(socket, machine.installationId)) {
-                    return response({ result: 'error', message: 'Machine installation changed' });
-                }
+                const { machine, encryptionMode } = publication;
                 if (encodedMachineEnvelope(machine.dataEncryptionKey) !== expectedDataEncryptionKey) {
                     return response({ result: 'key-mismatch' });
                 }
@@ -70,20 +58,17 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                     return response(upgradeRequired);
                 }
                 if (!machineUpdateMatchesStoredMode({ dataEncryptionKey: machine.dataEncryptionKey, daemonState })
-                    || !machineStoredContentMatchesAccountMode({
-                    mode: admission.encryptionMode,
-                    metadata: machine.metadata,
-                    daemonState,
-                    dataEncryptionKey: machine.dataEncryptionKey,
-                    storedRead: true,
-                }) || (admission.encryptionMode === 'plain' && !isSafePlainMachinePublication({ daemonState }))) {
+                    || (encryptionMode === 'plain' && !isSafePlainMachinePublication({ daemonState }))) {
                     return response({ result: 'error', message: 'Invalid parameters' });
                 }
 
                 if (machine.daemonStateVersion !== expectedVersion) {
                     return response({ result: 'version-mismatch', version: machine.daemonStateVersion, daemonState: machine.daemonState });
                 }
-                return { kind: machine.daemonState === daemonState ? 'unchanged' as const : 'change_required' as const, machine };
+                const unchanged = machine.daemonState === daemonState
+                    || (encryptionMode === 'plain' && machine.daemonState !== null && isDeepStrictEqual(
+                        decodePlainMachineStoredContent(machine.daemonState), decodePlainMachineStoredContent(daemonState)));
+                return { kind: unchanged ? 'unchanged' as const : 'change_required' as const, machine };
             };
             const acknowledgeRead = (tx: Tx, current: Awaited<ReturnType<typeof readContent>>) => {
                 afterTx(tx, () => callback?.(current.kind === 'response' ? current.value
@@ -162,7 +147,7 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                     accountChanges: publications };
             };
             const presence = await inTx(async tx => {
-                // Rejected/stale CAS requests and exact equal encoded content
+                // Rejected/stale CAS requests and unchanged content
                 // need no publication fence, content write or liveness update.
                 const observed = await readContent(tx);
                 if (observed.kind !== 'change_required') {

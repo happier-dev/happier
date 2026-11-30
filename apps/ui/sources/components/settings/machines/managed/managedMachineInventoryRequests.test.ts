@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { ManagedListInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -174,6 +174,19 @@ it('shares one active/archive inventory and ignores unrelated socket and consume
         const exactReads = () => homes.requests.filter(request => request.path === '/v1/machines/managed/actions/get').length;
         const before = { requests: requests(), admissions };
         const previousRows = hook.getCurrent().first.machinesByServerId[serverId];
+        const teamChange = { kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, cursor: 1, changedAt: 0 };
+        const teamPlan = planSyncActionsFromChanges([teamChange]);
+        await act(async () => publishHomeAccountChangeWake(serverId, { t: 'account-change',
+            changeKinds: ['account'], entityIds: [teamChange.entityId] }, 'socket'));
+        await flushHookEffects({ cycles: 30 });
+        const afterWake = { requests: requests(), admissions };
+        await act(async () => publishHomeAccountChange(serverId, [teamChange.entityId], {
+            ...teamPlan, changeKinds: ['account'], feedPageConsumed: true, source: 'socket',
+            managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(teamPlan),
+        }));
+        await flushHookEffects({ cycles: 30 });
+        expect([afterWake, { requests: requests(), admissions }]).toEqual([before, before]);
+        expect(hook.getCurrent().first.machinesByServerId[serverId]).toBe(previousRows);
         for (let index = 0; index < 4; index += 1) {
             await act(async () => publishHomeAccountChange(serverId, ['controller'],
                 { source: 'socket', changeKinds: ['machine'] }));

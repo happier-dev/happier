@@ -132,42 +132,47 @@ async function readMachineAudiencesInTx(tx: Tx, machineIds: readonly string[], c
     return new Map([...audiences].map(([id, audience]) => [id, [...audience].sort()]));
 }
 
-/** Shared by the compact Machine fact and the exact action_required page. */
+/** Whether an exact recipient projection still requires wrapping. */
 export function isMachineRecipientWorkPending(recipient: Recipient): boolean {
     return !recipient.current;
 }
 
-/** One binding/envelope predicate for summary and paged recipient projections. */
-export function projectMachineRecipientWork(account: RecipientReadinessRow, envelope: Readonly<{
+type RecipientEnvelope = Readonly<{
     encryptedDataKey: Uint8Array | null;
     machineOwnerEnvelopeFingerprint: string | null;
     recipientContentPublicKeyFingerprint: string | null;
-}> | null, ownerFingerprint: string | null,
-readiness: AccountRecipientEnvelopeReadiness = deriveAccountRecipientEnvelopeReadinessFromRow(account)): Recipient {
-    const publicFingerprint = readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : null;
-    const current = readiness.status === 'available'
-        && envelope !== null && envelope.machineOwnerEnvelopeFingerprint === ownerFingerprint
-        && envelope.recipientContentPublicKeyFingerprint === publicFingerprint
-        && envelope.encryptedDataKey !== null && parseEncryptedDataKeyEnvelopeV1(envelope.encryptedDataKey) !== null;
-    return { recipientAccountId: account.id, contentKey: projectRecipientContentKey(account, readiness),
-        contentPublicKeyFingerprint: publicFingerprint, current,
-        encryptedDataKey: current ? encodeBase64(new Uint8Array(envelope.encryptedDataKey!)) : null,
-        recipientContentPublicKeyFingerprint: current ? envelope.recipientContentPublicKeyFingerprint : null };
+}>;
+
+function currentRecipientEnvelope(envelope: RecipientEnvelope | null, ownerFingerprint: string | null,
+    readReadiness: () => AccountRecipientEnvelopeReadiness): Uint8Array | null {
+    if (!envelope?.encryptedDataKey || envelope.machineOwnerEnvelopeFingerprint !== ownerFingerprint
+        || !parseEncryptedDataKeyEnvelopeV1(envelope.encryptedDataKey)) return null;
+    const readiness = readReadiness();
+    return readiness.status === 'available'
+        && envelope.recipientContentPublicKeyFingerprint === readiness.binding.contentPublicKeyFingerprint
+        ? envelope.encryptedDataKey : null;
 }
 
-/**
- * The Machine access owner supplies only its already-admitted Manage targets.
- * One relational acquisition per portable bind chunk gathers their audience,
- * bindings, tuples and existing recipient-change cursors. No per-Machine query
- * or new cursor/queue is introduced. Policy and signature checks remain in JS.
- */
-export async function readMachineRecipientWorkInTx(tx: Tx, input: Readonly<{
+/** One binding/envelope predicate for summary and paged recipient projections. */
+export function projectMachineRecipientWork(account: RecipientReadinessRow, envelope: RecipientEnvelope | null,
+    ownerFingerprint: string | null,
+    readiness: AccountRecipientEnvelopeReadiness = deriveAccountRecipientEnvelopeReadinessFromRow(account)): Recipient {
+    const publicFingerprint = readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : null;
+    const currentKey = currentRecipientEnvelope(envelope, ownerFingerprint, () => readiness);
+    const current = currentKey !== null;
+    return { recipientAccountId: account.id, contentKey: projectRecipientContentKey(account, readiness),
+        contentPublicKeyFingerprint: publicFingerprint, current,
+        encryptedDataKey: currentKey ? encodeBase64(new Uint8Array(currentKey)) : null,
+        recipientContentPublicKeyFingerprint: current ? publicFingerprint : null };
+}
+
+type RecipientWorkInput = Readonly<{
     actorAccountId: string;
     ownerFingerprints: ReadonlyMap<string, string | null>;
-}>): Promise<ReadonlyMap<string, RecipientWork>> {
-    const result = new Map<string, RecipientWork>();
-    if (input.ownerFingerprints.size === 0) return result;
-    const readinessFor = createAccountRecipientEnvelopeReadinessReadScope();
+}>;
+
+/** Read the audience and current envelope material once per portable bind chunk. */
+async function* readMachineRecipientRowsInTx(tx: Tx, input: RecipientWorkInput) {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     // One binding per selected ID, plus Account and change-kind equalities.
     for (const ids of portableQueryChunks({ values: [...input.ownerFingerprints.keys()], bindingsPerValue: 1, fixedBindings: 2 })) {
@@ -180,8 +185,41 @@ export async function readMachineRecipientWorkInTx(tx: Tx, input: Readonly<{
         LEFT JOIN "Account" a ON a."id" = r."accountId"
         LEFT JOIN "MachineKeyEnvelope" e ON e."machineId" = s."id" AND e."recipientAccountId" = a."id"
         LEFT JOIN "AccountChange" c ON c."entityId" = s."id" AND c."accountId" = ${bind(ids.length + 1)} AND c."kind" = ${bind(ids.length + 2)}`;
-        const rows = await tx.$queryRawUnsafe<RecipientRow[]>(provider === 'mysql' ? sql.replaceAll('"', '`') : sql,
+        yield await tx.$queryRawUnsafe<RecipientRow[]>(provider === 'mysql' ? sql.replaceAll('"', '`') : sql,
             ...ids, input.actorAccountId, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1);
+    }
+}
+
+/** The access owner supplies only admitted Manage targets. One pending recipient answers the summary. */
+export async function readMachineRecipientWorkSummariesInTx(tx: Tx, input: RecipientWorkInput) {
+    const result = new Map<string, { cursor: number; pending: boolean }>();
+    const readinessFor = createAccountRecipientEnvelopeReadinessReadScope();
+    for await (const rows of readMachineRecipientRowsInTx(tx, input)) {
+        const currentByMachine = new Map<string, Set<string>>();
+        for (const row of rows) {
+            let summary = result.get(row.machineId);
+            if (!summary) {
+                summary = { cursor: Number(row.cursor ?? 0), pending: false };
+                result.set(row.machineId, summary);
+            }
+            if (summary.pending || !isEffectiveAudienceRecipient(row)) continue;
+            const current = currentByMachine.get(row.machineId) ?? new Set<string>();
+            if (current.has(row.id)) continue;
+            summary.pending = currentRecipientEnvelope(row, input.ownerFingerprints.get(row.machineId) ?? null,
+                () => readinessFor(row)) === null;
+            if (!summary.pending) {
+                current.add(row.id);
+                currentByMachine.set(row.machineId, current);
+            }
+        }
+    }
+    return result;
+}
+
+export async function readMachineRecipientWorkInTx(tx: Tx, input: RecipientWorkInput): Promise<ReadonlyMap<string, RecipientWork>> {
+    const result = new Map<string, RecipientWork>();
+    const readinessFor = createAccountRecipientEnvelopeReadinessReadScope();
+    for await (const rows of readMachineRecipientRowsInTx(tx, input)) {
         const seen = new Map<string, Set<string>>();
         for (const row of rows) {
             let work = result.get(row.machineId);

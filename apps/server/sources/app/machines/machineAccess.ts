@@ -1,7 +1,7 @@
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { ApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isDeepStrictEqual } from 'node:util';
-import type { Machine, MachineKeyEnvelope, Prisma } from '@prisma/client';
+import type { MachineKeyEnvelope, Prisma } from '@prisma/client';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { decodePlainMachineStoredContent, machineStoredContentMatchesAccountMode } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -39,9 +39,9 @@ import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from '@
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { captureMachineAccessImpactsInTx, applyMachineAccessImpactsWithPostStateInTx } from './machineAccessEffects';
 import { isMachineOperationSupportedForRequester, type MachineOperationRequesterContext } from './machineOperationSupport';
-import { isMachineRecipientWorkPending, projectMachineRecipientWork, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx } from './machineRecipientWork';
+import { isMachineRecipientWorkPending, projectMachineRecipientWork, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx, readMachineRecipientWorkSummariesInTx } from './machineRecipientWork';
 import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
-import { MACHINE_PERMISSION_FACTS_SELECT, machineGrantRelationsSelect, contributions, readMachineRoleGraphInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests } from './machineRole';
+import { MACHINE_PERMISSION_FACTS_SELECT, machineGrantRelationsSelect, contributions, readMachineRoleGraphInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole } from './machineRole';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
@@ -88,16 +88,24 @@ export function buildMachineAdmissionFactsSelect(actorAccountId: string) {
     return { ...MACHINE_RESOURCE_FACTS_SELECT, ...machineAccessGrantRelationsSelect(actorAccountId) } as const;
 }
 
-const MACHINE_OPENING_BASE_INCLUDE = {
+const MACHINE_OPENING_BASE_SELECT = {
+    ...MACHINE_RESOURCE_FACTS_SELECT,
     managedResource: true,
-    account: MACHINE_RESOURCE_FACTS_SELECT.account,
+    runnerContentKeyBinding: true,
+    installationPublicKey: true,
+    contentPublicKeyFingerprint: true,
+    replacedAt: true,
+    replacementReason: true,
+    replacementSource: true,
+    replacementActorUserId: true,
+    seq: true,
+    presenceTransitions: true,
+    createdAt: true,
+    updatedAt: true,
+    deploymentAppDeploymentId: true,
 } as const;
-const MACHINE_OPENING_INCLUDE = {
-    ...MACHINE_OPENING_BASE_INCLUDE,
-    grants: MACHINE_ACCESS_FACTS_SELECT.grants,
-} as const;
-type MachineOpeningBaseRow = Prisma.MachineGetPayload<{ include: typeof MACHINE_OPENING_BASE_INCLUDE }>;
-type MachineOpeningStorageRow = Prisma.MachineGetPayload<{ include: typeof MACHINE_OPENING_INCLUDE }>;
+type MachineOpeningBaseRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_OPENING_BASE_SELECT }>;
+type MachineOpeningStorageRow = MachineOpeningBaseRow & Pick<MachineAdmissionFacts, 'grants'>;
 type MachineOpeningRow = MachineOpeningStorageRow & ReturnType<typeof projectResourceGrantRows<MachineOpeningStorageRow['grants'][number]>>;
 
 async function readFactsInTx(tx: Tx, machineId: string, actorAccountId?: string) {
@@ -264,7 +272,7 @@ export async function countScopedTeamMachinesInTx(tx: Tx, params: Readonly<{
     return { ok: true, count };
 }
 
-function resourceMode(row: MachineFacts): 'plain' | 'e2ee' | null {
+function resourceMode(row: Readonly<{ account: Parameters<typeof resolveEffectiveAccountEncryptionModeFromAccountRow>[0] }>): 'plain' | 'e2ee' | null {
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
     return mode.status === 'ready' ? mode.mode : null;
 }
@@ -275,6 +283,31 @@ export function resourceContentMatchesMode(row: Pick<MachineFacts, 'metadata' | 
         dataEncryptionKey: row.dataEncryptionKey,
     }) && (mode === 'plain' || row.dataEncryptionKey === null || parseEncryptedDataKeyEnvelopeV1(row.dataEncryptionKey) !== null);
 }
+const DAEMON_STATE_PUBLICATION_SELECT = {
+    id: true, accountId: true, kind: true, active: true, lastActiveAt: true,
+    installationId: true, revokedAt: true, replacedByMachineId: true,
+    metadata: true, metadataVersion: true, daemonState: true, daemonStateVersion: true, dataEncryptionKey: true,
+    account: { select: { status: true, encryptionMode: true } },
+} as const;
+
+/** A publishing daemon must own the Machine. Active custody already grants Manage. */
+export async function readDaemonStatePublicationMachineInTx(tx: Tx, input: MachineActor) {
+    const machine = await tx.machine.findUnique({
+        where: { id: input.machineId, accountId: input.actorAccountId },
+        select: withMachineContentSelect(DAEMON_STATE_PUBLICATION_SELECT),
+    }).then(decodeMachineStoredContent);
+    if (!machine || !machine.installationId || classifyMachineAvailabilityState(machine) !== 'available') return null;
+    const encryptionMode = resourceMode(machine);
+    if (!encryptionMode || !resourceContentMatchesMode(machine, encryptionMode)) return null;
+    if (readMachineCustodianRole(machine, input.actorAccountId)) return { machine, encryptionMode };
+
+    // An Account without direct Manage can still have an inherited role on a managed guest.
+    const facts = await readMachineAdmissionFactsInTx(tx, input);
+    if (!facts || facts.accountId !== input.actorAccountId) return null;
+    const admission = await resolveMachineAdmissionFromFactsInTx(tx, facts, input);
+    return admission.kind === 'admitted' ? { machine: facts, encryptionMode: admission.encryptionMode } : null;
+}
+
 function safePlainContent(row: MachineFacts): boolean {
     try {
         return isMachinePublishedContentSafeV1({ metadata: decodePlainMachineStoredContent(row.metadata),
@@ -506,7 +539,7 @@ async function readMachineFactsInTx(tx: Tx, actorAccountId: string, machineIds: 
 }
 
 interface AccessibleMachineOpening {
-    machine: Machine & Pick<MachineOpeningRow, 'managedResource'> & Pick<MachineSerializationRow, 'managedWakeAvailability'>;
+    machine: MachineOpeningBaseRow & Pick<MachineSerializationRow, 'managedWakeAvailability'>;
     access: AccessibleMachineAccessV1;
     owned: boolean;
     callerDataEncryptionKey: Uint8Array<ArrayBuffer> | null;
@@ -543,7 +576,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
         fixedBindings: input.discovery?.persistentOnly ? 4 : 3 })) {
         baseRows.push(...await tx.machine.findMany({
             where: { id: { in: [...ids] }, ...discoveryWhere },
-            include: MACHINE_OPENING_BASE_INCLUDE,
+            select: withMachineContentSelect(MACHINE_OPENING_BASE_SELECT),
         }).then(decodeMachineStoredContent));
     }
     const foreignIds = input.admission
@@ -572,7 +605,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
                 fixedBindings: input.discovery?.persistentOnly ? 16 : 15 })) {
                 const foreignRows = await tx.machine.findMany({
                     where: { id: { in: [...ids] }, ...discoveryWhere },
-                    include: { ...MACHINE_OPENING_INCLUDE, grants: actorFacts.grants },
+                    select: withMachineContentSelect({ ...MACHINE_OPENING_BASE_SELECT, grants: actorFacts.grants }),
                 }).then(decodeMachineStoredContent);
                 for (const foreignRow of foreignRows) fallbackForeignById.set(foreignRow.id, foreignRow);
             }
@@ -616,12 +649,12 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
         && opening.access.resourceMode === 'e2ee' && opening.access.accessState === 'ready'
         && classifyMachineAvailabilityState(opening.machine) === 'available') : [];
     if (managed.length > 0) {
-        const recipientWork = await readMachineRecipientWorkInTx(tx, { actorAccountId: input.actorAccountId,
+        const recipientWork = await readMachineRecipientWorkSummariesInTx(tx, { actorAccountId: input.actorAccountId,
             ownerFingerprints: new Map(managed.map(({ machine }) => [machine.id, machine.dataEncryptionKey
                 ? computeMachineOwnerEnvelopeFingerprintV1(machine.dataEncryptionKey) : null])) });
         for (const opening of managed) {
             const work = recipientWork.get(opening.machine.id);
-            opening.recipientWorkPending = work?.recipients.some(isMachineRecipientWorkPending) ?? false;
+            opening.recipientWorkPending = work?.pending ?? false;
             opening.recipientWorkCursor = work?.cursor ?? 0;
         }
     }

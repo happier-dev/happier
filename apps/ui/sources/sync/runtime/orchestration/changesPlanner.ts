@@ -790,8 +790,10 @@ export function planSyncActionsFromChanges(
                 if (!isProviderAccountUsageChangeEntityIdV1(change.entityId)) {
                     machineResourcesAffect = true;
                 }
-                if (change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
-                    || change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1) managedMachineInventoryAffect = true;
+                // Team membership writes publish the affected Machines through
+                // machineRecipientAccess. The roster wake also covers Team changes
+                // that leave Machine access and managed inventory untouched.
+                if (change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1) managedMachineInventoryAffect = true;
                 // Team and Group membership are also authorization inputs for
                 // shared Saved Secrets, so retire material at this same wake
                 // and let the catalog owner re-observe current grants.
