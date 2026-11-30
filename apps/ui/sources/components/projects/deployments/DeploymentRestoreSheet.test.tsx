@@ -136,10 +136,11 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'pos
     ownership: { environmentId, prefix: 'app' },
     retention: { kind: 'keepEverything' },
   } satisfies NonNullable<DeploymentEnvironmentContentV1['backup']>;
-  const base = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+  const baseHeader = createDeploymentReceiptHeaderV1({
     id: 'deployment-a', environmentId, targetLinkId: 'target-link',
     contentArtifactId: 'restore-serving-receipt-content', state: 'succeeded',
-  }) });
+  });
+  const base = createDeploymentReceiptDetailV1({ deployment: { ...baseHeader, contentArtifactId: 'restore-serving-receipt-content' } });
   const content = DeploymentOwnServerContentV1Schema.parse({
     ...base.content,
     ownServer: {

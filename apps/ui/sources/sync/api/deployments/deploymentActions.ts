@@ -104,7 +104,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext):
             Promise<Readonly<{ ok: true; machineId: string }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
     }> {
-    const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
+    const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
     async function machine(actionId: DeploymentTransportActionIdV1 | typeof DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 | typeof DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 | 'deployments.prepare',
         input: DeploymentActionInputV1 | DeploymentTemplateInstantiateInputV1 | DeploymentMoveToRepositoryInputV1 | DeploymentPrepareInputV1,
         context: ActionExecutorContext, machineId: string) {
@@ -153,9 +153,9 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
             ...(response.failure.details === undefined ? {} : { details: response.failure.details }) };
         return response.value;
     }
-    const readEnvironmentController = async ({ serverId, environmentId }: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext): Promise<Readonly<{ ok: true; machineId: string }> | ActionExecuteFailure> => {
+    const readEnvironmentController = async ({ serverId, environmentId }: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext) => {
         const read = await storage('deployments.environments.get', { serverId, environmentId }, context);
-        if (isDeploymentActionFailure(read)) return read;
+        if (isDeploymentActionFailure(read)) return failure(read.errorCode);
         const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
         return current.ok ? { ok: true as const, machineId: current.environment.controllerMachineId } : failure(current.error);
     };

@@ -71,10 +71,11 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
   // Two successful deploys, with the older release selected and kept for rollback.
   const serving = createDeploymentReceiptDetailV1();
   if (serving.content.sourceIntent.kind !== 'repository') throw new Error('Expected a repository deployment');
-  const retained = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+  const retainedHeader = createDeploymentReceiptHeaderV1({
     id: 'retained-release', requestKey: 'retained-deploy-press', actionOperationId: 'retained-deploy-operation',
     contentArtifactId: 'retained-deploy-content', requestedAtMs: 900, startedAtMs: 901, settledAtMs: 902,
-  }), content: { ...serving.content, sourceIntent: { ...serving.content.sourceIntent, sha: 'b'.repeat(40) } } });
+  });
+  const retained = createDeploymentReceiptDetailV1({ deployment: { ...retainedHeader, contentArtifactId: 'retained-deploy-content' }, content: { ...serving.content, sourceIntent: { ...serving.content.sourceIntent, sha: 'b'.repeat(40) } } });
   const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: environment.projectSourceId }, transport: {
     listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
     readEnvironment: async () => ({ ok: true, value: detail }),

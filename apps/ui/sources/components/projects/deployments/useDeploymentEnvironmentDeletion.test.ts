@@ -261,7 +261,8 @@ describe('Environment deletion client over the Action owner', () => {
 
     it('keeps deployment_in_progress as a deletion refusal without observing an unrelated receipt', async () => {
         const f = await setup();
-        const initial = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ state: 'running', operation: 'deploy' }) });
+        const initialHeader = createDeploymentReceiptHeaderV1({ state: 'running', operation: 'deploy' });
+        const initial = createDeploymentReceiptDetailV1({ deployment: { ...initialHeader, contentArtifactId: initialHeader.contentArtifactId ?? 'artifact-receipt' } });
         const deploymentId = initial.deployment.id;
         let observed = initial;
         let reads = 0;

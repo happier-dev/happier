@@ -54,5 +54,7 @@ export function deploymentVariableFactTitle(
       return t('projects.deployments.factEnvironmentName');
     case 'domainUrl':
       return t('projects.deployments.factDomainUrl');
+    case 'telemetryEndpoint':
+      return t('projects.deployments.review.telemetryCollector');
   }
 }

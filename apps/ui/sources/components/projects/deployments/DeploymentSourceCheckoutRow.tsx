@@ -73,7 +73,7 @@ export function DeploymentSourceCheckoutRow(
         }
       />
     );
-  const machine = machineNames[checkout.machineId];
+  const machine = checkout.machineId ? machineNames[checkout.machineId] : undefined;
   return (
     <Item
       testID={props.testID}

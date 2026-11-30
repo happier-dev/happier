@@ -62,7 +62,7 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
       const checkTarget = current.ok && buildDeployHostCheckTargetV1(current.plan, target);
       const observed = checkTarget ? await readPlan(checkTarget) : current;
       if (!observed.ok) settle(observed);
-      else settle(current, readDeployHostReadiness(observed.plan, machineId));
+      else settle(current, machineId ? readDeployHostReadiness(observed.plan, machineId) : 'unknown');
     }
     void observe().catch(error => settle(readHostReadinessFailure(error)));
     return () => { controller.abort(); reviewController.current?.abort(); };

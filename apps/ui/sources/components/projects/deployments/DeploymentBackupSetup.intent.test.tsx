@@ -22,7 +22,7 @@ afterEach(standardCleanup);
 type DestinationIntent = NonNullable<Extract<DeploymentPreviewDataSelectionV1, { kind: 'template' }>['destinationBackup']>;
 
 it('authors backup destination intent with exact Saved Secret references and no Configure, Test or Initialize effect', async () => {
-  const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   const declared = PLUGIN_MANIFEST.contributes.backupDestinations?.find(entry => entry.id === 'local');
   const definition = declared ? BackupDestinationContributionV1Schema.parse(declared) : undefined;
   if (!definition) throw new Error('Expected canonical local backup destination');

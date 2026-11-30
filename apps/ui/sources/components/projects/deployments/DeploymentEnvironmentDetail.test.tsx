@@ -15,6 +15,11 @@ import {
   createDeploymentReceiptHeaderV1,
   createDeploymentSecretVariableBindingV1,
 } from '@happier-dev/deployment-protocol/testing/v1';
+
+function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0]) {
+  const header = createDeploymentReceiptHeaderV1(overrides);
+  return { ...header, contentArtifactId: header.contentArtifactId ?? 'artifact-receipt' };
+}
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { act, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
@@ -187,7 +192,7 @@ it('opens just the missing Railpack start override in the failed deployment card
   const detail = environmentDetailForHome({ content: { ...base.content,
     definition: { kind: 'repository', ref: 'main', railpack: { root: 'apps/web', port: 3000 } },
   } });
-  const failed = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+  const failed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
     id: 'railpack-failed', targetLinkId: detail.environment.runtimeTargetLinkId!, state: 'failed', operation: 'deploy',
   }) });
   const receipt = { ...failed, content: DeploymentOwnServerContentV1Schema.parse({ ...failed.content,
@@ -226,7 +231,7 @@ it.each([{ phone: false, receiptPage: false, stored: false }, { phone: true, rec
     actionOperationId: intent.actionOperationId, environmentRevision: 1,
     controller: { machineId: base.environment.controllerMachineId, installationId: 'installation-a' } };
   const detail = { ...base, pendingDeployment: { status: 'ready' as const, intent, admission } };
-  const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ state: 'running' }) });
+  const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ state: 'running' }) });
   const { controller } = controllerFor({ detail, receipt });
   const screen = await renderScreen(receiptPage
     ? <DeploymentReceiptDetail controller={controller} environmentId={detail.environment.id} deploymentId={receipt.deployment.id}
@@ -240,7 +245,7 @@ it.each([{ phone: false, receiptPage: false, stored: false }, { phone: true, rec
     await waitForContent(screen, 'project-deployments.environment.pending');
     const text = screen.getTextContent();
     if (intent.sourceIntent.kind === 'repository') expect(text).toContain(intent.sourceIntent.sha);
-    else {
+    else if (intent.sourceIntent.kind === 'stored') {
       expect(text).toContain(String(intent.sourceIntent.contentRevision));
       expect(text).toContain(intent.sourceIntent.composeDigest);
     }
@@ -617,7 +622,7 @@ it.each(['manager', 'deployer', 'reader'] as const)(
         inputs: { ...request.inputs, sha, requestKey: 'push-1' },
       }, leaf.id, 'run'));
       const deploymentAction = vi.fn<NonNullable<import('@happier-dev/protocol/actions').ActionExecutorDeps['deploymentAction']>>()
-        .mockResolvedValue({ ok: false, error: 'deployment_image_unavailable' });
+        .mockResolvedValue({ ok: false, errorCode: 'deployment_image_unavailable', error: 'deployment_image_unavailable' });
       const result = await executeDeploymentAction(DEPLOYMENT_DEPLOY_ACTION_ID_V1, input, {
         surface: 'agent', authority: 'account_automation', serverId: profileId, serverIdentityId: homeId,
       }, { deploymentAction });
@@ -641,7 +646,7 @@ it('leads the deployed Overview with what runs, then one Definition with one Com
   const detail = environmentDetailForHome({ content: { ...base.content, definition } });
   const servingId = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
   const fixture = createDeploymentReceiptDetailV1();
-  const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: servingId! }), content: { ...fixture.content,
+  const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId! }), content: { ...fixture.content,
     sourceIntent: { ...definition, document: 'services: {app: {image: nginx:1}}', contentRevision: 2, composeDigest: `sha256:${'a'.repeat(64)}` } } });
   const { controller } = controllerFor({ detail, receipt: serving });
   const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
@@ -670,7 +675,7 @@ it('waits for the serving receipt to confirm delivery of managed telemetry befor
   const detail = environmentDetailForHome({ environment: environmentHeaderForHome({ telemetryMachineId: collectorId }) });
   const servingId = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
   if (!servingId) throw new Error('Expected a serving receipt in the fixture');
-  const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
+  const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
   const receipt = createDeferred<Awaited<ReturnType<DeploymentReadTransportV1['readReceipt']>>>();
   const { controller } = controllerFor({ detail, receipt: serving, readReceipt: () => receipt.promise });
   const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
@@ -757,7 +762,7 @@ it.each(['move', 'managed'] as const)('opens the existing database %s review fro
       retention: { kind: 'keepEverything' as const },
     },
   } };
-  const failed = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+  const failed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
     id: 'stateful-refusal', targetLinkId: detail.environment.runtimeTargetLinkId!, state: 'failed',
   }) });
   const receipt = { ...failed, content: DeploymentOwnServerContentV1Schema.parse({ ...failed.content,
@@ -797,7 +802,7 @@ it.each([true, false])('offers Reinstall on this Machine from the read, with wha
   const machineId = runtime.machines[0]!;
   const detail = { ...base, runtimeReinstall: { reason: 'machine_installation_replaced' as const,
     machines: [{ machineId, retiredInstallationId: 'retired-installation', currentInstallationId: 'current-installation' }],
-    available, actionIds: ['deployments.targets.link', 'deployments.bindings.set', 'deployments.deploy'] as const,
+    available, actionIds: ['deployments.targets.link', 'deployments.bindings.set', 'deployments.deploy'] as ['deployments.targets.link', 'deployments.bindings.set', 'deployments.deploy'],
     savedSecrets: { reseal: ['secret-kept'], reenter: ['secret-lost'] } } };
   const { controller } = controllerFor({ detail });
   const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
@@ -840,7 +845,7 @@ it.each(['succeeded', 'refused'] as const)('continues settled Reinstall into ord
     contentRevision: 1, profiles: [], services: ['app'],
   } }, runtimeReinstall: { reason: 'machine_installation_replaced' as const,
     machines: [{ machineId, retiredInstallationId: runtime.members[0]!.installationId, currentInstallationId: installationId }],
-    available: true, actionIds: ['deployments.targets.link', 'deployments.bindings.set', 'deployments.deploy'] as const,
+    available: true, actionIds: ['deployments.targets.link', 'deployments.bindings.set', 'deployments.deploy'] as ['deployments.targets.link', 'deployments.bindings.set', 'deployments.deploy'],
     savedSecrets: { reseal: [], reenter: [] } } };
   const { controller } = controllerFor({ detail });
   const account = await captureLazyActionAccountContext(scope.serverId);
@@ -1042,7 +1047,7 @@ it.each(['current', 'predecessor-only', 'unlinked', 'edited-primary'] as const)(
       template: { templateRef: { sourceId: 'catalog', itemId: 'app', version: '1',
       ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } },
       definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
-      services: ['app'], firstRunSetup: true } } };
+      services: ['app'], firstRunSetup: true as const } } };
   const address = (id: string, targetLinkId: string, hostname: string, service = 'app') => ({
     domain: { v: 1 as const, id, environmentId: detail.environment.id, targetLinkId, revision: 1, state: 'active' as const,
       contentArtifactId: `content-${id}`, contentHeaderVersion: 1, contentBodyVersion: 1,
@@ -1095,7 +1100,7 @@ function controllerFor(
   const servingBase = createDeploymentReceiptDetailV1();
   if (servingBase.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
   const servingIntent = { ...servingBase.content.sourceIntent, sha: 'f'.repeat(40) };
-  const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: servingId ?? 'not-serving' }),
+  const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId ?? 'not-serving' }),
     content: { ...servingBase.content, sourceIntent: servingIntent, ownServer: { approvedInputBasis: {
       v: 1, environmentId: detail.environment.id, environmentRevision: detail.environment.revision,
       targetLinkId: servingBase.deployment.targetLinkId, targetLinkRevision: 1, sourceIntent: servingIntent,
@@ -1538,8 +1543,8 @@ describe('Project deployments page', () => {
         await waitForContent(screen, 'project-deployments.promote.destination:production');
         expect(list).toHaveBeenCalledTimes(1);
         expect(screen.findByTestId('project-deployments.promote.destination:other-staging')).toBeNull();
-        await act(async () => { await screen.pressByTestIdAsync('project-deployments.promote.destination:production'); });
-        await act(async () => { await screen.pressByTestIdAsync('project-deployments.promote.confirm'); });
+        await act(async () => { await screen!.pressByTestIdAsync('project-deployments.promote.destination:production'); });
+        await act(async () => { await screen!.pressByTestIdAsync('project-deployments.promote.confirm'); });
         await waitForHomeGovernance(() => expect(request).toHaveBeenCalledWith('promotion-review'));
         expect(promote.mock.calls.map(([input]) => input)).toEqual([{
           environmentId: destination.id, sourceEnvironmentId: detail.environment.id, sourceDeploymentId: live, artifact: 'image',
@@ -1551,7 +1556,7 @@ describe('Project deployments page', () => {
     const { ModalProvider } = await import('@/modal');
     const { controller, detail } = controllerFor({ destinations: [] });
     const createProduction = vi.fn();
-    const promote = vi.fn(async () => ({ ok: true as const, deploymentId: 'promoted' }));
+    const promote = vi.fn(async () => ({ ok: true as const, environmentId: 'production', revision: 1, deploymentId: 'promoted', deploymentRevision: 1, state: 'succeeded' as const }));
     const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
       demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} promote={promote}
       review={noReview} onOpenReceipt={() => {}} onCreateProduction={createProduction} /></ModalProvider>);
@@ -1687,7 +1692,7 @@ describe('Project deployments page', () => {
     const providerIdentity = { providerAccountId: 'account', providerResourceId: 'project',
       providerEnvironment: workers ? 'script:app' : selection.kind === 'production' ? 'production' : 'preview:main' };
     const makeReceipt = (id: string, sha: string) => createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id, state: 'succeeded' }),
+      deployment: createOpenedReceiptHeaderV1({ id, state: 'succeeded' }),
       content: { machines: [], images: [], machineResults: [], steps: [], sourceMethod: 'upload',
         sourceIntent: { ...sourceIntent, sha },
         platform: { targetLinkRevision: 1, credentialPrincipal, providerIdentity, providerEnvironment,
@@ -1765,7 +1770,7 @@ describe('Project deployments page', () => {
 
   it.each(['history', 'stop'] as const)('keeps Delete open with the running deployment cause and actionable %s remedy', async remedy => {
     const detail = environmentDetailForHome();
-    const running = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'running-deploy', state: 'running' }) });
+    const running = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'running-deploy', state: 'running' }) });
     const { controller } = controllerFor({ detail, receipt: { ...running, cancellable: true } });
     const { ModalProvider } = await import('@/modal');
     const { createDeploymentActions } = await import('./deploymentActions');
@@ -2356,7 +2361,7 @@ describe('Project deployments page', () => {
   it('uses the History day heading for a receipt just across a calendar-day boundary', async () => {
     const { t } = await import('@/text');
     const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 10, 19, 0, 5).getTime());
-    const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
       id: 'previous-week', state: 'succeeded', settledAtMs: new Date(2026, 10, 13, 23, 55).getTime(),
     }) });
     const { controller, detail } = controllerFor({ receipt, history: [receipt] });
@@ -2549,7 +2554,7 @@ describe('Project deployments page', () => {
       const text = row.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
         .map(node => node.props.children).join(' ');
       expect(text).toContain('Failed');
-      expect(text).not.toContain(runtimeTargetLink.machines[0].machineId);
+      expect(text).not.toContain(runtimeTargetLink.machines[0]!);
       await screen.pressByTestIdAsync(rowId);
       await waitForContent(screen, 'project-deployments.environment');
     } finally { railController.retire(); }
@@ -2566,7 +2571,7 @@ describe('Project deployments page', () => {
   ] as const)('offers rollback for a retained %s receipt: %s', async (state, eligible) => {
     const base = createDeploymentReceiptDetailV1();
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: 'retained-release', state,
+      deployment: createOpenedReceiptHeaderV1({ id: 'retained-release', state,
         ...(['queued', 'running', 'outcome_unknown'].includes(state) ? { settledAtMs: undefined } : {}),
       }),
       content: base.content,
@@ -2586,15 +2591,15 @@ describe('Project deployments page', () => {
     const base = environmentDetailForHome();
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
     if (!servingId) throw new Error('Expected a serving receipt in the fixture');
-    const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
     const plain = createDeploymentReceiptDetailV1();
     // Both earlier attempts were requested by the viewer: one by their agent, one with no captured actor at all.
     const byAgent = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: 'agent-attempt', state: 'succeeded', requestedByAccountId: scope.accountId }),
+      deployment: createOpenedReceiptHeaderV1({ id: 'agent-attempt', state: 'succeeded', requestedByAccountId: scope.accountId }),
       content: { ...plain.content, actor: { actorKind: 'agent', sessionId: 'session-agent',
         onBehalfOf: { serverId: scope.serverId, accountId: scope.accountId } } } as typeof plain.content });
     const unknown = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: 'unknown-attempt', state: 'succeeded', requestedByAccountId: scope.accountId }) });
+      deployment: createOpenedReceiptHeaderV1({ id: 'unknown-attempt', state: 'succeeded', requestedByAccountId: scope.accountId }) });
     const { controller, detail } = controllerFor({ receipt: serving, history: [serving, byAgent, unknown], detail: base });
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     try {
@@ -2633,10 +2638,11 @@ describe('Project deployments page', () => {
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
     if (!servingId) throw new Error('Expected a serving Receipt in the fixture');
     const builtSha = 'b'.repeat(40);
+    const baseSourceIntent = createDeploymentReceiptDetailV1().content.sourceIntent;
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: servingId, state: 'succeeded' }),
+      deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'succeeded' }),
       content: {
-        sourceIntent: createDeploymentReceiptDetailV1().content.sourceIntent,
+        sourceIntent: baseSourceIntent.kind === 'folder' ? { kind: 'repository', projectSourceId: 'source-app', sourceRevision: 1, sha: 'a'.repeat(40) } : baseSourceIntent,
         sourceMethod: 'gitIntegration', commitSubject: 'Commit requested before the provider built',
         machines: [], images: [], machineResults: [], steps: [],
         platform: {
@@ -2664,7 +2670,7 @@ describe('Project deployments page', () => {
       await waitForHomeGovernance(() => expect(servingText()).toContain(builtSha.slice(0, 7)));
       expect(servingText()).not.toContain(receipt.content.commitSubject);
       await overview.unmount();
-      const opened = await renderScreen(<DeploymentReceiptDetail cancel={null} deploy={null} phone={false} linkPath={null}
+      const opened = await renderScreen(<DeploymentReceiptDetail cancel={null} deploy={null} phone={false} linkPath={null} environmentName="Staging"
         serverId={scope.serverId} readLogs={null} controller={controller} environmentId={detail.environment.id}
         deploymentId={receipt.deployment.id} demand={shown} accountId={scope.accountId} onBack={() => {}}
         rollback={null} review={noReview} onOpenReceipt={() => {}} />);
@@ -2679,10 +2685,10 @@ describe('Project deployments page', () => {
     const base = environmentDetailForHome();
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
     if (!servingId) throw new Error('Expected a serving receipt in the fixture');
-    const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: servingId, state: phase === 'degraded' ? 'succeeded' : 'running_unverified', requestedAtMs: 4, startedAtMs: 5, settledAtMs: 6 }) });
-    const earlier = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'earlier-attempt', state: 'running_unverified', requestedAtMs: 1, startedAtMs: 2, settledAtMs: 3 }) });
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId, state: phase === 'degraded' ? 'succeeded' : 'running_unverified', requestedAtMs: 4, startedAtMs: 5, settledAtMs: 6 }) });
+    const earlier = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'earlier-attempt', state: 'running_unverified', requestedAtMs: 1, startedAtMs: 2, settledAtMs: 3 }) });
     const deploying = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: 'working-attempt', state: 'running', requestedAtMs: 7, startedAtMs: 8, settledAtMs: undefined }),
+      deployment: createOpenedReceiptHeaderV1({ id: 'working-attempt', state: 'running', requestedAtMs: 7, startedAtMs: 8, settledAtMs: undefined }),
     });
     const listHistory = vi.fn();
     const inProgress = phase === 'deploying' || phase === 'deployingWithoutAnObservation';
@@ -2733,9 +2739,9 @@ describe('Project deployments page', () => {
     const base = createDeploymentReceiptDetailV1();
     const { commitSubject: _subject, ...withoutSubject } = base.content;
     const serving = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: servingId, state: 'running_unverified' }), content: withoutSubject });
+      deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'running_unverified' }), content: withoutSubject });
     const failed = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: 'failed-attempt', state: 'failed' }),
+      deployment: createOpenedReceiptHeaderV1({ id: 'failed-attempt', state: 'failed' }),
       content: { ...withoutSubject, failure: { code: 'machine_target_not_current', phase: 'admission' } } });
     const { controller } = controllerFor({ detail, receipt: serving, history: [serving, failed] });
     try {
@@ -2864,9 +2870,9 @@ describe('Project deployments page', () => {
       const detail = environmentDetailForHome();
       const runtime = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)!.targetLink;
       const serving = createDeploymentReceiptDetailV1({
-        deployment: createDeploymentReceiptHeaderV1({ id: runtime.activeDeploymentId!, targetLinkId: runtime.id, state: 'succeeded' }) });
+        deployment: createOpenedReceiptHeaderV1({ id: runtime.activeDeploymentId!, targetLinkId: runtime.id, state: 'succeeded' }) });
       const older = createDeploymentReceiptDetailV1({
-        deployment: createDeploymentReceiptHeaderV1({ id: 'earlier-deploy', targetLinkId: runtime.id, state: 'succeeded' }) });
+        deployment: createOpenedReceiptHeaderV1({ id: 'earlier-deploy', targetLinkId: runtime.id, state: 'succeeded' }) });
       return controllerFor({ detail, receipt: serving, history: earlier ? [serving, older] : [serving],
         listDomains: liveDomains(runtime.id) });
     };
@@ -2904,7 +2910,7 @@ describe('Project deployments page', () => {
         ...link, targetLink: { ...link.targetLink, activeDeploymentId: undefined } })) });
       const runtimeId = detail.environment.runtimeTargetLinkId!;
       const failed = createDeploymentReceiptDetailV1({
-        deployment: createDeploymentReceiptHeaderV1({ id: 'first-failed', targetLinkId: runtimeId, state: 'failed' }) });
+        deployment: createOpenedReceiptHeaderV1({ id: 'first-failed', targetLinkId: runtimeId, state: 'failed' }) });
       const { controller } = controllerFor({ detail, receipt: failed, history: [failed], listDomains: liveDomains(runtimeId) });
       try {
         const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
@@ -2965,7 +2971,7 @@ describe('Project deployments page', () => {
   it('keeps an unknown outcome nonterminal: one notice and no retry on the receipt', async () => {
     const settled = createDeploymentReceiptDetailV1();
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({
+      deployment: createOpenedReceiptHeaderV1({
         state: 'outcome_unknown',
         settledAtMs: undefined,
       }),
@@ -3013,7 +3019,7 @@ describe('Project deployments page', () => {
     const base = createDeploymentReceiptDetailV1();
     const environment = environmentDetailForHome();
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ state: 'failed' }),
+      deployment: createOpenedReceiptHeaderV1({ state: 'failed' }),
       content: {
         ...base.content,
         failure: { code: 'native_activate_failed', phase: 'activate' },
@@ -3036,7 +3042,7 @@ describe('Project deployments page', () => {
       } as never,
     });
     if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
-    const incumbent = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'last-good',
+    const incumbent = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'last-good',
       requestedAtMs: 900, startedAtMs: 901, settledAtMs: 902 }),
       content: { ...base.content, sourceIntent: { ...base.content.sourceIntent, sha: 'b'.repeat(40) } } });
     const { controller, detail } = controllerFor({ receipt, detail: environment, history: [receipt, incumbent] });
@@ -3064,7 +3070,7 @@ describe('Project deployments page', () => {
   it('does not invent a cause, log tail or rollback target for a failed receipt that recorded none', async () => {
     const base = createDeploymentReceiptDetailV1();
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ state: 'failed' }),
+      deployment: createOpenedReceiptHeaderV1({ state: 'failed' }),
       content: base.content,
     });
     const { controller, detail } = controllerFor({ receipt });
@@ -3085,7 +3091,7 @@ describe('Project deployments page', () => {
   it('offers rollback of the retained serving predecessor rather than treating it as the current runtime', async () => {
     const base = environmentDetailForHome();
     const current = base.targetLinks[0]!;
-    const old = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'old-deployment' }) });
+    const old = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'old-deployment' }) });
     const { controller, detail } = controllerFor({ receipt: old, detail: {
       ...base, targetLinks: [{ ...current, targetLink: { ...current.targetLink,
         id: 'retained-predecessor', activeDeploymentId: old.deployment.id } }, current],
@@ -3203,7 +3209,7 @@ describe('Project deployments page', () => {
     const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,
       targetLink: { ...item.targetLink, state: 'configured' as const, activeDeploymentId: undefined } })) };
     const failedFirst = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({
+      deployment: createOpenedReceiptHeaderV1({
         id: 'failed-first', targetLinkId: detail.targetLinks[0]!.targetLink.id, operation: 'deploy', state: 'failed',
         requestedAtMs: 1000, startedAtMs, settledAtMs: 1002,
       }),
@@ -3505,7 +3511,7 @@ describe('Project deployments page', () => {
         target: { kind: 'account' as const, account: { service: { pluginId: 'com.example.cloud', localId: 'cloud-account' }, accountId: 'selected' } } },
         providerIdentity: { providerAccountId: 'cloud', providerResourceId: 'site', providerEnvironment: 'production' },
         providerEnvironment: { kind: 'native' as const, selection: { kind: 'production' } }, ...(recorded ? { sourceMethod: recorded } : {}),
-        ...(pages ? { preparedNative: { projectName: 'site', pages: { projectMode: 'directUpload', productionBranch: 'main' } } } : {}) },
+        ...(pages ? { preparedNative: { projectName: 'site', pages: { projectMode: 'directUpload' as const, productionBranch: 'main' } } } : {}) },
     })) };
     let releaseSource = () => {};
     const sourceResponse = new Promise<void>(resolve => { releaseSource = resolve; });
@@ -3605,7 +3611,7 @@ describe('Project deployments page', () => {
 
   it('shows the Action permissions remedy on a refused Deploy', async () => {
     const { controller, detail } = controllerFor({});
-    const deploy = vi.fn(async () => ({ ok: false as const, error: 'action_not_allowed' }));
+    const deploy = vi.fn(async () => { throw new HappyError('action_not_allowed', false, { code: 'action_not_allowed' }); });
     try {
       const screen = await renderScreen(
         <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
@@ -3653,7 +3659,7 @@ describe('Project deployments page', () => {
         targetKind: 'vercel', machines: [], members: [], machineId: 'machine-a', installationId: 'installation-a' } })),
     });
     const link = platform.targetLinks[0]!.targetLink;
-    const previous = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+    const previous = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
       environmentId: platform.environment.id, targetLinkId: link.id,
     }) });
     const { controller } = controllerFor({ detail: platform, history: older ? [previous] : [] });
@@ -3749,7 +3755,7 @@ describe('Project deployments page', () => {
     const base = createDeploymentReceiptDetailV1();
     const failure = { code: 'native_failed', phase: 'build' as const };
     const failed = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: 'failed-release', state: 'failed' }),
+      deployment: createOpenedReceiptHeaderV1({ id: 'failed-release', state: 'failed' }),
       content: DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure }),
     });
     const { controller, detail } = controllerFor({ receipt: failed, history: [failed] });
@@ -3888,14 +3894,14 @@ describe('Deployment receipt header actions', () => {
   const running = (cancellable: boolean | undefined) => {
     const base = createDeploymentReceiptDetailV1();
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: 'running-release', state: 'running', revision: 4, settledAtMs: undefined }),
+      deployment: createOpenedReceiptHeaderV1({ id: 'running-release', state: 'running', revision: 4, settledAtMs: undefined }),
       content: base.content,
     });
     return cancellable === undefined ? receipt : { ...receipt, cancellable };
   };
   const receiptProps = {
     environmentName: 'Staging', demand: shown, accountId: 'account-owner', onBack: () => {},
-    rollback: null, review: noReview, onOpenReceipt: () => {}, phone: false, linkPath: null,
+    rollback: null, cancel: null, deploy: null, review: noReview, onOpenReceipt: () => {}, phone: false, linkPath: null,
     serverId: scope.serverId, readLogs: null,
   } as const;
 
@@ -3932,7 +3938,7 @@ describe('Deployment receipt header actions', () => {
     const { t } = await import('@/text');
     const base = environmentDetailForHome();
     const current = base.targetLinks[0]!;
-    const old = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'old-deployment' }) });
+    const old = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'old-deployment' }) });
     const { controller, detail } = controllerFor({ receipt: old, detail: {
       ...base, targetLinks: [{ ...current, targetLink: { ...current.targetLink,
         id: 'retained-predecessor', activeDeploymentId: old.deployment.id } }, current],
@@ -3977,7 +3983,7 @@ describe('Deployment receipt header actions', () => {
     'keeps a refused rollback’s typed code behind Details (%s)', async code => {
     const base = environmentDetailForHome();
     const current = base.targetLinks[0]!;
-    const old = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'old-deployment' }) });
+    const old = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'old-deployment' }) });
     const { controller, detail } = controllerFor({ receipt: old, detail: {
       ...base, targetLinks: [{ ...current, targetLink: { ...current.targetLink,
         id: 'retained-predecessor', activeDeploymentId: old.deployment.id } }, current],
@@ -4019,7 +4025,7 @@ describe('Deployment receipt header actions', () => {
     const storedIntent = { kind: 'stored' as const, document: 'services:\n  app:\n    image: app:tested\n',
       contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: ['app'] };
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: 'failed-teardown', operation: 'teardown', state,
+      deployment: createOpenedReceiptHeaderV1({ id: 'failed-teardown', operation: 'teardown', state,
         requestKey: 'teardown-retry-original' }),
       content: { ...base.content, sourceIntent: state === 'outcome_unknown' ? storedIntent : base.content.sourceIntent,
         teardown: { reason: 'decommission', targetLinkRevision: link.revision,
@@ -4073,7 +4079,7 @@ describe('Deployment receipt header actions', () => {
   it('deploys a failed receipt\'s own commit again through the Environment\'s runtime link', async () => {
     const base = createDeploymentReceiptDetailV1();
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: 'failed-release', state: 'failed' }),
+      deployment: createOpenedReceiptHeaderV1({ id: 'failed-release', state: 'failed' }),
       content: base.content,
     });
     const { controller, detail } = controllerFor({ receipt });
@@ -4114,7 +4120,7 @@ describe('Deployment receipt step logs', () => {
         { id: 'build', label: 'Build', state: 'running' as const },
         { id: 'activate', label: 'Roll out', state: 'pending' as const }];
     return createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: `${state}-release`, state,
+      deployment: createOpenedReceiptHeaderV1({ id: `${state}-release`, state,
         ...(state === 'running' ? { settledAtMs: undefined } : {}) }),
       content: { ...base.content, steps, machineResults: [], ownServer: {
         approvedInputBasis: {
@@ -4150,7 +4156,7 @@ describe('Deployment receipt step logs', () => {
       } } },
     });
     const { controller, detail } = controllerFor({ receipt });
-    const readLogs = vi.fn<DeploymentReadLogs>(async () => ({ ok: false, error: 'action_failed' }));
+    const readLogs = vi.fn<DeploymentReadLogs>(async () => { throw new HappyError('action_failed', false, { code: 'action_failed' }); });
     runtime.publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
     try {
       const name = 'Deploy host';
@@ -4207,7 +4213,7 @@ describe('Deployment receipt step logs', () => {
   it('reads no log on an Overview whose latest deploy settled: the card folds its log into the receipt line', async () => {
     const running = withStepLogs('running');
     const receipt = createDeploymentReceiptDetailV1({ ...running,
-      deployment: createDeploymentReceiptHeaderV1({ ...running.deployment, state: 'succeeded', settledAtMs: 2_000 }),
+      deployment: createOpenedReceiptHeaderV1({ ...running.deployment, state: 'succeeded', settledAtMs: 2_000 }),
       content: { ...running.content, steps: running.content.steps.map(step => ({ ...step, state: 'succeeded' as const })) },
     });
     const base = environmentDetailForHome();
@@ -4259,7 +4265,7 @@ describe('Deployment receipt step logs', () => {
     const { t } = await import('@/text');
     const running = withStepLogs('running');
     const receipt = createDeploymentReceiptDetailV1({ ...running,
-      deployment: createDeploymentReceiptHeaderV1({ ...running.deployment, state: 'succeeded', settledAtMs: 2_000 }),
+      deployment: createOpenedReceiptHeaderV1({ ...running.deployment, state: 'succeeded', settledAtMs: 2_000 }),
       content: { ...running.content, steps: [], images: running.content.images.map(image => ({ ...image,
         registryReference: `docker.io/library/nginx@${image.manifestDigest}` })) },
     });
@@ -4280,7 +4286,7 @@ describe('Deployment receipt step logs', () => {
   it.each(['succeeded', 'failed', 'cancelled'] as const)('stops retained step activity when the receipt is %s', async (state) => {
     const base = withStepLogs('running');
     const receipt = createDeploymentReceiptDetailV1({ ...base,
-      deployment: createDeploymentReceiptHeaderV1({ ...base.deployment, state, settledAtMs: 2_000 }),
+      deployment: createOpenedReceiptHeaderV1({ ...base.deployment, state, settledAtMs: 2_000 }),
     });
     for (const readable of [true, false]) {
       const { controller, detail } = controllerFor({ receipt });
@@ -4456,7 +4462,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
         observation: { status: 'down' as const, observedAtMs: 1, expectedDown: 'stop' as const } }],
     }], savedChecks: [{ environmentId: base.environment.id, sourceInstanceId: 'source-1', automationId: 'automation-http',
       triggerId: 'trigger-http', checkId: 'check-http', name: 'HTTP · another port', status: 'down' as const }] };
-    const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
       id: runtime.activeDeploymentId!, state: 'succeeded',
     }) });
     const facts = projectDeploymentHealthFactsV1(input);
@@ -4494,7 +4500,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
   it('opens the failing saved check from the unhealthy banner', async () => {
     const base = environmentDetailForHome();
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink.activeDeploymentId!;
-    const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
     const { controller, detail } = controllerFor({ receipt: serving, history: [serving],
       detail: { ...base, healthAggregate: { ...healthOf(base, 'degraded'), degraded: 0, failingSavedChecks: [{
         sourceInstanceId: 'source-1', automationId: 'automation-http', triggerId: 'trigger-http', checkId: 'check-http',
@@ -4514,8 +4520,8 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
   it('shows one notice when several things are wrong: the failed latest deploy, which opens its receipt', async () => {
     const base = environmentDetailForHome();
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink.activeDeploymentId!;
-    const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: servingId, state: 'running_unverified' }) });
-    const failed = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'latest-failed', state: 'failed' }),
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'running_unverified' }) });
+    const failed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'latest-failed', state: 'failed' }),
       content: { ...serving.content, failure: { code: 'machine_target_not_current', phase: 'admission' } } });
     const { controller, detail } = controllerFor({ receipt: serving, history: [failed, serving],
       detail: { ...base, healthAggregate: healthOf(base, 'degraded') } });
@@ -4540,7 +4546,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     const detail = definition === 'stored' ? { ...base, content: { ...base.content, definition: { kind: 'stored' as const,
       document: 'services:\n  app:\n    image: nginx:1\n', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`,
       profiles: [], services: ['app'] } } } : base;
-    const running = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'running-now', state: 'running', operation, settledAtMs: undefined }) });
+    const running = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'running-now', state: 'running', operation, settledAtMs: undefined }) });
     const runtimeMachineId = `machine-running-${operation}`;
     const targetLinks = detail.targetLinks.map(row => ({ ...row, targetLink: {
       ...row.targetLink, machines: [runtimeMachineId],
@@ -4611,7 +4617,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     const base = environmentDetailForHome();
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink.activeDeploymentId!;
     const serving = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ id: servingId, state: 'running_unverified' }),
+      deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'running_unverified' }),
     });
     const { controller, detail } = controllerFor({ detail: { ...base, healthAggregate: {
       v: 1, environmentId: base.environment.id, targetLinkId: base.environment.runtimeTargetLinkId!,
@@ -4636,7 +4642,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     const previousAvailable = runtime.isAppliedActiveServerRuntimeAvailable();
     const base = environmentDetailForHome();
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ state: 'failed' }),
+      deployment: createOpenedReceiptHeaderV1({ state: 'failed' }),
     });
     const { controller, detail } = controllerFor({ detail: base, receipt });
     const { t } = await import('@/text');
@@ -4701,7 +4707,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     const previousRuntime = runtime.getAppliedActiveServerSnapshot();
     const previousAvailable = runtime.isAppliedActiveServerRuntimeAvailable();
     const base = environmentDetailForHome();
-    const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ state: 'failed' }) });
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ state: 'failed' }) });
     const { controller, detail } = controllerFor({ detail: base, receipt });
     const machineId = detail.environment.controllerMachineId;
     const placement = createPluginPagePlacementFixture({ pluginId: TRIAGE_FAILURE_TEST_BINDING.pluginId, localId: 'triage', title: 'Triage', targetKind: 'app' });
@@ -4788,8 +4794,8 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
       expect(screen.findByTestId('project-deployments.environment.menu.history')).toBeNull();
     } finally { empty.retire(); }
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink.activeDeploymentId!;
-    const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
-    const earlier = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'earlier-good', state: 'running_unverified' }) });
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
+    const earlier = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'earlier-good', state: 'running_unverified' }) });
     const { controller, detail } = controllerFor({ detail: base, receipt: serving, history: [serving, earlier] });
     try {
       const screen = await render(controller, detail);
@@ -4811,7 +4817,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
       expect(screen.findByTestId('project-deployments.environment.menu.logs')).toBeNull();
     } finally { none.retire(); }
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink.activeDeploymentId!;
-    const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'succeeded' }) });
     const { controller, detail } = controllerFor({ detail: base, receipt: serving, history: [serving] });
     try {
       const screen = await render(controller, detail);

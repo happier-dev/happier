@@ -912,7 +912,7 @@ export function useDeploymentRestoreDrill(serverId: string | null): Readonly<{ t
   const router = useRouter();
   const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'restore-drill');
   if (!starter || !serverId) return null;
-  return { title: t(starter.titleKey), description: t(starter.descriptionKey),
+  return { title: t('workflows.examples.restoreDrill.title'), description: t('workflows.examples.restoreDrill.description'),
     open: () => router.push({ pathname: WORKFLOWS_NEW_ROUTE, params: { example: starter.key, serverId } }) };
 }
 

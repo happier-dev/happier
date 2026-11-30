@@ -108,14 +108,14 @@ it('D11: a live health arrival changes only that row\'s state, from the one stat
     renders.clear();
     // Live health says the database is down while its receipt is unchanged: that row reads Down, nothing else renders.
     items = items.map(item => item.environment.id === 'db'
-      ? { ...item, healthAggregate: { status: 'down', n: 1, up: 0, down: 1, degraded: 0, unknown: 0 } } as EnvironmentItem : item);
+      ? { ...item, healthAggregate: { v: 1 as const, environmentId: item.environment.id, targetLinkId: item.environment.runtimeTargetLinkId ?? 'link-db', protection: item.environment.protection, status: 'down' as const, n: 1, down: 1, degraded: 0, unknown: 0, affectedMachineIds: [], edgeUnreachable: false, members: [], authoritativeRecovery: false } } satisfies EnvironmentItem : item);
     await act(async () => publish(items));
     expect(rows.find(row => row.environmentId === 'db')?.state).toMatchObject({ tone: 'danger' });
     expect(renders.get('db')).toBe(1);
     expect([...renders].filter(([id]) => id !== 'db')).toEqual([]);
     // Verified healthy live: "Running, not verified" is no longer true, so the row is quiet.
     items = items.map(item => item.environment.id === 'api'
-      ? { ...item, healthAggregate: { status: 'up', n: 1, up: 1, down: 0, degraded: 0, unknown: 0 } } as EnvironmentItem : item);
+      ? { ...item, healthAggregate: { v: 1 as const, environmentId: item.environment.id, targetLinkId: item.environment.runtimeTargetLinkId ?? 'link-api', protection: item.environment.protection, status: 'up' as const, n: 1, down: 0, degraded: 0, unknown: 0, affectedMachineIds: [], edgeUnreachable: false, members: [], authoritativeRecovery: true } } satisfies EnvironmentItem : item);
     await act(async () => publish(items));
     expect(rows.find(row => row.environmentId === 'api')?.state).toBeNull();
   } finally { await screen.unmount(); }

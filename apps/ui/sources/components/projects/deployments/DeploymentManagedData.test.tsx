@@ -70,7 +70,7 @@ it.each([neonPlugin, supabasePlugin])('offers first-connection recovery with no 
 
 it.each([neonPlugin, supabasePlugin])('dispatches real $manifest.id project and region reads with the selected organization', async plugin => {
   const manifest = plugin.manifest;
-  const service = { pluginId: manifest.id, localId: manifest.contributes.connectedAccountDescriptors[0]!.id };
+  const service = { pluginId: manifest.id, localId: manifest.contributes.connectedAccountDescriptors?.[0]!.id ?? '' };
   const serverId = await homes.addHome({ name: 'Managed read', serverUrl: 'https://managed-read.test',
     serverIdentityId: 'srv_managed_read', accountId: 'owner', currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
@@ -84,7 +84,7 @@ it.each([neonPlugin, supabasePlugin])('dispatches real $manifest.id project and 
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
     actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
-      const declaration = manifest.contributes.actions.find(action => action.id === invocation.action.localId)!;
+      const declaration = manifest.contributes.actions?.find(action => action.id === invocation.action.localId)!;
       if (!declaration.inputSchema) throw new Error('Managed read requires its declared input schema');
       expect(compilePluginJsonSchema(declaration.inputSchema)(invocation.input)).toBe(true);
       expect(invocation.input).toMatchObject({ environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
@@ -112,7 +112,7 @@ it.each([neonPlugin, supabasePlugin])('dispatches real $manifest.id project and 
     const run = () => screen.findAllByType(RoundButton).find(node => node.props.testID === 'managed-data.run');
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(operation()).toBeDefined(); });
     const provider = () => screen.findAllByType(SelectionTiles).find(node => node.props.testIdPrefix === 'managed-data.provider');
-    const providerKey = `${manifest.id}/${manifest.contributes.deploymentTargets[0]!.id}`;
+    const providerKey = `${manifest.id}/${manifest.contributes.deploymentTargets?.[0]!.id}`;
     await waitForHomeGovernance(async () => {
       await act(async () => {});
       expect(provider()!.props.options).toEqual(expect.arrayContaining([expect.objectContaining({ id: providerKey })]));

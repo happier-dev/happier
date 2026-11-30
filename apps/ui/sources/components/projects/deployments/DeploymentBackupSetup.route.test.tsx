@@ -58,7 +58,7 @@ const { HappierInputField } = await import('@happier-dev/plugin-ui/presentation'
 afterEach(() => { standardCleanup(); modal.show.mockClear(); transport.read.mockReset(); });
 
 it('opens the canonical restore-drill starter for this Home without starting a restore', async () => {
-  const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
     destinationRef: SFTP_BACKUP_DESTINATION_REF_V1, occurrenceId: 'sftp', config: {}, credentialBindings: [],
     sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }],
@@ -75,7 +75,7 @@ it('opens the canonical restore-drill starter for this Home without starting a r
 });
 
 it('shows a failed schedule read with its code, request id and Retry, not a bare Unavailable', async () => {
-  const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
     destinationRef: SFTP_BACKUP_DESTINATION_REF_V1, occurrenceId: 'sftp', config: {}, credentialBindings: [],
     sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }],
@@ -112,7 +112,7 @@ it('reads local path capacity on the runtime Machine before Test, on path change
   const detail = { ...initial, environment: { ...initial.environment, serverId },
     runtimeTargetLink: { ...runtime, machines: [runtimeMachineId],
       members: runtime.members.map(member => ({ ...member, machineId: runtimeMachineId })) },
-    memberVersions: {}, secretRevisions: [] };
+    memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   await publishMachineInventoryForTest(account.accountLifetime.scope, [
     createMachineFixture({ id: runtimeMachineId, activeAt: Date.now() }),
     createMachineFixture({ id: replacementMachineId, activeAt: Date.now() }),
@@ -191,7 +191,7 @@ it('shows unknown local capacity before effects and keeps zero capacity eligible
     { purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
       source: { kind: 'secret', ref: 'happier:shared-secret:v1:repository-password', resourceRevision: 1 } },
   ] } });
-  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   const definition = declaredDestination('local');
   if (!definition) throw new Error('Expected canonical local destination');
   const destination = { id: `${PLUGIN_MANIFEST.id}/${definition.id}`, pluginId: PLUGIN_MANIFEST.id,
@@ -230,7 +230,7 @@ it.each(['test', 'save'] as const)('shows the registry limit and opens Container
     { purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword',
       source: { kind: 'secret', ref: 'happier:shared-secret:v1:repository-password', resourceRevision: 1 } },
   ] } });
-  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   const definition = declaredDestination('local');
   if (!definition) throw new Error('Expected canonical local destination');
   const destination = { id: `${PLUGIN_MANIFEST.id}/${definition.id}`, pluginId: PLUGIN_MANIFEST.id,
@@ -246,7 +246,7 @@ it.each(['test', 'save'] as const)('shows the registry limit and opens Container
   const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
     machine="Backup Machine" testID="limited-setup" configure={configure}
     sourceChoices={[{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }]}
-    review={{ pendingId: null, request() {}, openRecovery }} onChanged={() => {}} onClose={() => {}} />);
+    review={{ pendingId: null, request() {}, open() {}, openRecovery }} onChanged={() => {}} onClose={() => {}} />);
   try {
     await act(async () => screen.findAllByType(HappierInputField).find(field => field.props.field.path === 'path')!.props.onChange('/backups'));
     await screen.pressByTestIdAsync(`limited-setup.${intent}`);
@@ -263,7 +263,7 @@ it('shows the saved custom schedule for the stable Environment before a deployme
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const account = await captureLazyActionAccountContext(serverId);
   const initial = createDeploymentEnvironmentDetailV1();
-  const detail = { ...initial, environment: { ...initial.environment, serverId }, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  const detail = { ...initial, environment: { ...initial.environment, serverId }, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
     destinationRef: SFTP_BACKUP_DESTINATION_REF_V1, occurrenceId: 'sftp', config: {}, credentialBindings: [],
     sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }],
@@ -305,7 +305,7 @@ it('sets up another Machine through its receiver recipe and retains settled cred
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const account = await captureLazyActionAccountContext(serverId);
   const initial = createDeploymentEnvironmentDetailV1();
-  const detail = { ...initial, environment: { ...initial.environment, serverId }, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  const detail = { ...initial, environment: { ...initial.environment, serverId }, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   const receiver = createMachineFixture({ id: 'receiver', installationId: 'receiver-installation', activeAt: Date.now() });
   await publishMachineInventoryForTest(account.accountLifetime.scope, [
     createMachineFixture({ id: detail.environment.controllerMachineId, activeAt: Date.now() }), receiver,
@@ -398,7 +398,7 @@ it('opens the existing backup setup sheet for the exact readiness Environment wi
   const account = await captureLazyActionAccountContext(serverId);
   const initial = createDeploymentEnvironmentDetailV1();
   const detail = { ...initial, environment: { ...initial.environment, serverId },
-    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial), memberVersions: {}, secretRevisions: [],
+    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial), memberVersions: {}, secretRevisions: [], builtInUrls: [],
     content: { ...initial.content, template: { templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1',
       ref: { kind: 'version' as const, version: '1' } }, definition: { kind: 'stored' as const, contentRevision: 1,
       composeDigest: `sha256:${'a'.repeat(64)}` }, services: ['db'], data: [{ engine: 'postgres' as const, service: 'db' }] } } };
@@ -457,7 +457,7 @@ it('keeps the descriptor name and same-disk warning visible for a configured loc
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const account = await captureLazyActionAccountContext(serverId);
   const initial = createDeploymentEnvironmentDetailV1();
-  const detail = { ...initial, environment: { ...initial.environment, serverId }, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  const detail = { ...initial, environment: { ...initial.environment, serverId }, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   const machineId = detail.environment.controllerMachineId;
   await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: machineId, activeAt: Date.now() })]);
   const destination = PLUGIN_MANIFEST.contributes.backupDestinations?.find(entry => entry.id === 'local');

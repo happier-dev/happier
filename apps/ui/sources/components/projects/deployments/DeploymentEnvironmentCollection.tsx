@@ -408,7 +408,7 @@ export function DeploymentEnvironmentChooser(props: Readonly<{
       {collection.hasPreviousPage ? <SectionActionButton testID={`${props.testID}.previous`}
         icon="caret-left" title={t('common.previous')} disabled={props.disabled} onPress={collection.previousPage} /> : null}
       {collection.hasNextPage ? <SectionActionButton testID={`${props.testID}.next`}
-        icon="caret-right" title={t('common.next')} disabled={props.disabled} onPress={collection.nextPage} /> : null}
+        icon="caret-right" title={t('common.next')} disabled={props.disabled} onPress={() => collection.nextPage()} /> : null}
       {collection.snapshot.status === 'unavailable' ? <SurfaceStateCard testID={`${props.testID}.loadFailed`}
         size="line" kind="error" title={props.loadFailedTitle}
         reason={deploymentActionRefusalRemedy(failure?.code ?? 'deployment_unavailable')}

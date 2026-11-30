@@ -72,12 +72,13 @@ async function renderRunning(
   state: 'running' | 'outcome_unknown' = 'running',
   receiptRead: 'answers' | 'pending' = 'answers',
 ) {
+  const receiptHeader = createDeploymentReceiptHeaderV1({
+    state,
+    settledAtMs: undefined,
+  });
   const receipt = {
     ...createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({
-        state,
-        settledAtMs: undefined,
-      }),
+      deployment: { ...receiptHeader, contentArtifactId: receiptHeader.contentArtifactId ?? 'artifact-receipt' },
     }),
     cancellable: true,
     ...(consequence ? { cancellationConsequence: { kind: consequence } } : {}),

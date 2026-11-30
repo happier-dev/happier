@@ -19,7 +19,7 @@ afterEach(async () => { standardCleanup(); await homes.reset(); });
 
 /** The read projection the card receives: an opened detail without a linked runtime or retained receipts. */
 function readDetail(overrides: Parameters<typeof createDeploymentEnvironmentDetailV1>[0]) {
-  return { ...createDeploymentEnvironmentDetailV1(overrides), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  return { ...createDeploymentEnvironmentDetailV1(overrides), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
 }
 
 it('presents the provider-produced database engine after association and keeps legacy links recognizable', async () => {
@@ -156,8 +156,9 @@ it('opens an existing native Database from Overview with a retained attempt and 
   const { accountLifetime } = account;
   const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId });
   const targetLink = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: undefined });
+  const priorHeader = createDeploymentReceiptHeaderV1({ environmentId: environment.id, targetLinkId: targetLink.id });
   const prior = createDeploymentReceiptDetailV1({
-    deployment: createDeploymentReceiptHeaderV1({ environmentId: environment.id, targetLinkId: targetLink.id }),
+    deployment: { ...priorHeader, contentArtifactId: priorHeader.contentArtifactId ?? 'artifact-prior' },
   });
   const path = `/v1/deployments/environments/${environment.id}`;
   await account.createArtifactDocument({ artifactId: environment.contentArtifactId,

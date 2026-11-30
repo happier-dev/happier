@@ -410,7 +410,7 @@ export function DeploymentDomainsPanel(
               testID="project-deployments.environment.domains.next"
               title={t('projects.deployments.pageNext')}
               icon="caret-right"
-              onPress={domains.nextPage}
+              onPress={() => domains.nextPage()}
             />
           ) : null}
         </View>

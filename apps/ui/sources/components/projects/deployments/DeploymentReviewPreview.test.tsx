@@ -35,10 +35,14 @@ function previewController(input: Readonly<{ attachedDomain: boolean; health: 'u
       status: input.health, n: 1, down: input.health === 'down' ? 1 : 0, degraded: 0, unknown: 0, members: [],
       affectedMachineIds: [], edgeUnreachable: false, authoritativeRecovery: false } }) };
   const baseReceipt = createDeploymentReceiptDetailV1();
-  const deployment = createDeploymentReceiptHeaderV1({ id: servingId,
+  const baseDeployment = createDeploymentReceiptHeaderV1({ id: servingId,
     ...(input.health === null ? { state: 'running_unverified' as const } : {}) });
+  const deployment = { ...baseDeployment, contentArtifactId: baseDeployment.contentArtifactId ?? 'artifact-preview' };
+  const sourceIntent = baseReceipt.content.sourceIntent.kind === 'folder'
+    ? { kind: 'repository' as const, projectSourceId: 'source-app', sourceRevision: 1, sha: 'a'.repeat(40) }
+    : baseReceipt.content.sourceIntent;
   const serving = input.providerUrl ? createDeploymentReceiptDetailV1({ deployment, content: {
-    sourceIntent: baseReceipt.content.sourceIntent, sourceMethod: 'upload',
+    sourceIntent, sourceMethod: 'upload',
     machines: [], images: [], machineResults: [], steps: [],
     platform: { targetLinkRevision: 1,
       credentialPrincipal: { kind: 'account', accountId: scope.accountId,

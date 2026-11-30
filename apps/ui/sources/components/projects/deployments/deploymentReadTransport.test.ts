@@ -14,6 +14,11 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1,
     createDeploymentReceiptHeaderV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
+
+function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0]) {
+  const header = createDeploymentReceiptHeaderV1(overrides);
+  return { ...header, contentArtifactId: header.contentArtifactId ?? 'artifact-receipt' };
+}
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentEnvironmentCollectionV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -208,7 +213,7 @@ describe('deployment scoped read transport', () => {
         finally { writer.dispose(); }
         const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const start = homes.requests.length;
-        const result = await createDeploymentReadTransport(lifetime).listDataServicePage(scope,
+        const result = await createDeploymentReadTransport(lifetime).listDataServicePage!(scope,
             { environmentId: environment.id }, { signal: new AbortController().signal });
         expect(result).toMatchObject({ ok: true, value: { items: [{ databaseSubjects: {
             database: { ok: true, subject: { kind: 'database', serverId, target: {
@@ -220,7 +225,7 @@ describe('deployment scoped read transport', () => {
         homes.answer(serverId, `/v1/deployments/environments/${environment.id}/deployments`, {
             body: { ok: true, items: [], nextCursor: null },
         });
-        const direct = await createDeploymentReadTransport(lifetime).listDataServicePage(scope,
+        const direct = await createDeploymentReadTransport(lifetime).listDataServicePage!(scope,
             { environmentId: environment.id, database: 'database' }, { signal: new AbortController().signal });
         expect(direct).toMatchObject({ ok: true, value: { items: [{ selected: { address: null } }] } });
 
@@ -228,7 +233,7 @@ describe('deployment scoped read transport', () => {
             body: { ok: true, items: [createDeploymentReceiptHeaderV1({ environmentId: environment.id, state: 'succeeded' })],
                 nextCursor: null },
         });
-        const previousDeployment = await createDeploymentReadTransport(lifetime).listDataServicePage(scope,
+        const previousDeployment = await createDeploymentReadTransport(lifetime).listDataServicePage!(scope,
             { environmentId: environment.id, database: 'database' }, { signal: new AbortController().signal });
         expect(previousDeployment).toMatchObject({ ok: true, value: { items: [{
             selected: { address: { kind: 'selfHosted', data: { service: 'database' } } },
@@ -247,7 +252,7 @@ describe('deployment scoped read transport', () => {
             template: { templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1', ref: { kind: 'version', version: '1' } },
                 definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
                 services: ['database'], data: [{ service: 'database', engine: 'postgres', variables: { database: 'DB_NAME' } }] } };
-        const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+        const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
             id: 'serving-receipt', environmentId: environment.id, targetLinkId: 'runtime-link',
             contentArtifactId: 'serving-receipt-artifact', state: 'succeeded',
         }) });
@@ -275,7 +280,7 @@ describe('deployment scoped read transport', () => {
         } finally { writer.dispose(); }
         const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const before = homes.requests.length;
-        const result = await createDeploymentReadTransport(lifetime).listDataServicePage(scope,
+        const result = await createDeploymentReadTransport(lifetime).listDataServicePage!(scope,
             { environmentId: environment.id }, { signal: new AbortController().signal });
         expect(result).toMatchObject({ ok: true, value: { items: [{ databaseSubjects: {
             database: { ok: true, subject: { kind: 'database', serverId, target: {
@@ -525,7 +530,7 @@ describe('deployment scoped read transport', () => {
             updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
         } });
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
-        const active = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+        const active = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
             id: 'serving-old', contentArtifactId: 'serving-artifact', state: 'succeeded' }) });
         active.content.commitSubject = 'Older serving commit';
         const actor = { actorKind: 'agent', sessionId: 'deploy-session', onBehalfOf: { serverId, accountId: 'account-owner' } };
@@ -538,7 +543,7 @@ describe('deployment scoped read transport', () => {
         const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'current-domain', environmentId: detail.environment.id,
             targetLinkId: runtime.id, revision: 1, state: 'active', contentArtifactId: 'current-domain-artifact',
             contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'account-owner', createdAtMs: 1000, updatedAtMs: 1000 });
-        const platform = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+        const platform = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
             id: 'platform-serving', contentArtifactId: 'platform-artifact', state: 'succeeded' }),
             content: DeploymentPlatformContentV1Schema.parse({ sourceIntent: { kind: 'repository', projectSourceId: 'source-app',
                 sourceRevision: 1, sha: 'b'.repeat(40) }, commitSubject: 'Repair worker startup',
@@ -561,7 +566,7 @@ describe('deployment scoped read transport', () => {
                 [platform.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, 'Platform revision', platform.content],
                 [domain.contentArtifactId, 'deployment-domain.v1', 'Current Domain', { hostname: 'app.example.test',
                     target: { service: 'app', containerPort: 3000 } }],
-            ] as const) await writer.createArtifactDocument({ artifactId: id, header: { kind, title }, body: JSON.stringify(body) });
+            ] as const) await writer.createArtifactDocument({ artifactId: id ?? undefined, header: { kind, title }, body: JSON.stringify(body) });
         } finally { writer.dispose(); }
         const root = '/v1/deployments/environments';
         const base = DeploymentEnvironmentListResultV1Schema.parse({ ok: true, items: [detail.environment],
@@ -964,7 +969,7 @@ describe('deployment scoped read transport', () => {
         for (const { environment, deployment } of rows) {
             await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
                 header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id }, body: '{}' });
-            await account.createArtifactDocument({ artifactId: deployment.contentArtifactId,
+            await account.createArtifactDocument({ artifactId: deployment.contentArtifactId ?? undefined,
                 header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: deployment.id }, body: '{}' });
         }
         homes.answer(serverId, '/v1/deployments/environments', { select: (_body, request) => {
@@ -1170,8 +1175,11 @@ describe('deployment scoped read transport', () => {
             ownership: { environmentId: detail.environment.id, prefix: 'backups' }, retention: { kind: 'keepEverything' } };
         // An App installed from a catalog keeps its private template provenance; the collection carries only the
         // listing pointer, so Installed draws the App's own mark (J50, QA-SHELL-1114).
+        const templateDefinition = detail.content.definition.kind === 'folder'
+            ? { kind: 'repository' as const, ref: 'main' }
+            : detail.content.definition;
         detail.content.template = { templateRef: { sourceId: 'apps', itemId: 'postgres', version: '1',
-            ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } }, definition: detail.content.definition, services: ['web'] } as never;
+            ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } }, definition: templateDefinition, services: ['web'] };
         const receiptDetail = createDeploymentReceiptDetailV1();
         receiptDetail.deployment.state = 'running';
         receiptDetail.content.steps = [{ id: 'source', label: 'Source', state: 'succeeded' }];
@@ -1194,7 +1202,7 @@ describe('deployment scoped read transport', () => {
                 [targetHeader.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, '', detail.targetLinks[0]!.content],
                 [receiptHeader.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, 'Exact revision A', receiptDetail.content],
                 [otherReceipt.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, 'Exact revision B', receiptDetail.content]] as const) {
-                await writer.createArtifactDocument({ artifactId, header: { kind, title,
+                await writer.createArtifactDocument({ artifactId: artifactId ?? undefined, header: { kind, title,
                     ...(artifactId === receiptHeader.contentArtifactId ? { steps: receiptDetail.content.steps } : {}) }, body: JSON.stringify(content) });
             }
         } finally { writer.dispose(); }
@@ -1318,7 +1326,7 @@ describe('deployment scoped read transport', () => {
         const badEnvironment = createDeploymentEnvironmentHeaderV1({ ...environmentHeader,
             id: 'bad-environment', contentArtifactId: 'missing-environment-artifact' });
         const staleEnvironment = createDeploymentEnvironmentHeaderV1({ ...environmentHeader,
-            id: 'stale-environment', contentArtifactId: otherReceipt.contentArtifactId });
+            id: 'stale-environment', contentArtifactId: otherReceipt.contentArtifactId ?? undefined });
         const badReceipt = createDeploymentReceiptHeaderV1({ id: 'bad-receipt', contentArtifactId: 'missing-receipt-artifact' });
         homes.answer(serverId, root, { body: { ok: true, items: [badEnvironment, environmentHeader, staleEnvironment],
             currentDeployments: [badReceipt], nextCursor: 'next-environment-page' } });
@@ -1381,7 +1389,9 @@ describe('deployment scoped read transport', () => {
                 document: candidate === unconfigured ? 'services:\n  postgres:\n    image: postgres:17\n'
                     : 'services:\n  app:\n    image: shop:1\n  postgres:\n    image: postgres:17\n',
                 profiles: [], services: [] };
-            candidate.content.template = { ...detail.content.template!, definition: { kind: 'stored',
+            const baseTemplate = detail.content.template;
+            if (!baseTemplate || typeof baseTemplate !== 'object') throw new Error('Expected template');
+            candidate.content.template = { ...baseTemplate, definition: { kind: 'stored',
                 contentRevision: candidate.content.definition.contentRevision, composeDigest: candidate.content.definition.composeDigest },
                 services: candidate === unconfigured ? ['postgres'] : ['app', 'postgres'],
                 data: [{ engine: 'postgres', service: 'postgres' }] };

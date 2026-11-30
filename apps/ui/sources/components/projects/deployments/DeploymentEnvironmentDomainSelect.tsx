@@ -33,6 +33,6 @@ export function DeploymentEnvironmentDomainSelect(props: Readonly<{
     <DeploymentTabState result={read.result} testID={props.stateTestID}
       errorTitle={t('projects.deployments.domainsErrorTitle')} emptyTitle={t('projects.deployments.domainsEmpty')} />
     {read.hasPreviousPage ? <Item title={t('projects.deployments.pagePrevious')} onPress={read.previousPage} /> : null}
-    {read.hasNextPage ? <Item title={t('projects.deployments.pageNext')} onPress={read.nextPage} /> : null}
+    {read.hasNextPage ? <Item title={t('projects.deployments.pageNext')} onPress={() => read.nextPage()} /> : null}
   </>;
 }

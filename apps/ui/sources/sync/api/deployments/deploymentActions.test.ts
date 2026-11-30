@@ -1429,7 +1429,7 @@ it.each(['plain value', 'Saved Secret selection', 'Saved Secret selection with p
         approvalsGet: createApprovalArtifactAccess({ read }).get,
         approvalsUpdate: ({ artifactId, request, expectedStatus }) => writeApprovalRequestArtifact({
             artifactId, request, expectedStatus, read,
-            write: (basis, header, body) => writer.updateArtifact(artifactId, header, body, basis),
+            write: async (basis, header, body) => { await writer.updateArtifact(artifactId, header, body, basis); },
         }),
         // This installed source Machine and Account are the runtime boundary;
         // Artifact transitions, replay admission and effects remain real.

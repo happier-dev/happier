@@ -154,7 +154,7 @@ function PrivateServiceExportDetailSheet(props: Readonly<{
       </ExpandableItem>
     </ItemGroup>
     <ItemGroup testID={`${id}.stopConsequence`} surface="none"
-      description={t('projects.deployments.settingsSections.privateSharingStopConsequence', { service: entry.service })} />
+      description={t('projects.deployments.settingsSections.privateSharingStopConsequence', { service: entry.service })}>{null}</ItemGroup>
     {change.outcome?.kind === 'refused' ? <SurfaceStateCard testID={`${id}.stopRefused`} size="line" kind="error"
       title={(change.outcome.failure ? presentActionFailureOutcome(change.outcome.failure, 'deployment').reason : null)
                   ?? deploymentActionRefusalRemedy(change.outcome.code)} diagnosticCode={change.outcome.code} /> : null}

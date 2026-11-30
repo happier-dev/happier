@@ -363,7 +363,12 @@ export const DeploymentReceiptDetail = React.memo(
     const providerEnvironment = content.platform?.providerEnvironment.selection.kind;
     const rollback = mayDeploy && (!platform || (platformTarget?.rollback
       && (providerEnvironment === 'production' || providerEnvironment === 'script'))) ? props.rollback : null;
-    const promotionTarget = readDeploymentPromotionTarget(value, environmentValue, platformTarget?.promote);
+    const openedReceipt = {
+      ...value,
+      deployment: { ...deployment, contentArtifactId: deployment.contentArtifactId ?? '' },
+      content,
+    };
+    const promotionTarget = readDeploymentPromotionTarget(openedReceipt, environmentValue, platformTarget?.promote);
     // Source eligibility is shared with admission; the serving release needs no rollback.
     const retainedTarget = facts.retainedRollbackTarget;
     const { review } = props;
@@ -414,7 +419,7 @@ export const DeploymentReceiptDetail = React.memo(
     const noticeState = unchecked ? 'running_unverified' : deploymentSettledReceiptState(deployment.state);
     const notice = deploymentStateNotice(noticeState, facts.failure);
     // Domains are read only while this receipt serves natively, so a historical one never borrows them.
-    const live = resolveDeploymentLiveAddress({ ...value, facts }, nativeAddressDemand ? domains.result.items : [], serving);
+    const live = resolveDeploymentLiveAddress({ ...openedReceipt, facts }, nativeAddressDemand ? domains.result.items : [], serving);
     const outcomeUrl = live?.url ?? null;
     const firstMachine = machineName(content.machines[0] ?? '');
     // A failed deploy's way back is the incumbent it recorded; the rollback Action decides admission at the press.
@@ -454,7 +459,7 @@ export const DeploymentReceiptDetail = React.memo(
       address: outcomeUrl && deployment.state !== 'succeeded' ? formatDeploymentLiveAddress(outcomeUrl) : null,
       // Only an address that is coming is "not available yet"; a database on a Machine has none to wait for.
       addressPending: outcomeUrl === null && !facts.publicAddressFailure
-        && deploymentAddressExpected({ ...value, facts }, nativeAddressDemand ? domains.result.items : [], serving),
+        && deploymentAddressExpected({ ...openedReceipt, facts }, nativeAddressDemand ? domains.result.items : [], serving),
       // A version running without a health check has its notice below say so; the facts don't repeat it.
       healthSaidByNotice: unchecked && notice !== null,
       serving,

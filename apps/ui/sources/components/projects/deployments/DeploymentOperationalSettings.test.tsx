@@ -80,7 +80,7 @@ it('saves Environment database editing and agent access in one reviewed revision
   const actions = createDeploymentActions(context.accountLifetime, detail.environment.projectSourceId);
   const editing = { actions, serverId: home.scope.serverId, review: { pendingId: null, request() {}, open() {} }, onChanged };
   const element = () => <ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
-    detail={{ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail), memberVersions: {}, secretRevisions: [] }}
+    detail={{ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail), memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
     controller={controller} definitionDocument={{ document: '', change() {} }} lifetime={context.accountLifetime}
     demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
     focusSection="database-access" editing={editing} /></ListPresentationProvider>;
@@ -264,7 +264,7 @@ it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migra
   const { DeployOutcomeBanner } = await import('./DeploymentEnvironmentDetail');
   const { ModalProvider } = await import('@/modal');
   const initial = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: context.serverIdentityId! }) });
-  let detail = { ...initial, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial), memberVersions: {}, secretRevisions: [] };
+  let detail = { ...initial, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial), memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   boundary = await createExternalActionAccountHttpBoundary({ serverUrl: context.endpointUrl,
     serverIdentityId: context.serverIdentityId!, accountId: context.accountId, machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.environments.update', tokenEpoch: 0, ...(encryption ? { encryption } : {}), execute: raw => {
@@ -321,7 +321,7 @@ it.each(['plain', 'e2ee'] as const)('edits and removes registry access through t
     registryOrigin: 'https://registry.example', access: 'pull', source: { kind: 'secret', ref: entry.ref, resourceRevision: 1 } });
   if (binding.purpose !== 'registry') throw new Error('Expected a registry binding');
   let detail = { ...initial, content: { ...initial.content, bindings: [...initial.content.bindings, binding] },
-    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial), memberVersions: {}, secretRevisions: [] };
+    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial), memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   boundary = await createExternalActionAccountHttpBoundary({ serverUrl: context.endpointUrl,
     serverIdentityId: context.serverIdentityId!, accountId: context.accountId, machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.bindings.set', tokenEpoch: 0, ...(encryption ? { encryption } : {}), execute: raw => {
@@ -391,7 +391,7 @@ it.each(['action_interactive_review_required', 'approval_stale', 'machine_unavai
   const requested: string[] = [];
   const { ModalProvider } = await import('@/modal');
   const initial = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: context.serverIdentityId! }) });
-  let detail = { ...initial, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial), memberVersions: {}, secretRevisions: [] };
+  let detail = { ...initial, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial), memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   boundary = await createExternalActionAccountHttpBoundary({ serverUrl: context.endpointUrl,
     serverIdentityId: context.serverIdentityId!, accountId: context.accountId, machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.environments.update', tokenEpoch: 0, ...(encryption ? { encryption } : {}), execute: (raw, invocationContext) => {
@@ -459,7 +459,7 @@ it('opens Environment alert setup before its first deployment instead of showing
   const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   const { ModalProvider } = await import('@/modal');
   const initial = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: context.serverIdentityId! }) });
-  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   const controller = createDeploymentReadControllerV1({ scope: { ...home.scope, projectSourceId: detail.environment.projectSourceId },
     transport: createDeploymentReadTransport(context.accountLifetime) });
   const actions = createDeploymentActions(context.accountLifetime, detail.environment.projectSourceId);
@@ -485,7 +485,7 @@ it('brings the addressed Settings section into view: Open backups lands on Backu
   const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   const { ModalProvider } = await import('@/modal');
   const initial = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: context.serverIdentityId! }) });
-  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   const controller = createDeploymentReadControllerV1({ scope: { ...home.scope, projectSourceId: detail.environment.projectSourceId },
     transport: createDeploymentReadTransport(context.accountLifetime) });
   const revealed: string[] = [];
@@ -556,7 +556,7 @@ it.each([true, false])('opens configured Backups with Database route available: 
   const openDatabase = vi.fn();
   try {
     const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentSettingsPanel
-      detail={{ ...detail, runtimeTargetLink, memberVersions: {}, secretRevisions: [] }} controller={controller}
+      detail={{ ...detail, runtimeTargetLink, memberVersions: {}, secretRevisions: [], builtInUrls: [] }} controller={controller}
       definitionDocument={{ document: '', change() {} }} demand={{ mounted: true, visible: true, focused: true }}
       machineName={id => id} environmentTitle={() => null} focusSection="backups" lifetime={context.accountLifetime}
       review={{ pendingId: null, request() {}, open() {} }} onOpenDatabase={hasDatabasePage ? openDatabase : null}
@@ -622,7 +622,7 @@ it('defers backup schedule and history reads while Settings Backups is hidden an
     } });
   const panel = (demand: { mounted: boolean; visible: boolean; focused: boolean }) => (
     <ModalProvider><DeploymentEnvironmentSettingsPanel
-      detail={{ ...detail, runtimeTargetLink, memberVersions: {}, secretRevisions: [] }} controller={controller}
+      detail={{ ...detail, runtimeTargetLink, memberVersions: {}, secretRevisions: [], builtInUrls: [] }} controller={controller}
       definitionDocument={{ document: '', change() {} }} demand={demand}
       machineName={id => id} environmentTitle={() => null} focusSection="backups" lifetime={context.accountLifetime}
       review={{ pendingId: null, request() {}, open() {} }} onOpenDatabase={null}

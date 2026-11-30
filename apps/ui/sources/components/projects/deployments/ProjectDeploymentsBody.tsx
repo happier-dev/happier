@@ -674,14 +674,14 @@ const ProjectDeploymentsPage = React.memo(
                 testID="project-deployments.project.environments" accessibilityLabel={t('projects.deployments.environments')} />
               : null}
             {projectPreviews.length > 0 ? <>
-              <ItemGroup testID="project-deployments.project.previews" title={t('projects.deployments.previewsTitle')} />
+              <ItemGroup testID="project-deployments.project.previews" title={t('projects.deployments.previewsTitle')}>{null}</ItemGroup>
               <DeploymentEnvironmentRows items={projectPreviews} serverId={props.serverId} lifetime={props.lifetime ?? null}
                 columns={SERVICES_APPS_COLUMNS_BINDING}
                 testID="project-deployments.project.previewRows" accessibilityLabel={t('projects.deployments.previewsTitle')} />
             </> : null}
             {/* A removed Environment's page keeps its removal Receipt (R20-D4): the last group, as in the rail. */}
             {removedItems.length > 0 ? <>
-              <ItemGroup testID="project-deployments.project.removed" title={t('projects.deployments.removedGroup')} />
+              <ItemGroup testID="project-deployments.project.removed" title={t('projects.deployments.removedGroup')}>{null}</ItemGroup>
               <DeploymentEnvironmentRows items={removedItems} serverId={props.serverId} lifetime={props.lifetime ?? null}
                 columns={SERVICES_APPS_COLUMNS_BINDING}
                 testID="project-deployments.project.removedRows" accessibilityLabel={t('projects.deployments.removedGroup')} />

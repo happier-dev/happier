@@ -155,7 +155,7 @@ async function deployCreatedEnvironment(input: Readonly<{
 }>): Promise<DeploymentActionOutcome> {
   try {
     await prepareDeploymentSourceCheckout(input.lifetime, {
-      content: { definition: input.ref === null ? { kind: 'compose' } : { kind: 'repository', ref: input.ref } },
+      content: { definition: input.ref === null ? { kind: 'stored' } : { kind: 'repository', ref: input.ref } },
       environment: { controllerMachineId: input.controllerMachineId, runtimeTargetLinkId: input.targetLinkId },
       targetLinks: [{ targetLink: { id: input.targetLinkId, source: { kind: input.platform ? 'plugin' : 'host' } },
         content: input.sourceMethod ? { sourceMethod: input.sourceMethod } : null }],
@@ -401,7 +401,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const copiedDefinition = props.copyFrom?.content.definition;
     const hasCatalogApp = props.catalogApp != null;
     const definition = React.useMemo<PublishTargetRecommendationInput['definition']>(() =>
-      copiedDefinition ?? (hasCatalogApp ? { from: 'catalogApp' }
+      copiedDefinition
+        ? (copiedDefinition.kind === 'repository' ? copiedDefinition : { kind: 'stored' })
+        : (hasCatalogApp ? { from: 'catalogApp' }
         : definitionKind ? { from: definitionKind } : { kind: 'repository' }),
     [copiedDefinition, hasCatalogApp, definitionKind]);
     const platformEnvironment = React.useMemo(() => sourceId ? { projectSourceId: sourceId, definition, repositoryBranch: branch,
@@ -670,7 +672,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         ...(target.description ? { subtitle: target.description } : {}),
       })),
       ...(selectedPlatformUnavailable ? [{ id: targetKey,
-        title: t('common.unavailable'), subtitle: recommendation.target.id, disabled: true } satisfies SelectionTile<string>] : []),
+        title: t('common.unavailable'), subtitle: recommendation.target?.id ?? targetKey, disabled: true } satisfies SelectionTile<string>] : []),
       // The tiles keep their place while the read answers; each other state says itself once, with its next step.
       ...(recommendation.evidence.includes('stored_definition') ? [] : platformStatus === 'loading'
         ? [{ id: LOADING_TILE, icon: 'cube', title: t('projects.deployments.platformLink.loading'), disabled: true } satisfies SelectionTile<string>]

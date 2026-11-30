@@ -40,7 +40,7 @@ afterEach(() => {
 
 function buildFixture(environmentId: string, idx: number) {
     const automationId = `auto-${environmentId}`;
-    const triggerId = `33333333-3333-4333-8333-33333333330${idx}`;
+    const triggerId = `33333333-3333-4333-8333-33333333330${idx}` as WorkflowTriggerHealthSourceV1['triggerId'];
     const sourceInstanceId = createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId });
     const checkId = `check-${environmentId}`;
     const source: WorkflowTriggerHealthSourceV1 = {

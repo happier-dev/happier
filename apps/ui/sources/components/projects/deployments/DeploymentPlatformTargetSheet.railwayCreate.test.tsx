@@ -13,6 +13,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveInputTypeOptions } from '@happier-dev/protocol/inputs/inputTypeRuntime';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import * as railway from '../../../../../../packages/plugins/deploy-railway/src/index';
 import {
   act,
@@ -203,7 +204,7 @@ it.each(['new', 'existing'] as const)(
       module: railway,
       services: {
         connectedAccounts: {
-          async getBinding(purpose) {
+          async getBinding(purpose: string) {
             return {
               purpose,
               account,
@@ -214,7 +215,7 @@ it.each(['new', 'existing'] as const)(
           async materialize() {
             return { kind: 'environment', env: {} };
           },
-        },
+        } as unknown as NonNullable<Parameters<typeof createPluginTestkit>[0]['services']>['connectedAccounts'],
         http: createPluginHttpFixture({
           async request(raw) {
             const { query, variables } = JSON.parse(
@@ -296,15 +297,15 @@ it.each(['new', 'existing'] as const)(
       },
     });
     try {
-      const target = readDeploymentPlatformTargets([{ manifest }])[0]!;
+      const target = readDeploymentPlatformTargets([{ manifest: PluginPortableReleaseManifestV1Schema.parse(manifest) }])[0]!;
       const declaredFields = (actionId: string) =>
         actionId === target.create?.actionId
           ? (target.create?.fields ?? [])
           : actionId === target.inspectActionId
             ? target.fields
-            : ((manifest.contributes.actions ?? []).find(
+            : (((manifest.contributes.actions ?? []).find(
                 (action) => action.id === 'project-create',
-              )?.inputHints?.fields ?? []);
+              )?.inputHints as { fields?: readonly { path: string; inputType?: typeof target.fields[number]['inputType'] }[] } | undefined)?.fields ?? []);
       const machineId = 'railway-create-controller';
       const installationId = 'railway-create-installation';
       const optionsActionId = getActionSpec('action.options.resolve').id;
@@ -319,8 +320,8 @@ it.each(['new', 'existing'] as const)(
           requesterInvocation: 'required',
           failure: (result) => readActionFailureEnvelope(result),
           execute: async (raw) => {
-            const input = getActionSpec(optionsActionId).inputSchema.parse(raw);
-            const identity = declaredFields(input.actionId).find(
+            const input = getActionSpec('action.options.resolve').inputSchema.parse(raw);
+            const identity = declaredFields(input.actionId ?? '').find(
               (field) => field.path === input.fieldPath,
             )?.inputType;
             if (!identity || 'hostType' in identity || !input.fieldPath)
@@ -417,7 +418,7 @@ it.each(['new', 'existing'] as const)(
           const input = getActionSpec(
             ACTION_INVOKE_ACTION_ID_V1,
           ).inputSchema.parse(raw);
-          return kit.invokeAction(input.action.localId, input.input);
+          return kit.invokeAction(input.action.localId, input.input ?? {});
         },
       });
       const { encryption } = await context.resolveAccountEncryption();
@@ -531,9 +532,9 @@ it.each(['new', 'existing'] as const)(
         );
         await waitForHomeGovernance(() =>
           expect(
-            projectRow().props.resolveFieldOptions.state(
+            projectRow().props.resolveFieldOptions.state?.(
               projectRow().props.fields[0],
-            ).status,
+            )?.status,
           ).toBe('ready'),
         );
         await pressTestInstanceAsync(trigger());
@@ -589,7 +590,7 @@ it.each(['new', 'existing'] as const)(
             .find((node) => node.props.fields[0]?.path === 'providerEnvironment');
           await waitForHomeGovernance(async () => {
             await act(async () => {});
-            expect(service()?.props.resolveFieldOptions.state(service()!.props.fields[0]), screen.getTextContent())
+            expect(service()?.props.resolveFieldOptions.state?.(service()!.props.fields[0]), screen.getTextContent())
               .toMatchObject({ status: 'ready', options: [] });
             expect(screen.findByTestId('project-deployments.platform.createNew'), screen.getTextContent()).not.toBeNull();
           });

@@ -47,7 +47,7 @@ export function deploymentEnvironmentListFilterFacts(
 }
 
 const NO_ITEMS: readonly EnvironmentItem[] = Object.freeze([]);
-const SERVICES_SPACE_ICON = { kind: 'icon', name: 'rocket-launch' } as const;
+const SERVICES_SPACE_ICON = { kind: 'icon', name: 'rocket' } as const;
 
 /** The one Services draft every mounted Services list narrows through (the column and the Apps page). */
 const servicesListDraft =

@@ -88,7 +88,7 @@ it('retains the provider branch refusal and distinguishes an exhausted branch li
       ? { errorCode: String(result.errorCode), error: String(result.errorCode), failureCause } : null,
   });
   const readsBeforeOpen = homes.requestsFor('/v1/artifacts/read').length;
-  const screen = await renderScreen(<DeploymentPreviewBranchChoice detail={{ ...detail, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] }} lifetime={account.accountLifetime}
+  const screen = await renderScreen(<DeploymentPreviewBranchChoice detail={{ ...detail, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] }} lifetime={account.accountLifetime}
     inspect={createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId).inspectPlatformTarget}
     saving={false} onSave={data => saved.push(data)} testID="preview.branch" />);
   try {

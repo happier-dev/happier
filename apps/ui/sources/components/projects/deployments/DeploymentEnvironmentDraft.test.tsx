@@ -1632,7 +1632,7 @@ describe('Environment draft Machine Home', () => {
   // make its project (Vercel 409: the name is taken). Review keeps the stepped plan and says, row by row, what exists.
   type PlatformRefusalCause = { phase: string; errorClass: string; errorCode: string | null; nativeErrorCode?: string; httpStatus: number };
   type PlatformRefusalScreen = Readonly<{ text: () => string;
-    banner: () => Readonly<{ description?: string; details?: readonly string[] }> | undefined;
+    banner: () => Readonly<{ title?: string; description?: string; details?: readonly string[] }> | undefined;
     press: (testID: string) => Promise<void> }>;
   async function refusePlatformCreateAfterSave(host: string, failureCause: PlatformRefusalCause,
     check: (screen: PlatformRefusalScreen) => Promise<void>,
@@ -1762,7 +1762,7 @@ describe('Environment draft Machine Home', () => {
   it('a generic provider refusal names the platform and shows its technical cause', async () => {
     const { t } = await import('@/text');
     const { presentActionFailureOutcome } = await import('@/components/tools/shell/approvals/approvalFailureOutcome');
-    const failureCause = { phase: 'deployment.provider.link', errorClass: 'Error', errorCode: 'unauthorized', httpStatus: 401 };
+    const failureCause = { phase: 'deployment.provider.link', errorClass: 'Error' as const, errorCode: 'unauthorized', httpStatus: 401 };
     const { reason } = presentActionFailureOutcome({
       errorCode: 'provider_request_failed', error: 'provider_request_failed', effectAttempted: true, failureCause,
     }, 'deployment');

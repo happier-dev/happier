@@ -93,7 +93,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         installationId: 'runtime-installation',
         actionId: 'deployments.environments.create',
         tokenEpoch: 0,
-        failure: value => value === unconfirmed ? { errorCode: 'outcome_unknown', error: 'outcome_unknown' } : undefined,
+        failure: value => value === unconfirmed ? { errorCode: 'outcome_unknown', error: 'outcome_unknown' } : null,
         execute: (input) => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             const intent =
@@ -161,7 +161,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const actions = { ...createDeploymentActions(account.accountLifetime),
         deploy: async (input: Parameters<ReturnType<typeof createDeploymentActions>['deploy']>[0]) => {
           deployed.push(input);
-          return { ok: true as const, deploymentId: 'first-deploy' };
+          return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
         } };
       function SteppedDraft() {
         const projectChoice = useDeploymentProjectChoice({
@@ -615,7 +615,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           if (!confirmed) throw Object.assign(new Error('approval_rejected'), { code: 'approval_rejected' });
           return real.prepareCreate(input, operation);
         },
-        deploy: async (input: Parameters<typeof real.deploy>[0]) => { deployed.push(input); return { ok: true as const, deploymentId: 'first-deploy' }; },
+        deploy: async (input: Parameters<typeof real.deploy>[0]) => { deployed.push(input); return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const }; },
       };
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
       function SteppedDraft() {

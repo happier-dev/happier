@@ -51,10 +51,11 @@ function makeDomainRow(id: string, hostname: string, operationId: string): Domai
   });
   return {
     domain,
+    title: hostname,
     content: {
       v: 1,
       hostname,
-      target: { kind: 'service', service: 'web', containerPort: 3000 },
+      target: { kind: 'native', service: 'web', containerPort: 3000 },
     } as DomainItem['content'],
     attached: true,
   };

@@ -216,7 +216,7 @@ export function DeploymentAddReview(props: Readonly<{
                 services={preflight.connectToServices ?? []} domainChoices={domainChoices} testID="project-deployments.add.choices"
                 existingVariableNames={props.detail.content.bindings.flatMap(binding => binding.purpose === 'variable' ? [binding.name] : [])} />
               {!choicesChanged && preflight.status === 'failed' ? <RoundButton testID="project-deployments.add.reviewChoices"
-                size="small" display="secondary" title={t('capabilities.store.appPage.review')} disabled={preflight.status === 'checking' || press.running}
+                size="small" display="secondary" title={t('capabilities.store.appPage.review')} disabled={press.running}
                 onPress={reviewChoices} /> : null}
             </> : null}
             {!props.update && !choicesChanged && preflight.status === 'ready' && preflight.document ? (

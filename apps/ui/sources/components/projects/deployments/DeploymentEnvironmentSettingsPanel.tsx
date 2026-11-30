@@ -23,6 +23,7 @@ import {
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
+import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -913,7 +914,7 @@ function TemplatePreviewRows(
           title={row.title}
           subtitle={row.subtitle}
           subtitleLeading={row.subtitleLeading}
-          detail={row.detail}
+          detail={formatRelativeTime(row.changedAtMs)}
           mode="info"
         />
       ))}
@@ -938,7 +939,7 @@ function TemplatePreviewRows(
               testID={`${props.testID}.next`}
               title={t('projects.deployments.pageNext')}
               icon="caret-right"
-              onPress={previews.nextPage}
+              onPress={() => previews.nextPage()}
             />
           ) : null}
         </View>

@@ -36,7 +36,7 @@ it('presents pushed down health in overview and rail without another metadata re
         const health = hook.getCurrent().snapshot.value?.healthAggregate;
         expect(deploymentHealthFact(health).tone).toBe('danger');
         expect(deploymentEnvironmentAttention({ health: health ?? null, machineOffline: false, noTarget: false,
-            controller: null, refused: false, reviewPending: false, latest: null, servingState: 'succeeded', catalogUpdate: false }))
+            controller: null, refused: false, reviewPending: false, latest: null, catalogUpdate: false }))
             .toEqual({ kind: 'unhealthy' });
         expect(boundary.reads).toBe(reads);
     } finally { await hook.unmount(); controller.retire(); }
@@ -198,10 +198,12 @@ describe('deployment React demand', () => {
     it('joins one retained history with exact previous and serving receipts, keeping pending and failed history unknown', async () => {
         const base = createDeploymentReceiptDetailV1();
         if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
-        const current = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'deployment-a',
-            requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }),
+        const currentHeader = createDeploymentReceiptHeaderV1({ id: 'deployment-a',
+            requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 });
+        const current = createDeploymentReceiptDetailV1({ deployment: { ...currentHeader, contentArtifactId: currentHeader.contentArtifactId ?? 'artifact-current' },
             content: { ...base.content, sourceIntent: { ...base.content.sourceIntent, sha: 'b'.repeat(40) } } });
-        const previous = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'previous' }) });
+        const previousHeader = createDeploymentReceiptHeaderV1({ id: 'previous' });
+        const previous = createDeploymentReceiptDetailV1({ deployment: { ...previousHeader, contentArtifactId: previousHeader.contentArtifactId ?? 'artifact-previous' } });
         const pending = createDeferred<Awaited<ReturnType<DeploymentReadTransportV1['listHistory']>>>();
         let historyReads = 0;
         let failed = false;

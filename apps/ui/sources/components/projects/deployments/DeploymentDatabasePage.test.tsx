@@ -743,7 +743,7 @@ async function renderDatabase(
     environmentId,
     serverIdentityId,
     machineId,
-    readSelectedDatabase: () => publicReadTransport?.listDataServicePage({ serverId: detail.environment.serverId,
+    readSelectedDatabase: () => publicReadTransport?.listDataServicePage?.({ serverId: detail.environment.serverId,
       accountId: account.accountId, projectSourceId: detail.environment.projectSourceId }, { environmentId, database: 'postgres' },
     { signal: new AbortController().signal }),
     movePickerQueries,

@@ -85,7 +85,7 @@ describe('What Happier recognized (Prepare)', () => {
             ],
             rootFiles: { dockerfile: 'unknown', compose: 'unknown' },
             environmentExample: 'unknown',
-            healthPath: null,
+            healthPath: undefined,
             partial: true,
           },
         }}

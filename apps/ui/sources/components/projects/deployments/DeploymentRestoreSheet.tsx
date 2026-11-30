@@ -530,7 +530,7 @@ function DeploymentRestoreSheet(
             <AttentionBanner
               testID={testID}
               title={title}
-              description={result.kind === 'notActivated' && failure?.reason === fallbackReason ? undefined : failure?.reason}
+              description={result.kind === 'notActivated' && failure?.reason === fallbackReason ? undefined : (failure?.reason ?? undefined)}
               points={nextStep ? [[nextStep]] : undefined}
               details={technicalDetails}
               tone="danger"

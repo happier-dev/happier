@@ -152,7 +152,7 @@ export function DeployReviewSpecimen(props: Readonly<{ variant: string; machineI
         ...(hostReviewedContent ? { hostReviewedContent } : {}),
         ...(props.variant === 'steps' || props.variant === 'steps-plain' ? { hostReviewedChildren: buildIncludedSteps(scope.serverId, props.machineId) } : {}) } });
     storage.getState().updateArtifact({ id: artifactId, header: buildApprovalRequestArtifactHeaderV1(request),
-      title: summary, body: JSON.stringify(request), headerVersion: 1, bodyVersion: 1,
+      title: summary ?? null, body: JSON.stringify(request), headerVersion: 1, bodyVersion: 1,
       seq: 1, createdAt: 1, updatedAt: Date.now(), isDecrypted: true } satisfies DecryptedArtifact);
   }, [scope, present, props.variant, props.machineId, create, teardown, artifactId]);
   return present ? <ApprovalDetailScreen key={`${props.variant}:${props.machineId}`} artifactId={artifactId} /> : null;

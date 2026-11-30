@@ -16,7 +16,8 @@ describe('declared Environment connections', () => {
  });
  it('projects database, volume and native domain routes without exposing credential bindings', () => {
   const detail = createDeploymentEnvironmentDetailV1();
-  const template: NonNullable<typeof detail.content.template> = { templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: 'sha256:' + 'a'.repeat(64) } }, definition: detail.content.definition,
+  const templateDefinition = detail.content.definition.kind === 'folder' ? { kind: 'repository' as const, ref: 'main' } : detail.content.definition;
+  const template: NonNullable<typeof detail.content.template> = { templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: 'sha256:' + 'a'.repeat(64) } }, definition: templateDefinition,
     services: ['app', 'db'], data: [{ engine: 'postgres' as const, service: 'db', variables: {} }],
     volumes: [{ id: 'storage', service: 'app', target: '/data', persistent: true, backup: true }] };
   const result = projectDeploymentConnections({ ...detail, content: { ...detail.content, template } },

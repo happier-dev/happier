@@ -48,8 +48,9 @@ const domain = (
   }) as unknown as Parameters<typeof resolveDeploymentLiveAddress>[1][number];
 
 const serving = (state: 'succeeded' | 'running_unverified' | 'failed') => {
+  const header = createDeploymentReceiptHeaderV1({ state });
   const receipt = createDeploymentReceiptDetailV1({
-    deployment: createDeploymentReceiptHeaderV1({ state }),
+    deployment: { ...header, contentArtifactId: header.contentArtifactId ?? 'artifact-receipt' },
   });
   return { ...receipt, facts: projectDeploymentReceiptFactsV1(receipt) };
 };

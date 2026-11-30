@@ -596,13 +596,23 @@ export function DeploymentPlatformTargetEditor(
         credentialPrincipal: _principal, v: _version, serverId: _serverId, ...fields } = draft;
       const operands = projectNativeJsonValueForTransport(fields);
       if (!isJsonObject(operands)) throw new TypeError('Invalid deployment target operands');
+      type MutableJson = Parameters<typeof actions.checkPlatformTarget>[0]['fields'][string];
+      const toMutableJson = (value: unknown): MutableJson =>
+        Array.isArray(value)
+          ? value.map(toMutableJson)
+          : value && typeof value === 'object'
+            ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, toMutableJson(v)]))
+            : (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null);
+      const mutableFields: Record<string, MutableJson> = Object.fromEntries(
+        Object.entries(operands).map(([k, v]) => [k, toMutableJson(v)]),
+      );
       const inspected = await actions.checkPlatformTarget({
         projectSourceId: props.environment.projectSourceId,
         ...(props.environment.id ? { environmentId: props.environment.id } : {}),
         ...(props.environment.controllerMachineId ? { controllerMachineId: props.environment.controllerMachineId } : {}),
         target: { pluginId: target.pluginId, localId: target.targetId },
         credentialRef: account,
-        fields: operands,
+        fields: mutableFields,
       });
       if (!shouldContinue() || !props.lifetime.isCurrent()) return;
       if (inspected.kind === 'alreadyLinked') {

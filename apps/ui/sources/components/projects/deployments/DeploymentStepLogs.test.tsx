@@ -89,10 +89,13 @@ it.each([false, true])('holds the newest lines on the Environment card (failed a
     receipt.content.machineResults = [{ machineId: machine.id, installationId: 'band-installation', activation: 'failed',
       health: 'unknown', steps: [{ id: 'activate', label: 'Deploy services', state: 'failed' },
         { id: 'cleanup', label: 'Remove candidate', state: 'succeeded' }] }];
+    const sourceIntent = receipt.content.sourceIntent?.kind === 'repository'
+      ? { ...receipt.content.sourceIntent, compose: receipt.content.sourceIntent.compose ?? { path: 'compose.yaml', profiles: [], services: ['app'] } }
+      : { kind: 'repository' as const, projectSourceId: 'source-app', sourceRevision: 1, sha: 'a'.repeat(40), compose: { path: 'compose.yaml', profiles: [], services: ['app'] } };
     receipt.content.ownServer = {
       approvedInputBasis: {
         v: 1, environmentId: receipt.deployment.environmentId, environmentRevision: 1,
-        targetLinkId: receipt.deployment.targetLinkId, targetLinkRevision: 1, sourceIntent: receipt.content.sourceIntent!,
+        targetLinkId: receipt.deployment.targetLinkId, targetLinkRevision: 1, sourceIntent,
         manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
         services: ['app'], profiles: [], members: [{ machineId: machine.id, installationId: 'band-installation' }],
         bindings: [], images: [],
@@ -170,10 +173,12 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
     ] as typeof receipt.content.steps;
     const facts = projectDeploymentReceiptFactsV1(receipt);
     expect(facts.logs[0]?.reference.machineId).toBeUndefined();
-    const noLogFacts = projectDeploymentReceiptFactsV1({ ...receipt, content: { ...receipt.content,
-      platform: { ...receipt.content.platform, observation: { ...receipt.content.platform.observation,
-        providerDeploymentId: undefined } },
-    } });
+    const { providerDeploymentId: _providerDeploymentId, ...observationWithoutId } = receipt.content.platform.observation;
+    const noLogContent: typeof receipt.content = {
+      ...receipt.content,
+      platform: { ...receipt.content.platform, observation: observationWithoutId },
+    } as typeof receipt.content;
+    const noLogFacts = projectDeploymentReceiptFactsV1({ ...receipt, content: noLogContent });
     expect(noLogFacts.logs).toEqual([]);
     let finishRead!: () => void;
     const pendingRead = new Promise<void>(resolve => { finishRead = resolve; });
@@ -247,7 +252,7 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
         machineNames={{}}
         machineId={undefined}
         steps={[]}
-        facts={{ ...baseFacts, placement: 'platform', logs: [{ scope: 'operation', reference: { ...baseRef }, excerpt: `tick-${tick}` }] }}
+        facts={{ ...baseFacts, placement: 'platform', logs: [{ scope: 'operation', reference: { ...baseRef }, excerpt: { text: `tick-${tick}`, truncated: false } }] }}
         running={true}
         followLog={true}
         serverId={serverId}

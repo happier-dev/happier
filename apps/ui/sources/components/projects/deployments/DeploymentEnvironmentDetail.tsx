@@ -852,7 +852,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       const coordinate = { targetLinkId: runtime.id, revision: runtime.revision };
       const unavailable = readDeploymentRefusal('deployment_content_unavailable');
       const principal = runtimeContent.credentialPrincipal;
-      if (!platformLink || !lifetime || principal.kind !== 'account' || principal.target.kind !== 'account') {
+      if (!platformLink || !lifetime || !principal || !('target' in principal) || principal.target.kind !== 'account') {
         setMethodCheck({ ...coordinate, outcome: unavailable });
         return;
       }
@@ -860,13 +860,32 @@ export const DeploymentEnvironmentDetail = React.memo(
       setMethodCheck({ ...coordinate, outcome: null });
       let outcome: PlatformInspectOutcome = unavailable;
       try {
+        type MutableJson = Parameters<typeof platformLink.checkPlatformTarget>[0]['fields'][string];
+        const toMutableJson = (v: unknown): MutableJson => {
+          if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v;
+          if (Array.isArray(v)) return v.map(toMutableJson);
+          if (typeof v === 'object') {
+            return Object.fromEntries(
+              Object.entries(v).filter(([, val]) => val !== undefined).map(([k, val]) => [k, toMutableJson(val)]),
+            );
+          }
+          return null;
+        };
+        const checkFields: Record<string, MutableJson> = { sourceMethod: value };
+        if (runtimeContent.providerIdentity !== undefined) checkFields.providerIdentity = toMutableJson(runtimeContent.providerIdentity);
+        if (runtimeContent.providerEnvironment !== undefined) checkFields.providerEnvironment = toMutableJson(runtimeContent.providerEnvironment);
+        if (runtimeContent.preparedNative !== undefined) checkFields.preparedNative = toMutableJson(runtimeContent.preparedNative);
         const checked = await platformLink.checkPlatformTarget({
           projectSourceId: detail.environment.projectSourceId, environmentId: detail.environment.id,
           target: { pluginId: platform.pluginId, localId: platform.targetId }, credentialRef: principal.target.account,
-          fields: { providerIdentity: runtimeContent.providerIdentity, providerEnvironment: runtimeContent.providerEnvironment,
-            preparedNative: runtimeContent.preparedNative, sourceMethod: value },
+          fields: checkFields,
         });
-        outcome = checked.kind === 'alreadyLinked' ? { kind: 'ready', provider: runtimeContent } : checked;
+        outcome = checked.kind === 'alreadyLinked'
+          ? (runtimeContent.providerIdentity && runtimeContent.providerEnvironment
+            ? { kind: 'ready', provider: { ...runtimeContent, credentialPrincipal: principal,
+                providerIdentity: runtimeContent.providerIdentity, providerEnvironment: runtimeContent.providerEnvironment } }
+            : unavailable)
+          : checked;
       } catch (error) {
         const refusal = readDeploymentActionError(error);
         outcome = refusal.kind === 'refused' ? refusal : unavailable;
@@ -884,7 +903,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         name: detail.content.name,
         environment: { id: detail.environment.id, revision: detail.environment.revision,
           projectSourceId: detail.environment.projectSourceId, controllerMachineId: detail.environment.controllerMachineId,
-          definition: detail.content.definition },
+          definition: detail.content.definition.kind === 'repository' ? detail.content.definition : { kind: 'stored' } },
         ownerAccountId: props.accountId,
         lifetime,
         actions: platformLink,
@@ -1667,7 +1686,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               onOpen={openReceipt}
             />
           ) : tab === 'variables' ? (
-            <React.Suspense fallback={<PageLoadingRows />}>
+            <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.variables.loading" />}>
             <DeploymentSecretRequests environmentId={props.environmentId} scope={props.lifetime?.scope ?? null}
               active={props.demand.mounted && props.demand.visible && props.demand.focused} />
             <DeploymentVariablesPanel
@@ -1698,7 +1717,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             />
             </React.Suspense>
           ) : tab === 'domains' ? (
-            <React.Suspense fallback={<PageLoadingRows />}>
+            <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.domains.loading" />}>
             <DeploymentDomainsPanel
               environment={detail.environment}
               builtInUrls={detail.builtInUrls ?? undefined}
@@ -1731,7 +1750,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             />
             </React.Suspense>
           ) : tab === 'telemetry' ? (
-            <React.Suspense fallback={<PageLoadingRows />}>
+            <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.telemetry.loading" />}>
             <DeploymentTelemetryPanel detail={detail} lifetime={props.lifetime ?? null}
               appAuthoredSampling={appAuthoredSampling}
               appCollectorServices={appCollectorServices}
@@ -1745,7 +1764,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               environmentName={detail.content.name} onApproval={review.request} onChanged={() => { void environment.refresh(); }} />
             </React.Suspense>
           ) : tab === 'permissions' ? (
-            <React.Suspense fallback={<PageLoadingRows />}>
+            <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.permissions.loading" />}>
             <DeploymentPermissionsPanel
               detail={detail}
               lifetime={props.lifetime ?? null}
@@ -1754,7 +1773,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             />
             </React.Suspense>
           ) : (
-            <React.Suspense fallback={<PageLoadingRows />}>
+            <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.settings.loading" />}>
             <DeploymentEnvironmentSettingsPanel
               detail={detail}
               previewAvailability={previewAvailability}
@@ -2363,7 +2382,7 @@ function DeploymentHistoryPage(
                 testID="project-deployments.environment.history.older"
                 title={t('projects.deployments.pageOlder')}
                 icon="caret-right"
-                onPress={history.nextPage}
+                onPress={() => history.nextPage()}
               />
             ) : null}
           </View>

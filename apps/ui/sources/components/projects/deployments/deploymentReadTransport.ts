@@ -65,7 +65,31 @@ function readEnvironmentPresentation(environment: DeploymentEnvironmentCollectio
     return { opened, label, projectSourceName: sourceNames.get(environment.projectSourceId) ?? null };
 }
 
-async function readArtifactsByRow<T>(artifactIds: readonly (string | null)[], read: (ids: string[]) => Promise<T[]>): Promise<(T | undefined)[]> {
+type OpenedArtifactContent = Awaited<ReturnType<LazyActionAccountContext['readArtifactContent']>>;
+type ReadArtifactContentResult = PromiseSettledResult<OpenedArtifactContent>;
+
+function normalizeSettledArtifact(result: unknown): ReadArtifactContentResult {
+    if (result && typeof result === 'object' && 'status' in result) {
+        if (result.status === 'fulfilled' && 'value' in result) {
+            return { status: 'fulfilled', value: result.value as OpenedArtifactContent };
+        }
+        if (result.status === 'rejected' && 'reason' in result) {
+            return { status: 'rejected', reason: result.reason };
+        }
+    }
+    return { status: 'fulfilled', value: null };
+}
+
+async function readAccountArtifactContents(
+    account: LazyActionAccountContext,
+    ids: readonly string[],
+    options: Readonly<{ signal?: AbortSignal; fresh?: boolean }>,
+): Promise<ReadArtifactContentResult[]> {
+    const results: readonly unknown[] = await account.readArtifactContents(ids, options);
+    return results.map(normalizeSettledArtifact);
+}
+
+async function readArtifactsByRow<T>(artifactIds: readonly (string | null)[], read: (ids: string[]) => Promise<readonly T[]>): Promise<(T | undefined)[]> {
     const ids = [...new Set(artifactIds.filter((id): id is string => id !== null))];
     const results = ids.length ? await read(ids) : [];
     const byId = new Map(ids.map((id, index) => [id, results[index]]));
@@ -82,7 +106,7 @@ async function openTargetLinks(account: LazyActionAccountContext,
     targetLinks: readonly DeploymentTargetLinkChoiceV1['targetLink'][], signal: AbortSignal):
     Promise<DeploymentReadResultV1<DeploymentTargetLinkChoiceV1[]>> {
     const artifacts = await readArtifactsByRow(targetLinks.map(link => link.contentArtifactId),
-        ids => account.readArtifactContents(ids, { signal }));
+        ids => readAccountArtifactContents(account, ids, { signal }));
     const rows: DeploymentTargetLinkChoiceV1[] = [];
     for (const [index, targetLink] of targetLinks.entries()) {
         const artifact = artifacts[index];
@@ -92,8 +116,6 @@ async function openTargetLinks(account: LazyActionAccountContext,
     }
     return { ok: true, value: rows };
 }
-
-type ReadArtifactContentResult = Awaited<ReturnType<LazyActionAccountContext['readArtifactContents']>>[number];
 
 function findSelectedDataTargetLink(
     key: string,
@@ -120,7 +142,7 @@ async function readSelectedDatabase(account: LazyActionAccountContext, signal: A
             batchedTargetLink.artifact?.status === 'fulfilled' ? batchedTargetLink.artifact.value : null);
         if (!opened.ok) return failure(opened.error);
         return { ok: true, value: { kind: detached ? 'detached' : 'managed',
-            link: { targetLink: target, title: opened.title, content: opened.content } } };
+            link: { targetLink: target, content: opened.content } } };
     }
     const opened = await openTargetLinks(account, [target], signal);
     if (!opened.ok) return opened;
@@ -305,7 +327,19 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             return failureFromError(error);
         }
     };
-    const readReceipt: DeploymentReadTransportV1['readReceipt'] = (scope, environmentId, deploymentId, options) => scoped(scope, options, async account => {
+    const readReceipt = (
+        scope: DeploymentReadScopeV1,
+        environmentId: string,
+        deploymentId: string,
+        options: DeploymentReadOptionsV1,
+    ) => scoped<
+        | Readonly<{
+            deployment: Extract<ReturnType<typeof DeploymentReceiptGetResultV1Schema.parse>, { ok: true }>['deployment'];
+            content: Extract<ReturnType<typeof readDeploymentReceiptArtifactV1>, { ok: true }>['content'] | null;
+            cancellable?: Extract<ReturnType<typeof DeploymentReceiptGetResultV1Schema.parse>, { ok: true }>['cancellable'];
+            cancellationConsequence?: ReturnType<typeof projectDeploymentCancellationConsequenceV1>;
+        }>
+    >(scope, options, async account => {
         const parsed = DeploymentReceiptGetResultV1Schema.safeParse(await execute('deployments.receipts.get',
             { ...home, environmentId, deploymentId }, { signal: options.signal }));
         if (!parsed.success) return failure('invalid_response');
@@ -362,9 +396,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             }
             return { ok: true, value: { items, nextCursor: page.nextCursor, ...(coverage === undefined ? {} : { coverage }) } };
         }),
-        listDataServicePage: (scope, query, options) => scoped(scope, options, async account => {
+        listDataServicePage: (scope, query, options) => scoped<Extract<Awaited<ReturnType<NonNullable<DeploymentReadTransportV1['listDataServicePage']>>>, { ok: true }>['value']>(scope, options, async account => {
             let page: Pick<DeploymentDataPageSuccessV1, 'items' | 'nextCursor' | 'coverage' | 'projectSources'>;
-            let byId: Map<string, Awaited<ReturnType<LazyActionAccountContext['readArtifactContents']>>[number] | undefined>;
+            let byId: Map<string, ReadArtifactContentResult | undefined>;
             let selectedMetadata: Extract<Awaited<ReturnType<typeof readEnvironmentMetadata>>, { ok: true }>['value'] | undefined;
             let selectedContent: Extract<ReturnType<typeof readDeploymentEnvironmentArtifactV1>, { ok: true }> | undefined;
             let selectedDataTargetBatch: Readonly<{ targetLinkId: string; artifact: ReadArtifactContentResult | undefined }> | undefined;
@@ -379,7 +413,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 const artifactIds = matchedDataTarget
                     ? [environment.contentArtifactId, matchedDataTarget.target.contentArtifactId]
                     : [environment.contentArtifactId];
-                const [artifact, targetLinkArtifact] = await account.readArtifactContents(artifactIds, { signal: options.signal });
+                const [artifact, targetLinkArtifact] = await readAccountArtifactContents(account, artifactIds, { signal: options.signal });
                 if (matchedDataTarget) {
                     selectedDataTargetBatch = { targetLinkId: matchedDataTarget.target.id, artifact: targetLinkArtifact };
                 }
@@ -515,8 +549,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                                 { ...home, ...nativeTarget, deploymentId, service: service.service,
                                     previous: previous?.databaseSizes?.find(size => size.service === service.service) },
                                 { signal: options.signal }));
-                            return measured.success && measured.data.ok ? measured.data.size
-                                : unavailable(measured.success ? measured.data.error : 'invalid_response');
+                            if (measured.success) {
+                                return measured.data.ok ? measured.data.size : unavailable(measured.data.error);
+                            }
+                            return unavailable('invalid_response');
                         } catch (error) {
                             options.signal.throwIfAborted();
                             // Size telemetry can fail independently of the admitted Database subject.
@@ -537,7 +573,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     && runtimeTargetLink?.targetKind === 'ownServer' && runtimeTargetLink.activeDeploymentId
                     && data.some(service => service.engine === 'postgres' || service.engine === 'mysql')) {
                     const serving = await readReceipt(scope, environment.id, runtimeTargetLink.activeDeploymentId, options);
-                    const roster = readDeploymentNativeServiceRoster(environment.id, runtimeTargetLink, serving.ok ? serving.value : null);
+                    const openedServing = serving.ok && serving.value.content && serving.value.deployment.contentArtifactId !== null
+                        ? { ...serving.value, deployment: { ...serving.value.deployment, contentArtifactId: serving.value.deployment.contentArtifactId }, content: serving.value.content }
+                        : null;
+                    const roster = readDeploymentNativeServiceRoster(environment.id, runtimeTargetLink, openedServing);
                     if (serving.ok && serving.value.content && serving.value.deployment.targetLinkId === runtimeTargetLink.id) {
                         const basis = serving.value.content.ownServer?.approvedInputBasis;
                         if (basis?.environmentId === environment.id && basis.targetLinkId === runtimeTargetLink.id) {
@@ -575,7 +614,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             }
             return { ok: true, value: { items: dataItems, nextCursor: page.nextCursor, ...(coverage === undefined ? {} : { coverage }) } };
         }),
-        listPublicCollectorDomains: (scope, input, options) => scoped(scope, options, async account => {
+        listPublicCollectorDomains: (scope, input, options) => scoped<PublicCollectorDomainPage>(scope, options, async account => {
             const { machineId, serverId, cursor } = input;
             let app = input.app;
             if (!app) {
@@ -603,7 +642,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         const batch = queued;
                         queued = [];
                         void readArtifactsByRow(batch.map(entry => entry.artifactId),
-                            ids => account.readArtifactContents(ids, { signal: options.signal })).then(results => {
+                            ids => readAccountArtifactContents(account, ids, { signal: options.signal })).then(results => {
                             for (const [index, entry] of batch.entries()) {
                                 const result = results[index];
                                 if (result?.status === 'rejected') entry.reject(result.reason);
@@ -636,7 +675,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             if (!headers.ok) return headers;
             const page = headers.value;
             const contents = await readArtifactsByRow(page.domains.map(domain => domain.contentArtifactId),
-                ids => account.readArtifactContents(ids, { signal: options.signal }));
+                ids => readAccountArtifactContents(account, ids, { signal: options.signal }));
             const items = [];
             let coverage: DeploymentEnvironmentCollectionV1['coverage'];
             for (const [index, domain] of page.domains.entries()) {
@@ -700,7 +739,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             // including current/serving receipts and current Domains without per-row reads.
             const contents = await readArtifactsByRow([...page.items.map(row => row.contentArtifactId),
                 ...receipts.map(row => row.contentArtifactId), ...serving.map(row => row.contentArtifactId),
-                ...domains.map(row => row.contentArtifactId)], ids => account.readArtifactContents(ids, { signal: options.signal }));
+                ...domains.map(row => row.contentArtifactId)], ids => readAccountArtifactContents(account, ids, { signal: options.signal }));
             const items = [];
             let coverage = page.coverage;
             const domainsByEnvironment = new Map<string, { items: Parameters<typeof resolveDeploymentLiveAddress>[1][number][]; complete: boolean }>();
@@ -827,7 +866,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const platformLink = runtime?.source.kind === 'plugin' ? runtime : undefined;
             // Send consumes its selected platform's authored method. Open that
             // link in the Environment batch, leaving retained link bodies closed.
-            const [artifact, linkArtifact] = await account.readArtifactContents([detail.environment.contentArtifactId,
+            const [artifact, linkArtifact] = await readAccountArtifactContents(account, [detail.environment.contentArtifactId,
                 ...(platformLink ? [platformLink.contentArtifactId] : [])], { signal: options.signal,
                 ...(detail.pendingDeploy ? { includeAssociatedContentOpener: true } : {}) });
             if (!artifact || artifact.status === 'rejected') return failure('deployment_content_unavailable');
@@ -869,7 +908,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             // Visible attempts need their revision and recorded failure, which legacy headers do not carry.
             // Open this one page in a batch through the mode-aware Account owner, never one request per row.
             const contents = await readArtifactsByRow(page.items.map(row => row.contentArtifactId),
-                ids => account.readArtifactContents(ids, { signal: options.signal }));
+                ids => readAccountArtifactContents(account, ids, { signal: options.signal }));
             const documents = contents.map(read => read?.status === 'fulfilled' ? read.value : null);
             const value = projectDeploymentReceiptHistoryPageV1(page, documents);
             const opened = new Map(documents.flatMap(document => document ? [[document.artifactId, {
@@ -883,7 +922,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             return { ok: true, value };
         }),
         readReceipt,
-    } satisfies DeploymentReadTransportV1;
+    } satisfies DeploymentReadTransportV1 & Pick<UiDeploymentReadTransport, 'listPublicCollectorDomains'>;
     return { ...transport,
         listEnvironmentHeaders: (scope, query, options) => query.environmentIds?.length === 0 || query.previewPullRequestIds?.length === 0
             ? Promise.resolve({ ok: true, value: { items: [], nextCursor: null } })
@@ -903,7 +942,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const declarations = readPluginAccountAvailability(account.accountLifetime.scope);
             const [[header], [artifact], manifest] = await Promise.all([
                 account.readArtifactHeaders([environment.contentArtifactId], { signal: options.signal }),
-                link ? account.readArtifactContents([link.contentArtifactId], { signal: options.signal }) : [],
+                link ? readAccountArtifactContents(account, [link.contentArtifactId], { signal: options.signal }) : [],
                 source?.kind === 'plugin' ? declarations.ensureAccountTargetDeclarations(source.contribution.pluginId)
                     .then(() => declarations.readCurrentAccountExecutionDeclarations()
                         .find(entry => entry.manifest.id === source.contribution.pluginId), () => undefined) : undefined,

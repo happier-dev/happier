@@ -30,7 +30,7 @@ export function createUiDeploymentContentRecipientPorts(
           signal: prepareContext.signal,
         });
         const refused = opened.find(
-          (result) => result.status === 'rejected' || result.value === null,
+          (result: PromiseSettledResult<unknown>) => result.status === 'rejected' || result.value === null,
         );
         if (refused)
           throw refused.status === 'rejected'

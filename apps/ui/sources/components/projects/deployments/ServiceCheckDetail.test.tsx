@@ -120,11 +120,11 @@ it.each([
   const source: HealthCheckSourceConfigV1 = {
     v: 1, subject: { kind: 'machineService', machineId: 'observer', serviceId: 'shop' },
     checks: [{ checkId: 'shop', kind: { pluginId: healthPlugin.manifest.id, localId: kind },
-      binding: { kind: 'healthCheck' }, config: { ...config, webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', observingSince: NOW - 60_000 }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 2 }],
+      binding: { kind: 'healthCheck' }, config: { ...(kind === 'gatus' ? { endpointGroup: '', endpointName: 'Shop' } : { monitorId: '7' }), webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', observingSince: NOW - 60_000 }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 2 }],
   };
   const get = vi.fn(async () => null);
   const kit = await createPluginTestkit({ manifest: healthPlugin.manifest, module: healthPlugin, services: {
-    healthChecks: { readSource: async () => source }, storage: { account: { kv: { get } as never } },
+    healthChecks: { readSource: async () => source } as never, storage: { account: { kv: { get } as never, collection: {} as never } } as unknown as NonNullable<Parameters<typeof createPluginTestkit>[0]['services']>['storage'],
   } });
   try {
     const result = HealthCheckResultV1Schema.parse(await kit.invokeAction(`health/${kind}`, {
@@ -135,9 +135,9 @@ it.each([
       automationId: 'automation-1', triggerId: 'trigger-1',
       native: { name: 'Availability', templateVersion: 1, enabled: true, triggers: [] },
       definitionFacts: { kind: 'available', observerMachineId: 'observer',
-        checks: [{ checkId: 'shop', name: title, targetLabel: null, periodMs: 60_000, domainId: null }] },
+        checks: [{ checkId: 'shop', name: title, targetLabel: null, titleTarget: null, periodMs: 60_000, domainId: null }] },
       lastResults: { kind: 'available', checks: [{ checkId: 'shop', result }] },
-    } as ManagedConfiguredCheckRow;
+    } as unknown as ManagedConfiguredCheckRow;
     const screen = await renderScreen(<ServiceCheckDetail row={row} nowMs={NOW} />);
     expect(screen.getTextContent()).toContain(`Waiting for ${title}`);
     expect(result.cause?.reason).toBe('monitor_observation_missing');
@@ -231,7 +231,7 @@ it('keeps Address editing on the Check page when the saved source needs recovery
   const row: ManagedConfiguredCheckRow = {
     kind: 'configuredCheck', key: id, scope, automationId: id, triggerId, native,
     definitionFacts: { kind: 'available', observerMachineId: null, checks: [{ checkId: 'readiness', name: 'HTTP',
-      targetLabel: 'https://storefront.test/health', periodMs: 60_000, domainId: null, keyFlow: null }] },
+      targetLabel: 'https://storefront.test/health', titleTarget: null, periodMs: 60_000, domainId: null, keyFlow: null }] },
     lastResults: { kind: 'available', checks: [] },
   };
   const screen = await renderScreen(<ServiceCheckDetail row={row} nowMs={NOW} />);
@@ -301,7 +301,7 @@ async function restoreSavedHttpCheck(onDelete?: () => void) {
     kind: 'configuredCheck', key: id, scope, automationId: id, triggerId,
     native: createAutomationDefinitionSummary(summary),
     definitionFacts: { kind: 'available', observerMachineId: observer.id, checks: [{ checkId, name: 'HTTP',
-      targetLabel: endpoint, periodMs: 60_000, domainId: null, keyFlow: null }] },
+      targetLabel: endpoint, titleTarget: null, periodMs: 60_000, domainId: null, keyFlow: null }] },
     lastResults: { kind: 'available', checks: [] },
   };
   return { row, scope, observer, endpoint, checkId };
@@ -399,7 +399,7 @@ it('settles one exact saved HTTP Action and displays the newer result from its r
       expect(invocation.serverId).toBe(scope.serverId);
       const action = actions.find(({ id }) => invocation.qualifiedActionId === `${manifest.id}/${id}`);
       if (!action) throw new Error('Unexpected Machine Services Action');
-      return { supported: true, result: { ok: true, result: await kit.invokeAction(action.id, normalizeStrictJsonValue(invocation.input)) } };
+      return { supported: true, result: { ok: true, result: await kit.invokeAction(action.id, normalizeStrictJsonValue(invocation.input)) } } as Awaited<ReturnType<typeof machineTransport.machinePluginStructuredMessageActionExecute>>;
     });
   const screen = await renderScreen(<ServiceCheckDetail row={savedRow} nowMs={NOW} renderHeader={actions => actions} />);
   try {

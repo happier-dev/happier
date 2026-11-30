@@ -22,7 +22,7 @@ function linked(pluginId: string, project: string, environment: string) {
 it('discovers branch reads from real Neon and Supabase contributions and preserves the recorded custody in each admitted input', () => {
   for (const [manifest, schema] of [[neon, inputSchema(branchListInput, true)], [supabase, actionSchema('branches-list')]] as const) {
     const row = linked(manifest.id, 'project', 'main');
-    const detail = { ...createDeploymentEnvironmentDetailV1({ targetLinks: [row] }), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+    const detail = { ...createDeploymentEnvironmentDetailV1({ targetLinks: [row] }), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
     const choices = previewBranchTargets([{ manifest: PluginPortableReleaseManifestV1Schema.parse(manifest) }], detail);
     expect(choices).toHaveLength(1);
     const choice = choices[0]!;

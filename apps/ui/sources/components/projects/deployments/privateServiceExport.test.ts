@@ -11,7 +11,7 @@ function privatePublicationDetail(): DeploymentEnvironmentReadDetailV1 {
       document: 'services:\n  postgres:\n    image: postgres:17\n', profiles: [], services: [] } },
     runtimeTargetLink: { ...base.targetLinks[0]!.targetLink,
       source: { kind: 'host', id: 'own-server' }, machines: ['machine-a'] },
-    memberVersions: {}, secretRevisions: [] };
+    memberVersions: {}, secretRevisions: [], builtInUrls: [] };
 }
 
 describe('private service export authoring availability', () => {

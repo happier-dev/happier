@@ -40,7 +40,7 @@ describe('Project deployment defaults', () => {
                 runtimeTargetLink: createDeploymentTargetLinkHeaderV1(targetKind === 'ownServer' ? {} : { targetKind,
                     role: targetKind === 'neon' ? 'data' : 'runtime', machines: [], members: [],
                     source: { kind: 'plugin', contribution: { pluginId: `happier.deploy.${targetKind}`, localId: targetKind } } }),
-                memberVersions: {}, secretRevisions: [] };
+                memberVersions: {}, secretRevisions: [], builtInUrls: [] };
             const screen = await renderScreen(<DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
                 definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', change() {} }}
                 demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null} />);

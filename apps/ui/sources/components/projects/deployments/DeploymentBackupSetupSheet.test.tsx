@@ -37,7 +37,7 @@ const destination: React.ComponentProps<typeof DeploymentBackupSetupSheet>['dest
 };
 
 function environmentDetail() {
-    return { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [] };
+    return { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
 }
 
 describe('Backup destination setup fields', () => {

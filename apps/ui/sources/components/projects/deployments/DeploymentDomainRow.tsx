@@ -281,15 +281,12 @@ function domainRowFacts(item: DomainRowItem, context: DomainRowContext): DomainR
 function domainRowControlsShown(item: DomainRowItem, facts: DomainRowFacts, context: DomainRowContext): boolean {
   const { attention, state, failure } = facts;
   if (failure || attention?.variant === 'danger') return true;
-  const failureDetails: unknown = failure?.details;
-  const recovery = DeploymentDomainCloudflareRecoveryV1Schema.safeParse(isRecord(failureDetails) ? failureDetails.recovery : undefined);
-  const adoptTunnel = Boolean(context.actions?.adopt) && recovery.success && state !== 'removing';
-  const checkAgain = !adoptTunnel && Boolean(attention) && attention?.checkAgain !== false && Boolean(context.actions?.verify)
+  const checkAgain = Boolean(attention) && attention?.checkAgain !== false && Boolean(context.actions?.verify)
     && state !== 'removing';
   const observation = item.content.providerObservation;
   const addRecords = Boolean(context.actions?.addDnsRecords) && state !== 'removing' && observation?.state === 'pending'
     && observation.dns.length > 0;
-  return adoptTunnel || checkAgain || addRecords || Boolean(observation?.failureCause)
+  return checkAgain || addRecords || Boolean(observation?.failureCause)
     || projectDeploymentDomainDnsReadinessV1(item.domain.dnsHealth).reason === 'dns_mismatch';
 }
 
@@ -300,7 +297,8 @@ type DomainRowWithControls = Readonly<{ domainRowControls?: boolean; domainRowFa
 /** Collection `useRowItem`: the row's facts at its boundary, carried as its facts and whether its controls slot has anything. */
 function useDomainRowItem<Row extends DomainRowItem | BuiltInAddressRow>(row: Row): Row {
   const context = React.useContext(DomainRowContextScope);
-  const domain = context && !isBuiltInAddress(row) ? row : null;
+  const candidate: DomainRowItem | BuiltInAddressRow = row;
+  const domain = context && !isBuiltInAddress(candidate) ? candidate : null;
   const record = useDomainRowOperation(domain);
   const facts = React.useMemo(
     () => (domain && context ? readDomainRowFacts(domain, context, record) : undefined),

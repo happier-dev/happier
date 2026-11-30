@@ -50,7 +50,7 @@ export function installHostResourceWatchSocket(input: ResourceWatchFixture | Sel
                 watch.onOpen?.({
                     refuse,
                     invalidate(digest) {
-                        publishEvent({ version: 1, subscriptionId, kind: 'invalidated', digest });
+                        publishEvent({ version: 1, subscriptionId, kind: 'invalidated', digest: digest as `sha256:${string}` });
                     },
                     pages(pages) {
                         publishEvent({ version: 1, subscriptionId, kind: 'pages', pages });

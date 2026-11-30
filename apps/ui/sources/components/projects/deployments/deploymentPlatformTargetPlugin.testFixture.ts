@@ -73,18 +73,18 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
       properties: { ...DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema.properties, [name]: { type: 'string' },
         repository: ScmHostingRepositoryIdentityV1ProtocolSchema.jsonSchema } }),
     resultSchema: options.reviewNotice ? { anyOf: [linkResult,
-      { type: 'object', additionalProperties: false, required: ['preparedNative'], properties: { preparedNative: {
-        type: 'object', additionalProperties: false, required: ['reviewNotice'], properties: { reviewNotice: { type: 'string' },
-          buildRuntime: { type: 'object', additionalProperties: false, required: ['name', 'version', 'pin', 'tool', 'toolVersion'],
-            properties: { name: { type: 'string' }, version: { type: 'string' }, pin: { type: 'string' }, tool: { type: 'string' },
-              toolVersion: { type: 'string' } } } } } } }] }
+      { type: 'object' as const, additionalProperties: false, required: ['preparedNative'], properties: { preparedNative: {
+        type: 'object' as const, additionalProperties: false, required: ['reviewNotice'], properties: { reviewNotice: { type: 'string' as const },
+          buildRuntime: { type: 'object' as const, additionalProperties: false, required: ['name', 'version', 'pin', 'tool', 'toolVersion'],
+            properties: { name: { type: 'string' as const }, version: { type: 'string' as const }, pin: { type: 'string' as const }, tool: { type: 'string' as const },
+              toolVersion: { type: 'string' as const } } } } } } }] }
       : linkResult,
     inputHints: { fields: [{ path: name, title: `${name} region`, widget: 'select', required: true,
       ...(options.emptyChoices ? { inputType: { pluginId, localId: 'region-choice' } }
         : { options: [{ value: `${name}-west`, label: `${name} West` }] }) },
       { path: 'providerAccountId', title: 'Account', widget: 'text', required: true },
       { path: 'providerEnvironment', title: 'Environment', widget: 'json', required: true }] },
-    run: async (input: JsonValue) => {
+    run: async (input: JsonValue): Promise<JsonValue> => {
       if (!isJsonObject(input)) throw new Error('Expected admitted object');
       const admitted = input;
       const credentialPrincipal = admitted.credentialPrincipal;
@@ -121,7 +121,7 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
           { path: 'providerEnvironment', title: 'Environment', widget: 'json', required: true, defaultValue: { kind: 'native', selection: { kind: 'production' } } },
           { path: 'sourceMethod', title: 'Source method', widget: 'select', required: true, defaultValue: 'upload', options: [{ value: 'upload', label: 'Upload' }] },
         ] },
-        run: async (input: JsonValue) => {
+        run: async (input: JsonValue): Promise<JsonValue> => {
           if (!isJsonObject(input) || input.credentialPrincipal === undefined)
             throw new Error('Expected admitted create input');
           return { credentialPrincipal: input.credentialPrincipal,

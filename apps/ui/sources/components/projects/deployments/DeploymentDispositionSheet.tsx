@@ -422,7 +422,7 @@ function DeploymentDispositionSheet(
         title={resource.consequence ?? t('projects.deployments.platformLink.deleteConsequence', { resource: resourceName, platform })}>
         <Item title={resourceConfirmation} accessoryLayout="adaptive"
           showChevron={false} rightElement={<FieldTextInput testID="project-deployments.disposition.resourceConfirmation"
-            accessibilityLabel={resourceConfirmation ?? undefined} placeholder={resource.name} placeholderIsValue
+            accessibilityLabel={resourceConfirmation ?? resource.name} placeholder={resource.name} placeholderIsValue
             value={typedResource} editable={!busy} autoCapitalize="none" autoComplete="off"
             onChangeText={setTypedResource} />} />
       </ItemGroup> : null}
@@ -474,7 +474,7 @@ function DeploymentDispositionSheet(
         {domains.hasPreviousPage ? <SectionActionButton testID="project-deployments.disposition.domains.previous"
           title={t('projects.deployments.pagePrevious')} icon="caret-left" onPress={domains.previousPage} /> : null}
         {domains.hasNextPage ? <SectionActionButton testID="project-deployments.disposition.domains.next"
-          title={t('projects.deployments.pageNext')} icon="caret-right" onPress={domains.nextPage} /> : null}
+          title={t('projects.deployments.pageNext')} icon="caret-right" onPress={() => domains.nextPage()} /> : null}
       </ItemGroup> : null}
       {busy && choice === 'remove' && resource && props.onRemovalReceipt ? (
         <SurfaceStateCard testID="project-deployments.disposition.progress" accessibilitySemantics="status"

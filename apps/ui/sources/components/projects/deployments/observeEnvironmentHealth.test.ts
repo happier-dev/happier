@@ -31,11 +31,12 @@ it('publishes the metadata read refusal to the domain health row', async () => {
     const lifetime = { scope: { serverId, accountId: 'account' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     const unavailable = Object.assign(new Error('Machine unavailable'), { code: 'machine_unavailable' });
     const publish = vi.fn();
+    const content = { v: 1 as const, hostname: 'app.example.test', target: { kind: 'native' as const, service: 'web', containerPort: 3000 } };
     const close = domainHealthObserver(lifetime, async () => { throw unavailable; })(
-        lifetime.scope, 'environment', [{ domain, title: 'Application' }], publish, { signal: new AbortController().signal },
+        lifetime.scope, 'environment', [{ domain, title: 'Application', content }], publish, { signal: new AbortController().signal },
     );
     try {
-        await vi.waitFor(() => expect(publish).toHaveBeenCalledWith([{ domain, title: 'Application', healthUnavailableReason: 'machine_unavailable' }]));
+        await vi.waitFor(() => expect(publish).toHaveBeenCalledWith([{ domain, title: 'Application', content, healthUnavailableReason: 'machine_unavailable' }]));
     } finally { close(); }
 });
 
@@ -163,9 +164,16 @@ it.each([
         const binding = createBinding(input);
         if (input.reference.hostRead === 'machines.services.list') {
             const subscribe = binding.selection.subscribe;
-            binding.selection.subscribe = (listener, live) => {
-                attachments.push(input.reference.input.machineId);
-                return subscribe(listener, live);
+            const machineId = 'machineId' in input.reference.input ? input.reference.input.machineId : null;
+            return {
+                ...binding,
+                selection: {
+                    ...binding.selection,
+                    subscribe: (listener, live) => {
+                        if (machineId) attachments.push(machineId);
+                        return subscribe(listener, live);
+                    },
+                },
             };
         }
         return binding;

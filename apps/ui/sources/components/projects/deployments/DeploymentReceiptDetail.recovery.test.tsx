@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+
+function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0]) {
+  const header = createDeploymentReceiptHeaderV1(overrides);
+  return { ...header, contentArtifactId: header.contentArtifactId ?? 'artifact-receipt' };
+}
 import { DeploymentOwnServerContentV1Schema, type OwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { act, standardCleanup, waitForTestEvent } from '@/dev/testkit';
@@ -41,7 +46,6 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
     },
     ui: { openSurface: async (destination, input, options) => {
       triage.editorOpens.push({ destination, input, subPath: options?.subPath });
-      return { ok: true };
     } },
   }) };
 });
@@ -68,7 +72,7 @@ describe('failed deployment migration recovery', () => {
       serverIdentityId: homeId, accountId, currentAccount: true });
     const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
     const machineId = 'cleanup-test-machine';
-    const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
       environmentId: environment.environment.id, actionOperationId: 'cleanup-warning-operation',
       acceptedExecution: { v: 1, controller: { machineId, installationId: 'installation' } },
     }) });
@@ -111,7 +115,7 @@ describe('failed deployment migration recovery', () => {
     const base = createDeploymentReceiptDetailV1();
     const machineId = 'machine-a';
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
+      deployment: createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
       content: {
         ...base.content,
         machines: [machineId],
@@ -152,7 +156,7 @@ describe('failed deployment migration recovery', () => {
     if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
     const { sha } = base.content.sourceIntent;
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ state: 'failed', settledAtMs: 2000 }),
+      deployment: createOpenedReceiptHeaderV1({ state: 'failed', settledAtMs: 2000 }),
       content: DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure: {
         code: 'ERR_BAD_RESPONSE', phase: 'activate',
         failureCause: { phase: 'deployment.failure', errorClass: 'Error', errorCode: 'database_connection_unavailable', httpStatus: 503 },
@@ -207,7 +211,7 @@ describe('failed deployment migration recovery', () => {
         targetLink: { ...link.targetLink, activeDeploymentId: 'incumbent' } })) } : environment;
     const base = createDeploymentReceiptDetailV1();
     if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
-    const incumbent = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'incumbent' }),
+    const incumbent = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'incumbent' }),
       content: { ...base.content, sourceIntent: { ...base.content.sourceIntent, sha: 'b'.repeat(40) } } });
     const configuration: OwnServerEnvironmentConfigurationV1 = { rollout: 'recreate', autoRestorePreviousRelease: true,
       migration: { service: 'app', argv: ['migrate'] }, migrationFailurePolicy: policy, backupBeforeMigration: capture };
@@ -232,7 +236,7 @@ describe('failed deployment migration recovery', () => {
           snapshot: { snapshotId, treeId: 'd'.repeat(64), hostname: 'runtime', time: '2026-11-01T12:00:00Z', paths: ['dump'], tags: [] } },
       } } : {}) },
     });
-    const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'failed-migration', state: 'failed',
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'failed-migration', state: 'failed',
       requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }), content });
     const controller = createDeploymentReadControllerV1({ scope: { ...scope, serverId: homeId }, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
@@ -309,7 +313,7 @@ describe('failed deployment migration recovery', () => {
         await act(async () => { await waitForTestEvent(screen.subscribe, () => offered().length, count => count === 1); });
         const [investigate] = offered();
         expect(investigate?.props).toMatchObject({ title: 'Investigate', launchMode: 'start' });
-        const fix = investigate?.props.groups?.flatMap(group => group.items).find(item => item.label === 'Fix this deploy');
+        const fix = investigate?.props.groups?.flatMap((group: { items: ReadonlyArray<{ label: string; onPress?: () => void }> }) => group.items).find((item: { label: string; onPress?: () => void }) => item.label === 'Fix this deploy');
         if (!fix) throw new Error('Expected the configured Fix this deploy record in the menu');
         await act(async () => { await controller.refreshDemanded(); });
         await act(async () => { offered()[0]?.props.onSelectDestination?.(fix.id); });

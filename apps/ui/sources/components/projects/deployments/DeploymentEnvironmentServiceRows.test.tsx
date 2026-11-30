@@ -215,11 +215,12 @@ function environment(declared: Readonly<{ domains?: readonly unknown[]; services
     (row) => row.targetLink.id === detail.environment.runtimeTargetLinkId,
   )!.targetLink.activeDeploymentId!;
   const receipt = createDeploymentReceiptDetailV1();
+  const servingHeader = createDeploymentReceiptHeaderV1({
+    id: servingId,
+    state: 'succeeded',
+  });
   const serving = createDeploymentReceiptDetailV1({
-    deployment: createDeploymentReceiptHeaderV1({
-      id: servingId,
-      state: 'succeeded',
-    }),
+    deployment: { ...servingHeader, contentArtifactId: servingHeader.contentArtifactId ?? 'artifact-serving' },
     ...(declared.services ? { content: { ...receipt.content,
       images: declared.services.map(service => ({ ...receipt.content.images[0]!, service })),
       ...(receipt.content.ownServer ? { ownServer: { ...receipt.content.ownServer,
@@ -471,7 +472,7 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       // The Environment-level domain names no service: it is not attached to a row by inference.
       domains: [domain('served', 'app.example.test', { service }), domain('loose', 'loose.example.test', {})],
       template: { templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
-        definition: base.content.definition, services: [service],
+        definition: base.content.definition.kind === 'folder' ? { kind: 'repository', ref: 'main' } : base.content.definition, services: [service],
         volumes: [{ id: 'storage', service, target: '/data', persistent: true, backup: true }] },
     });
     answerServices(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));

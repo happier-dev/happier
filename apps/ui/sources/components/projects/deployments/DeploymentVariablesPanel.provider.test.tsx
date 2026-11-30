@@ -7,6 +7,7 @@ import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contra
 import { environmentSecretBindingIdentityV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/jsonSchemaValidation';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
@@ -250,8 +251,8 @@ it.each(['hydrated', 'header-only'] as const)('adds a scoped Railway database re
   const admissionFailures: string[] = [];
   const writes: unknown[] = [];
   const reference = '${{Orders.DATABASE_URL}}';
-  const referenceAction = railwayData.manifest.contributes.actions.find(action => action.id === 'postgresql-connection-reference')!;
-  const validReferenceInput = compilePluginJsonSchema(referenceAction.inputSchema);
+  const referenceAction = railwayData.manifest.contributes.actions?.find(action => action.id === 'postgresql-connection-reference')!;
+  const validReferenceInput = compilePluginJsonSchema(referenceAction.inputSchema!);
   homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
     body: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } });
   await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', requesterInvocation: 'required',
@@ -289,7 +290,7 @@ it.each(['hydrated', 'header-only'] as const)('adds a scoped Railway database re
     return <DeploymentVariablesPanel draft={draft} phone environmentName={() => null} sealedOn={null}
       review={{ pendingId: null, request() {}, open() {} }} environmentId={detail.environment.id}
       projectSourceId={detail.environment.projectSourceId} providerTargetLinkId={app.targetLink.id} providerVariablesActive={false}
-      scope={lifetime.scope} lifetime={lifetime} providerDatabase={{ detail, declarations, inspect: actions.inspectPlatformTarget }} />;
+      scope={lifetime.scope} lifetime={lifetime} providerDatabase={{ detail, declarations: declarations.map(d => ({ manifest: PluginPortableReleaseManifestV1Schema.parse(d.manifest) })), inspect: actions.inspectPlatformTarget }} />;
   }
   const databaseArtifactIds = new Set([...databaseLinks, detached].map(row => row.targetLink.contentArtifactId));
   const databaseReads = () => homes.requestsFor('/v1/artifacts/read').map(request => request.input)

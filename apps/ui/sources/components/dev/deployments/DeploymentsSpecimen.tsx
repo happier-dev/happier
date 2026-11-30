@@ -256,18 +256,22 @@ function receiptFor(
             step('rollout', 'Roll out', 'succeeded', 14_000),
             step('route', 'Route', 'succeeded', 400),
           ];
+  const header = createDeploymentReceiptHeaderV1({
+    id,
+    state,
+    operation,
+    requestedAtMs,
+    startedAtMs: state === 'skipped' ? undefined : requestedAtMs + 1_000,
+    ...(operation === 'rollback'
+      ? { rollbackOfDeploymentId: 'deployment-c' }
+      : {}),
+    settledAtMs: settled ? requestedAtMs + 91_000 : undefined,
+  });
   return createDeploymentReceiptDetailV1({
-    deployment: createDeploymentReceiptHeaderV1({
-      id,
-      state,
-      operation,
-      requestedAtMs,
-      startedAtMs: state === 'skipped' ? undefined : requestedAtMs + 1_000,
-      ...(operation === 'rollback'
-        ? { rollbackOfDeploymentId: 'deployment-c' }
-        : {}),
-      settledAtMs: settled ? requestedAtMs + 91_000 : undefined,
-    }),
+    deployment: {
+      ...header,
+      contentArtifactId: header.contentArtifactId ?? base.deployment.contentArtifactId,
+    },
     content: {
       ...base.content,
       sourceIntent:
@@ -306,10 +310,17 @@ function railwayReceipt(receipt: ReturnType<typeof createDeploymentReceiptDetail
   const { sourceIntent, commitSubject } = receipt.content;
   const { sourceMethod, ...link } = RAILWAY_LINK;
   const recorded = receipt.deployment.state;
-  const state = recorded === 'running_unverified' || recorded === 'outcome_unknown' ? 'running' : recorded;
+  const state =
+    recorded === 'running_unverified' || recorded === 'outcome_unknown'
+      ? 'running'
+      : recorded === 'skipped'
+        ? 'cancelled'
+        : recorded;
   const { rollbackOfDeploymentId: _rollback, ...deployment } = receipt.deployment;
-  return createDeploymentReceiptDetailV1({ deployment: { ...deployment, operation: 'deploy' }, content: {
-    sourceIntent: sourceIntent!, commitSubject, machines: [], steps: [], machineResults: [], images: [], sourceMethod,
+  return createDeploymentReceiptDetailV1({
+    deployment: { ...deployment, operation: 'deploy', contentArtifactId: deployment.contentArtifactId ?? 'artifact-railway' },
+    content: {
+    sourceIntent: sourceIntent!.kind === 'folder' ? { kind: 'repository', projectSourceId: 'source-app', sourceRevision: 1, sha: 'a'.repeat(40) } : sourceIntent!, commitSubject, machines: [], steps: [], machineResults: [], images: [], sourceMethod,
     platform: { ...link, targetLinkRevision: 1, observation: { v: 1, state, observedAtMs: SPECIMEN_NOW,
       providerDeploymentId: `railway-${receipt.deployment.id}`, urls: ['https://store-staging.up.railway.app'],
       builtInUrls: ['https://store-staging.up.railway.app'] } },
@@ -764,6 +775,7 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
     restore: restore ? specimenRestore(restore) : unsupported,
     restart: unsupported,
     link: unsupported,
+    checkPlatformTarget: unsupported,
     inspectPlatformTarget: async (_actionId: string, input: Record<string, unknown>) => {
       if (tabs !== 'railway-database' || input.targetLinkId !== RAILWAY_DATA_LINK_ID) return unsupported();
       await pause();
@@ -773,7 +785,7 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
     removeDomain: unsupported,
     verifyDomain: async (input: { environmentId: string; domainId: string; expectedDomainRevision: number }) => {
       if (tabs !== 'dns-mismatch' || input.domainId !== 'domain-api') return unsupported();
-      return { ok: true as const, dnsComparison: specimenDnsComparison,
+      return { ok: true as const, environmentId: input.environmentId, revision: input.expectedDomainRevision, dnsComparison: specimenDnsComparison,
         domain: { v: 1 as const, id: input.domainId, environmentId: input.environmentId, targetLinkId: 'link-machine',
           revision: input.expectedDomainRevision, state: 'warning' as const,
           contentArtifactId: 'domain-content-api', contentHeaderVersion: 1, contentBodyVersion: 1,

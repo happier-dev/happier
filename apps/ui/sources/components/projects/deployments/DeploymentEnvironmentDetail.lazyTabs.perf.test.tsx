@@ -137,7 +137,7 @@ function createTestController() {
     }),
     readEnvironment: async () => ({ ok: true, value: detail }),
     listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
-    readReceipt: async () => ({ ok: false, error: 'not_found' }),
+    readReceipt: async () => ({ ok: false, failure: { code: 'not_found', retryable: false } }),
   };
   return {
     controller: createDeploymentReadControllerV1({

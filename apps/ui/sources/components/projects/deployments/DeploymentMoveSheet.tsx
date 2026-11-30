@@ -52,7 +52,7 @@ export function readDeploymentMoveEligibility(
     if (sourceLink?.targetKind !== 'ownServer' || sourceLink.source.kind !== 'host') {
         return { kind: 'unavailable', reason: 'requiresOwnServer' };
     }
-    if (!receipt || receipt.content.sourceIntent.kind !== 'repository') {
+    if (!receipt || receipt.content.sourceIntent?.kind !== 'repository') {
         return { kind: 'unavailable', reason: 'needsServingDeployment' };
     }
     const source = resolveStatelessDeploymentMoveSourceV1(receipt);

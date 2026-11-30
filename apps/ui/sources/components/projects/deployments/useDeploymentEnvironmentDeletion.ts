@@ -140,7 +140,7 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
     function reinstall(machines: DeploymentRuntimeReinstallV1['machines'], operation?: UiActionOperation) {
         return run(async (actions, value, invoked) => {
             const previous = value.targetLinks.find(item => item.targetLink.id === value.environment.runtimeTargetLinkId)?.targetLink;
-            if (!previous) return { kind: 'refused', reason: 'other', code: 'deployment_unavailable' };
+            if (!previous || previous.source.kind !== 'host') return { kind: 'refused', reason: 'other', code: 'deployment_unavailable' };
             const linked = await actions.link({ environmentId: value.environment.id, expectedRevision: value.environment.revision,
                 targetId: previous.source.id, role: 'runtime',
                 machines: machines.map(machine => ({ machineId: machine.machineId, installationId: machine.currentInstallationId })),

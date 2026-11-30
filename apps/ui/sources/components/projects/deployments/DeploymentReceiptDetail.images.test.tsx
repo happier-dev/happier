@@ -5,6 +5,11 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } 
 import {
   createDeploymentReceiptHeaderV1,
 } from '@happier-dev/deployment-protocol/testing/v1';
+
+function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0]) {
+  const header = createDeploymentReceiptHeaderV1(overrides);
+  return { ...header, contentArtifactId: header.contentArtifactId ?? 'artifact-receipt' };
+}
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { t } from '@/text';
 import {
@@ -76,7 +81,7 @@ describe('Receipt → Images', () => {
       ],
     });
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ state: 'succeeded' }),
+      deployment: createOpenedReceiptHeaderV1({ state: 'succeeded' }),
       content,
     });
     const detail = createDeploymentEnvironmentDetailV1();
@@ -166,7 +171,7 @@ describe('Receipt → failed', () => {
         services: ['app'], profiles: [], members: [{ machineId: 'machine-a', installationId: 'installation-a' }], bindings: [], images: [],
       }, rollbackTarget: { deploymentId: 'incumbent', revision } },
     });
-    const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ state: 'failed' }), content });
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ state: 'failed' }), content });
     const detail = createDeploymentEnvironmentDetailV1();
     const controller = createDeploymentReadControllerV1({ scope, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
@@ -212,7 +217,7 @@ describe('Receipt → failed', () => {
     const detail = createDeploymentEnvironmentDetailV1();
     const base = createDeploymentReceiptDetailV1();
     const receipt = createDeploymentReceiptDetailV1({
-      deployment: createDeploymentReceiptHeaderV1({ state: 'failed' }),
+      deployment: createOpenedReceiptHeaderV1({ state: 'failed' }),
       content: DeploymentOwnServerContentV1Schema.parse({ ...base.content,
         failure: { code, phase: 'build' } }),
     });
@@ -222,7 +227,7 @@ describe('Receipt → failed', () => {
       listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
       readReceipt: async () => ({ ok: true, value: receipt }),
     } });
-    const deploy = vi.fn(async () => ({ ok: false as const, error: 'approval_stale' }));
+    const deploy = vi.fn(async () => { throw Object.assign(new Error('approval_stale'), { code: 'approval_stale' }); });
     const screen = await renderScreen(
       <AccountNoticeInvestigationBoundary>
         <DeploymentReceiptDetail controller={controller} environmentId={detail.environment.id}
@@ -259,7 +264,7 @@ describe('Receipt → failed', () => {
     const base = createDeploymentReceiptDetailV1();
     const failure = nativeActivation ? { code, phase: 'activate' as const, nativeActivation } : { code, phase: 'build' as const };
     const content = DeploymentOwnServerContentV1Schema.parse({ ...base.content, buildMachineId: 'builder-c', failure });
-    const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ state: 'failed' }), content });
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ state: 'failed' }), content });
     const detail = createDeploymentEnvironmentDetailV1();
     const opened: unknown[][] = [];
     const controller = createDeploymentReadControllerV1({ scope, transport: {
@@ -312,10 +317,10 @@ describe('Receipt → release cleaned up', () => {
     // Nothing is kept for rollback; another release serves now.
     const detail = { ...base, content: { ...base.content, retainPreviousDeployments: 0 },
       targetLinks: base.targetLinks.map(link => ({ ...link, targetLink: { ...link.targetLink, activeDeploymentId: 'serving' } })) };
-    const old = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'old', state: 'succeeded' }),
+    const old = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'old', state: 'succeeded' }),
       content: { ...createDeploymentReceiptDetailV1().content, sourceMethod: 'upload' } });
     if (old.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
-    const serving = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'serving', state: 'succeeded',
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'serving', state: 'succeeded',
       requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }),
       content: { ...old.content, sourceIntent: { ...old.content.sourceIntent, sha: 'b'.repeat(40) } } });
     const controller = createDeploymentReadControllerV1({ scope, transport: {
@@ -354,7 +359,7 @@ describe('Receipt → failed rollback (PAGE-ACCEPT-85 D11)', () => {
     const base = createDeploymentReceiptDetailV1();
     const failure = { code: 'deployment_failed_unclassified', phase: 'activate' as const };
     const content = DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure });
-    const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
       id: 'failed-rollback', state: 'failed', operation: 'rollback', rollbackOfDeploymentId: 'retained',
       predecessorDeploymentId: 'retained', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }), content });
     const detail = createDeploymentEnvironmentDetailV1();
@@ -398,7 +403,7 @@ describe('Receipt → waiting for a rollback response', () => {
     const base = createDeploymentReceiptDetailV1();
     const failure = { code: 'deployment_failed_unclassified', phase: 'activate' as const };
     const content = DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure });
-    const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
       id: 'failed-rollback', state: 'failed', operation: 'rollback', rollbackOfDeploymentId: 'retained',
       predecessorDeploymentId: 'retained', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }), content });
     const detail = createDeploymentEnvironmentDetailV1();
@@ -478,7 +483,10 @@ describe('Receipt → upload provenance', () => {
     const provenance = { sourceManifestFingerprint: 'approved-source-manifest', build: location === 'provider'
       ? { location } : { location, image: 'container@sha256:recorded-pin',
         toolchain: { name: 'wrangler', version: 'recorded-version' }, outputManifestFingerprint: 'recorded-output-manifest' } };
-    const receipt = createDeploymentReceiptDetailV1({ content: { sourceIntent: base.content.sourceIntent, sourceMethod: 'upload',
+    const sourceIntent = base.content.sourceIntent.kind === 'folder'
+      ? { kind: 'repository' as const, projectSourceId: 'source-app', sourceRevision: 1, sha: 'a'.repeat(40) }
+      : base.content.sourceIntent;
+    const receipt = createDeploymentReceiptDetailV1({ content: { sourceIntent, sourceMethod: 'upload',
       machines: [], images: [], machineResults: [], steps: [],
       platform: { targetLinkRevision: 1, credentialPrincipal: { kind: 'account', accountId: 'owner',
         purpose: { consumer: { pluginId: 'acme.platform', localId: 'inspect' }, purpose: 'deploy' },
@@ -548,7 +556,7 @@ describe('Receipt → running, not verified', () => {
     { definition: 'stored', opens: false, verified: true, historical: false },
     { definition: 'stored', opens: false, verified: true, historical: true },
   ] as const)('a $definition definition offers its Compose file as the next action: $opens (live checked: $verified, historical: $historical)', async ({ definition, opens, verified, historical }) => {
-    const serving = createDeploymentReceiptHeaderV1({ state: 'running_unverified' });
+    const serving = createOpenedReceiptHeaderV1({ state: 'running_unverified' });
     const initial = createDeploymentEnvironmentDetailV1();
     const base = {
       ...initial,

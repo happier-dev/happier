@@ -58,7 +58,7 @@ it.each([
   const serverId = await homes.addHome({ name: 'Domain Home', serverUrl: 'https://domain-selection.test',
     accountId, currentAccount: true });
   const features = createRootLayoutFeaturesResponse({
-    capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+    capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } },
   });
   for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(serverId, path, { body: features });
   primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });

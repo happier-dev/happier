@@ -410,10 +410,10 @@ it.each(['provisioned', 'unknown', 'unavailable', 'missingPlugin', 'staleRevisio
 });
 
 /** The action a rendered state card offers; a missing card or action fails the step. */
-function surfaceAction(card: { props: React.ComponentProps<typeof SurfaceStateCard> } | undefined) {
+function surfaceAction(card: { props: Partial<React.ComponentProps<typeof SurfaceStateCard>> } | undefined) {
   const action = card?.props.action;
-  if (!action) throw new Error('Expected the state card to offer an action');
-  return action;
+  if (!action || !action.onPress) throw new Error('Expected the state card to offer an action');
+  return { ...action, onPress: action.onPress };
 }
 
 it.each(['empty provider choices', 'out-of-date Account relay', 'out-of-date relay in the inline editor'] as const)('offers one recovery for %s', async scenario => {
@@ -762,7 +762,7 @@ it('uses the sole Pages account and prepares one repository branch and normalize
   const cloudflare = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS['happier.deploy.cloudflare/cloudflare'];
   if (!cloudflare) throw new Error('Expected the Cloudflare connection declaration');
   const features = createRootLayoutFeaturesResponse({
-    capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+    capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } },
   });
   for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(serverId, path, { body: features });
   primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
@@ -845,7 +845,7 @@ it('uses the sole Pages account and prepares one repository branch and normalize
     await waitForHomeGovernance(expectProviderAccount);
     await waitForHomeGovernance(() => {
       expect(screen.root.findAllByType(ActionInputFields)
-        .some(node => node.props.fields.some(field => field.path === 'productionBranch'))).toBe(false);
+        .some(node => node.props.fields.some((field: { path: string }) => field.path === 'productionBranch'))).toBe(false);
       expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'create', providerCreate: expect.objectContaining({
         productionBranch: 'master', resourceName: 'rye-orders',
       }) }));
@@ -899,7 +899,10 @@ it.each(['vercel', 'pages'] as const)('opens the %s existing-project choices thr
     const { createConnectedAccountCredentialRedaction } = await import('../../../../../../packages/cli-common/src/connectedAccounts/credentialRedaction');
     const { redactPluginInvocationResultData } = await import('@happier-dev/cli-common/plugins/registration');
     const descriptor = manifest.contributes.connectedAccountDescriptors?.find(entry => entry.id === account.service.localId);
-    const mode = descriptor?.authentication.modes.find(entry => entry.id === 'oauth');
+    const auth = descriptor?.authentication;
+    const mode = auth && typeof auth === 'object' && 'modes' in auth && Array.isArray(auth.modes)
+      ? (auth.modes as readonly Parameters<typeof createConnectedAccountCredentialRedaction>[0]['mode'][]).find(entry => entry.id === 'oauth')
+      : undefined;
     if (!mode) throw new Error('Expected the Vercel OAuth mode declaration');
     const signal = new AbortController().signal;
     const values = { teamId: providerAccountId };
@@ -926,10 +929,10 @@ it.each(['vercel', 'pages'] as const)('opens the %s existing-project choices thr
   }
   const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { http,
     connectedAccounts: {
-      async getBinding(purpose) { return { purpose, service: account.service, account,
+      async getBinding(purpose: string) { return { purpose, service: account.service, account,
         target: { kind: 'account', displayName: 'Selected connection' } }; },
       async materialize() { return { kind: 'environment', env: { VERCEL_TEAM_ID: providerAccountId } }; },
-    },
+    } as unknown as NonNullable<Parameters<typeof createPluginTestkit>[0]['services']>['connectedAccounts'],
   } });
   const serverId = await homes.addHome({ name: provider, serverUrl: `https://${provider}-project-options.test`,
     serverIdentityId: `srv_${(isVercel ? 'e' : 'f').repeat(32)}`, accountId, currentAccount: true });
@@ -986,7 +989,7 @@ it.each(['vercel', 'pages'] as const)('opens the %s existing-project choices thr
         }
       } });
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
-    await act(async () => showDeploymentPlatformTargetSheet({ name: 'Site', environment: { definition: { kind: 'repository' }, projectSourceId: '' },
+    await act(async () => showDeploymentPlatformTargetSheet({ name: 'Site', environment: { id: '', revision: 1, definition: { kind: 'repository' }, projectSourceId: '' },
       ownerAccountId: accountId, lifetime: context.accountLifetime, actions: createDeploymentActions(context.accountLifetime, ''), onApproval: () => {},
       initialTargetKey: qualified(target.id) }));
     await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
@@ -1046,10 +1049,10 @@ it.each(['empty', 'denied'] as const)('settles the Railway service picker for a 
   const pageInfo = { hasNextPage: false, endCursor: null };
   const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
     connectedAccounts: {
-      async getBinding(purpose) { return { purpose, account, service: account.service,
+      async getBinding(purpose: string) { return { purpose, account, service: account.service,
         target: { kind: 'account', displayName: 'Cedar Invoicing' } }; },
       async materialize() { return { kind: 'environment', env: { RAILWAY_PROJECT_ID: projectId } }; },
-    },
+    } as unknown as NonNullable<Parameters<typeof createPluginTestkit>[0]['services']>['connectedAccounts'],
     http: createPluginHttpFixture({ async request(raw) {
       const { query, variables } = JSON.parse(new TextDecoder().decode(raw.body));
       if (query.includes('serviceInstances')) {
@@ -1065,7 +1068,8 @@ it.each(['empty', 'denied'] as const)('settles the Railway service picker for a 
     } }),
   } });
   try {
-    const target = readDeploymentPlatformTargets([{ manifest: plugin.manifest }])[0]!;
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const target = readDeploymentPlatformTargets([{ manifest: PluginPortableReleaseManifestV1Schema.parse(plugin.manifest) }])[0]!;
     const optionsActionId = getActionSpec('action.options.resolve').id;
     const machineId = 'railway-options-controller';
     const installationId = 'railway-options-installation';
@@ -1073,7 +1077,7 @@ it.each(['empty', 'denied'] as const)('settles the Railway service picker for a 
       tokenEpoch: 0, requesterInvocation: 'required',
       failure: result => readActionFailureEnvelope(result),
       execute: async raw => {
-        const input = getActionSpec(optionsActionId).inputSchema.parse(raw);
+        const input = getActionSpec('action.options.resolve').inputSchema.parse(raw);
         expect(input.actionId).toBe(target.inspectActionId);
         const identity = target.fields.find(field => field.path === input.fieldPath)?.inputType;
         if (!identity || 'hostType' in identity || !input.fieldPath) throw new Error('Expected the declared Railway field');
@@ -1121,7 +1125,7 @@ it.each(['empty', 'denied'] as const)('settles the Railway service picker for a 
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     try {
       await act(async () => showDeploymentPlatformTargetSheet({
-        name: 'Cedar Invoicing', environment: { definition: { kind: 'repository' }, projectSourceId: '' },
+        name: 'Cedar Invoicing', environment: { id: '', revision: 1, definition: { kind: 'repository' }, projectSourceId: '' },
         ownerAccountId: accountId, lifetime: context.accountLifetime, actions: createDeploymentActions(context.accountLifetime, ''),
         onApproval: () => {}, initialTargetKey: target.key,
       }));
@@ -1137,7 +1141,7 @@ it.each(['empty', 'denied'] as const)('settles the Railway service picker for a 
           expect(refusal()?.props.diagnosticCode, screen.getTextContent()).toBeUndefined();
           const fields = screen.root.findAllByType(ActionInputFields);
           const service = fields.find(field => field.props.fields[0]?.path === 'providerEnvironment');
-          expect(service?.props.resolveFieldOptions.state(service.props.fields[0]), screen.getTextContent())
+          expect(service?.props.resolveFieldOptions.state?.(service.props.fields[0]), screen.getTextContent())
             .toMatchObject({ status: 'ready', options: [] });
           expect(service?.props.input).toMatchObject({ providerAccountId: projectId, railwayEnvironmentId: environmentId });
         });

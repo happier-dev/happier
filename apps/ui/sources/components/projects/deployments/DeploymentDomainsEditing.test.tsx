@@ -26,7 +26,7 @@ import {
   DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
   DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { DeploymentActionInputSchemasV1 } from '@happier-dev/deployment-protocol/v1';
+import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
   ExternalActionRequestEnvelopeV1Schema,
   projectDeploymentReadAdmissionV1,
@@ -295,17 +295,21 @@ async function installCloudflareInspection(inspect: DomainIngressInspection) {
     const transport = vi.spyOn(desktopFetch, 'resolveTauriRuntimeFetch').mockResolvedValue(homes.request);
     restoreDesktopFetch = () => transport.mockRestore();
   }
-  const declarations = manifest.contributes.actions.filter(action =>
+  const declarations = (manifest.contributes.actions ?? []).filter(action =>
     action.id === 'workers-domain-zones-read' || action.id === 'cloudflare-named/selections-read');
-  const connectedAccountDescriptors = manifest.contributes.connectedAccountDescriptors.map(descriptor => {
-    const { account: _accountRuntime, ...authentication } = descriptor.authentication;
-    return { ...descriptor, authentication };
+  const connectedAccountDescriptors = (manifest.contributes.connectedAccountDescriptors ?? []).map(descriptor => {
+    const auth = descriptor.authentication;
+    if (auth && typeof auth === 'object' && 'account' in auth) {
+      const { account: _accountRuntime, ...authentication } = auth as Record<string, unknown>;
+      return { ...descriptor, authentication };
+    }
+    return descriptor;
   });
-  const resources = manifest.contributes.resources.filter(resource => resource.kind === 'asset');
+  const resources = (manifest.contributes.resources ?? []).filter(resource => resource.kind === 'asset');
   installedCloudflare = await installPortableAccountPluginReleaseForTest({
     manifest: { ...manifest, contributes: PluginContributesV2Schema.parse({
       actions: declarations, connectedAccountDescriptors, resources,
-    }) },
+    }) as typeof manifest.contributes },
     accountLifetime: account.accountLifetime,
     publishProjection: true,
     activate(api) {
@@ -548,7 +552,7 @@ describe('Environment → Domains: add form (P6)', () => {
     const detail = platformDetail();
     const item = domain('provider-failed', 'app.example.test', { target: { kind: 'provider' }, healthCheck: undefined,
       providerObservation: { v: 1, hostname: 'app.example.test', state: 'pending', dns: [],
-        failureCause: { phase: 'deployment.domain.provider', errorClass: 'ProviderError', errorCode: 'domain_taken', httpStatus: 409 } } });
+        failureCause: { phase: 'deployment.domain.provider', errorClass: 'Error', errorCode: 'domain_taken', httpStatus: 409 } } });
     const { screen, controller, settle } = await renderDomains(detail, [item], domainActions(detail));
     try {
       await settle('project-deployments.environment.domains.provider-failed');
@@ -1444,7 +1448,7 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       await vi.waitFor(() => expect(actions.addDomain.mock.calls[0]?.[0]).toMatchObject({ content: {
         hostname, addressKind: 'wildcardChild', target: { service: 'web', containerPort: 3000 },
       } }));
-      expect(actions.addDomain.mock.calls[0]?.[0].content).not.toHaveProperty('wildcardSuffix');
+      expect((actions.addDomain.mock.calls[0]?.[0] as { content?: unknown } | undefined)?.content).not.toHaveProperty('wildcardSuffix');
     } finally { await screen.unmount(); controller.retire(); }
   });
 
@@ -1569,7 +1573,7 @@ describe('Environment → Domains: the platform\'s built-in address', () => {
   it('shows the managed row when the serving receipt also lists its provider-assigned address', async () => {
     const hostname = 'checkout-staging.up.railway.app';
     const assigned = domain('assigned', hostname, { target: { kind: 'provider' } });
-    const item = { ...assigned, domain: { ...assigned.domain, provider: true } };
+    const item = { ...assigned, domain: { ...assigned.domain, provider: true as const } };
     const { screen, controller } = await renderPanel([item], [`https://${hostname}`]);
     try {
       const managed = 'project-deployments.environment.domains.assigned';

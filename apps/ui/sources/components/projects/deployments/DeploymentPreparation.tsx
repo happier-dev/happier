@@ -76,11 +76,12 @@ export function useRecognizedApplications(lifetime: ServerAccountScopeLifetime |
     const [retry, setRetry] = React.useState(0);
     const workspaceId = enabled ? workspace?.id ?? null : null;
     React.useEffect(() => {
-        if (!lifetime || !workspace || !workspaceId) return;
+        if (!lifetime || !workspace || !workspaceId || !workspace.machineId) return;
+        const machineId = workspace.machineId;
         const cancellation = new AbortController();
         setRead(previous => previous?.workspaceId === workspaceId && previous.status === 'ready' ? previous : { status: 'loading', workspaceId });
         readDeploymentPreparationFacts(lifetime, { configure: { name: '' }, workspace: { serverId: workspace.serverId, workspaceId,
-            machineId: workspace.machineId, rootPath: workspace.rootPath } }, { signal: cancellation.signal })
+            machineId, rootPath: workspace.rootPath } }, { signal: cancellation.signal })
             .then(result => {
                 if (cancellation.signal.aborted) return;
                 setRead(!result.ok ? { status: 'failed', code: result.errorCode, workspaceId }
@@ -190,7 +191,8 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
         props.onSessionAvailable(session, readAtHandoff); props.onClose(); router.push(buildScopedSessionRouteHref(session));
     };
     const confirm = async () => {
-        if (!chosen || !source || !repository || busy) return;
+        if (!chosen || !chosen.machineId || !source || !repository || busy) return;
+        const chosenMachineId = chosen.machineId;
         setBusy(true); setRefused(null); setPartial(null);
         const cancellation = new AbortController();
         authoring.current = cancellation;
@@ -198,7 +200,7 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
         try {
             const recipe = partial?.sessionRef ? null : await composeSessionServerStartDraft({
                 draft: { directory: chosen.rootPath },
-                target: { serverId: chosen.serverId, machineId: chosen.machineId },
+                target: { serverId: chosen.serverId, machineId: chosenMachineId },
                 signal: cancellation.signal, isCurrent: () => lifetime.isCurrent(),
                 present: presentSessionServerStartDraftComposer,
             });
@@ -206,7 +208,7 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
                 if (recipe.kind !== 'cancelled') setRefused({ ok: false, errorCode: recipe.reason, error: recipe.reason });
                 return;
             }
-            const status = await machineScmStatusSnapshot(chosen.machineId, { cwd: chosen.rootPath }, lifetime.scope);
+            const status = await machineScmStatusSnapshot(chosenMachineId, { cwd: chosen.rootPath }, lifetime.scope);
             if (!status.success) { const code = status.errorCode ?? 'unavailable'; setRefused({ ok: false, errorCode: code, error: code }); return; }
             const baseCommit = status.snapshot?.branch.headOid;
             if (!baseCommit) { setRefused({ ok: false, errorCode: 'base_changed', error: 'base_changed' }); return; }
@@ -216,7 +218,7 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
                 ...(partial?.sessionRef ? { sessionRef: partial.sessionRef } : {}),
                 ...(recipe?.kind === 'submitted' ? { sessionDraft: recipe.draft } : {}),
                 ...(props.mode === 'import' ? { importFrom: { tool, configurationPaths } } : {}) });
-            const result = await createDeploymentActions(lifetime, projectSourceId).prepare(input, chosen.machineId);
+            const result = await createDeploymentActions(lifetime, projectSourceId).prepare(input, chosenMachineId);
             if (result.kind === 'handedOff') openSession(result.sessionRef);
             else if (result.kind === 'partial') {
                 if (result.sessionRef) props.onSessionAvailable(result.sessionRef, readAtHandoff);
