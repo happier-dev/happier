@@ -37,6 +37,8 @@ export function createExternalActionRuntime(
     sourceCustody?: PluginSourceCustodyV1;
     inputHints?: PluginActionContributionV2['inputHints'];
     approvalInputCustody?: 'live_only';
+    approvalScope?: PluginActionContributionV2['approvalScope'];
+    resolveEnvironmentApprovalScope?: Parameters<typeof buildTargetActionInvocationRegistry>[0]['resolveEnvironmentApprovalScope'];
     secretInputPaths?: readonly string[];
     onInput?: (input: JsonValue) => void;
     confirmationWhen?: PluginActionContributionV2['confirmationWhen'];
@@ -91,6 +93,7 @@ export function createExternalActionRuntime(
           ...(actionOptions.resultSchema === undefined ? {} : { resultSchema: actionOptions.resultSchema }),
           ...(actionOptions.inputHints === undefined ? {} : { inputHints: actionOptions.inputHints }),
           ...(actionOptions.approvalInputCustody === undefined ? {} : { approvalInputCustody: actionOptions.approvalInputCustody }),
+          ...(actionOptions.approvalScope === undefined ? {} : { approvalScope: actionOptions.approvalScope }),
           ...(actionOptions.secretInputPaths === undefined ? {} : { secretInputPaths: actionOptions.secretInputPaths }),
           ...(actionOptions.confirmationWhen === undefined ? {} : { confirmationWhen: actionOptions.confirmationWhen }),
           ...(actionOptions.unavailable ? { availability: { when: { fact: 'plugin.enabled', operator: 'equals', value: false } } } : {}),
@@ -140,6 +143,7 @@ export function createExternalActionRuntime(
   const fixtureOccurrenceId = actionOptions.occurrenceId ?? createPluginRuntimeOccurrenceId(pluginId);
   const targetActionInvocations = buildTargetActionInvocationRegistry({ readMachineLocalDatabaseAgentLevel: async () => undefined,
     ...(actionOptions.executionTarget === 'account' ? { executionRealm: 'account' as const } : {}),
+    ...(actionOptions.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: actionOptions.resolveEnvironmentApprovalScope } : {}),
     contributes,
     targetRegistrations: activationOnly ? [] : resolvedActions.map((entry) => ({
       pluginId,
