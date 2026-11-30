@@ -5,6 +5,7 @@ import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { DaemonPluginUiTargetedSurfaceMountV1Schema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginUiTargetedContributionsV1Schema } from '@happier-dev/protocol/plugins/ui';
 
+import { storage } from '@/sync/domains/state/storage';
 import { createDeferred, createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createPluginUiProjectionUnionPublication } from '@/sync/domains/plugins/ui/projectionUnion';
 import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
@@ -12,7 +13,6 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { storage } from '@/sync/domains/state/storage';
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 
 const targetedReadMock = vi.hoisted(() => vi.fn());
@@ -713,6 +713,43 @@ describe('useMountedTargetedContributions', () => {
         // the same tag and does not publish again.
         expect(getMachineContributionRegistryProjectionRevision(scope)).toBe(revisionBefore + 1);
         expect(targetedReadMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-acquires the exact mounted Action projection on same-Machine presence recovery', async () => {
+        const machineId = 'machine-reconnecting';
+        let online = true;
+        const target = snapshot('occurrence-a');
+        targetedReadMock.mockResolvedValue({ supported: true, targetedContributions: target, targetedSurfaceMounts: [] });
+        const readyProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 2 });
+        describeMock.mockImplementation(async () => online
+            ? { supported: true, projection: readyProjection }
+            : { supported: false, reason: 'unavailable' });
+        const mod = await import('@/sync/ops/machineContributionRegistryProjection');
+        const rendered = await renderHook((reachable: boolean) => useMountedTargetedContributions({
+            machineId, serverId: focusedHomeId, pluginId: target.target.pluginId,
+            mountedOccurrenceId: target.target.occurrenceId, enabled: true,
+            machineReachable: reachable,
+        }), { initialProps: true });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(rendered.getCurrent().phase).toBe('ready');
+
+        online = false;
+        await rendered.rerender(false);
+        await act(async () => {
+            // A registry update can arrive across the offline edge. Its targeted
+            // failure has the same revision as the answer needed after reconnect.
+            mod.publishMachineContributionRegistryProjectionInvalidation({ machineId, serverId: focusedHomeId }, 'refresh');
+        });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(rendered.getCurrent()).toMatchObject({ phase: 'failed', failure: { reason: 'unavailable' } });
+        describeMock.mockClear();
+
+        online = true;
+        await rendered.rerender(true);
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(rendered.getCurrent()).toMatchObject({ phase: 'ready', failure: null });
+        expect(rendered.getCurrent().projectionInputs?.pluginProjectionV2).toBe(readyProjection);
+        expect(describeMock).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the classified failure reason and the last snapshot through a failed refresh', async () => {

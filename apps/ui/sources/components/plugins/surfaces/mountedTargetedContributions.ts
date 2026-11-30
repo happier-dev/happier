@@ -251,6 +251,8 @@ export function useMountedTargetedContributions(params: Readonly<{
     /** The occurrence the mount was built from; a change re-reads. */
     mountedOccurrenceId: string | null | undefined;
     enabled: boolean;
+    /** Transport reachability from the placement's bound Machine. */
+    machineReachable?: boolean;
     disabledByAvailability?: boolean;
     /** Already admitted no-points target; it needs no points RPC. */
     emptyTargetedContributions?: PluginUiTargetedContributionsV1 | null;
@@ -696,6 +698,21 @@ export function useMountedTargetedContributions(params: Readonly<{
         && !(loaded.authorityRevision === authorityRevision && loaded.state.phase === 'ready')) {
         currentState = { ...loaded.state, phase: 'loading', failure: null };
     }
+    const { machineReachable } = params;
+    const machineConnection = React.useRef({ scope: projectionScope, reachable: machineReachable });
+    const failureReason = currentState.failure?.reason;
+    const unsettledMachineRead = loaded.requestKey === targetKey && loaded.accountLifetime === accountLifetime
+        && (currentState.phase === 'loading' || (failureReason !== undefined && failureReason !== 'not-supported'));
+    React.useLayoutEffect(() => {
+        const previous = machineConnection.current;
+        machineConnection.current = { scope: projectionScope, reachable: machineReachable };
+        // Presence does not advance the registry revision. Reopen demand on the
+        // same Machine when its previous read could not settle successfully.
+        if (projectionScope && machineReachable && previous.scope === projectionScope
+            && previous.reachable === false && unsettledMachineRead && getRevision() === projectionRevision) {
+            publishMachineContributionRegistryProjectionInvalidation(projectionScope, 'refresh');
+        }
+    }, [getRevision, machineReachable, projectionRevision, projectionScope, unsettledMachineRead]);
     const freshActionSource = React.useMemo<PluginUiClientExecutableProjectionSource | null>(() => {
         if (!accountLifetime?.isCurrent() || currentState.phase !== 'ready' || !currentState.pluginUiProjection
             || currentState.targetedContributions?.target.pluginId !== pluginId

@@ -2275,6 +2275,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         pluginId: mountedTarget?.pluginId ?? mountedPluginId,
         mountedOccurrenceId: mountedTarget?.occurrenceId,
         enabled: mountedTargetSnapshotRequired,
+        machineReachable: daemonInteraction.daemonReachable,
         disabledByAvailability: pluginDisabled,
         emptyTargetedContributions: pointlessTargetedContributions,
         pluginUiProjection: mountedPluginUiProjection,
