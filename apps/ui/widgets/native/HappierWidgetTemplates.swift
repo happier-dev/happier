@@ -706,7 +706,8 @@ struct HomeTile: View {
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: large ? 10 : 4) {
         ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-          HomeListRow(row: row, context: context, depth: index, detailed: large)
+          // A fleet's machine keeps what it is doing on a medium tile too ("Busy · 92% CPU"): it is the row's state.
+          HomeListRow(row: row, context: context, depth: index, detailed: large, inlineWhisper: !large && model.kind == .status)
         }
       }
       .padding(.top, rows.isEmpty ? 0 : large ? 14 : 8)
@@ -715,9 +716,18 @@ struct HomeTile: View {
       if context.allowsButtons, !model.actions.isEmpty {
         HomeActionRow(actions: model.actions, source: "HappierWidget.\(model.kind.rawValue)", palette: context.palette)
       } else {
-        HomeStamp(model: model, context: context, lead: more > 0 ? widgetString("list.more", Int64(more)) : nil)
+        HomeStamp(model: model, context: context, lead: moreLead(more))
       }
     }
+  }
+
+  /// "+5 more", and the queue's total beside it when the whisper's count gave its place to the wait ("+5 more · 12
+  /// waiting"): the rest is counted against something.
+  private func moreLead(_ more: Int) -> String? {
+    guard more > 0 else { return nil }
+    let words = widgetString("list.more", Int64(more))
+    guard model.question != nil, let total = model.countWords else { return words }
+    return activitySentence([words, total])
   }
 
   /// The kind's islands form at the head of a list: the seal for Reviews, the receding queue for Triage and Sessions. A
@@ -1295,31 +1305,30 @@ struct HomeMeterForm: View {
   var body: some View {
     let rows = Array((meter.rows ?? []).prefix(3))
     if rows.count > 1, size != .band {
-      // Each window as its own ring with its label and reset; large adds each window's bar with its pace tick.
-      VStack(alignment: .leading, spacing: 16) {
-        HStack(alignment: .center, spacing: 14) {
-          ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-            HStack(spacing: 8) {
-              HomeMeterRing(fraction: fraction(row), pace: pace(row), palette: palette, label: percent(row))
-                .frame(width: size == .hero ? 84 : 48, height: size == .hero ? 84 : 48)
-              VStack(alignment: .leading, spacing: 1) {
-                Text(row.label ?? "").font(ActivityType.stateLine).foregroundStyle(palette.secondary).lineLimit(1)
-                // On large the bars below carry each reset.
-                if size != .hero { HomeResetWords(meter: row, now: paceAt, stale: stale, palette: palette) }
-              }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-          }
-        }
-        if size == .hero {
-          VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-              HomeMeterBar(meter: row, paceAt: paceAt, palette: palette, stale: stale)
+      // Each window once, as its own ring with its label and reset. Large draws the same rings larger, their words under
+      // them, centred in the room under the hero countdown; a bar per window as well would say each reading a second
+      // time (LA-WB-ACCEPT delta follow-up 1).
+      HStack(alignment: .center, spacing: 14) {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+          let words = VStack(alignment: .leading, spacing: 1) {
+            Text(row.label ?? "").font(ActivityType.stateLine).foregroundStyle(palette.secondary).lineLimit(1)
+            // On large the hero countdown already says the leading window's reset.
+            if !(size == .hero && row.resetAt == meter.meter.resetAt) {
+              HomeResetWords(meter: row, now: paceAt, stale: stale, palette: palette)
             }
           }
-          Spacer(minLength: 0)
+          let ring = HomeMeterRing(fraction: fraction(row), pace: pace(row), palette: palette, label: percent(row))
+          Group {
+            if size == .hero {
+              VStack(alignment: .leading, spacing: 10) { ring.frame(width: 104, height: 104); words }
+            } else {
+              HStack(spacing: 8) { ring.frame(width: 48, height: 48); words }
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
       }
+      .frame(maxHeight: size == .hero ? .infinity : nil, alignment: .center)
     } else {
       HStack(spacing: 10) {
         HomeMeterRing(fraction: fraction(meter.meter), pace: pace(meter.meter), palette: palette, label: percent(meter.meter))
@@ -1621,6 +1630,8 @@ struct HomeListRow: View {
   var depth = 0
   /// Large tiles give each record its whisper on a second line.
   var detailed = false
+  /// Where there is no second line, the whisper follows the title, and gives way whole when the line is full.
+  var inlineWhisper = false
 
   var body: some View {
     let p = context.palette
@@ -1628,10 +1639,15 @@ struct HomeListRow: View {
       ActivityNodeView(state: node, size: 9, palette: p)
         .padding(.top, detailed ? 5 : 3)
       VStack(alignment: .leading, spacing: 1) {
-        Text(row.title)
-          .font(detailed ? ActivityType.rowTitle : ActivityType.stateLine)
-          .foregroundStyle(depth == 0 ? (detailed ? p.primary : p.secondary) : depth == 1 ? p.secondary : p.tertiary)
-          .lineLimit(1)
+        if inlineWhisper, !detailed, let whisper = row.whisper, !whisper.isEmpty {
+          ViewThatFits(in: .horizontal) {
+            (title + Text(" · \(whisper)").foregroundColor(p.tertiary)).font(titleFont).lineLimit(1)
+              .fixedSize(horizontal: true, vertical: false)
+            title.font(titleFont).lineLimit(1)
+          }
+        } else {
+          title.font(titleFont).lineLimit(1)
+        }
         if detailed, let whisper = row.whisper, !whisper.isEmpty {
           Text(whisper).font(ActivityType.smallLine).foregroundStyle(p.tertiary).lineLimit(1)
         }
@@ -1646,6 +1662,14 @@ struct HomeListRow: View {
         .foregroundStyle(p.tertiary)
         .padding(.top, detailed ? 2 : 1)
     }
+  }
+
+  private var titleFont: Font { detailed ? ActivityType.rowTitle : ActivityType.stateLine }
+
+  private var title: Text {
+    let p = context.palette
+    return Text(row.title)
+      .foregroundColor(depth == 0 ? (detailed ? p.primary : p.secondary) : depth == 1 ? p.secondary : p.tertiary)
   }
 
   private var node: ActivityNodeState {

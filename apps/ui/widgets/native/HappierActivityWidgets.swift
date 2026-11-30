@@ -563,16 +563,24 @@ struct WidgetStateLine: View {
 
   var body: some View {
     if !model.stateWord(session).isEmpty || (showsContext && !(session.context ?? "").isEmpty) || whisper != nil {
-      line.font(font).lineLimit(1)
+      if whisper == nil, showsContext, !model.stateWord(session).isEmpty, !(session.context ?? "").isEmpty {
+        // The suffix ("· Approve the deploy?") drops whole when it does not fit, rather than cutting the line mid-word.
+        ViewThatFits(in: .horizontal) {
+          line(withContext: true).font(font).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+          line(withContext: false).font(font).lineLimit(1)
+        }
+      } else {
+        line(withContext: showsContext).font(font).lineLimit(1)
+      }
     }
   }
 
-  private var line: Text {
+  private func line(withContext: Bool) -> Text {
     // Under an ask the work's name is the line; the state word would repeat the dot.
     if let whisper { return Text(whisper).foregroundColor(model.palette.secondary) }
     let wordText = model.stateWord(session)
     let word = Text(wordText).foregroundColor(model.stateColor(session))
-    guard showsContext, let context = session.context, !context.isEmpty else { return word }
+    guard withContext, let context = session.context, !context.isEmpty else { return word }
     if wordText.isEmpty { return Text(context).foregroundColor(model.palette.secondary) }
     return word + Text(" · \(context)").foregroundColor(model.palette.secondary)
   }
