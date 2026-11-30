@@ -217,6 +217,8 @@ describe('SessionHandoffPickerModal', () => {
         listWorkspaceSyncStatusesMock.mockClear();
         const readinessStore = await import('@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore');
         readinessStore.resetWorkspaceSyncEngineReadinessStoreForTests();
+        const existingStateAvailability = await import('@/sync/domains/sessionHandoff/useSessionHandoffExistingStateAvailability');
+        existingStateAvailability.resetSessionHandoffExistingStateAvailabilityCacheForTests();
         for (const machineId of ['machine_source', 'machine_target']) {
             readinessStore.applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId }, {
                 engine: { state: 'ready' },

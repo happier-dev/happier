@@ -39,6 +39,8 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
     // link or notification resolves the same body with no list loaded.
     const activeCachedRun = useAutomationRunById(runId);
     const cachedRun = areServerAccountScopesEqual(activeLifetime?.scope, accountLifetime?.scope) ? activeCachedRun : null;
+    const cachedRunRef = React.useRef(cachedRun);
+    cachedRunRef.current = cachedRun;
     const routeCurrentRef = React.useRef({
         automationId,
         runId,
@@ -166,8 +168,9 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
             return;
         }
 
+        const currentCachedRun = cachedRunRef.current;
         setLoadFailureState({ generation: request.generation, value: false });
-        if (!cachedRun) {
+        if (!currentCachedRun) {
             setLoadingState({ generation: request.generation, value: true });
         }
         const directRead = sync.getAutomationRunDetailInspection(automationId, runId,
@@ -192,7 +195,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
                     setLoadFailureState({ generation: request.generation, value: true });
                 }
             });
-        const rootPageRefresh = cachedRun || props.serverId
+        const rootPageRefresh = currentCachedRun || props.serverId
             ? Promise.resolve()
             : sync.fetchAutomationRuns(automationId).catch(() => {
                 if (isCurrentRequest()) {
@@ -206,7 +209,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
                     setLoadingState({ generation: request.generation, value: false });
                 }
             });
-    }, [accountLifetime, automationId, cachedRun, isCurrentRoute, props.serverId, routeGeneration, runId]);
+    }, [accountLifetime, automationId, isCurrentRoute, props.serverId, routeGeneration, runId]);
 
     React.useEffect(() => {
         if (props.active !== false) refresh();

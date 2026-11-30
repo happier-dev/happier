@@ -177,4 +177,56 @@ describe('Store received Bot templates', () => {
         expect(home.requests.filter(request => request.path.startsWith('/v1/artifacts'))).toHaveLength(readCount);
         await hook.unmount();
     });
+
+    it('aborts superseded fetches on rapid query typing and on unmount (W4-LOCAL-7)', async () => {
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const botTemplateDeps = await import('@/sync/ops/actions/botTemplateActionDeps');
+        const observedCalls: Array<{ query: string; signal: AbortSignal | undefined }> = [];
+        const pendingReads: Array<ReturnType<typeof createDeferred<Awaited<ReturnType<typeof botTemplateDeps.readUiSharedBotTemplateSummaries>>>>> = [];
+
+        home = await createPlainArtifactHomeFixture('https://store-received-abort.test', { currentAccount: true });
+        const readSpy = vi.spyOn(botTemplateDeps, 'readUiSharedBotTemplateSummaries').mockImplementation((input, signal) => {
+            const deferred = createDeferred<Awaited<ReturnType<typeof botTemplateDeps.readUiSharedBotTemplateSummaries>>>();
+            observedCalls.push({ query: input.query, signal });
+            pendingReads.push(deferred);
+            return deferred.promise;
+        });
+
+        try {
+            const hook = await renderHook(
+                ({ query, presented }) => useReceivedBotTemplates(query, presented),
+                { initialProps: { query: 'a', presented: false } },
+            );
+            expect(observedCalls).toHaveLength(0);
+
+            // hidden -> presented transition starts first fetch with an active AbortSignal.
+            await hook.rerender({ query: 'a', presented: true });
+            await vi.waitFor(() => expect(observedCalls).toHaveLength(1));
+            expect(observedCalls[0]?.query).toBe('a');
+            expect(observedCalls[0]?.signal).toBeInstanceOf(AbortSignal);
+            expect(observedCalls[0]?.signal?.aborted).toBe(false);
+
+            // Rapid typing 'a' -> 'ab' -> 'abc' aborts each superseded request immediately.
+            await hook.rerender({ query: 'ab', presented: true });
+            await vi.waitFor(() => expect(observedCalls).toHaveLength(2));
+            expect(observedCalls[0]?.signal?.aborted).toBe(true);
+            expect(observedCalls[1]?.signal?.aborted).toBe(false);
+
+            await hook.rerender({ query: 'abc', presented: true });
+            await vi.waitFor(() => expect(observedCalls).toHaveLength(3));
+            expect(observedCalls[1]?.signal?.aborted).toBe(true);
+            expect(observedCalls[2]?.signal?.aborted).toBe(false);
+
+            // Unmount while the latest fetch is still in-flight aborts it cleanly.
+            await hook.unmount();
+            expect(observedCalls[2]?.signal?.aborted).toBe(true);
+
+            // Rejecting aborted promises does not cause unhandled errors.
+            for (const deferred of pendingReads) {
+                deferred.reject(new DOMException('Aborted', 'AbortError'));
+            }
+        } finally {
+            readSpy.mockRestore();
+        }
+    });
 });
