@@ -86,6 +86,35 @@ function captureHomeReads(onCatalogRead?: () => void, sharedSecret = false) {
 }
 
 describe('Machine Execution Run owner account snapshot', () => {
+    it('cancels a finite Run Settings read before it can publish captured state', async () => {
+        const cancellation = new AbortController();
+        let signalAtHome: AbortSignal | undefined;
+        const settingsStarted = Promise.withResolvers<void>();
+        const settingsResponse = Promise.withResolvers<{ status: number; data: unknown }>();
+        const home = captureHomeReads();
+        home.mockImplementationOnce(async (url, options) => {
+            expect(new URL(String(url)).pathname).toBe('/v2/account/settings');
+            signalAtHome = options?.signal as AbortSignal | undefined;
+            settingsStarted.resolve();
+            return settingsResponse.promise;
+        });
+        const publications: unknown[] = [];
+        const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'run-machine',
+            serverHttpBaseUrl: 'https://run-owner.test', readCredentials: async () => credentials,
+            isOwnerCurrent: () => true, onSettings: settings => publications.push(settings) });
+        try {
+            const result = resolver({ signal: cancellation.signal });
+            const settled = result.catch(error => error);
+            await settingsStarted.promise;
+            cancellation.abort();
+            settingsResponse.resolve({ status: 200, data: { version: 7, content: { t: 'plain', v: {} } } });
+            await expect(settled).resolves.toMatchObject({ name: 'AbortError' });
+            expect(signalAtHome?.aborted).toBe(true);
+            expect(publications).toEqual([]);
+            expect(resolver.readOperationContext()).toBeNull();
+        } finally { await resolver.dispose(); }
+    });
+
     it('keeps newer captured Settings without extra Home reads when reusable active Settings are older', async () => {
         const home = captureHomeReads();
         const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'run-machine',

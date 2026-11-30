@@ -13,7 +13,6 @@ import type { DaemonMcpServersPreviewResponse, DaemonMcpServersTestErrorCode, Da
 import type { McpServerConfig } from '@/agent';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { loadFreshMcpAccountSettingsContext } from '@/cli/commands/mcp/loadFreshMcpAccountSettingsContext';
 import { McpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { resolveSessionCapabilitiesForDirectory } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
 import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpServerConfigRecord';
@@ -21,7 +20,7 @@ import { acquireSavedSecretMaterializerForOperation } from '@/settings/secrets/s
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { McpServerProbeError, probeMcpStdioServerTools, type McpServerProbeResult, type McpServerProbeTool } from '@/mcp/servers/probeMcpStdioServerTools';
 import { connectRemoteMcpClient, createRemoteMcpOutputRedaction, type RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
@@ -255,6 +254,42 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
     return source.assertCurrent;
   };
 
+  const createCustodianSettingsReader = (credentials: StoredCredentials, signal: AbortSignal | undefined,
+    assertCurrent: () => Promise<void>) => {
+    const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+    const lifetime = new AbortController();
+    const readSignal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+    let operation: SavedSecretOperationContextV1 | undefined;
+    const capture = (snapshot: AccountSettingsContext) => {
+      readSignal.throwIfAborted();
+      return operation ??= createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
+        isCurrent: async () => {
+          if (readSignal.aborted) return false;
+          await assertCurrent();
+          return !readSignal.aborted;
+        } });
+    };
+    return {
+      capture,
+      async read(demandCatalog: boolean): Promise<AccountSettingsContext> {
+        const settings = await bootstrapAccountSettingsContextImpl({ credentials, mode: 'blocking',
+          refresh: 'force', publication: 'invocation', signal: readSignal });
+        await assertCurrent();
+        if (!demandCatalog) return settings;
+        const captured = capture(settings);
+        await createCliMcpServerStoreForOperation({ operationContext: captured, signal: readSignal }).readCatalogForOperation();
+        const snapshot = captured.readSnapshot();
+        if (!snapshot) throw new McpServerCatalogUnavailableError('scope-retired');
+        readMcpServersSettingsFromAccountSettings(snapshot);
+        return { ...snapshot, whenRefreshed: null };
+      },
+      async dispose() {
+        lifetime.abort();
+        await operation?.isCurrent();
+      },
+    };
+  };
+
   const testServer = async (request: DaemonMcpServersTestRequest, context?: RpcHandlerContext): Promise<DaemonMcpServersTestResponse> => {
       context?.signal.throwIfAborted();
 
@@ -273,6 +308,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           requesterIdentity: { ...source.identity, homeServerIdentityId: source.hostHomeServerIdentityId } });
       }
       const assertCurrent = async () => { await source.assertCurrent(); await requesterOperation?.assertCurrent(); };
+      let custodianSettings: ReturnType<typeof createCustodianSettingsReader> | undefined;
       let primaryFailure = false;
       let pluginLease: PluginRuntimeRegistryLease | undefined;
       const pluginAttachments: Readonly<{ dispose(): void | Promise<void> }>[] = [];
@@ -296,13 +332,10 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             const requiresCatalog = request.t === 'byId'
               || (request.server.transport !== 'stdio' && request.server.remote?.auth?.kind === 'oauth');
             accountSettingsContext = await requesterOperation.readSettings(requiresCatalog);
-          } else if (request.t === 'draft') {
-            accountSettingsContext = await bootstrapAccountSettingsContextImpl({ credentials, mode: 'blocking', refresh: 'force' });
           } else {
-            const captured = await loadFreshMcpAccountSettingsContext(credentials, { bootstrapAccountSettingsContext: bootstrapAccountSettingsContextImpl });
-            accountSettingsContext = captured;
-            operationContext = captured.operationContext;
-            if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
+            custodianSettings = createCustodianSettingsReader(credentials, context?.signal, source.assertCurrent);
+            accountSettingsContext = await custodianSettings.read(request.t === 'byId');
+            if (request.t === 'byId') operationContext = custodianSettings.capture(accountSettingsContext);
           }
           await assertCurrent();
           const accountMcpSettings = request.t === 'byId' ? readMcpServersSettingsFromAccountSettings(accountSettingsContext) : undefined;
@@ -334,18 +367,12 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         if (references.length > 0 || request.t === 'byId') {
           try {
             const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
-            if (!operationContext) {
-              const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-              operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: accountSettingsContext,
-                serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-                isCurrent: async () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey
-                  && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken });
-            }
-            const capturedSnapshot = operationContext.readSnapshot();
-            if (!capturedSnapshot) throw new McpServerCatalogUnavailableError('scope-retired');
+            operationContext ??= custodianSettings?.capture(accountSettingsContext) ?? null;
+            const capturedSnapshot = operationContext?.readSnapshot();
+            if (!operationContext || !capturedSnapshot) throw new McpServerCatalogUnavailableError('scope-retired');
             materialSnapshot = capturedSnapshot;
             if (references.length > 0) {
-              const admitted = await refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, references, operationContext });
+              const admitted = await refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, references, operationContext, signal: context?.signal });
               materialSnapshot = admitted;
             }
           } catch (error) {
@@ -540,7 +567,10 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
       } finally {
         if (!requesterOperation) {
           try { await Promise.all(pluginAttachments.map(attachment => attachment.dispose())); }
-          finally { await pluginLease?.release(); }
+          finally {
+            try { await pluginLease?.release(); }
+            finally { await custodianSettings?.dispose(); }
+          }
         } else {
           let cleanupFailed = false;
           for (const cleanup of [async () => { await Promise.all(pluginAttachments.map(attachment => attachment.dispose())); },
@@ -611,6 +641,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         return { ok: false, errorCode: 'internal_error', error: 'missing_credentials' };
       }
 
+      const custodianSettings = createCustodianSettingsReader(credentials, context?.signal, assertCurrent);
       try {
         const artifacts = createCredentialedAccountArtifactStore(credentials);
         const inventoryRead = readSkillLibraryInventory(artifacts, context?.signal);
@@ -618,12 +649,12 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         // inventory are independent. Observe both promises even if either fails.
         const previewRead = (async () => {
           const [accountSettingsContext, session] = await Promise.all([
-            loadFreshMcpAccountSettingsContext(credentials, { bootstrapAccountSettingsContext: bootstrapAccountSettingsContextImpl }),
+            custodianSettings.read(true),
             parsed.data.sessionId ? resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: parsed.data.sessionId, signal: context?.signal }) : null,
           ]);
           await assertCurrent();
           const accountMcpSettings = readMcpServersSettingsFromAccountSettings(accountSettingsContext);
-          const operationContext = accountSettingsContext.operationContext;
+          const operationContext = custodianSettings.capture(accountSettingsContext);
           let metadata: Record<string, unknown> = {};
           let sessionRunning = false;
           let directory = parsed.data.directory ?? null;
@@ -721,6 +752,8 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         context?.signal?.throwIfAborted();
         await assertCurrent();
         return { ok: false, errorCode: 'internal_error', error: redactErrorText(error) };
+      } finally {
+        await custodianSettings.dispose();
       }
     },
   );

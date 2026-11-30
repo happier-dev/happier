@@ -63,7 +63,8 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             && sameStoredCredentials(credentials, await input.readCredentials())
             && !disposed && input.isOwnerCurrent();
         const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', publication: 'invocation',
-            honorAccountSettingsModeEnv: false, shouldCommit: () => !disposed && input.isOwnerCurrent() });
+            signal: demand?.signal, honorAccountSettingsModeEnv: false,
+            shouldCommit: () => !demand?.signal?.aborted && !disposed && input.isOwnerCurrent() });
         if (!await isCurrent()) throw unavailable('machine_not_current_after_settings');
         if (!operation || operation.readSnapshot() === null || !sameStoredCredentials(operation.credentials, credentials)) {
             await operation?.isCurrent();

@@ -6,6 +6,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonMcpServersTestResponseSchema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import type { StoredCredentials } from '@/persistence';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -52,6 +53,8 @@ describe('rpcHandlers.mcpServers (saved secret refresh)', () => {
         fetchFromServer: async () => ({ settingsVersion: version, settingsContent: sealSettings(settings) }),
       } });
     await bootstrap({ credentials, mode: 'blocking', refresh: 'force' });
+    const incumbent = getActiveAccountSettingsSnapshot();
+    expect(incumbent?.settingsVersion).toBe(1);
     settings = accountSettingsParse({ secrets: [{ id: 'new-secret', name: 'New token', kind: 'apiKey',
       encryptedValue: mode === 'plain'
         ? { _isSecretValue: true, value: 'newly-saved-private-value' }
@@ -73,5 +76,6 @@ describe('rpcHandlers.mcpServers (saved secret refresh)', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, toolCount: 1,
       toolNamesSample: ['fresh_secret_received'] });
     expect(JSON.stringify(result)).not.toContain('newly-saved-private-value');
+    expect(getActiveAccountSettingsSnapshot() === incumbent).toBe(true);
   });
 });
