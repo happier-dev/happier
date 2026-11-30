@@ -123,7 +123,8 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   // Credential-file and Home HTTP are genuine system boundaries. Registry,
   // codecs, link admission, observation reduction and follow custody are real.
   const credentialsRead = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
-  let metadataReads = 0;
+  let holdAcquisition = false;
+  let acquisitionAborted = false;
   let committedBaselineLocalId: string | undefined;
   let baselineReplayWrites = 0;
   let commitDuringBaselineRead: (() => Promise<void>) | undefined;
@@ -131,16 +132,31 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   const acquisitionPending = new Promise<void>(resolve => { acquisitionEntered = resolve; });
   let releaseAcquisition!: () => void;
   const acquisitionReleased = new Promise<void>(resolve => { releaseAcquisition = resolve; });
-  const http = vi.spyOn(axios, 'get').mockImplementation(async input => {
+  const http = vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
     const url = new URL(String(input));
     expect(url.origin).toBe(home);
     if (url.pathname === `/v2/sessions/${sessionId}`) {
-      metadataReads++;
-      // Hold a real Home read inside the original manager acquisition, after
-      // the caller already crossed target resolution and source validation.
-      if ((kind === 'runner_http_cancelled_acquisition' || retiresAcquisition) && metadataReads === 3) {
+      // Arm the Account-access read after setup and hold only the original
+      // Follow. Model the HTTP boundary so an abort cancels the held read.
+      if (holdAcquisition) {
+        holdAcquisition = false;
+        const signal = config?.signal;
+        if (!(signal instanceof AbortSignal)) throw new Error('Follow admission must pass a signal to Home');
+        let onAbort!: () => void;
+        const aborted = new Promise<never>((_, reject) => {
+          onAbort = () => {
+            acquisitionAborted = true;
+            reject(new axios.CanceledError());
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          if (signal.aborted) onAbort();
+        });
         acquisitionEntered();
-        await acquisitionReleased;
+        try {
+          await Promise.race([acquisitionReleased, aborted]);
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+        }
       }
       return { status: 200, data: { session: rawSession } };
     }
@@ -300,9 +316,12 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       };
       if (usesPublisher) {
         const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
-        const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { session: {
-          runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 }, publisherAuthority: { protocolVersion: 1 },
-        } } });
+        const { CURRENT_PENDING_INPUT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const features = FeaturesResponseSchema.parse({
+          features: pendingFollowup ? { sharing: { pendingQueueV2: { enabled: true } } } : {},
+          capabilities: { session: { runtimeActivity: { protocolVersion: 2 },
+            pendingInput: { protocolVersion: CURRENT_PENDING_INPUT_PROTOCOL_VERSION }, publisherAuthority: { protocolVersion: 1 } } },
+        });
         const nativeFetch = globalThis.fetch;
         const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
           const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
@@ -316,6 +335,8 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
         const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
         const { createApiSessionSocketStub, createSessionTranscriptHomeStub, createSessionRuntimeActivityHomeStub, createSessionTurnMutationAppliedSocketAck } = await import('@/testkit/backends/apiSessionSocketHarness');
         const { SessionTurnMutationV1Schema } = await import('@happier-dev/protocol/sessions/turns/sessionTurnMutationV1');
+        const { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } =
+          await import('@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1');
         const { createExternalSessionTerminalFollowProjector } = await import('./terminalFollowProjection');
         const { projectRuntimeTranscriptEvent } = await import('@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent');
         const { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationInputSchema,
@@ -328,12 +349,18 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
             if (event === 'ping' && typeof args[0] === 'function') args[0]();
           },
           emitWithAck: (event, payload) => {
+            if (pendingFollowup && event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+              const settlement = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+              expect(settlement).toMatchObject({ sessionId, localId: 'followup', decision: { kind: 'admit' } });
+              return { v: 1, result: { status: 'accepted', localId: settlement.localId } };
+            }
             if (pendingFollowup && event === 'pending-materialize-next') {
               if (!pendingAvailable) return { ok: true, didMaterialize: false, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 };
               pendingAvailable = false;
               return { ok: true, didMaterialize: true, didWrite: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2,
-                message: { id: 'followup', seq: null, localId: 'followup', createdAt: Date.now(),
+                message: { id: null, seq: null, localId: 'followup', createdAt: Date.now(), messageRole: 'user',
                   content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: replay!.longPrompt } } },
+                  requestedAction: { v: 1, kind: 'enqueue' }, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
                   providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true } } };
             }
             if (event === 'session-turn-mutation') return createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(payload));
@@ -615,6 +642,10 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
             contribution: { id: 'claude', qualifiedId: `${PLUGIN_MANIFEST.id}/agents/claude` }, occurrenceId: nativeLease.occurrenceId,
             correlationId: sessionId, surface: 'agent', signal: nativeLease.retirementSignal, isOccurrenceCurrent: nativeLease.isCurrent });
           if (!nativeSettings) throw new Error('Expected Claude settings');
+          const createInvocationContext: typeof nativeLease.createAgentRuntimeSurfaceInvocationContext = async input => {
+            const invocation = await nativeLease.createAgentRuntimeSurfaceInvocationContext(input);
+            return { ...invocation, services: { ...invocation.services, settings: nativeSettings } };
+          };
           let identitySubscription: ReturnType<typeof subscribeSessionRuntimePublicationToMetadata> | undefined;
           let metadata = createTestMetadata({ ...sessionMetadata, claudeSessionId: undefined });
           const bridge = createCliRuntimeSessionStateBridge({ session: publisher, credentials,
@@ -635,7 +666,10 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
                 modelId: replay?.model ?? 'default' } } }),
             executionSurfaces: {
               ...resolveBackendExecutionSurfacesFromNativeAgentRuntime({ backend, runtime, agentId: 'claude',
-                isCurrent: nativeLease.isCurrent, declaredAgentSurfaceFamilies: new Set(['terminalRuntime']), diagnostics: [] }),
+                isCurrent: nativeLease.isCurrent, declaredAgentSurfaceFamilies: new Set(['terminalRuntime']), diagnostics: [],
+                createAgentRuntimeSurfaceInvocationContext: createInvocationContext,
+                terminalPresentationFeatures: hostOwners.features,
+              }),
               externalSession: surface.providerOps,
             },
             externalSessionHostOperations: { bindSession: () => {
@@ -656,10 +690,7 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
                 return result;
               },
             }; } }, createSessionHostServiceOwners: () => hostOwners,
-            createInvocationServices: async () => {
-              const invocation = await nativeLease.createAgentRuntimeSurfaceInvocationContext({ cwd: root, happierSessionId: sessionId });
-              return { ...invocation.services, settings: nativeSettings };
-            },
+            createInvocationServices: async () => (await createInvocationContext({ cwd: root, happierSessionId: sessionId })).services,
             reportSessionMetadataToDaemon: async () => {},
           });
           let promptPlan: import('@/agent/prompting/coding/sessionPromptPlan').SessionPromptPlanResolver | undefined;
@@ -769,13 +800,20 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
               agentTargetKey: 'agent:happier.agent.claude/claude', initialPermissionMode: 'default' });
             const inputConsumer = createSessionProviderInputConsumer({ messageQueue: queueState.messageQueue,
               session: createSessionProviderInputConsumerSessionAdapter(publisher), reconcileWhenEmpty: 'skip', refreshBeforeQueuedBatch: false });
-            let ready = 0;
+            let firstTurnSettled = false;
             let loopFailure: string | null = null;
             let stopLoop: (() => Promise<void>) | undefined;
             queueState.messageQueue.pushIsolate({ text: replay.firstPrompt, localId: 'first', localIds: ['first'] }, { permissionMode: 'default' });
             const loop = runSessionLoopLifecycle({ opts: { credentials, permissionMode: 'default' },
               config: { ...nativePlan.config, shouldRenderTerminalDisplay: () => false, processLifecycleOwnership: 'caller',
-                createSendReady: () => () => { ready++; }, onRuntimeStopReady: stop => { stopLoop = stop; } },
+                lifecycleHooks: {
+                  ...nativePlan.config.lifecycleHooks,
+                  onAfterLoopBoundary: async input => {
+                    await nativePlan.config.lifecycleHooks?.onAfterLoopBoundary?.(input);
+                    if (input.reason === 'turn_completed') firstTurnSettled = true;
+                  },
+                },
+                onRuntimeStopReady: stop => { stopLoop = stop; } },
               api: { push: () => ({ sendToAllDevices: async () => {}, sendToAllDevicesAsync: async () => true }) },
               session: publisher, runtime: created.operations, hookRuntime: created.operations,
               messageBuffer: new MessageBuffer(), permissionHandler: new ProviderEnforcedPermissionHandler(publisher, { logPrefix: '[pending-followup]' }),
@@ -799,7 +837,8 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
             firstNativePrompt = vi.mocked(terminal.service.injectUserPrompt).mock.calls.find(([, input]) => input.text.includes(replay.firstPrompt))![1].text;
             await replayNativeHook({ hook_event_name: 'SessionStart', source: 'startup' });
             enqueueFollowup = async () => {
-              await vi.waitFor(() => expect(ready).toBe(1), { timeout: 15000 });
+              // Pending delivery follows local turn settlement. Home separately publishes Finished.
+              await vi.waitFor(() => expect(firstTurnSettled, loopFailure ?? 'First turn did not settle').toBe(true), { timeout: 15000 });
               const hostCount = vi.mocked(terminal.service.createOrAttachHost).mock.calls.length;
               publishPending!();
               expect(publisher.getPendingQueueState()).toMatchObject({ known: true, pendingCount: 1, pendingVersion: 2 });
@@ -876,22 +915,27 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
         }
         if (kind === 'runner_http_cancelled_acquisition' || retiresAcquisition) {
           const cancelled = new AbortController();
+          holdAcquisition = true;
           const first = port.executeProviderSessionFollow({ agentId: 'claude', providerSessionId: remoteSessionId,
             options: { projection: 'terminal', initialReplay: true, signal: cancelled.signal }, listener })
             .then(value => ({ value }), error => ({ error }));
-          await acquisitionPending;
+          await Promise.race([acquisitionPending, first.then(() => {
+            throw new Error('Follow settled before entering its Home admission read');
+          })]);
           if (kind === 'runner_http_cancelled_acquisition') {
             cancelled.abort();
-            const cancelledResult = await first;
-            expect('error' in cancelledResult || cancelledResult.value.status === 'unavailable').toBe(true);
           } else {
             await owner.install(operations);
           }
-          const replacement = port.executeProviderSessionFollow({ agentId: 'claude', providerSessionId: remoteSessionId,
+          await vi.waitFor(() => expect(acquisitionAborted).toBe(true));
+          const firstResult = await first;
+          if ('value' in firstResult && firstResult.value.status === 'following') {
+            // A generation retirement can rebind the still-current runner.
+            expect(retiresAcquisition).toBe(true);
+            await firstResult.value.subscription.dispose();
+          }
+          return await port.executeProviderSessionFollow({ agentId: 'claude', providerSessionId: remoteSessionId,
             options: { projection: 'terminal', initialReplay: true }, listener });
-          releaseAcquisition();
-          await first;
-          return await replacement;
         }
         return port.executeProviderSessionFollow({ agentId: 'claude', providerSessionId: remoteSessionId,
           options: { projection: 'terminal', initialReplay: true, ...(kind === 'runner_http_fresh' || kind === 'runner_http_fresh_publisher' ? { replay: 'fresh' as const } : {}) }, listener });
