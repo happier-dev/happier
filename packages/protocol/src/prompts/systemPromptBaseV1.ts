@@ -155,6 +155,15 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1 = trimIdent(`
 const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1 = trimIdent(`
   ## Session status
 
+  Use the goal tool, if available, for multi-turn work with a clear outcome. Update changed goals and clear obsolete ones.
+
+  Use session_status_set_reason for a short update or blocker and session_status_set_progress for known done/total counts. Keep both current and use session_status_clear when they no longer apply.
+`);
+
+// Cut 64c emitted these longer instructions into retained provider transcripts.
+const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_C64C_V1 = trimIdent(`
+  ## Session status
+
   When the goal tool is available, set a goal for work with a clear outcome that spans multiple turns. Update it if the outcome changes and clear it when the goal no longer applies.
 
   Use session_status_set_reason for a short note when it helps the user see what is happening now or what is blocking you. Use session_status_set_progress when you know how many units are done and the total. Update the note and count when the facts change. Use session_status_clear when the note and count no longer describe the session.
@@ -174,6 +183,12 @@ const HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1 = trimIdent(`
 `);
 
 const HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1 = trimIdent(`
+  ## Ask for a decision
+
+  Ask with session_needs_you_raise. Choose wait if blocked or continue with your assumption until answered. Withdraw obsolete questions using the returned request ID.
+`);
+
+const HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_C64C_V1 = trimIdent(`
   ## Ask for a decision
 
   Use session_needs_you_raise when you need an answer. Choose wait if you cannot proceed, or continue with the assumption you will use until an answer arrives. If the question no longer applies, withdraw it using the returned request ID.
@@ -232,9 +247,11 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     `${predecessorInitial}\n\nCall the title tool again if the task changes significantly.`,
     predecessorInitial,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_SESSION_STATUS_C64C_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_C64C_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_PREDECESSOR_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1,

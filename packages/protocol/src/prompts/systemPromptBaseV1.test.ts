@@ -218,6 +218,27 @@ describe('HAPPIER_BASE_SYSTEM_PROMPT_V1', () => {
     }
   });
 
+  it('reduces first-turn guidance while still hiding cut 64c prompt echoes', () => {
+    const cut64cGuidance = [
+      `## Session status
+
+When the goal tool is available, set a goal for work with a clear outcome that spans multiple turns. Update it if the outcome changes and clear it when the goal no longer applies.
+
+Use session_status_set_reason for a short note when it helps the user see what is happening now or what is blocking you. Use session_status_set_progress when you know how many units are done and the total. Update the note and count when the facts change. Use session_status_clear when the note and count no longer describe the session.`,
+      `## Ask for a decision
+
+Use session_needs_you_raise when you need an answer. Choose wait if you cannot proceed, or continue with the assumption you will use until an answer arrives. If the question no longer applies, withdraw it using the returned request ID.`,
+    ].join('\n\n');
+    const enabled = buildHappierBaseSystemPromptV1();
+    const disabled = buildHappierBaseSystemPromptV1({
+      settings: { codingPromptBehaviorV1: { sessionStatusGuidance: false, decisionRequests: false } },
+    });
+    expect(enabled.length - disabled.length).toBeLessThan(cut64cGuidance.length + 2);
+    for (const guidance of [enabled, cut64cGuidance, cut64cGuidance.replace(/\s+/g, ' ')]) {
+      expect(readSessionInputPromptUserTextV1(`${guidance}\n\nCheck the build.`)).toBe('Check the build.');
+    }
+  });
+
   it('documents inline @path workspace file references', () => {
     expect(HAPPIER_BASE_SYSTEM_PROMPT_V1).toContain('Linked workspace files');
     expect(HAPPIER_BASE_SYSTEM_PROMPT_V1).toContain('`@path`');
