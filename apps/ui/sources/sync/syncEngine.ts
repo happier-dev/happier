@@ -4346,9 +4346,8 @@ class Sync {
                 // Recovery owns a new read; a retired transport must not hold it.
                 // The entry's currentness and identity-checked cleanup fence late results.
                 existing.invalidate();
-                return this.ensureSessionVisibleForMessageRoute(normalized, { ...options, fresh: false, forceRefresh: true });
             }
-            if (existing) {
+            if (existing && options?.fresh !== true) {
                 if (DEBUG_SESSION_HYDRATE) {
                     log.log(`[sessionHydrate] awaiting in-flight hydration for ${normalized}`);
                 }
@@ -4427,6 +4426,7 @@ class Sync {
                         log,
                         includeTurnsProjection,
                         initialTranscript,
+                        fresh: options?.fresh,
                         authority: options?.authority,
                         onResolvedContext: reader.capture,
                         accountCurrentnessSource: options?.accountCurrentnessSource,
@@ -14369,8 +14369,8 @@ class Sync {
 	                  fireAndForget(this.fetchSessions(), { tag: 'Sync.handleUpdate.fetchSessions', logError: false });
 	              },
 	              hydrateSessionById: (sessionId, reason) => {
-                      if (reason === 'socket-update-owner-metadata' && context.credentials) {
-                          fireAndForget(this.hydrateSessionMetadataUpdateForHome({ sessionId, serverId: sourceServerId,
+                      if (reason === 'socket-update-owner-metadata' && context.credentials && parsedUpdate?.body.t === 'update-session') {
+                          fireAndForget(this.hydrateSessionMetadataUpdateForHome({ update: parsedUpdate, serverId: sourceServerId,
                               encryption: context.encryption, credentials: context.credentials, isCurrent: shouldContinue }),
                               { tag: 'Sync.handleUpdate.hydrateSessionMetadata' });
                           return;
@@ -14448,7 +14448,7 @@ class Sync {
                 sessionId, parsedUpdate: input.update, shouldContinue: input.isCurrent,
             });
             if (body.metadataDocument === 'omitted') return;
-            await this.hydrateSessionMetadataUpdateForHome({ ...input, sessionId });
+            await this.hydrateSessionMetadataUpdateForHome(input);
             return;
         }
         if (body.t !== 'new-message' && body.t !== 'message-updated' && body.t !== 'update-session') return;
@@ -14471,16 +14471,21 @@ class Sync {
         });
     }
 
-    private hydrateSessionMetadataUpdateForHome = async (input: SessionRealtimeHomeScope & Readonly<{ sessionId: string }>): Promise<void> => {
-        const { sessionId, serverId } = input;
+    private hydrateSessionMetadataUpdateForHome = async (input: SessionRealtimeHomeScope & Readonly<{ update: ApiUpdateContainer }>): Promise<void> => {
+        const { update, serverId } = input;
+        const body = update.body;
+        if (body.t !== 'update-session') return;
+        const sessionId = body.id;
         await hydrateSessionMetadataForHome({ sessionId, serverId,
             credentials: input.credentials, isCurrent: input.isCurrent,
+            sequence: update.seq, revision: { metadataLayoutVersion: body.metadataLayoutVersion,
+                metadataVersion: body.metadataDocument === 'omitted' ? body.metadataVersion : body.metadata?.version },
             activeRequest: this.requestViaConfiguredSocket,
-            hydrate: (authority, currentDemand, contentDemand) => contentDemand === 'session'
+            hydrate: (authority, currentDemand, contentDemand, fresh) => contentDemand === 'session'
                 ? this.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true,
-                    hydrateMessages: false, includeTurnsProjection: false, authority, scopeCurrentness: currentDemand })
+                    hydrateMessages: false, includeTurnsProjection: false, fresh, authority, scopeCurrentness: currentDemand })
                 : refreshSessionListProjection({ serverId, sessionId, accountId: authority.scope.accountId,
-                    contentDemand: 'list-display',
+                    contentDemand: 'list-display', fresh,
                     read: { authority, activeCredentials: input.credentials, activeEncryption: input.encryption,
                         activeRequest: authority.request, sessionDataKeys: this.sessionDataKeys,
                         sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes, applySessions: this.applySessions },

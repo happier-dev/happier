@@ -16,6 +16,7 @@ import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -69,6 +70,8 @@ describe('concurrent session cache socket routing', () => {
         // owner before measuring work caused by metadata, rather than bootstrap.
         await getSyncSingleton().refreshSessions();
         if (mode === 'secondary') { await h.start(); await h.refresh(); await h.ready(); }
+        let firstReadStarted = createDeferred<void>();
+        let finishFirstRead = createDeferred<void>();
         let release = () => {};
         let releaseVisible = () => {};
         try {
@@ -127,7 +130,73 @@ describe('concurrent session cache socket routing', () => {
             await vi.waitFor(() => expect(h.storage.getState().sessions[id]?.metadataVersion).toBe(5));
             expect(readSessionRoleIdV1(readSessionOwnerMetadataView(h.storage.getState().sessions[id]!))).toBe('orchestrator');
             expect(documentReads().length).toBeGreaterThan(before);
-        } finally { release(); releaseVisible(); }
+
+            // Replay the startup shape: eleven omitted-document frames for one live
+            // Session, with the last ten arriving after its first snapshot was taken.
+            const buildUpdate = (version: number) => createPlainSessionWithDisplayRecordFixture({
+                id, metadataVersion: version, updatedAt: version,
+                metadata: { name: `Metadata ${version}`, path: '/new-repo', host: 'host', machineId: 'machine-b' },
+            });
+            let current = buildUpdate(6);
+            let first = true;
+            const batch = createSessionReadBatchFetchBoundary(async input => {
+                if (new URL(String(input)).pathname !== `/v2/sessions/${id}`) return undefined;
+                const snapshot = current;
+                if (first) {
+                    first = false;
+                    firstReadStarted.resolve();
+                    await finishFirstRead.promise;
+                }
+                return Response.json({ session: snapshot });
+            });
+            h.setResponder(async (input, init) => {
+                const url = new URL(String(input));
+                return url.origin === home.serverUrl && url.pathname === '/v2/sessions/read-batch'
+                    ? await batch(input, init) ?? null : null;
+            });
+            const readsBeforeReplay = documentReads().length;
+            const push = (version: number) => h.socket(home).trigger('update', UpdateContainerSchema.parse({
+                id: 'metadata-hydration-' + version, seq: version, createdAt: version,
+                body: { t: 'update-session', id, metadataDocument: 'omitted', metadataLayoutVersion: 1, metadataVersion: version },
+            }));
+            push(6);
+            await firstReadStarted.promise;
+            for (let version = 7; version <= 16; version++) {
+                current = buildUpdate(version);
+                push(version);
+            }
+            finishFirstRead.resolve();
+            await vi.waitFor(() => {
+                const currentSession = h.storage.getState().sessions[id];
+                expect(currentSession?.metadataVersion).toBe(16);
+                expect(readSessionOwnerMetadataView(currentSession!)?.name).toBe('Metadata 16');
+            });
+            expect(documentReads().slice(readsBeforeReplay).map(request => JSON.parse(String(request.init?.body)).sessionIds))
+                .toEqual([[id], [id]]);
+            if (mode === 'active') {
+                // The first hint can also arrive during a read started by another
+                // route borrower. Its older response cannot satisfy the hint.
+                first = true;
+                firstReadStarted = createDeferred<void>();
+                finishFirstRead = createDeferred<void>();
+                const readsBeforeBorrow = documentReads().length;
+                const opened = getSyncSingleton().ensureSessionVisibleForMessageRoute(id, { serverId: home.id,
+                    forceRefresh: true, includeTurnsProjection: false, hydrateMessages: false });
+                await firstReadStarted.promise;
+                current = buildUpdate(17);
+                push(17);
+                const { sessionRuntimeObservations } = await import('@/sync/domains/session/sessionRuntimeObservation');
+                await vi.waitFor(() => expect(sessionRuntimeObservations.read({ serverId: home.id, sessionId: id })
+                    ?.serverObservationCursor).toBe(17));
+                expect(documentReads()).toHaveLength(readsBeforeBorrow + 1);
+                finishFirstRead.resolve();
+                const routeResult = await opened;
+                await vi.waitFor(() => expect(h.storage.getState().sessions[id]?.metadataVersion,
+                    `Route settled as ${routeResult.kind} with ${documentReads().length - readsBeforeBorrow} batch reads`).toBe(17));
+                expect(documentReads().slice(readsBeforeBorrow).map(request => JSON.parse(String(request.init?.body)).sessionIds))
+                    .toEqual([[id], [id]]);
+            }
+        } finally { finishFirstRead.resolve(); release(); releaseVisible(); }
     });
 
     it('pushes a changed role into an open secondary Home Session without a page reload or inventory read', async () => {

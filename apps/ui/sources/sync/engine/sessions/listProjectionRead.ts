@@ -56,6 +56,7 @@ export async function refreshSessionListProjection(params: Readonly<{
     sessionId: string;
     accountId: string;
     contentDemand?: 'list-projection' | 'list-display';
+    fresh?: boolean;
     read: ListProjectionReadInput;
     pendingReads: Map<string, SessionReadInFlightEntry>;
     isScopeCurrent(): boolean;
@@ -67,7 +68,7 @@ export async function refreshSessionListProjection(params: Readonly<{
     const inFlightKey = `${params.contentDemand ?? 'list-projection'}:${JSON.stringify([serverId, accountId, sessionId])}`;
     const existing = params.pendingReads.get(inFlightKey);
     if (existing?.kind === 'list-projection') {
-        if (existing.isCurrent()) return existing.promise;
+        if (!params.fresh && existing.isCurrent()) return existing.promise;
         existing.invalidate();
     }
     const snapshotRead = createSessionReadObservation();
@@ -88,6 +89,7 @@ export async function refreshSessionListProjection(params: Readonly<{
             const result = await fetchSessionByIdWithServerScope({
                 ...params.read, sessionId, serverId, contentDemand: params.contentDemand ?? 'list-projection',
                 accountCurrentnessSource: currentness, includeTurnsProjection: false,
+                fresh: params.fresh,
                 applySessions: sessions => { if (isCurrent()) params.read.applySessions(sessions); },
                 applySessionListRows: applyRows,
                 getExistingSession: readExistingSession,
