@@ -551,7 +551,6 @@ struct LiveActivityLead<Accessory: View>: View {
   var titleFont: Font = ActivityType.title
   var titleLines: Int = 2
   var whisperFont: Font = ActivityType.whisper
-  @Environment(\.dynamicTypeSize) private var typeSize
   /// Rides the first line's baseline: the banner's measure shares the whisper's (or the title's) baseline.
   @ViewBuilder var accessory: () -> Accessory
 
@@ -569,13 +568,14 @@ struct LiveActivityLead<Accessory: View>: View {
         askTitle
       } else if model.leadsWithWhisper {
         // Nothing to whisper (status only): the title takes the first line and the measure its baseline. The headline
-        // stays one line beside the measure, a text size or two smaller where that is what it takes; a translation too
-        // long even then wraps.
+        // stays one line beside the measure, one or two type steps smaller where that is what it takes (the narrowest
+        // banner, a 16e, needs two for "A Session needs your permission"); a translation too long even then wraps.
+        // The steps are fonts, not a Dynamic Type override: the system's Live Activity renderer ignores the latter.
         firstLine {
           ViewThatFits(in: .horizontal) {
-            oneLineTitle
-            oneLineTitle.environment(\.dynamicTypeSize, typeSize.stepped(-1))
-            oneLineTitle.environment(\.dynamicTypeSize, typeSize.stepped(-2))
+            oneLineTitle(titleFont)
+            oneLineTitle(ActivityType.headlineStepOne)
+            oneLineTitle(ActivityType.headlineStepTwo)
             askTitle
           }
         }
@@ -597,8 +597,8 @@ struct LiveActivityLead<Accessory: View>: View {
     }
   }
 
-  private var oneLineTitle: some View {
-    Text(model.title).font(titleFont).foregroundStyle(ActivityInk.primary).lineLimit(1)
+  private func oneLineTitle(_ font: Font) -> some View {
+    Text(model.title).font(font).foregroundStyle(ActivityInk.primary).lineLimit(1).fixedSize()
   }
 
   /// The ask (or the status-only hero) as the title.
@@ -1095,7 +1095,8 @@ struct LiveActivityBannerLayout: View {
         } else {
           // The measure shares the first line's baseline: the whisper's while asking, the title's at rest.
           LiveActivityLead(model: model, titleFont: model.leadsWithWhisper ? ActivityType.askTitle : ActivityType.title) {
-            ActivityMeasureView(measure: model.expandedMeasure, font: ActivityType.timer, slot: LiveActivityLayout.timerSlot, formSize: 18)
+            // A narrower slot than the island's: the rare hour-long wait shrinks rather than holding 64 pt from the line.
+            ActivityMeasureView(measure: model.expandedMeasure, font: ActivityType.timer, slot: 52, minimumScale: 0.8, formSize: 18)
               .alignmentGuide(.firstTextBaseline) { model.expandedMeasure.isTimer ? $0[.firstTextBaseline] : $0[VerticalAlignment.center] + 4 }
           }
         }

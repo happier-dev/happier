@@ -151,15 +151,9 @@ enum ActivityType {
   /// StandBy's ask and its whisper: read across a room, so the question grows toward the 44 pt measure.
   static let standByAsk = Font.system(.largeTitle, design: .rounded).weight(.semibold)
   static let standByWhisper = Font.system(.title3).weight(.medium)
-}
-
-extension DynamicTypeSize {
-  /// The text size `steps` away, clamped to the scale's ends.
-  func stepped(_ steps: Int) -> DynamicTypeSize {
-    let all = DynamicTypeSize.allCases
-    let index = all.firstIndex(of: self) ?? 0
-    return all[min(max(index + steps, 0), all.count - 1)]
-  }
+  /// A headline that shares its line with the measure steps down through these before it wraps.
+  static let headlineStepOne = Font.system(.callout, design: .rounded).weight(.semibold)
+  static let headlineStepTwo = Font.system(.subheadline, design: .rounded).weight(.semibold)
 }
 
 // MARK: - Preview level
