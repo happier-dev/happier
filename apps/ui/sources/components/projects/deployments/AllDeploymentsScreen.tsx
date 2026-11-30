@@ -29,7 +29,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import { AllDeploymentsGroups } from './AllDeploymentsGroups';
-import { deploymentEnvironmentColumns, SERVICES_APPS_COLLECTION_ID, ServicesPageSheetAfterContext } from './DeploymentEnvironmentRows';
+import { deploymentEnvironmentColumns, SERVICES_APPS_COLLECTION_ID, ServicesPageSheetAfterContext, type DeploymentEnvironmentColumnsBinding } from './DeploymentEnvironmentRows';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { useDeviceType } from '@/utils/platform/responsive';

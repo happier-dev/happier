@@ -123,7 +123,7 @@ describe('fetchAndApplyMachines request override', () => {
         const observed = vi.fn();
         const censusQueries: (string | null)[] = [];
         const options: Parameters<typeof fetchAndApplyMachines>[0] = {
-            credentials: { token: legacyCredentials.token, encryption: null },
+            credentials: { token: legacyCredentials.token },
             encryption: null, machineDataKeys: new Map(), displayFirst: true, replace: true, throwOnError: true,
             getMachineSnapshot: () => store.getState().machines,
             applyMachines: (machines, replace) => store.getState().applyMachines(machines, replace),
