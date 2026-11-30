@@ -79,8 +79,10 @@ export const DeploymentCurrentEdgeObservationV1Schema = lazyZodSchema(() => z.st
 export const DeploymentHealthCurrentSuccessV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true), environmentId: id, targetLinkId: id,
   observation: z.nullable(DeploymentCurrentEdgeObservationV1Schema),
+  observationUnavailableReason: z.optional(id),
   domainHealth: z.optional(z.array(z.strictObject({ domainId: id, domainRevision: revision,
     facts: DeploymentDomainHealthFactsV1Schema, observations: z.array(DeploymentCurrentDomainObservationV1Schema) }))),
+  domainHealthRefusals: z.optional(z.array(z.strictObject({ domainId: id, reason: id }))),
 }).check(z.refine(value => value.observation === null || (
   value.observation.environmentId === value.environmentId && value.observation.targetLinkId === value.targetLinkId
 ), { message: 'The current observation belongs to the selected Environment and target link.' })));

@@ -2726,6 +2726,12 @@ Domain health extends the existing current-health read with exact Domain
 selection and typed retained HTTP/certificate facts. Deploy review compares its
 resolved reference addresses with private receipt evidence already read by that
 review; receipts may record the reference addresses already resolved at launch.
+
+The shared Edge Resource carries a refused selected Domain in
+`domainHealthRefusals` alongside any independently valid Edge observation.
+`observationUnavailableReason` records a refusal of the Domain that supports
+the Edge observation. Match the 0.3 development daemon, Protocol and app when
+using this closed response. The released 0.2 predecessor has no Edge Resource.
 Receipts without address
 evidence remain unknown. Saved-secret comparison reuses existing approved-input
 revision evidence and does not change secret envelopes or encryption authority.

@@ -16,7 +16,7 @@ describe('current Domain edge through the installed Action and Resource watch', 
         const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
         const signal = new AbortController();
-        let watch: Awaited<ReturnType<ReturnType<typeof createDaemonHostResourceRead>['observe']>> | undefined;
+        let watch: Awaited<ReturnType<ReturnType<typeof createDaemonHostResourceRead>['observeAdmitted']>> | undefined;
         try {
             const observer = { machineId: 'machine-a', installationId: 'installation-a' };
             const environment = createDeploymentEnvironmentHeaderV1({ ingress: { kind: 'edgeCaddy', edgeMachineId: 'machine-edge' } });
@@ -74,7 +74,7 @@ describe('current Domain edge through the installed Action and Resource watch', 
             let changed = (_digest: string) => {};
             const invalidated = new Promise<string>(resolve => { changed = resolve; });
             const errors: unknown[] = [];
-            watch = await resource.observe(reference, observer.machineId, context, signal.signal, changed, error => { errors.push(error); });
+            watch = await resource.observeAdmitted(reference, observer.machineId, context, signal.signal, changed, error => { errors.push(error); });
             expect((await resource.read(reference, observer.machineId, context)).value)
                 .toMatchObject({ ok: true, observation: { status: 'up', machineId: 'machine-edge' },
                     domainHealth: [{ domainId: domain.id, facts: { certificate: { state: 'expiresSoon', expiresAt: 3000 },
@@ -102,8 +102,9 @@ describe('current Domain edge through the installed Action and Resource watch', 
             currentDomain = domain;
             publish();
             domainRefusal = 'deployment_access_denied';
-            await expect(resource.read(reference, observer.machineId, context))
-                .rejects.toMatchObject({ code: 'deployment_access_denied' });
+            expect((await resource.read(reference, observer.machineId, context)).value)
+                .toMatchObject({ ok: true, observation: null, domainHealth: [],
+                    domainHealthRefusals: [{ domainId: domain.id, reason: 'deployment_access_denied' }] });
             expect(proof.read(environment.id, targetLink.id)).toBeNull();
         } finally { signal.abort(); await watch?.dispose(); vi.restoreAllMocks(); await mounted.dispose(); }
     });
@@ -150,12 +151,16 @@ describe('current Domain edge through the installed Action and Resource watch', 
                 tlsKind: 'custom', result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'certificate', 2000, 1995, 'up',
                     { notBefore: 0, notAfter: 9000 }),
             });
+            let refuseSelected = false;
+            const requestPaths: string[] = [];
             vi.spyOn(axios, 'request').mockImplementation(async request => {
                 const path = new URL(String(request.url)).pathname;
+                requestPaths.push(path);
                 if (path === `/v1/deployments/environments/${environment.id}`) return { status: 200,
                     data: { ok: true, environment, targetLinks: [targetLink] } };
                 if (path === `/v1/deployments/environments/${environment.id}/domains/${selectedDomain.id}`) return { status: 200,
-                    data: { ok: true, environmentId: environment.id, revision: environment.revision, domain: selectedDomain } };
+                    data: refuseSelected ? { ok: false, error: 'deployment_access_denied' }
+                        : { ok: true, environmentId: environment.id, revision: environment.revision, domain: selectedDomain } };
                 if (path === `/v1/deployments/environments/${environment.id}/domains/${offPageDomain.id}`) return { status: 200,
                     data: { ok: true, environmentId: environment.id, revision: environment.revision, domain: offPageDomain } };
                 throw new Error(`Unexpected Home request ${path}`);
@@ -186,6 +191,17 @@ describe('current Domain edge through the installed Action and Resource watch', 
             expect(nextDigest).toBe(updated.digest);
             expect(updated.value).toMatchObject({ ok: true, observation: { status: 'down', machineId: 'machine-edge' },
                 domainHealth: [{ domainId: selectedDomain.id }] });
+            await watch.dispose();
+            watch = undefined;
+            refuseSelected = true;
+            requestPaths.length = 0;
+            expect((await resource.read(reference, observer.machineId, context)).value).toMatchObject({
+                ok: true, observation: { status: 'down', machineId: 'machine-edge' }, domainHealth: [],
+                domainHealthRefusals: [{ domainId: selectedDomain.id, reason: 'deployment_access_denied' }],
+            });
+            expect(requestPaths.map(path => path.split('/').at(-1))).toEqual([
+                environment.id, environment.id, selectedDomain.id, offPageDomain.id,
+            ]);
         } finally { signal.abort(); await watch?.dispose(); vi.restoreAllMocks(); await mounted.dispose(); }
     });
 });

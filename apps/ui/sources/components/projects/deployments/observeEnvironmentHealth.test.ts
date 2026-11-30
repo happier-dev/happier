@@ -475,9 +475,12 @@ it('shares one deployments.health.edge binding between Overview and Domains on t
         machineId: 'edge', role: 'edge', status: 'up' as 'up' | 'down', observedAtMs: 100,
         source: { kind: 'domain', observerMachineId: 'controller' } };
     let observation: typeof proof | null = proof;
+    let refuseDomain = false;
     const content = () => {
         const bytes = Buffer.from(JSON.stringify({ ok: true, environmentId: detail.environment.id, targetLinkId: link.id,
-            observation, domainHealth: [{ domainId: domain.id, domainRevision: domain.revision, facts: domainFacts, observations: [] }] }));
+            observation,
+            domainHealth: refuseDomain ? [] : [{ domainId: domain.id, domainRevision: domain.revision, facts: domainFacts, observations: [] }],
+            ...(refuseDomain ? { domainHealthRefusals: [{ domainId: domain.id, reason: 'deployment_access_denied' }] } : {}) }));
         return { bytesBase64: bytes.toString('base64'), digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` };
     };
     const row = { ...createPlainMachineRowFixture({ id: 'controller', accountId: 'account' }), installationId: 'installation' };
@@ -535,9 +538,10 @@ it('shares one deployments.health.edge binding between Overview and Domains on t
         expect(watchOpens).toBe(1);
         await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
         observation = { ...proof, status: 'down', observedAtMs: 101 };
+        refuseDomain = true;
         deliver?.();
         await vi.waitFor(() => expect(aggregate).toMatchObject({ status: 'down', edgeUnreachable: true }));
-        expect(items[0]).toMatchObject({ health: domainFacts });
+        expect(items[0]).toMatchObject({ health: undefined, healthUnavailableReason: 'deployment_access_denied' });
         expect(watchOpens).toBe(1);
     } finally {
         abort.abort();

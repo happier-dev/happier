@@ -1577,22 +1577,22 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (request.domainIds !== undefined) {
             const readAt = Date.now();
             const domainHealth = [];
+            const domainHealthRefusals = [];
             let observation = null;
+            let observationUnavailableReason: string | undefined;
             const uniqueDomainIds = [...new Set(request.domainIds)];
             const admittedDomains = admitted?.domains
                 ? new Map(admitted.domains.map(domain => [domain.id, domain])) : undefined;
-            let domainReadFailed = false;
             const resolvedDomains = admittedDomains
                 ? uniqueDomainIds.map(domainId => {
                     const domain = admittedDomains.get(domainId);
                     return domain ? { kind: 'ok' as const, domainId, domain } : { kind: 'absent' as const, domainId };
                 })
                 : await mapWithConcurrency(uniqueDomainIds, 6, async domainId => {
-                    if (domainReadFailed || context.signal?.aborted) return { kind: 'skipped' as const, domainId };
+                    context.signal?.throwIfAborted();
                     const loaded = await storage('deployments.domains.get', { serverId: host.serverId,
                         environmentId: environment.id, domainId }, context);
                     if ('errorCode' in loaded) {
-                        domainReadFailed = true;
                         current?.withdrawDomain(environment.id, domainId);
                         return { kind: 'error' as const, domainId, result: loaded };
                     }
@@ -1600,15 +1600,17 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     if (!parsed.ok) {
                         current?.withdrawDomain(environment.id, domainId);
                         if (parsed.error === 'deployment_unavailable') return { kind: 'absent' as const, domainId };
-                        domainReadFailed = true;
                         return { kind: 'error' as const, domainId, result: failure(parsed.error) };
                     }
                     if (parsed.environmentId !== environment.id) return { kind: 'absent' as const, domainId };
                     return { kind: 'ok' as const, domainId, domain: parsed.domain };
                 });
             for (const entry of resolvedDomains) {
-                if (entry.kind === 'error') return entry.result;
-                if (entry.kind === 'skipped') continue;
+                if (entry.kind === 'error') {
+                    domainHealthRefusals.push({ domainId: entry.domainId, reason: entry.result.errorCode });
+                    if (proof?.domainId === entry.domainId) observationUnavailableReason = entry.result.errorCode;
+                    continue;
+                }
                 if (entry.kind === 'absent') {
                     current?.withdrawDomain(environment.id, entry.domainId);
                     continue;
@@ -1639,12 +1641,14 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
             if (proof && !uniqueDomainIds.includes(proof.domainId)) {
                 const checked = await validateEdgeProof(proof);
-                if ('error' in checked && checked.error !== undefined) return checked.error;
-                observation = checked.observation;
+                if ('error' in checked && checked.error !== undefined) observationUnavailableReason = checked.error.errorCode;
+                else observation = checked.observation;
             }
             await assertHttpAuthority(context);
             return DeploymentActionOutputSchemasV1['deployments.health.current'].parse({ ok: true,
-                environmentId: environment.id, targetLinkId: link.id, observation, domainHealth });
+                environmentId: environment.id, targetLinkId: link.id, observation, domainHealth,
+                ...(observationUnavailableReason ? { observationUnavailableReason } : {}),
+                ...(domainHealthRefusals.length ? { domainHealthRefusals } : {}) });
         }
         let observation = null;
         if (proof) {

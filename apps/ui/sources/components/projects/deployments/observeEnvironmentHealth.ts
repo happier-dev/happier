@@ -155,13 +155,15 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
                     const reason = snapshot.error?.code ?? (value && !value.ok ? value.error : null);
                     if (!reason && !value) return;
                     const valid = value?.ok && value.environmentId === environmentId && value.targetLinkId === targetLinkId;
+                    const refusals = valid ? new Map(value.domainHealthRefusals?.map(refusal => [refusal.domainId, refusal.reason])) : null;
                     items = items.map(item => {
                         if (!domainIds.includes(item.domain.id)) return item;
                         if (reason) return { ...item, healthUnavailableReason: reason };
                         const row = valid ? value.domainHealth?.find(row => row.domainId === item.domain.id
                             && row.domainRevision === item.domain.revision) : undefined;
                         return { ...item, health: row?.facts,
-                            healthUnavailableReason: row ? row.facts.unavailableReason ?? undefined : 'coverage_unavailable' };
+                            healthUnavailableReason: row ? row.facts.unavailableReason ?? undefined
+                                : refusals?.get(item.domain.id) ?? 'coverage_unavailable' };
                     });
                     publish(items);
                 };
@@ -335,12 +337,12 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             : members.some(member => member.status === 'ready') ? 'partial' : 'unavailable';
         const currentEdge = edge?.getSnapshot();
         const edgeResult = currentEdge?.freshness === 'fresh' && !currentEdge.error ? currentEdge.value : undefined;
-        const edgeReady = edgeResult?.ok === true;
+        const edgeReady = edgeResult?.ok === true && edgeResult.observationUnavailableReason === undefined;
         if (edgeReady && edgeResult.observation) observations.push(edgeResult.observation);
         const nextFeed: DeploymentEnvironmentHealthFeedV1 = {
             environmentId: environment.id, members,
             status: !edge ? status : edgeReady ? (members.length === 0 ? 'ready' : status)
-                : status === 'ready' ? 'partial' : currentEdge?.error ? 'unavailable' : 'loading',
+                : status === 'ready' ? 'partial' : edgeResult || currentEdge?.error ? 'unavailable' : 'loading',
         };
         const previous = facts;
         // A read still in flight supplies no edge verdict. Keep the prior aggregate on refresh.
