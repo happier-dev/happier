@@ -24,7 +24,7 @@ const TYPES: readonly ConsoleParameterInput['type'][] = [
 /**
  * Console parameters (D27 #8, D41): one typed field per placeholder the statement holds, in its native bind order,
  * sent separately from the SQL so a query reruns with new values without editing it. The slots come from the
- * dialect lexer (`useDatabaseConsoleEditor().parameterSlots`); the person picks each type, text by default, and nothing is
+ * dialect lexer; the person picks each type, text by default, and nothing is
  * inferred. Values stay index-ordered by bind (`$3` is the third value), so a numbered gap keeps its place.
  */
 export function ConsoleParameters(

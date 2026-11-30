@@ -24,6 +24,7 @@ import { StatementDetail } from './StatementDetail.js';
 import { summarizeChanges, type StatementView } from './statements.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
+const statementKey = (view: StatementView) => view.row.key;
 
 /** The quiet second line: rows per call, then what changed since your last look. */
 export function statementByline(
@@ -219,7 +220,7 @@ export function StatementsView(
   const [openKey, setOpenKey] = React.useState<string | null>(null);
   const model = useHappierCollection({
     items: props.views,
-    keyOf: (view) => view.row.key,
+    keyOf: statementKey,
     openKey,
     onOpenChange: setOpenKey,
   });
@@ -279,8 +280,16 @@ export function StatementsView(
     };
   }, [translate]);
   const open = openKey
-    ? props.views.find((view) => view.row.key === openKey)
+    ? props.views.find((view) => statementKey(view) === openKey)
     : undefined;
+  const { descriptor, onOpenConsole } = props;
+  // Collection also renders while its panes lay out. Only a new statement or its inputs rebuild the detail.
+  const detail = React.useMemo(() => open === undefined ? null : (
+    <WorkbenchProvider instance={instance}>
+      <StatementDetail view={open} descriptor={descriptor}
+        {...(onOpenConsole === undefined ? {} : { onOpenConsole })} />
+    </WorkbenchProvider>
+  ), [descriptor, instance, onOpenConsole, open]);
   return (
     <Stack gap="large" grow>
       <Collection
@@ -311,19 +320,7 @@ export function StatementsView(
         detailHeader={() => ({
           title: translate('plugins.database.insights.statement', 'Statement'),
         })}
-        renderDetail={() =>
-          open ? (
-            <WorkbenchProvider instance={instance}>
-              <StatementDetail
-                view={open}
-                descriptor={props.descriptor}
-                {...(props.onOpenConsole
-                  ? { onOpenConsole: props.onOpenConsole }
-                  : {})}
-              />
-            </WorkbenchProvider>
-          ) : null
-        }
+        renderDetail={() => detail}
       />
     </Stack>
   );

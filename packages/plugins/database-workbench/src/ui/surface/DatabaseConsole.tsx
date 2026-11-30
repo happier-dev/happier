@@ -24,7 +24,7 @@ import {
   type CodeEditorHandle,
 } from '@happier-dev/plugin-ui/components';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
-import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseTargets, useWorkbenchInstance } from '../hooks.js';
+import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseTargets, useWorkbenchInstance } from '../hooks.js';
 import type { ConsoleExecution } from '../console.js';
 import type { WorkbenchLaunchInput } from './mount.js';
 import { projectColumn } from '../projections.js';
@@ -221,10 +221,9 @@ function editorPosition(document: string, offset: number) {
 
 function DatabaseConsoleEditor(props: Readonly<{
   targetKey: string;
-  mode: ConsoleExecution['mode'];
   error: ConsoleExecution['error'];
 }>) {
-  const sql = useDatabaseConsoleEditor(props.targetKey, props.mode);
+  const sql = useDatabaseConsoleEditor(props.targetKey);
   const [editor, setEditor] = React.useState<CodeEditorHandle | null>(null);
   const positionedError = props.error?.positionedIn === sql.text ? props.error : undefined;
   React.useEffect(() => {
@@ -240,17 +239,20 @@ function DatabaseConsoleEditor(props: Readonly<{
       message: positionedError.message }]);
   }, [editor, positionedError]);
   return (
-    <Stack gap="medium" grow style={EDITOR_PANE_STYLE}>
-      <Stack grow>
-        <CodeEditor
-          {...sql.editorProps}
-          onCommit={sql.flushDraft}
-          ref={setEditor}
-          presentation="framed"
-          showLineNumbers
-        />
-      </Stack>
-      {/* One field per placeholder of each selected statement, from the dialect lexer (D41). */}
+    <CodeEditor
+      {...sql.editorProps}
+      onCommit={sql.flushDraft}
+      ref={setEditor}
+      presentation="framed"
+      showLineNumbers
+    />
+  );
+}
+
+function DatabaseConsoleParameterFields(props: Readonly<{ targetKey: string; mode: ConsoleExecution['mode'] }>) {
+  const sql = useDatabaseConsoleParameters(props.targetKey, props.mode);
+  return (
+    <>
       {sql.parameterSlots.map((slots, statement) => (
         <ConsoleParameters
           key={statement}
@@ -263,7 +265,7 @@ function DatabaseConsoleEditor(props: Readonly<{
           }
         />
       ))}
-    </Stack>
+    </>
   );
 }
 
@@ -332,7 +334,10 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
         />
       ) : null}
       {/* A blur can publish pending SQL during a Run press. Keep parameter changes inside the editor pane so they cannot move the toolbar under the pointer. */}
-      <DatabaseConsoleEditor targetKey={props.targetKey} mode={sql.mode} error={sql.error} />
+      <Stack gap="medium" grow style={EDITOR_PANE_STYLE}>
+        <Stack grow><DatabaseConsoleEditor targetKey={props.targetKey} error={sql.error} /></Stack>
+        <DatabaseConsoleParameterFields targetKey={props.targetKey} mode={sql.mode} />
+      </Stack>
       <Row gap="small" align="center">
         <Select
           label={translate('plugins.database.console.mode', 'Mode')}

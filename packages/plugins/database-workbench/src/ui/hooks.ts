@@ -14,7 +14,7 @@ import { useHostDatabaseWorkbench, usePluginSurfaceActivity } from '@happier-dev
 import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
 import { selectRelationChanges } from './apply.js';
-import { projectConsoleParameterSlots, readConsoleStatementLayout } from './consoleSelection.js';
+import { projectConsoleParameterSlots, readConsoleStatementLayout, type ConsoleParameterSlot } from './consoleSelection.js';
 import type { ConsoleExecution } from './console.js';
 
 const paneState = createWorkbenchPaneState();
@@ -255,28 +255,57 @@ export function useDatabaseConsole(targetKey: string) {
         run: controller.run, explain: controller.explain, cancel: controller.cancel }), [controller, execution, history]);
 }
 
-/** The editor pane owns live text, selection and parameter inputs. Run and Explain read them from the controller. */
-export function useDatabaseConsoleEditor(targetKey: string, mode: ConsoleExecution['mode']) {
+/** Only the editor and its diagnostics need every draft change. */
+export function useDatabaseConsoleEditor(targetKey: string) {
     const instance = useWorkbenchInstance();
     const location = useWorkbenchLocation();
     const completionSource = useDatabaseCompletions(targetKey, location.relation);
     const controller = instance.console(targetKey);
-    const text = useSyncExternalStore(controller.text.subscribe, controller.text.get, controller.text.get);
-    const subscribeSelection = useCallback((listener: () => void) => controller.selection.subscribe('selection', listener), [controller]);
-    const getSelection = useCallback(() => controller.selection.get('selection'), [controller]);
-    const selection = useSyncExternalStore(subscribeSelection, getSelection, getSelection);
+    const getText = useCallback(() => controller.text.get().sql, [controller]);
+    const text = useSyncExternalStore(controller.text.subscribe, getText, getText);
+    const onSelection = useCallback((range: CodeEditorSelectionRange | null) => { if (range) controller.setSelection(range); }, [controller]);
+    const editorProps = useMemo(() => ({ value: text, onChange: controller.setEditorText, onSelection, completionSource,
+        language: 'sql', resetKey: targetKey } satisfies CodeEditorProps), [controller, onSelection, completionSource, targetKey, text]);
+    return { text, editorProps, flushDraft: controller.flushDraft };
+}
+
+/** Parameter fields subscribe to the selected statements' bind slots and their values. */
+export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExecution['mode']) {
+    const instance = useWorkbenchInstance();
+    const controller = instance.console(targetKey);
+    const engine = instance.target(targetKey).engine;
+    const subscribeSlots = useCallback((listener: () => void) => {
+        const unsubscribeText = controller.text.subscribe(listener);
+        const unsubscribeSelection = controller.selection.subscribe('selection', listener);
+        return () => { unsubscribeText(); unsubscribeSelection(); };
+    }, [controller]);
+    const getSlots = useMemo(() => {
+        let lastText: string | undefined;
+        let lastSelection: ReturnType<typeof controller.selection.get> | undefined;
+        let layout: ReturnType<typeof readConsoleStatementLayout> = [];
+        let slots: readonly (readonly ConsoleParameterSlot[])[] = [];
+        return () => {
+            const text = controller.text.get().sql;
+            const selection = controller.selection.get('selection');
+            if (text === lastText && selection === lastSelection) return slots;
+            if (text !== lastText) layout = readConsoleStatementLayout(text, engine);
+            lastText = text;
+            lastSelection = selection;
+            const next = projectConsoleParameterSlots(text, selection, mode, engine, layout);
+            // Field identity is the bind index and placeholder within each selected statement.
+            if (next.length !== slots.length || next.some((statement, at) =>
+                statement.length !== slots[at]!.length || statement.some((slot, index) =>
+                    slot.index !== slots[at]![index]!.index || slot.placeholder !== slots[at]![index]!.placeholder))) {
+                slots = next;
+            }
+            return slots;
+        };
+    }, [controller, engine, mode]);
+    const parameterSlots = useSyncExternalStore(subscribeSlots, getSlots, getSlots);
     const subscribeParameters = useCallback((listener: () => void) => controller.parameterInputs.subscribe('parameters', listener), [controller]);
     const getParameters = useCallback(() => controller.parameterInputs.get('parameters'), [controller]);
     const parameterInputs = useSyncExternalStore(subscribeParameters, getParameters, getParameters);
-    const engine = instance.target(targetKey).engine;
-    const statementLayout = useMemo(() => readConsoleStatementLayout(text.sql, engine), [text.sql, engine]);
-    const parameterSlots = useMemo(() => projectConsoleParameterSlots(text.sql, selection, mode, engine, statementLayout),
-        [text.sql, selection, mode, engine, statementLayout]);
-    const onSelection = useCallback((range: CodeEditorSelectionRange | null) => { if (range) controller.setSelection(range); }, [controller]);
-    const editorProps = useMemo(() => ({ value: text.sql, onChange: controller.setEditorText, onSelection, completionSource,
-        language: 'sql', resetKey: targetKey } satisfies CodeEditorProps), [controller, onSelection, completionSource, targetKey, text.sql]);
-    return { text: text.sql, parameterInputs, parameterSlots, setParameterInputs: controller.setParameterInputs,
-        editorProps, flushDraft: controller.flushDraft };
+    return { parameterInputs, parameterSlots, setParameterInputs: controller.setParameterInputs };
 }
 export function useWorkbenchCellState(rowKey: string, column: string) {
     const instance = useWorkbenchInstance();

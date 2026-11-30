@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, Profiler, useEffect, useState, useSyncExternalStore } from 'react';
+import { act, cloneElement, isValidElement, Profiler, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
@@ -2248,9 +2248,23 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
   it('offers one typed field per placeholder in the Console statement, text by default', async () => {
+    const renderParameters = vi.fn();
+    const initialSql = 'select number from invoices where customer_id = $1 and status = $2';
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'console-slots', mountNonce: 'console-slots' },
-      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => {
+        const environment = projectHappierUiEnvironment(context.surface);
+        const page = renderPage(context);
+        if (!isValidElement<{ children: ReactNode }>(page)) throw new Error('Expected the mounted Workbench entry');
+        return cloneElement(page, undefined, <HappierUiEnvironmentProvider environment={{ ...environment, localization: {
+          ...environment.localization,
+          translate: (key, fallback, values) => {
+            if (key === 'plugins.database.console.parametersLead') renderParameters();
+            return environment.localization.translate(key, fallback, values);
+          },
+        } }}>{page.props.children}</HappierUiEnvironmentProvider>);
+      },
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
@@ -2259,7 +2273,7 @@ describe('Database workbench surfaces', () => {
         deviceState: (request: { operation: string; key?: string }) => ({
           status: 'ready',
           value: request.operation === 'read' && request.key?.includes('database-console')
-            ? { sql: 'select number from invoices where customer_id = $1 and status = $2', history: [] }
+            ? { sql: initialSql, history: [] }
             : null,
         }),
       },
@@ -2270,6 +2284,20 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByRole('textbox', { name: 'Value of $2' })).toBeTruthy();
       // The type is a quiet word qualifying the value, text until the person picks another.
       expect(await fixture.getByRole('button', { name: 'Type of $1: text' })).toBeTruthy();
+      const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
+      async function editDraft(draft: string) {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, draft);
+          editor.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(editor.value).toBe(draft);
+      }
+      renderParameters.mockClear();
+      for (const suffix of [' ', '  ', '   ']) await editDraft(initialSql + suffix);
+      const unchanged = renderParameters.mock.calls.length;
+      await editDraft(initialSql + ' and invoice_key = $3');
+      expect(await fixture.getByRole('textbox', { name: 'Value of $3' })).toBeTruthy();
+      expect({ unchanged, changed: renderParameters.mock.calls.length - unchanged }).toEqual({ unchanged: 0, changed: 1 });
     } finally { await fixture.dispose(); }
   });
   it('settles a mounted Console Run and saves it to History', async () => {

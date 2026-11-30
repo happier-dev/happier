@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, Profiler } from 'react';
+import { act, cloneElement, isValidElement, Profiler, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
     DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
@@ -41,7 +41,7 @@ import {
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { HostDatabaseLastLook } from '@happier-dev/plugin-ui/hostApi';
-import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
+import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { renderSurface as renderPage } from '../WorkbenchPage.js';
 import { renderSurface as renderRail } from '../DatabaseRailTab.js';
@@ -416,10 +416,24 @@ describe('Database Insights surfaces', () => {
   });
 
   it('opens the selected statement and its actions in the host details pane', async () => {
+    const renderStatement = vi.fn();
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800);
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'hosted-statement', mountNonce: 'hosted-statement' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: renderPage,
+      surface: context => {
+        const environment = projectHappierUiEnvironment(context.surface);
+        const root = renderPage(context);
+        if (!isValidElement<{ children: ReactNode }>(root)) throw new Error('Expected the mounted Workbench entry');
+        return cloneElement(root, undefined, <HappierUiEnvironmentProvider environment={{ ...environment, localization: {
+          ...environment.localization,
+          translate: (key, fallback, values) => {
+            if (key === 'plugins.database.insights.copyStatement') renderStatement();
+            return environment.localization.translate(key, fallback, values);
+          },
+        } }}>{root.props.children}</HappierUiEnvironmentProvider>);
+      },
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
       subPath: 'insights',
       surfaceContext: pageContext(),
@@ -436,8 +450,15 @@ describe('Database Insights surfaces', () => {
       expect(await page.getByRole('group', { name: 'Details pane' })).toBeTruthy();
       expect(await page.getByRole('button', { name: 'Check for index suggestions' })).toBeTruthy();
       expect(await page.getByRole('button', { name: 'Prepare brief' })).toBeTruthy();
+      const rendersOnOpen = renderStatement.mock.calls.length;
+      renderStatement.mockClear();
+      await act(async () => { await page.press(await page.getByRole('button', { name: LINES })); });
+      expect(await page.getByRole('group', { name: 'Calls: 2.1M' })).toBeTruthy();
+      expect({ open: rendersOnOpen, change: renderStatement.mock.calls.length }).toEqual({ open: 1, change: 1 });
     } finally {
       await page.dispose();
+      width.mockRestore();
+      height.mockRestore();
     }
   });
 
