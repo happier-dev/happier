@@ -1,6 +1,8 @@
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { buildWorkflowActivityItem } from './buildWorkflowActivityItem';
 import { buildAccountNoticeActivityItem } from './buildAccountNoticeActivityItem';
+import { projectExecutionRunActivityForm, type LocalActivityExecutionRunForm } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import type { InboxExecutionRun } from '@/components/inbox/inboxItems';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { isSessionAdmittedToPersonalActivity } from '@/activity/attention/isSessionAdmittedToPersonalActivity';
 import type {
@@ -463,19 +465,39 @@ export function buildActivityOverviewFromSource(params: Readonly<{
             nowMs: params.nowMs,
         }));
 
-    const items = params.source.isDataReady
-        ? buildActivityItemsFromSource(params.source.nonSession, params.nowMs, params.source.openedWork) : undefined;
-    return buildActivityOverviewFromCandidates(candidates, items);
+    return params.source.isDataReady
+        ? buildActivityOverviewWithWork(candidates, buildActivityWorkFromSource(params.source.nonSession, params.nowMs, params.source.openedWork))
+        : buildActivityOverviewFromCandidates(candidates);
 }
 
-export function buildActivityItemsFromSource(
+type ExecutionParent = NonNullable<LocalActivityExecutionRunForm['parent']>;
+const executionParentKey = (parent: ExecutionParent) => JSON.stringify([parent.kind, parent.serverId, parent.id]);
+
+export function buildActivityWorkFromSource(
     input: ActivityNonSessionSource | undefined,
     nowMs: number,
     openedWork: readonly ActivityNonSessionSource[] = [],
 ) {
     if (!input && !openedWork.length) return undefined;
     const items = new Map<string, ActivityAttentionItem>();
+    type Group = { parent: ExecutionParent; runs: Map<string, InboxExecutionRun['run']> };
+    const children = new Map<string, Group>();
     for (const source of input ? [...openedWork, input] : openedWork) {
+        for (const entry of source.executionRuns ?? []) {
+            if (entry.unavailable || entry.address.serverId !== source.scope.serverId) continue;
+            const { run, address } = entry;
+            const parent: ExecutionParent | null = run.originWorkflowRunId
+                ? { kind: 'workflow_run', serverId: address.serverId, id: run.originWorkflowRunId }
+                : address.sessionId ? { kind: 'session', serverId: address.serverId, id: address.sessionId } : null;
+            if (!parent) continue;
+            const key = executionParentKey(parent);
+            let group = children.get(key);
+            if (!group) {
+                group = { parent, runs: new Map() };
+                children.set(key, group);
+            }
+            group.runs.set(run.runId, run);
+        }
         for (const row of source.workflowRuns ?? []) {
             const item = buildWorkflowActivityItem(row, source.scope, source.workflowFollows?.get(row.id));
             if (item) items.set(item.activityInstanceKey, item);
@@ -485,7 +507,33 @@ export function buildActivityItemsFromSource(
             if (item) items.set(item.activityInstanceKey, item);
         }
     }
-    return [...items.values()];
+    const sessionBranches = new Map<string, LocalActivityExecutionRunForm>();
+    const workflowBranches = new Map<string, LocalActivityExecutionRunForm>();
+    for (const group of children.values()) {
+        const branches = group.parent.kind === 'session' ? sessionBranches : workflowBranches;
+        branches.set(executionParentKey(group.parent), projectExecutionRunActivityForm(group.parent, [...group.runs.values()]));
+    }
+    return {
+        sessionBranches,
+        items: [...items.values()].map(item => {
+            const executionRun = item.subject.kind === 'workflow_run' && workflowBranches.size
+                ? workflowBranches.get(executionParentKey({ kind: 'workflow_run', serverId: item.scope.serverId, id: item.subject.runId }))
+                : undefined;
+            return executionRun ? { ...item, executionRun } : item;
+        }),
+    };
+}
+
+export function buildActivityOverviewWithWork(
+    candidates: readonly SessionActivityAttention[],
+    work: ReturnType<typeof buildActivityWorkFromSource>,
+): ActivityOverviewSnapshot {
+    const sessions = !work?.sessionBranches.size ? candidates : candidates.map(candidate => {
+        const serverId = candidate.address?.serverId ?? candidate.serverId;
+        const executionRun = serverId ? work.sessionBranches.get(executionParentKey({ kind: 'session', serverId, id: candidate.sessionId })) : undefined;
+        return executionRun ? { ...candidate, executionRun } : candidate;
+    });
+    return buildActivityOverviewFromCandidates(sessions, work?.items);
 }
 
 /** One personal, user-facing session as the summary owner classified it. */

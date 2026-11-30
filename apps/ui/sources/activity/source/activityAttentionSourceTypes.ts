@@ -15,11 +15,13 @@ import type { SessionFollowPersonRuleEvaluationProjection } from '@/components/s
 import type { ActivityWorkflowRunRow } from './buildWorkflowActivityItem';
 import type { OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import type { InboxExecutionRun } from '@/components/inbox/inboxItems';
 
 export type ActivityNonSessionSource = Readonly<{
     scope: ServerAccountScope;
     workflowRuns?: readonly ActivityWorkflowRunRow[];
     workflowFollows?: ReadonlyMap<string, OtherAccountFollowV1>;
+    executionRuns?: readonly InboxExecutionRun[];
     accountNotices?: readonly AccountNoticeArtifact[];
 }>;
 

@@ -1,4 +1,6 @@
-import { projectLiveActivityAsk, selectLiveActivityPermissionChoices, type LiveActivityAsk } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { projectLiveActivityAsk, projectLocalActivityAskFacts, selectLiveActivityPermissionChoices,
+    type LiveActivityAsk, type LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readSessionAwarenessWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { AttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
@@ -20,6 +22,7 @@ import {
     resolveSessionPermissionChoices,
 } from '@/sync/ops/sessionPermissionChoices';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
+import { resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 
 export type LiveActivityPendingAction = Readonly<{
     kind: 'permission' | 'question';
@@ -27,7 +30,7 @@ export type LiveActivityPendingAction = Readonly<{
     phase: 'sending' | 'done' | 'failed';
 }>;
 
-export type LiveActivitySessionFacts = Readonly<{
+export type LiveActivitySessionFacts = LocalActivityPresentationFacts & Readonly<{
     work: Readonly<Pick<ReturnType<typeof readSessionAwarenessWorkStatusV1>, 'bucket' | 'tone'>>;
     turnStartedAtMs: number | null;
     ask: LiveActivityAsk | null;
@@ -35,6 +38,13 @@ export type LiveActivitySessionFacts = Readonly<{
     pendingAction: LiveActivityPendingAction | null;
     previewCeiling: AttentionPreviewBehavior;
 }>;
+
+export function readActivityRequestSemanticSummary(request: SessionPendingRequest) {
+    const tool = { toolName: request.tool, toolInput: request.arguments, mcpTool: request.mcpTool };
+    return buildAgentRequestSemanticSummary({
+        ...tool, kind: request.kind, questionV1: request.questionV1, toolLabel: resolveRequestToolLabel(tool),
+    });
+}
 
 function readIdentity(candidate: SessionActivityAttention): LiveActivitySessionFacts['identity'] {
     const { session, presentationSource } = candidate;
@@ -100,7 +110,6 @@ export function buildLiveActivitySessionFacts(params: Readonly<{
     candidate: SessionActivityAttention;
     previewCeiling: AttentionPreviewBehavior;
     showIdentity: boolean;
-    showSummary: boolean;
     allowActions: boolean;
     readPendingAction?: (requestId: string) => LiveActivityPendingAction | null;
 }>): LiveActivitySessionFacts {
@@ -114,16 +123,19 @@ export function buildLiveActivitySessionFacts(params: Readonly<{
     if (!request) return { ...facts, ask: null };
 
     const kind = request.kind === 'permission' ? 'permission' : 'question';
-    const choices = kind === 'permission' && params.allowActions ? readPermissionOffers(candidate, request) : [];
+    const semanticSummary = params.previewCeiling === 'include_preview' ? readActivityRequestSemanticSummary(request) : undefined;
+    const localAsk = projectLocalActivityAskFacts({ sinceMs: request.createdAt, semanticSummary }, params.previewCeiling, params.allowActions);
+    const choices = kind === 'permission' && localAsk.decisionsAllowed ? readPermissionOffers(candidate, request) : [];
     return {
         ...facts,
+        ...localAsk,
         ask: projectLiveActivityAsk({
             sessionId: candidate.sessionId,
             serverId: candidate.serverId ?? candidate.session.serverId,
             kind,
             requestId: request.id,
             sinceMs: request.createdAt,
-            ...(params.showSummary ? { tool: { name: request.tool, input: request.arguments } } : {}),
+            semanticSummary,
             permissionChoices: choices,
         }),
     };

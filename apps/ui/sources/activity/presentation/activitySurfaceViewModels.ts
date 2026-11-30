@@ -1,7 +1,8 @@
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { SessionStatusLabelKeyV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import type { LocalActivityItemForm } from '@happier-dev/protocol/activity/live/remoteUpdates';
 
-export type ActivitySurfaceSessionViewModel = Readonly<{
+export type ActivitySurfaceSessionViewModel = Pick<LocalActivityItemForm, 'executionRun'> & Readonly<{
     serverId: string | null;
     serverUrl?: string | null;
     serverName?: string | null;

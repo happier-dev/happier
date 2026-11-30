@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SESSION_STATUS_LABEL_KEYS_V1 } from '../../sessions/awareness/presentationV1.js';
+import { buildAgentRequestSemanticSummary } from '../agentRequestSummary.js';
 
 import {
   countLiveActivityContentBytes,
@@ -7,8 +8,11 @@ import {
   HappierFocusLiveActivityContentStateV1Schema,
   LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES,
   projectActivityItemPreview,
+  projectExecutionRunActivityForm,
   projectHappierFocusLiveActivityContent,
+  projectLocalActivityAskFacts,
   projectLocalActivityItemContent,
+  projectLocalActivityItemForm,
   type LocalActivityItemDescriptor,
   type LocalActivityPresentationFacts,
 } from './remoteUpdates.js';
@@ -20,6 +24,52 @@ it.each(['workflow', 'review', 'triage'])('projects only %s display fields throu
   expect(projectActivityItemPreview(item, 'status_only')).toEqual({ title: null, subtitle: null });
   expect(projectActivityItemPreview(item, 'title_only')).toEqual({ title, subtitle: null });
   expect(projectActivityItemPreview(item, 'include_preview')).toEqual({ title, subtitle });
+});
+
+it('exposes the Ask headline only when preview privacy permits the request content', () => {
+  const semanticSummary = buildAgentRequestSemanticSummary({
+    kind: 'permission', toolName: 'Bash', toolInput: { permission: { title: 'a test run in happier' } },
+  });
+  const request = { sinceMs: 950, semanticSummary };
+  expect(projectLocalActivityAskFacts(request, 'include_preview', true))
+    .toEqual({ askHeadline: 'Allow a test run in happier?', askSinceMs: 950, decisionsAllowed: true });
+  expect(projectLocalActivityAskFacts(request, 'include_preview', false).decisionsAllowed).toBe(false);
+  for (const ceiling of ['status_only', 'title_only'] as const) {
+    expect(projectLocalActivityAskFacts(request, ceiling, true)).toEqual({ askSinceMs: 950, decisionsAllowed: false });
+  }
+});
+
+it('projects actual Execution Run attention under its parent without inferring stalls', () => {
+  const parent = { kind: 'session', id: 'session', serverId: 'home' } as const;
+  const children = [{ state: 'running' }, { state: 'waiting' }, { state: 'done' }];
+  const branch = projectExecutionRunActivityForm(parent, [
+    { status: 'running' },
+    { status: 'running', attention: { kind: 'user_action_required', requestIds: ['question'] } },
+    { status: 'succeeded' },
+  ]);
+  const expected = { subagentCount: 3, waiting: true, children };
+  expect(branch).toEqual({ parent, ...expected });
+  expect(projectLocalActivityItemForm({ executionRun: branch }, 'status_only')).toEqual({ executionRun: expected });
+});
+
+it('fits dense local forms without losing progress, the held step, or the leading admitted items', () => {
+  const longText = '😀"\\\n'.repeat(4096);
+  const item = {
+    kind: 'workflow_run', template: 'progress', openTarget: 'opaque-workflow-target',
+    progress: { completed: 2, total: 300 },
+    workflow: { stepNames: Array.from({ length: 300 }, () => longText), heldStepIndex: 2 },
+  } satisfies LocalActivityItemDescriptor;
+  const otherItems = [
+    { kind: 'account_notice', glyph: 'review', form: 'needs_you' },
+    ...Array.from({ length: 300 }, () => ({ kind: 'account_notice', glyph: 'triage', form: 'status' } as const)),
+  ] satisfies NonNullable<LocalActivityPresentationFacts['otherItems']>;
+  const fitted = projectLocalActivityItemContent({
+    item, title: longText, subtitle: longText, previewText: null, statusText: longText, otherItems,
+  });
+  expect(fitted?.item.progress).toEqual(item.progress);
+  expect(fitted?.item.workflow.heldStepIndex).toBe(2);
+  expect(fitted?.otherItems[0]).toEqual(otherItems[0]);
+  expect(countLiveActivityContentBytes(encodeHappierFocusLiveActivityContent(fitted))).toBeLessThanOrEqual(4096);
 });
 
 it('preserves local activity item identity and counts within the actual ActivityKit byte limit', () => {

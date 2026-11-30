@@ -1,7 +1,7 @@
 import { readSessionAwarenessPresentationRankV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { followDeliveryMuteScopeKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import type { OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import type { WorkflowRunStepProgressV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectWorkflowActivityForm } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { resolveInboxItemPageRoute, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { isTerminalWorkflowRunState, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
@@ -9,22 +9,11 @@ import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/c
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
-import { t } from '@/text';
 
 import type { ActivityAttentionItem } from '../attention/activityAttentionTypes';
 import { activityItemInstanceKey } from './activityItemInstanceKey';
 
 export type ActivityWorkflowRunRow = Pick<WorkflowRunRow, 'id' | 'metadata' | 'summary' | 'updatedAt'>;
-
-function readSingleRunningStepName(progress: WorkflowRunStepProgressV1 | null | undefined): string | null {
-    let runningStepName: string | undefined;
-    for (const destination of progress?.destinations ?? []) {
-        if (destination.observation?.lifecycle !== 'running') continue;
-        if (runningStepName !== undefined) return null;
-        runningStepName = destination.name?.trim() ?? '';
-    }
-    return runningStepName || null;
-}
 
 export function buildWorkflowActivityItem(
     row: ActivityWorkflowRunRow,
@@ -48,6 +37,7 @@ export function buildWorkflowActivityItem(
     const sourceKey = followDeliveryMuteScopeKeyV1({ kind: 'source', source: subject });
     const progress = summary.stepProgress && summary.stepProgress.total > 0
         ? { completed: summary.stepProgress.completed, total: summary.stepProgress.total } : undefined;
+    const { workflow, runningStepName } = projectWorkflowActivityForm(summary.stepProgress, hold?.invocationId);
     return {
         kind: 'item', glyph: 'workflow', scope, subject, sourceKey,
         occurrenceKey: hold ? JSON.stringify([sourceKey, hold.invocationId]) : sourceKey,
@@ -60,11 +50,12 @@ export function buildWorkflowActivityItem(
         attentionState, priority: readSessionAwarenessPresentationRankV1(attentionState),
         title: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row.metadata), summary.state),
         subtitle: hold?.label ?? (active && progress
-            ? readSingleRunningStepName(summary.stepProgress) ?? describeWorkflowRunProgress(summary.stepProgress)
+            ? runningStepName ?? describeWorkflowRunProgress(summary.stepProgress)
             : null),
         openTarget, openRoute: resolveInboxItemPageRoute(openTarget),
         template: hold ? 'needs_you' : active && progress ? 'progress' : 'status',
         ...(progress ? { progress } : {}),
+        ...(workflow && { workflow }),
         ...(follow && hold ? { follow: {
             policies: [follow.policy, ...(follow.onceDeliveries?.some(delivery => delivery.event.kind === 'needs_you'
                 && delivery.event.type === holdType) ? [{ preset: 'everything' as const }] : [])],

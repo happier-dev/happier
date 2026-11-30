@@ -302,12 +302,13 @@ function useCreateSource(detailsDemanded: boolean): Source {
             return type !== null && inboxItemView(type) === 'needs_you';
         }).length;
         return { entries, workflowFollows: availableWorkflowFollows, count: countable.size, needsYouCount, markOpened, retry,
-            ...(activityFollows ? { activityWork: {
-                scope: lifetime.scope, workflowRuns: workflowWindow.rows, workflowFollows: activityFollows,
+            ...(detailsDemanded && (activityFollows || entries.length) ? { activityWork: {
+                scope: lifetime.scope, executionRuns: entries,
+                ...(activityFollows && { workflowRuns: workflowWindow.rows, workflowFollows: activityFollows }),
             } } : {}),
             loading: census?.lifetime !== lifetime || census.loading || Boolean(follows && (projection?.follows !== follows || projection.loading)),
             failed: census?.lifetime === lifetime && (census.failed || Boolean(projection?.follows === follows && projection.failed)) };
-    }, [enabled, lifetime, follows, projection, census, workflowFollows, workflowAttention.available, workflowAttention.runIds, occurrenceRunIds, markOpened, retry, headerReads, workflowFailed, activityFollows, workflowWindow.rows]);
+    }, [enabled, lifetime, follows, projection, census, workflowFollows, workflowAttention.available, workflowAttention.runIds, occurrenceRunIds, markOpened, retry, headerReads, workflowFailed, activityFollows, workflowWindow.rows, detailsDemanded]);
 }
 
 function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {

@@ -1,6 +1,8 @@
 import type { ActivityAttentionItem, ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { ActivitySurfacePolicy, ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { buildActivitySurfaceCountsViewModel } from '@/activity/presentation/buildActivitySurfaceCountsViewModel';
+import { projectLocalActivityAskFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { readLiveActivityAskRequest } from '@/activity/presentation/buildLiveActivitySessionFacts';
 import {
     buildActivitySurfaceViewModels,
     buildActivitySurfaceItemViewModels,
@@ -8,7 +10,7 @@ import {
     type ActivitySurfaceCandidatePrivacyModeResolver,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
-import { resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
+import { buildOtherActivityItemForms, resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
 import { t } from '@/text';
 import { readSessionListIdentityFacts } from '@/components/sessions/shell/SessionListIdentity';
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
@@ -101,6 +103,7 @@ function buildDesktopActivityOverlaySessionSnapshots(
     requests: readonly DesktopActivityOverlayRequestSnapshot[],
     machineDisplaysByServerId: DesktopActivityOverlayMachineDisplays | undefined,
     where: ReturnType<typeof resolveDesktopActivityOverlayListWhere>,
+    resolvePrivacyMode: ActivitySurfaceCandidatePrivacyModeResolver | undefined,
 ): readonly DesktopActivityOverlaySessionSnapshot[] {
     // A request snapshot exists only where the privacy gates let the ask itself show, so that one
     // decision also admits saying where it comes from.
@@ -126,6 +129,8 @@ function buildDesktopActivityOverlaySessionSnapshots(
             }))
             : resolveLegacyCandidate(viewModel.sessionId);
         const identity = candidate ? readSessionListIdentityFacts(candidate.session, candidate.presentationSource) : null;
+        const reducedAsk = candidate && resolvePrivacyMode?.(candidate) === 'status_only'
+            ? readLiveActivityAskRequest(candidate) : null;
         const askerContext = candidate && viewModel.serverId
             && askingKeys.has(sessionAddressKey({ serverId: viewModel.serverId, sessionId: viewModel.sessionId }))
             ? resolveAskerContextLine(candidate, identity?.machineId, machineDisplaysByServerId?.[viewModel.serverId],
@@ -140,6 +145,8 @@ function buildDesktopActivityOverlaySessionSnapshots(
             ...(viewModel.statusLabelKey && { statusLabelKey: viewModel.statusLabelKey }),
             previewText: viewModel.previewText ?? null,
             attentionState: viewModel.attentionState,
+            ...(viewModel.executionRun && { executionRun: viewModel.executionRun }),
+            ...(reducedAsk && projectLocalActivityAskFacts({ sinceMs: reducedAsk.createdAt }, 'status_only', false)),
             active: (candidate?.presentationSource?.lifecycle.active ?? candidate?.session.active) === true,
             updatedAt: viewModel.updatedAt,
             tone: candidate?.workStatus.tone ?? 'neutral',
@@ -209,6 +216,7 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
         [...requestSnapshots.permissionRequests, ...requestSnapshots.userQuestions],
         params.machineDisplaysByServerId,
         where,
+        params.resolveCandidatePrivacyMode,
     );
     const quotaSummaries = buildDesktopActivityOverlayQuotaSummarySnapshots(params.source.quotaSummaries);
     const completionStates = buildDesktopActivityOverlayCompletionSnapshots({
@@ -219,6 +227,7 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
     const items = buildActivitySurfaceItemViewModels({ selectedCandidates: slots.selectedCandidates,
         policy: params.activityPolicy, resolveItemPrivacyMode: params.resolveItemPrivacyMode });
     const state = slots.selectedCandidates.length > 0 ? 'content' : 'idle';
+    const otherItems = buildOtherActivityItemForms(slots, slots.selectedCandidates[0]);
 
     return {
         version: 1,
@@ -229,6 +238,7 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
         primary: desktopSessions[0] ?? null,
         sessions: desktopSessions,
         ...(items.length ? { items } : {}),
+        ...(otherItems && { otherItems }),
         bots: params.bots ?? { faces: [], overflowCount: 0 },
         conversation: params.conversation ?? null,
         permissionRequests: requestSnapshots.permissionRequests,

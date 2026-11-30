@@ -13,7 +13,7 @@ import {
 import type { LiveActivityPendingAction, LiveActivitySessionFacts } from '@/activity/presentation/buildLiveActivitySessionFacts';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
 import { createLiveActivitySelectionSpec } from '@/activity/selection/activitySurfaceSelectionTypes';
-import { resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
+import { buildOtherActivityItemForms, resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
 import type { SessionPresentationRecord as Session } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { ActivityInstanceAddress, SessionAddress } from '@/sync/domains/session/sessionAddress';
 
@@ -101,6 +101,7 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
         nowMs,
     });
     return slots.selectedCandidates.flatMap<LiveActivityPresentationSnapshot>((candidate, index) => {
+        const otherItems = buildOtherActivityItemForms(slots, candidate);
         if (candidate.kind === 'item') {
             const card = buildActivitySurfaceViewModel({
                 candidate,
@@ -110,12 +111,16 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
             const budget = resolveLiveActivityUpdateBudget({
                 attentionState: candidate.attentionState, runtimeVisibility: 'foreground_unlocked',
             });
+            const { workflow, review, triage, executionRun } = card;
             const snapshot = projectLocalActivityItemContent({
                 version: 1, generatedAt: nowMs, staleAt: nowMs + staleAfterMs,
                 activityName: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, activityInstanceKey: card.key,
                 serverId: null, sessionId: null,
+                previewCeiling: card.previewCeiling,
+                ...(otherItems && { otherItems }),
                 item: {
                     kind: card.subjectKind, glyph: card.glyph, template: card.template, openTarget: card.interactionTarget,
+                    workflow, review, triage, executionRun,
                     ...(candidate.sinceMs !== undefined && { sinceMs: candidate.sinceMs }),
                     ...(candidate.progress && { progress: candidate.progress }),
                 },
@@ -152,6 +157,8 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
         const statusText = card.statusLabelKey ? null : candidate.workStatus.word || null;
         const snapshot = projectHappierFocusLiveActivityContent({
             ...card.liveActivity,
+            ...(card.executionRun && { executionRun: card.executionRun }),
+            ...(otherItems && { otherItems }),
             generatedAt: nowMs,
             staleAt: nowMs + staleAfterMs,
             serverId: identity.serverId,
@@ -170,12 +177,12 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
         }, {
             serverId: identity.serverId,
             openInbox: params.policy.tapTarget === 'open_sessions',
-            previewCeiling: card.liveActivity.previewCeiling === 'status_only' ? 'status_only' : undefined,
+            previewCeiling: card.liveActivity.previewCeiling,
             contextSubtitle: card.contextLine,
             statusOnlyWord: statusText ?? undefined,
             overflowCount: slots.overflowCount,
             totalAttentionCount: overview.counts.totalAttention,
-            allowActionButtons: params.policy.liveActivities.allowActionButtons,
+            allowActionButtons: card.liveActivity.decisionsAllowed ?? params.policy.liveActivities.allowActionButtons,
         });
         return snapshot ? [snapshot] : [];
     });

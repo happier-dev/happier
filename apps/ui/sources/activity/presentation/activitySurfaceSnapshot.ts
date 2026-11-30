@@ -1,3 +1,5 @@
+import type { LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
+
 import { ACTIVITY_SURFACE_TARGETS } from '@/activity/actions/activitySurfaceTargets';
 import { resolveActivitySurfaceRoute } from '@/activity/actions/parseActivityInteraction';
 import { buildActivityOverviewSnapshot } from '@/activity/attention/buildActivityOverviewSnapshot';
@@ -14,7 +16,7 @@ import {
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import type { ActivitySurfaceCountsViewModel } from '@/activity/presentation/activitySurfaceViewModels';
 import { createWidgetSelectionSpec } from '@/activity/selection/activitySurfaceSelectionTypes';
-import { resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
+import { buildOtherActivityItemForms, resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
 import { DEFAULT_ACTIVITY_SURFACE_TIMING } from '@/activity/source/buildActivityOverviewFromSource';
 import type { SessionPresentationRecord as Session } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { t } from '@/text';
@@ -32,7 +34,7 @@ export type ActivitySurfaceSnapshotLabels = Readonly<{
     permissionLabel: string;
 }>;
 
-export type ActivitySurfaceSnapshot = Readonly<{
+export type ActivitySurfaceSnapshot = Pick<LocalActivityPresentationFacts, 'otherItems'> & Readonly<{
     version: 1;
     generatedAt: number;
     staleAt: number;
@@ -110,6 +112,7 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
     const items = buildActivitySurfaceItemViewModels({ selectedCandidates: slots.selectedCandidates, policy,
         resolveItemPrivacyMode: params.resolveItemPrivacyMode, showPreviewText: policy.widgets.showPreviewText });
     const primaryItem = slots.selectedCandidates[0]?.kind === 'item' ? items[0] : undefined;
+    const otherItems = buildOtherActivityItemForms(slots, slots.selectedCandidates[0]);
 
     return {
         version: 1,
@@ -121,6 +124,7 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
         sessions,
         ...(items.length ? { items } : {}),
         ...(primaryItem ? { primaryItem } : {}),
+        ...(otherItems && { otherItems }),
         defaultTarget,
         defaultRoute: resolveActivitySurfaceRoute(defaultTarget, null),
         inboxRoute: resolveActivitySurfaceRoute(ACTIVITY_SURFACE_TARGETS.openInbox, null),

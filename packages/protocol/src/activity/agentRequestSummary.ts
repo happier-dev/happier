@@ -317,6 +317,17 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
   };
 }
 
+/** The short question shown before opening a pending request's full details. */
+export function formatAgentRequestAskHeadline(summary: AgentRequestSemanticSummary): string | null {
+  if (summary.kind === 'user_action') return summary.firstQuestionText;
+  const title = summary.permissionTitle;
+  if (title?.endsWith('?')) return title;
+  if (title) return `Allow ${title}?`;
+  if (summary.shellCommand) return `Allow running ${summary.shellCommand}?`;
+  if (summary.filePath) return `Allow access to ${summary.filePath}?`;
+  return `Allow ${summary.toolLabel}?`;
+}
+
 export function classifyPermissionRequestRisk(
   params: ClassifyPermissionRequestRiskParams,
 ): AgentPermissionRisk {

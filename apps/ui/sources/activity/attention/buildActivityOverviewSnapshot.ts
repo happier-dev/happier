@@ -95,6 +95,7 @@ export function buildStableActivityOverviewFingerprint(overview: ActivityOvervie
             canExecuteDirectAction: candidate.directActionCapability?.canExecute ?? false,
             surfaceTiming: candidate.surfaceTiming ?? null,
             attentionState: candidate.attentionState,
+            executionRun: candidate.executionRun,
             personalAttention: candidate.personalAttention,
             follow: candidate.session.viewer?.follow ?? null,
             followRulePolicies: candidate.followRulePolicies?.map(serializeFollowPolicyV1).sort() ?? [],

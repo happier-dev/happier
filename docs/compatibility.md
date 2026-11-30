@@ -15354,6 +15354,13 @@ because native permission intents always require authentication.
 An older strict Home may reject the new remote shape, leaving on-device updates
 available.
 
+Local Quiet forms snapshots add optional presentation facts for asks, Workflow
+step positions, and nested Execution Run state. Existing snapshots remain valid.
+The shared privacy projector withholds ask text and direct decisions below
+`include_preview`, and preserves authored Workflow step names at `title_only`.
+ActivityKit encoding retains progress and counts, fits labels, and takes the
+leading admitted items in surface order within the existing 4 KB budget.
+
 Device-local ready and request preview overrides are separate fields under the
 existing `attentionDeviceOverridesV1.localNotifications` owner. The request
 override defaults to `account`, delegating to the shared policy. Notification

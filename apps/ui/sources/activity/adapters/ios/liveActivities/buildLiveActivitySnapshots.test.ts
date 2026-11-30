@@ -750,3 +750,35 @@ describe('buildLiveActivitySnapshots', () => {
             .toBe(buildStableLiveActivitySnapshotFingerprint(second[0]!));
     });
 });
+
+it('projects the Run observations and the other admitted forms through the privacy ceiling', () => {
+    const scope = { serverId: 'home', accountId: 'account' };
+    const invocationId = '018f9427-ce27-4182-8f02-941f590b88ef';
+    const observation = (recordId: string, lifecycle: 'waiting_for_review' | 'failed') =>
+        ({ recordId, lifecycle, sequence: '1', attempt: '1', contentRevision: '1' });
+    const summary = createWorkflowRunSummaryFixture({
+        state: 'waiting_for_review', attentionRequired: true,
+        heldStep: { invocationId, label: 'Review it' },
+        stepProgress: { completed: 0, total: 2, destinations: [
+            { sourceKey: '$root', blockId: 'first', ordinal: 1, name: 'Test', sessionIds: [],
+                observation: observation('018f9427-ce27-4182-8f02-941f590b88ee', 'failed') },
+            { sourceKey: '$root', blockId: 'second', ordinal: 2, name: 'Deploy', sessionIds: [],
+                observation: observation(invocationId, 'waiting_for_review') },
+        ] },
+    });
+    const workflow = buildWorkflowActivityItem({ id: summary.id, updatedAt: 1_000, summary, metadata: null }, scope)!;
+    const review = { ...workflow, subject: { kind: 'account_notice', artifactId: 'a', pluginId: 'p', itemId: 'i' } as const,
+        activityInstanceKey: 'review', priority: workflow.priority - 1, glyph: 'review' as const };
+    const overview = buildActivityOverviewFromCandidates([], [review, workflow]);
+    function project(privacyMode: 'title_only' | 'status_only') {
+        const policy = resolveActivitySurfacePolicy({ activitySurfacePrivacyMode: privacyMode });
+        return buildLiveActivitySnapshots({ overview, policy, sessions: [], includeItems: true, nowMs: 1_000 })[0];
+    }
+    expect(project('title_only')).toMatchObject({
+        previewCeiling: 'title_only',
+        item: { workflow: { stepNames: ['Test', 'Deploy'], currentStepIndex: 1, heldStepIndex: 1, failedStepIndex: 0 } },
+        otherItems: [{ kind: 'account_notice', glyph: 'review', form: 'needs_you' }],
+    });
+    expect(project('status_only')).toMatchObject({ item: { workflow: { heldStepIndex: 1, failedStepIndex: 0 } } });
+    expect(project('status_only')).not.toHaveProperty('item.workflow.stepNames');
+});

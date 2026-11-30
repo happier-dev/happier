@@ -1,5 +1,6 @@
 import { isSessionActivityCandidate, type ActivitySurfaceCandidate } from '@/activity/attention/activityAttentionTypes';
 import { resolveInboxItemAttentionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import type { LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
 
 import type {
     ActivitySurfaceSelectionSpec,
@@ -163,6 +164,7 @@ export function resolveActivitySurfaceSlots(params: ResolveActivitySurfaceSlotsP
     return {
         selection: params.selection,
         overview: params.overview,
+        eligibleCandidates: eligibleSessions,
         eligibleSessions: eligibleSessions.filter(isSessionActivityCandidate),
         selectedSessions,
         selectedCandidates,
@@ -171,4 +173,20 @@ export function resolveActivitySurfaceSlots(params: ResolveActivitySurfaceSlotsP
         selectionReason: selected.selectionReason,
         sourceFingerprint: params.overview.fingerprint ?? null,
     };
+}
+
+/** Shelf order and visibility follow the candidates already admitted to this surface. */
+export function buildOtherActivityItemForms(
+    slots: ActivitySurfaceSlots,
+    primary: ActivitySurfaceCandidate | undefined,
+): LocalActivityPresentationFacts['otherItems'] {
+    if (!primary || slots.eligibleCandidates.length < 2) return undefined;
+    const forms: NonNullable<LocalActivityPresentationFacts['otherItems']>[number][] = [];
+    for (const candidate of slots.eligibleCandidates) {
+        if (candidate === primary) continue;
+        forms.push(isSessionActivityCandidate(candidate)
+            ? { kind: 'session', glyph: 'session', form: candidate.workStatus.bucket === 'needs_you' ? 'needs_you' : 'status' }
+            : { kind: candidate.subject.kind, glyph: candidate.glyph, form: candidate.template });
+    }
+    return forms.length ? forms : undefined;
 }

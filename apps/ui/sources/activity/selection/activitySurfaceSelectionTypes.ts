@@ -42,6 +42,7 @@ export type ResolveActivitySurfaceSlotsParams = Readonly<{
 export type ActivitySurfaceSlots = Readonly<{
     selection: ActivitySurfaceSelectionSpec;
     overview: ActivityOverviewSnapshot;
+    eligibleCandidates: readonly ActivitySurfaceCandidate[];
     eligibleSessions: readonly SessionActivityAttention[];
     selectedSessions: readonly SessionActivityAttention[];
     selectedCandidates: readonly ActivitySurfaceCandidate[];

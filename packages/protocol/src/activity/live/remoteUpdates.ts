@@ -13,7 +13,10 @@ import {
   SessionAwarenessPresentationStateV1Schema,
 } from '../../sessions/awareness/presentationV1.js';
 import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '../../sessions/permissions/nativeChoicesV1.js';
-import { buildAgentRequestSemanticSummary } from '../agentRequestSummary.js';
+import type { ReviewFindingSeverity } from '../../reviews/reviewFindingClassification.js';
+import type { WorkflowRunStepProgressV1 } from '../../workflows/workflowProgressV1.js';
+import type { ExecutionRunPublicState } from '../../execution/runs/responseSchemas.js';
+import { buildAgentRequestSemanticSummary, formatAgentRequestAskHeadline, type AgentRequestSemanticSummary } from '../agentRequestSummary.js';
 
 export const HAPPIER_FOCUS_LIVE_ACTIVITY_NAME = 'HappierFocusLiveActivity';
 
@@ -71,14 +74,15 @@ export function projectLiveActivityAsk(input: Readonly<{
   sinceMs: number | null;
   summary?: string | null;
   tool?: Readonly<{ name: string; input: unknown }>;
+  semanticSummary?: AgentRequestSemanticSummary;
   permissionChoices?: readonly LiveActivityPermissionChoice[];
 }>): LiveActivityAsk {
   const { kind, requestId, sinceMs } = input;
-  const details = input.tool && buildAgentRequestSemanticSummary({
+  const details = input.semanticSummary ?? (input.tool && buildAgentRequestSemanticSummary({
     kind: kind === 'question' ? 'user_action' : 'permission',
     toolName: input.tool.name,
     toolInput: input.tool.input,
-  });
+  }));
   const summary = (kind === 'question' ? details?.firstQuestionText
     : details?.permissionTitle ?? details?.shellCommand ?? details?.filePath) ?? input.summary ?? null;
   const sessionTarget = createActivityLiveSessionTarget(input.sessionId, input.serverId);
@@ -149,33 +153,39 @@ export function truncateLiveActivityText(value: string, maxLength: number): stri
   return `${prefix}…`;
 }
 
-/** Fits display text to the actual transport encoding, preserving routing and action identities. */
-export function fitLiveActivityContent<T extends Readonly<{
+type FittableActivityContent = Readonly<{
   title: string;
   subtitle: string | null;
   previewText: string | null;
   statusText: string | null;
+  askHeadline?: string;
   ask?: Readonly<{ summary: string | null }> | null;
-}>>(
+}>;
+
+const fittableTextFields = ['title', 'subtitle', 'previewText', 'statusText', 'askHeadline'] as const;
+
+function projectFittableActivityText<T extends FittableActivityContent>(state: T, length: number): T {
+  const next = { ...state };
+  for (const field of fittableTextFields) {
+    const value = state[field];
+    if (typeof value === 'string') Object.assign(next, { [field]: truncateLiveActivityText(value, length) });
+  }
+  if (state.ask?.summary != null) {
+    Object.assign(next, { ask: { ...state.ask, summary: truncateLiveActivityText(state.ask.summary, length) } });
+  }
+  return next;
+}
+
+/** Fits display text to the actual transport encoding, preserving routing and action identities. */
+export function fitLiveActivityContent<T extends FittableActivityContent>(
   state: T,
   encode: (value: T) => unknown = value => value,
 ): T | null {
   const bytes = (value: T) => countLiveActivityContentBytes(encode(value));
   if (bytes(state) <= LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) return state;
-  const fields = ['title', 'subtitle', 'previewText', 'statusText'] as const;
-  const project = (length: number) => {
-    const next = { ...state };
-    for (const field of fields) {
-      const value = state[field];
-      if (typeof value === 'string') Object.assign(next, { [field]: truncateLiveActivityText(value, length) });
-    }
-    if (state.ask?.summary != null) {
-      Object.assign(next, { ask: { ...state.ask, summary: truncateLiveActivityText(state.ask.summary, length) } });
-    }
-    return next;
-  };
+  const project = (length: number) => projectFittableActivityText(state, length);
   let low = 0;
-  let high = Math.max(state.ask?.summary?.length ?? 0, ...fields.map(field => state[field]?.length ?? 0));
+  let high = Math.max(state.ask?.summary?.length ?? 0, ...fittableTextFields.map(field => state[field]?.length ?? 0));
   const minimum = project(low);
   if (bytes(minimum) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) return null;
   while (low < high) {
@@ -193,12 +203,49 @@ export type LocalActivityPresentationFacts = Readonly<{
   askHeadline?: string;
   askSinceMs?: number;
   decisionsAllowed?: boolean;
+  executionRun?: LocalActivityExecutionRunForm;
   otherItems?: readonly Readonly<{
     kind: 'session' | LocalActivityItemDescriptor['kind'];
     glyph: ActivitySurfaceItemKind | 'execution_run';
     form: LocalActivityItemTemplate;
   }>[];
 }>;
+
+export function projectLocalActivityAskFacts(
+  input: Readonly<{
+    sinceMs: number | null;
+    semanticSummary?: AgentRequestSemanticSummary;
+  }>,
+  ceiling: AttentionPreviewBehavior,
+  allowActions: boolean,
+): Pick<LocalActivityPresentationFacts, 'askHeadline' | 'askSinceMs' | 'decisionsAllowed'> {
+  const includePreview = ceiling === 'include_preview';
+  const askHeadline = includePreview && input.semanticSummary
+    ? formatAgentRequestAskHeadline(input.semanticSummary) : null;
+  return {
+    ...(askHeadline && { askHeadline }),
+    ...(input.sinceMs !== null && { askSinceMs: input.sinceMs }),
+    decisionsAllowed: includePreview && allowActions,
+  };
+}
+
+export type LocalActivityExecutionRunForm = Readonly<{
+  parent?: Readonly<{ kind: 'session' | 'execution_run' | 'workflow_run'; id: string; serverId: string }>;
+  subagentCount?: number;
+  waiting?: boolean;
+  stalled?: boolean;
+  lastProgressAt?: number;
+  children?: readonly Readonly<{ state: 'running' | 'done' | 'waiting' | 'stalled' }>[];
+}>;
+
+/** Use observed state and live attention from the Run owner. */
+export function projectExecutionRunActivityForm(
+  parent: NonNullable<LocalActivityExecutionRunForm['parent']>,
+  runs: readonly Pick<ExecutionRunPublicState, 'status' | 'attention'>[],
+): LocalActivityExecutionRunForm {
+  const children = runs.map(run => ({ state: run.status !== 'running' ? 'done' : run.attention ? 'waiting' : 'running' } as const));
+  return { parent, subagentCount: children.length, waiting: children.some(child => child.state === 'waiting'), children };
+}
 
 export type LocalActivityItemForm = Readonly<{
   workflow?: Readonly<{
@@ -209,7 +256,7 @@ export type LocalActivityItemForm = Readonly<{
     failedStepIndex?: number;
   }>;
   review?: Readonly<{
-    findingsBySeverity?: Readonly<Partial<Record<'info' | 'warning' | 'error' | 'critical', number>>>;
+    findingsBySeverity?: Readonly<Partial<Record<ReviewFindingSeverity, number>>>;
     blockingCount?: number;
     verdictOwed: boolean;
   }>;
@@ -218,13 +265,7 @@ export type LocalActivityItemForm = Readonly<{
     blockingCount?: number;
     sourceLabel?: string;
   }>;
-  executionRun?: Readonly<{
-    parent: Readonly<{ kind: 'session' | 'execution_run' | 'workflow_run'; id: string; serverId: string }>;
-    subagentCount?: number;
-    waiting?: boolean;
-    stalled?: boolean;
-    lastProgressAt?: number;
-  }>;
+  executionRun?: LocalActivityExecutionRunForm;
 }>;
 
 export type LocalActivityItemDescriptor = Readonly<{
@@ -235,6 +276,102 @@ export type LocalActivityItemDescriptor = Readonly<{
   sinceMs?: number;
   progress?: Readonly<{ completed: number; total: number }>;
 }> & LocalActivityItemForm;
+
+/** Normalize observed destinations into the authored rail order once. */
+export function projectWorkflowActivityForm(
+  progress: WorkflowRunStepProgressV1 | null | undefined,
+  heldInvocationId: string | undefined,
+): Readonly<{ workflow?: LocalActivityItemForm['workflow']; runningStepName?: string }> {
+  if (!progress) return {};
+  const names: (string | null)[] = [];
+  let running: { index?: number; name?: string } | null = null;
+  let multipleRunning = false;
+  let heldStepIndex: number | undefined;
+  let failedStepIndex: number | undefined;
+  for (const destination of progress.destinations ?? []) {
+    const name = destination.name?.trim() || undefined;
+    const ordinal = destination.ordinal;
+    const index = ordinal !== undefined && ordinal <= progress.total ? ordinal - 1 : undefined;
+    const observation = destination.observation;
+    if (observation?.lifecycle === 'running') {
+      if (running) multipleRunning = true;
+      else running = { index, name };
+    }
+    if (index === undefined) continue;
+    if (name) names[index] = name;
+    if (heldInvocationId && observation?.recordId === heldInvocationId) heldStepIndex = index;
+    if (observation?.lifecycle === 'failed') failedStepIndex = Math.min(failedStepIndex ?? index, index);
+  }
+  const current = multipleRunning ? null : running;
+  const currentStepIndex = heldStepIndex ?? current?.index;
+  const workflow = {
+    ...(names.length && { stepNames: Array.from(names, name => name ?? null) }),
+    ...(currentStepIndex !== undefined && { currentStepIndex }),
+    ...(heldStepIndex !== undefined && { heldStepIndex }),
+    ...(failedStepIndex !== undefined && { failedStepIndex }),
+  };
+  return {
+    ...(Object.keys(workflow).length ? { workflow } : {}),
+    ...(current?.name && { runningStepName: current.name }),
+  };
+}
+
+/** Redact authored labels while retaining the structure of each work item. */
+export function projectLocalActivityItemForm(
+  { workflow, review, triage, executionRun }: LocalActivityItemForm,
+  ceiling: AttentionPreviewBehavior,
+): LocalActivityItemForm {
+  const { parent: _parent, ...executionMeasures } = executionRun ?? {};
+  const showTitle = ceiling !== 'status_only';
+  const { stepNames: _stepNames, ...workflowStructure } = workflow ?? {};
+  const { sourceLabel: _sourceLabel, ...triageStructure } = triage ?? {};
+  return {
+    ...(workflow && { workflow: showTitle ? workflow : workflowStructure }),
+    ...(review && { review }),
+    ...(triage && { triage: showTitle ? triage : triageStructure }),
+    ...(executionRun && { executionRun: ceiling === 'status_only' ? executionMeasures : executionRun }),
+  };
+}
+
+function fitLocalActivityContent<T extends FittableActivityContent & LocalActivityPresentationFacts & Readonly<{
+  item?: LocalActivityItemDescriptor;
+}>>(content: T): T | null {
+  const encode = encodeHappierFocusLiveActivityContent;
+  const fullForm = fitLiveActivityContent(content, encode);
+  if (fullForm) return fullForm;
+  const workflow = content.item?.workflow;
+  const triage = content.item?.triage;
+  const childDetails = content.item?.executionRun;
+  const hasOptionalDetail = content.executionRun?.children?.length || workflow?.stepNames
+    || triage?.sourceLabel || childDetails?.children?.length;
+  const compact = hasOptionalDetail ? {
+    ...content,
+    ...(content.executionRun?.children?.length && { executionRun: { ...content.executionRun, children: undefined } }),
+    ...(content.item && (workflow?.stepNames || triage?.sourceLabel || childDetails?.children?.length) && { item: {
+      ...content.item,
+      ...(workflow?.stepNames && { workflow: { ...workflow, stepNames: undefined } }),
+      ...(triage?.sourceLabel && { triage: { ...triage, sourceLabel: undefined } }),
+      ...(childDetails?.children?.length && { executionRun: { ...childDetails, children: undefined } }),
+    } }),
+  } : content;
+  const fitted = hasOptionalDetail ? fitLiveActivityContent(compact, encode) : null;
+  if (fitted || !content.otherItems?.length) return fitted;
+
+  // Work out what fits with the minimum display text, then fit text once.
+  const minimal = projectFittableActivityText(compact, 0);
+  let low = 0;
+  let high = content.otherItems.length;
+  while (low < high) {
+    const count = Math.ceil((low + high) / 2);
+    const candidate = { ...minimal, otherItems: content.otherItems.slice(0, count) };
+    if (countLiveActivityContentBytes(encode(candidate)) <= LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
+      low = count;
+    } else {
+      high = count - 1;
+    }
+  }
+  return fitLiveActivityContent({ ...compact, otherItems: low > 0 ? content.otherItems.slice(0, low) : undefined }, encode);
+}
 
 /** Only the two presentation fields owned by the item source can enter a work-item preview. */
 export function projectActivityItemPreview(
@@ -248,14 +385,11 @@ export function projectActivityItemPreview(
 }
 
 /** Local ActivityKit state uses the same encoder and size budget as Session state. */
-export function projectLocalActivityItemContent<T extends Readonly<{
+export function projectLocalActivityItemContent<T extends FittableActivityContent & LocalActivityPresentationFacts & Readonly<{
   item: LocalActivityItemDescriptor;
-  title: string;
-  subtitle: string | null;
   previewText: null;
-  statusText: string | null;
 }>>(content: T) {
-  return fitLiveActivityContent(content, encodeHappierFocusLiveActivityContent);
+  return fitLocalActivityContent(content);
 }
 
 function addPayloadSizeIssue(
@@ -337,7 +471,7 @@ function restrictLiveActivityContentPreview<T extends LiveActivityDisplay & Pick
 
 /** Assembles the render contract after the caller supplies the display facts it owns. */
 export function projectHappierFocusLiveActivityContent<
-  TDisplay extends LiveActivityDisplay & Partial<Pick<HappierFocusLiveActivityContentStateV1,
+  TDisplay extends LiveActivityDisplay & LocalActivityPresentationFacts & Partial<Pick<HappierFocusLiveActivityContentStateV1,
     'work' | 'turnStartedAtMs' | 'ask' | 'titleKey' | 'statusLabelKey'>>,
   TContext extends Partial<LiveActivityContentContext>,
 >(
@@ -370,9 +504,8 @@ export function projectHappierFocusLiveActivityContent<
     totalAttentionCount: context.totalAttentionCount ?? null,
     allowActionButtons: context.allowActionButtons ?? false,
   };
-  return fitLiveActivityContent(
+  return fitLocalActivityContent(
     restrictLiveActivityContentPreview(content, context.previewCeiling, context.contextSubtitle ?? null, context.statusOnlyWord),
-    encodeHappierFocusLiveActivityContent,
   );
 }
 

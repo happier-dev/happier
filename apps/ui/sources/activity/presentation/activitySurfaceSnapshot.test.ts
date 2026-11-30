@@ -10,8 +10,44 @@ import { buildActivitySurfaceSnapshot } from './activitySurfaceSnapshot';
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { buildWorkflowActivityItem } from '@/activity/source/buildWorkflowActivityItem';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
+import { buildActivityOverviewWithWork, buildActivityWorkFromSource } from '@/activity/source/buildActivityOverviewFromSource';
+import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 describe('buildActivitySurfaceSnapshot', () => {
+    it('nests observed children under the exact Home and parent in widget and Live Activity state', () => {
+        const nowMs = 1_000;
+        const scope = { serverId: 'home-b', accountId: 'account' };
+        const candidates = ['home-a', 'home-b'].map(serverId => buildSessionActivityAttention({ nowMs,
+            session: createSessionFixture({
+                id: 'shared-parent', serverId, active: true, presence: 'online',
+                pendingPermissionRequestCount: 1,
+            }),
+        }));
+        const run = ExecutionRunPublicStateSchema.parse({ runId: 'run', callId: 'call', sidechainId: 'sidechain',
+            intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            status: 'running', startedAtMs: 100, attention: { kind: 'permission_required', requestIds: ['ask'] },
+        });
+        const address = { serverId: scope.serverId, sessionId: 'shared-parent' };
+        const work = buildActivityWorkFromSource({ scope, executionRuns: [
+            { address, run }, { address, run: { ...run, runId: 'other', attention: undefined } },
+        ] }, nowMs);
+        const overview = buildActivityOverviewWithWork(candidates, work);
+        expect(overview.candidates.find(candidate => candidate.serverId === 'home-a')).not.toHaveProperty('executionRun');
+        const parent = overview.candidates.find(candidate => candidate.serverId === scope.serverId)!;
+        expect(parent.executionRun).toMatchObject({ parent: { kind: 'session', serverId: 'home-b', id: 'shared-parent' },
+            subagentCount: 2, waiting: true, children: [{ state: 'waiting' }, { state: 'running' }] });
+
+        const policy = resolveActivitySurfacePolicy({ activitySurfacePrivacyMode: 'status_only' });
+        const parentOverview = buildActivityOverviewFromCandidates([parent]);
+        const widget = buildActivitySurfaceSnapshot({ overview: parentOverview, sessions: [], policy, nowMs });
+        expect(widget.sessions[0]?.executionRun).toEqual({ subagentCount: 2, waiting: true,
+            children: [{ state: 'waiting' }, { state: 'running' }] });
+        const [activity] = buildLiveActivitySnapshots({ overview: parentOverview, sessions: [], policy, nowMs });
+        expect(activity?.executionRun).toEqual(widget.sessions[0]?.executionRun);
+    });
+
     it('selects the highest-priority session as the focus candidate and preserves overview counts', () => {
         const snapshot = buildActivitySurfaceSnapshot({
             sessions: [

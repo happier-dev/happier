@@ -13,7 +13,8 @@ import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import { useActivitySurfaceItemSource } from './useActivitySurfaceItemSource';
 import { useOpenWorkflowActivityRuns } from './openWorkflowActivityRuns';
 import {
-    buildActivityItemsFromSource,
+    buildActivityOverviewWithWork,
+    buildActivityWorkFromSource,
     buildActivityOverviewFromSource,
     readActivitySourceAttentionMessages,
     type ActivityOverviewSummary,
@@ -117,12 +118,11 @@ export function useActivityOverviewWithItems(options: MountedActivityOverviewOpt
     const includeItems = enabled && projected.source.isDataReady;
     const nonSession = useActivitySurfaceItemSource(includeItems);
     const openedWork = useOpenWorkflowActivityRuns(includeItems);
-    const items = React.useMemo(() => includeItems ? buildActivityItemsFromSource(nonSession, Date.now(), openedWork) : undefined,
-        [includeItems, nonSession, openedWork]);
-    return React.useMemo(() => items?.length ? {
+    const work = React.useMemo(() => buildActivityWorkFromSource(nonSession, Date.now(), openedWork), [nonSession, openedWork]);
+    return React.useMemo(() => work && (work.items.length || work.sessionBranches.size) ? {
         source: projected.source,
-        overview: buildActivityOverviewFromCandidates(projected.overview.candidates, items),
-    } : projected, [items, projected]);
+        overview: buildActivityOverviewWithWork(projected.overview.candidates, work),
+    } : projected, [work, projected]);
 }
 
 function createMountedActivityOverviewProjector(options: MountedActivityOverviewOptions): ActivitySourceProjector<MountedActivityOverviewProjection> {

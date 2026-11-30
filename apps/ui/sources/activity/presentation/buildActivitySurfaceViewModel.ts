@@ -1,4 +1,5 @@
-import { projectActivityItemPreview } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { projectActivityItemPreview, projectLocalActivityAskFacts, projectLocalActivityItemForm,
+    type LocalActivityItemForm, type LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { restrictAttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { readLockedSessionName } from '@/utils/sessions/sessionUtils';
@@ -16,6 +17,7 @@ import {
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
 import {
     buildLiveActivitySessionFacts,
+    readActivityRequestSemanticSummary,
     readSystemActivitySessionFacts,
     type LiveActivityPendingAction,
     type LiveActivitySessionFacts,
@@ -127,13 +129,15 @@ type LiveActivityPresentation = Readonly<{
 
 export type ActivitySurfaceWidgetSessionViewModel = ActivitySurfaceSessionViewModel
     & Pick<LiveActivitySessionFacts, 'work' | 'identity'>
+    & LocalActivityPresentationFacts
     & Readonly<{ sinceMs: number | null }>;
 
-export type ActivitySurfaceItemViewModel = Readonly<{
+export type ActivitySurfaceItemViewModel = LocalActivityItemForm & Readonly<{
     key: string;
     interactionTarget: string;
     subjectKind: ActivityAttentionItem['subject']['kind'];
     privacyMode: ActivitySurfacePolicy['privacyMode'];
+    previewCeiling: ActivitySurfacePolicy['privacyMode'];
     glyph: ActivityAttentionItem['glyph'];
     template: ActivityAttentionItem['template'];
     workStatus: ActivityAttentionItem['workStatus'];
@@ -201,10 +205,12 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
             template,
             workStatus: candidate.workStatus,
             privacyMode: effective,
+            previewCeiling: effective,
             title: display.title ?? candidate.workStatus.word,
             subtitle: display.subtitle,
+            ...projectLocalActivityItemForm(candidate, effective),
+            ...(candidate.progress && { progress: candidate.progress }),
             ...(template === 'progress' && candidate.progress ? {
-                progress: candidate.progress,
                 progressLabel: formatActivityItemStep(candidate.progress),
             } : {}),
             ...(template === 'needs_you' ? { openLabel: resolveActivityItemOpenLabel(candidate.glyph) } : {}),
@@ -219,8 +225,13 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
     const statusText = params.candidate.workStatus.word;
     const systemStatusOnly = (params.widget || params.liveActivity !== undefined) && (privacyMode === 'status_only' || isStatusOnly);
     const showIdentity = mayShowPrivateContent && !systemStatusOnly;
-    const systemPreviewCeiling = systemStatusOnly || !contentReadable ? 'status_only' : privacyMode;
+    const systemPreviewCeiling = restrictAttentionPreviewBehavior(
+        systemStatusOnly || !contentReadable ? 'status_only' : privacyMode,
+        params.showPreviewText ? 'include_preview' : 'title_only',
+    );
     const widgetFacts = params.widget ? readSystemActivitySessionFacts(params.candidate, showIdentity) : null;
+    const widgetAsk = widgetFacts?.request;
+    const canExecuteDirectActions = params.candidate.directActionCapability?.canExecute === true;
     const contextLine = resolveSessionContextLine(params.candidate.context, {
         showWorkspace: mayShowWorkspace,
         showHome: params.showHome,
@@ -255,6 +266,7 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
         }),
         ...(params.candidate.statusLabelKey && { statusLabelKey: params.candidate.statusLabelKey }),
         attentionState: params.candidate.attentionState,
+        ...projectLocalActivityItemForm({ executionRun: params.candidate.executionRun }, systemPreviewCeiling),
         route: params.candidate.route ?? createActivitySurfaceSessionRoute(
             params.candidate.sessionId,
             params.candidate.address?.serverId ?? params.candidate.serverId,
@@ -269,7 +281,7 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
         ),
         activityName: params.candidate.activityName ?? null,
         activityInstanceKey: params.candidate.activityInstanceKey ?? null,
-        canExecuteDirectActions: params.candidate.directActionCapability?.canExecute ?? false,
+        canExecuteDirectActions,
         updatedAt: params.candidate.presentationSource?.lifecycle.updatedAt ?? params.candidate.session.updatedAt,
         isPrimary: params.isPrimary,
         ...(widgetFacts ? {
@@ -277,15 +289,16 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
             identity: widgetFacts.identity,
             sinceMs: (systemPreviewCeiling === 'status_only' ? null : widgetFacts.request?.createdAt)
                 ?? widgetFacts.turnStartedAtMs,
+            ...(widgetAsk && projectLocalActivityAskFacts({
+                sinceMs: widgetAsk.createdAt,
+                semanticSummary: systemPreviewCeiling === 'include_preview' ? readActivityRequestSemanticSummary(widgetAsk) : undefined,
+            }, systemPreviewCeiling, canExecuteDirectActions)),
         } : {}),
         ...(params.liveActivity ? { liveActivity: buildLiveActivitySessionFacts({
             candidate: params.candidate,
-            previewCeiling: restrictAttentionPreviewBehavior(systemPreviewCeiling, params.showPreviewText ? 'include_preview' : 'title_only'),
+            previewCeiling: systemPreviewCeiling,
             showIdentity,
-            showSummary: mayShowPrivateContent && privacyMode === 'include_preview' && params.showPreviewText,
-            allowActions: mayShowPrivateContent && privacyMode === 'include_preview'
-                && params.policy.liveActivities.allowActionButtons
-                && params.candidate.directActionCapability?.canExecute === true,
+            allowActions: params.policy.liveActivities.allowActionButtons && canExecuteDirectActions,
             readPendingAction: params.liveActivity.readPendingAction,
         }) } : {}),
     };

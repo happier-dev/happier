@@ -1,3 +1,5 @@
+import type { LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
+
 import type { ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
 import type { ActivitySurfaceItemViewModel } from '@/activity/presentation/buildActivitySurfaceViewModel';
@@ -23,11 +25,11 @@ export type DesktopActivityOverlaySessionIdentity = Readonly<{
 
 export type DesktopActivityOverlaySessionSnapshot = Pick<
     ActivitySurfaceSessionViewModel,
-    'sessionId' | 'serverId' | 'title' | 'subtitle' | 'statusText' | 'statusLabelKey' | 'previewText' | 'attentionState'
+    'sessionId' | 'serverId' | 'title' | 'subtitle' | 'statusText' | 'statusLabelKey' | 'previewText' | 'attentionState' | 'executionRun'
 > & Readonly<{
     active: boolean;
     updatedAt: number;
-}> & DesktopActivityOverlaySessionIdentity;
+}> & DesktopActivityOverlaySessionIdentity & Pick<LocalActivityPresentationFacts, 'askSinceMs' | 'decisionsAllowed'>;
 
 /**
  * What a permission request acts on, when its tool names one: the file (with its line delta when the
@@ -41,7 +43,7 @@ export type DesktopActivityOverlayRequestSubject = Readonly<{
     deletions: number | null;
 }>;
 
-export type DesktopActivityOverlayRequestSnapshot = Readonly<{
+export type DesktopActivityOverlayRequestSnapshot = LocalActivityPresentationFacts & Readonly<{
     kind: 'permission_request' | 'user_question';
     activityInstanceId: string;
     requestId: string;
@@ -93,7 +95,7 @@ export type DesktopActivityOverlaySnapshotLabels = Readonly<{
     emptyTitle: string;
 }>;
 
-export type DesktopActivityOverlaySnapshot = Readonly<{
+export type DesktopActivityOverlaySnapshot = Pick<LocalActivityPresentationFacts, 'otherItems'> & Readonly<{
     version: 1;
     generatedAt: number;
     state: DesktopActivityOverlaySnapshotState;

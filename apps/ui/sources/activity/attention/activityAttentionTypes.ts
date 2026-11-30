@@ -16,9 +16,9 @@ import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import type { ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import type { LocalActivityItemTemplate } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import type { LocalActivityItemForm, LocalActivityItemTemplate } from '@happier-dev/protocol/activity/live/remoteUpdates';
 
-export type SessionActivityAttention = Readonly<{
+export type SessionActivityAttention = Pick<LocalActivityItemForm, 'executionRun'> & Readonly<{
     kind?: 'session';
     session: SessionPresentationRecord;
     presentationSource?: SessionListPresentationSource;
@@ -94,7 +94,7 @@ export type ActivityAttentionItem = Readonly<{
     template: LocalActivityItemTemplate;
     sinceMs?: number;
     progress?: Readonly<{ completed: number; total: number }>;
-}>;
+}> & LocalActivityItemForm;
 
 export type ActivitySurfaceCandidate = SessionActivityAttention | ActivityAttentionItem;
 
