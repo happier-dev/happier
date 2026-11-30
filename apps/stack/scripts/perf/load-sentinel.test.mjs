@@ -133,7 +133,7 @@ const SLOT_A = '11111111-2222-3333-4444-555555555555';
 const SLOT_B = '66666666-7777-8888-9999-000000000000';
 const overrun = (slotId, ageMs, p99DurationMs = 100) => ({ slotId, durationClass: 'targeted-validation', ageMs, p99DurationMs });
 
-test('admission overruns stay in the ledger until 4x p99 with waiters, then post once without rerunning graphs', async t => {
+test('admission overruns post once when a queue forms after p99 without rerunning graphs', { timeout: 2_000 }, async t => {
   const { fixture, graph } = await fixtureGraph(t);
   const controller = new AbortController();
   t.after(() => controller.abort());
@@ -145,23 +145,21 @@ test('admission overruns stay in the ledger until 4x p99 with waiters, then post
   const watching = watchLoadSentinel({ repoDir: fixture.root, graphs: [graph], signal: controller.signal,
     onResult: () => { graphLoads += 1; ready.resolve(); },
     post: async notice => { posts.push(notice); posted.resolve(); },
-    readAdmissionStatus: async () => null,
     watchAdmissions: async ({ signal, onSample }) => {
       publish = onSample;
       await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
     } });
   await ready.promise;
   const settle = () => new Promise(resolve => setTimeout(resolve, 20));
-  // Flagged by the broker (2x p99) with a queue: recorded, not posted.
-  publish({ target: 'fixture', waitingCount: 3, overruns: [overrun(SLOT_A, 250)] });
+  const requester = { entry: 'vitest', component: 'apps/ui' };
+  publish({ target: 'fixture', waitingCount: 3, overruns: [overrun(SLOT_A, 100)] });
   await settle();
-  // Past 4x p99 but nobody waits: still nothing to route.
-  publish({ target: 'fixture', waitingCount: 0, overruns: [overrun(SLOT_A, 450)] });
+  publish({ target: 'fixture', waitingCount: 0, overruns: [{ ...overrun(SLOT_A, 101), requester }] });
   await settle();
-  assert.equal(posts.length, 0, 'a flag without blocked waiters is ledger material');
+  assert.equal(posts.length, 0, 'a flag without waiters is ledger material');
   const ledger = JSON.parse(await readFile(fixture.path('.project/tmp/load-sentinel/OVERRUNS.json'), 'utf8'));
   assert.deepEqual(ledger.active.map(row => row.slotId), [SLOT_A]);
-  publish({ target: 'fixture', waitingCount: 2, overruns: [overrun(SLOT_A, 460)] });
+  publish({ target: 'fixture', waitingCount: 2, overruns: [{ ...overrun(SLOT_A, 102), requester }] });
   await posted.promise;
   publish({ target: 'fixture', waitingCount: 2, overruns: [overrun(SLOT_A, 470)] });
   await settle();
@@ -170,26 +168,9 @@ test('admission overruns stay in the ledger until 4x p99 with waiters, then post
   assert.equal(posts.length, 1, 'a persisting, blocking overrun posts once');
   assert.match(String(posts[0]).split('\n')[0], / → Systemic \(overruns\) — ASK — admission overrun blocking waiters /);
   assert.match(posts[0], /waiting=2/);
+  assert.match(posts[0], /launcher=vitest/);
+  assert.match(posts[0], /component=apps\/ui/);
   assert.equal(graphLoads, 1, 'admission-only pushes perform zero additional source graph loads');
-});
-
-test('an overrun crossing 4x p99 between pushes is re-observed fresh at its deadline', async t => {
-  const { fixture } = await fixtureGraph(t);
-  const posts = [];
-  const reads = [];
-  const posted = Promise.withResolvers();
-  const sentinel = createLoadSentinel({ repoDir: fixture.root, graphs: [], signal: t.signal,
-    post: async notice => { posts.push(notice); posted.resolve(); },
-    // The broker's push identity omits waitingCount; a blocked waiter never
-    // pushes. The deadline read is the only fresh evidence.
-    readAdmissionStatus: async target => { reads.push(target); return { waitingCount: 1, overruns: [overrun(SLOT_A, 85, 20)] }; },
-    readAdmissionSamples: async () => [{ target: 'fixture', waitingCount: 0, observedAt: Date.now(), overruns: [overrun(SLOT_A, 45, 20)] }] });
-  await sentinel.sampleAdmissions();
-  assert.equal(posts.length, 0);
-  await posted.promise;
-  await sentinel.idle();
-  assert.deepEqual(reads, ['fixture'], 'one read at the escalation deadline, no polling');
-  assert.match(posts[0], /slot=11111111-2222-3333-4444-555555555555/);
 });
 
 test('a restarted sentinel never reposts an escalated overrun, including legacy announced slots', async t => {

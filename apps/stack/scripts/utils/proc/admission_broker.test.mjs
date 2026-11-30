@@ -125,7 +125,7 @@ test('a head past its class learned duration stops focused backfill until it can
   await late.admit();
 });
 
-test('status flags each admitted slot once only after twice its recorded class p99 and never releases it', linux, async t => {
+test('status flags each admitted slot past its recorded p99 and never releases it', linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root, broker } = await fixture(t);
@@ -134,13 +134,13 @@ test('status flags each admitted slot once only after twice its recorded class p
   await (await acquire(root, 1, t, duration)).admit();
   await (await acquire(root, 1, t, { durationClass: 'source-search', p99DurationMs: 1000 })).admit();
   await (await acquire(root, 1, t)).admit();
-  now += 200;
+  now += 100;
   assert.deepEqual((await requestAdmissionSample(root)).overruns, []);
   now += 1;
   const first = await requestAdmissionSample(root);
   assert.equal(first.overruns.length, 2);
   assert.equal(new Set(first.overruns.map(slot => slot.slotId)).size, 2);
-  assert.ok(first.overruns.every(slot => slot.durationClass === duration.durationClass && slot.p99DurationMs === 100 && slot.ageMs === 201));
+  assert.ok(first.overruns.every(slot => slot.durationClass === duration.durationClass && slot.p99DurationMs === 100 && slot.ageMs === 101));
   assert.deepEqual(broker.status().overruns, first.overruns);
   assert.equal(first.activeCount, 4, 'overrun reporting never releases a reservation or stops the job');
   assert.equal(first.durationHistoryUnavailableCount, 1, 'no-history jobs remain explicitly observable without an invented threshold');
@@ -241,19 +241,57 @@ test('elapsed history and CPU idleness cannot cancel an admitted declaration com
   assert.deepEqual(await result, { status: 0 });
 });
 
-test('watch pushes a deadline crossing without new commands or resource observations', linux, async t => {
+test('a CPU-active overrun posts once when the broker watch first reports a waiter', { ...linux, timeout: 5_000 }, async t => {
   const { root, broker } = await fixture(t);
   const controller = new AbortController();
   t.after(() => controller.abort());
   const watch = watchAdmissionSamples(root, { signal: controller.signal });
   assert.equal((await watch.next()).value.activeCount, 0);
-  await (await acquire(root, 1, t, { durationClass: 'targeted-validation', p99DurationMs: 50 })).admit();
+  const identity = { component: 'apps/ui', entry: 'vitest', projects: [] };
+  const key = JSON.stringify(['validation', identity.component, identity.entry, identity.projects]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [key]: [50] }));
+  const worker = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); const end = Date.now() + 5000; while (Date.now() < end) {}'],
+    { stdio: ['ignore', 'pipe', 'ignore'] });
+  const workerExit = once(worker, 'exit');
+  t.after(async () => { worker.kill(); await workerExit; });
+  await Promise.race([once(worker.stdout, 'data'), workerExit.then(() => { throw new Error('CPU fixture exited early'); })]);
+  const holder = await (await acquire(root, 90, t, { ...identity, pid: worker.pid,
+    durationClass: 'targeted-validation', p99DurationMs: 1_000 })).admit();
   const samples = broker.status().sampleCount;
   let observed;
   do { observed = (await watch.next()).value; } while (!observed.overruns.length);
   assert.equal(observed.overruns.length, 1);
   assert.equal(observed.sampleCount, samples, 'crossing a duration deadline performs no process or memory sampling');
   assert.equal(observed.activeCount, 1);
+  assert.equal(observed.overruns[0].p99DurationMs, 50, 'use the worker identity when it has history');
+  assert.deepEqual(observed.overruns[0].requester, { component: 'apps/ui', entry: 'vitest' });
+  assert.equal(observed.waitingCount, 0);
+
+  const board = join(root, 'BOARD.md');
+  const notice = join(root, 'notice.md');
+  await writeFile(board, '# Fixture board\n');
+  const sentinel = createLoadSentinel({ repoDir: root, graphs: [], signal: controller.signal,
+    readAdmissionSamples: async () => [{ ...observed, target: 'fixture' }],
+    post: async entry => {
+      await writeFile(notice, entry);
+      await postBoardEntry(board, notice);
+    } });
+  await sentinel.sampleAdmissions();
+  assert.doesNotMatch(await readFile(board, 'utf8'), /admission overrun/);
+  const first = await acquire(root, 100, t);
+  do { observed = (await watch.next()).value; } while (observed.waitingCount !== 1);
+  assert.equal(observed.overruns[0].slotId, holder.admitted.slotId);
+  await sentinel.sampleAdmissions();
+  const second = await acquire(root, 100, t);
+  do { observed = (await watch.next()).value; } while (observed.waitingCount !== 2);
+  await sentinel.sampleAdmissions();
+  const posted = await readFile(board, 'utf8');
+  assert.equal(posted.match(/admission overrun/g)?.length, 1);
+  assert.match(posted, /launcher=vitest.*component=apps\/ui.*waiting=1/);
+  assert.equal(worker.exitCode, null, 'the alert never stops the job');
+  await holder.release();
+  await (await first.admit()).release();
+  await second.admit();
   controller.abort();
   await watch.return();
 });
@@ -3674,7 +3712,7 @@ test('an admitted slot past p99 charges its current working set and keeps its pa
   const charged = await requestAdmissionSample(root);
   assert.equal(charged.activeCount, 2, 'the next job fits beside the admitted holder');
   assert.equal(charged.reservedMemoryKiB, 92);
-  assert.equal(charged.overruns.length, 0, 'the sentinel threshold stays at twice p99');
+  assert.equal(charged.overruns.length, 1, 'the elapsed report and the observed working set are independent');
   const newJob = await small.admit();
   await newJob.release();
   await holder.release();

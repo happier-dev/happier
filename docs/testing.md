@@ -894,9 +894,14 @@ when the client reports a zero exit); an identity without a recorded success has
 no duration. Past one p99, an existing resource observation can replace the
 slot's floor with its current dedicated-scope working set. That memory is already
 charged to the host. The original floor still applies if a valid scope sample
-is unavailable. The broker reports an `overruns` entry for each slot strictly older than twice that class p99, and
-`durationHistoryUnavailableCount` when a slot lacks usable duration metadata.
-It never kills overrun work or invents a threshold when history is unavailable.
+is unavailable. The broker reports an `overruns` entry for a running slot past its
+worker identity's learned p99, falling back to its learned dispatch-class p99
+when the worker has no identity history. It reports
+`durationHistoryUnavailableCount` when a slot lacks either estimate. The
+existing Load Sentinel publishes one Board notice per worker and slot when
+work is queued, including the observed waiting count and the sanitized
+launcher identity if available. The broker pushes both the p99 crossing and
+subsequent queue changes. Cancellation stays with the command owner.
 
 The `provenance.jsonl` audit log is the active segment of the current UTC day. The
 first row written on a later day seals it as `provenance.<first-row-ms>.<inode>.jsonl`

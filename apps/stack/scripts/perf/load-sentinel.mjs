@@ -12,7 +12,7 @@ import { ENTRY_GRAPHS, loadEntryGraph } from './entry-load.mjs';
 import { isPublicRuntimeImportDiagnostic } from '../utils/proc/runtimeImportProbe.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../packages/cli-common/fileChangeObserver.mjs';
 import { loadDevTargetsConfig } from '../utils/dev_targets/config.mjs';
-import { inspectDevTargetAdmission, watchDevTargetAdmission } from '../utils/dev_targets/executor.mjs';
+import { watchDevTargetAdmission } from '../utils/dev_targets/executor.mjs';
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../utils/stack/repo_stack_identity.mjs';
 import { readJsonIfExists, writeJsonAtomic } from '../utils/fs/json.mjs';
 
@@ -89,18 +89,12 @@ async function recentImportFiles(repoDir, graph, result) {
     complete: Boolean(result.failureImportPath) || parents.has(target) };
 }
 
-// The broker flags a slot at 2× its recorded p99. A flag alone is ledger
-// material: the board hears about it only when the slot is still running a
-// further 2× p99 later AND the same fresh broker observation has waiters it
-// blocks (2026-11-14..16: 258 flags posted, 8 acted on).
-const OVERRUN_ESCALATION_P99_MULTIPLE = 4;
 // Breaks clear in a median ~5 min; the attributed writer gets them first.
 export const BREAK_ESCALATION_MS = 10 * 60_000;
 
 export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal, env = process.env, post, onResult = () => {},
   runHeadBootCommand,
   readAdmissionSamples = async () => [],
-  readAdmissionStatus = async () => null,
   attributeBreak = async () => null,
   breakEscalationMs = BREAK_ESCALATION_MS,
   waitForQuiet = () => delay(DEFAULT_FILE_CHANGE_CATCH_UP_MS, undefined, { signal }) }) {
@@ -126,8 +120,6 @@ export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal,
   let writtenOverrunState = '';
   let admissionPending = false;
   let admissionRunning;
-  let overrunCheckAt = Infinity;
-  let overrunCheckRunning;
   async function loadOverrunLedger() {
     if (escalatedOverruns) return;
     const status = await readJsonIfExists(overrunStatusPath);
@@ -149,45 +141,24 @@ export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal,
       if (!/^[a-f0-9-]{36}$/.test(slot.slotId ?? '') || !/^[a-z][a-z0-9-]*$/.test(slot.durationClass ?? '')
         || !Number.isFinite(slot.ageMs) || !Number.isFinite(slot.p99DurationMs) || !(slot.p99DurationMs > 0)) continue;
       const key = `${sample.target}/${slot.slotId}`;
-      const escalateAtAgeMs = OVERRUN_ESCALATION_P99_MULTIPLE * slot.p99DurationMs;
       const row = { target: sample.target, slotId: slot.slotId, durationClass: slot.durationClass,
         ageMs: slot.ageMs, recordedP99Ms: slot.p99DurationMs, waitingCount,
         firstSeenAt: previous.get(key)?.firstSeenAt ?? new Date(observedAt).toISOString() };
       activeOverruns.set(key, row);
       if (escalatedOverruns.has(key)) continue;
-      // Only a fresh observation proves the slot blocks waiters right now:
-      // the broker's push identity omits waitingCount.
-      if (fresh && slot.ageMs >= escalateAtAgeMs && waitingCount > 0) {
-        const details = `target=${sample.target}; slot=${slot.slotId}; class=${slot.durationClass}; ageMs=${slot.ageMs}; recordedP99Ms=${slot.p99DurationMs}; waiting=${waitingCount}`;
-        if (await announce('admission', 'overrun', details)) escalatedOverruns.set(key, new Date().toISOString());
-        continue;
-      }
-      // Re-observe at the escalation age, or one recorded p99 later when the
-      // slot is past it with nobody waiting. A blocked waiter never triggers a
-      // push, and the slot's completion (activeCount change) does.
-      scheduleOverrunCheck(observedAt + Math.max(escalateAtAgeMs - slot.ageMs, slot.ageMs >= escalateAtAgeMs ? slot.p99DurationMs : 0));
+      if (!fresh || slot.ageMs <= slot.p99DurationMs || waitingCount <= 0) continue;
+      const launcher = /^[A-Za-z0-9_.@][A-Za-z0-9_.@:/ -]*$/.test(slot.requester?.entry ?? '')
+        ? slot.requester.entry : 'unavailable';
+      const component = /^[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]*$/.test(slot.requester?.component ?? '')
+        ? slot.requester.component : 'unavailable';
+      const className = /^[a-z][a-z0-9-]*$/.test(slot.className ?? '') ? slot.className : 'unknown';
+      const details = [
+        'target=' + sample.target, 'slot=' + slot.slotId, 'class=' + className, 'launcher=' + launcher,
+        'component=' + component, 'ageMs=' + slot.ageMs, 'recordedP99Ms=' + slot.p99DurationMs,
+        'durationBasis=' + slot.durationClass, 'waiting=' + waitingCount,
+      ].join('  ');
+      if (await announce('admission', 'overrun', details)) escalatedOverruns.set(key, new Date().toISOString());
     }
-  }
-  function scheduleOverrunCheck(at) {
-    if (at >= overrunCheckAt) return;
-    overrunCheckAt = at;
-    after(at - Date.now(), () => {
-      if (overrunCheckAt !== at) return;
-      overrunCheckAt = Infinity;
-      overrunCheckRunning = (async () => {
-        await admissionRunning;
-        const targets = new Set([...activeOverruns.values()].filter(row => !escalatedOverruns.has(`${row.target}/${row.slotId}`)).map(row => row.target));
-        for (const target of targets) {
-          const sample = await readAdmissionStatus(target);
-          if (sample && !signal?.aborted) await evaluateSample({ ...sample, target, observedAt: Date.now() }, true);
-        }
-        await writeOverrunLedger();
-      })().catch(error => {
-        const code = error?.code ?? error?.name;
-        console.error(JSON.stringify({ event: 'load-sentinel-overrun-check-failed',
-          code: isPublicRuntimeImportDiagnostic(code) && /^[\w-]+$/.test(code) ? code : 'redacted' }));
-      }).finally(() => { overrunCheckRunning = undefined; });
-    });
   }
   async function writeOverrunLedger() {
     const state = JSON.stringify({ active: [...activeOverruns.values()].map(({ ageMs, waitingCount, ...row }) => row),
@@ -203,8 +174,8 @@ export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal,
       admissionPending = false;
       for (const sample of await readAdmissionSamples()) {
         // A pushed sample is fresh once; source cycles re-read the same object.
-        const fresh = !Number.isFinite(sample.observedAt) || evaluatedSamples.get(sample.target) !== sample.observedAt;
-        evaluatedSamples.set(sample.target, sample.observedAt);
+        const fresh = evaluatedSamples.get(sample.target) !== sample;
+        evaluatedSamples.set(sample.target, sample);
         await evaluateSample(sample, fresh);
       }
       await writeOverrunLedger();
@@ -361,7 +332,7 @@ export function createLoadSentinel({ repoDir, graphs = sentinelGraphs(), signal,
       // Callers settle once the source cycle and any HEAD boot it started are done.
       return running.then(() => headRunning);
     },
-    async idle() { await Promise.all([running, admissionRunning, headRunning, overrunCheckRunning]); },
+    async idle() { await Promise.all([running, admissionRunning, headRunning]); },
   };
 }
 
@@ -387,14 +358,6 @@ async function configuredTargets({ repoDir, env }) {
   return { stackBaseDir, targets: config.targets.filter(target => target.platform === 'posix') };
 }
 
-// One read-only broker observation for an overrun's escalation deadline.
-async function readConfiguredAdmissionStatus({ repoDir, env, target: name }) {
-  const target = (await configuredTargets({ repoDir, env })).targets.find(item => item.name === name);
-  if (!target) return null;
-  const status = await inspectDevTargetAdmission({ target, env });
-  return status?.state === 'observed' ? status : null;
-}
-
 async function watchConfiguredAdmissions({ repoDir, env, signal, onSample }) {
   const { stackBaseDir, targets } = await configuredTargets({ repoDir, env });
   await Promise.all(targets.map(async target => {
@@ -411,8 +374,7 @@ async function watchConfiguredAdmissions({ repoDir, env, signal, onSample }) {
 }
 
 export async function watchLoadSentinel({ repoDir, signal, post, onResult, graphs, env = process.env,
-  runHeadBootCommand, watchAdmissions = watchConfiguredAdmissions, readAdmissionStatus = readConfiguredAdmissionStatus,
-  attributeBreak }) {
+  runHeadBootCommand, watchAdmissions = watchConfiguredAdmissions, attributeBreak }) {
   let debounce;
   let quiet;
   let requestAfterQuiet = false;
@@ -451,7 +413,7 @@ export async function watchLoadSentinel({ repoDir, signal, post, onResult, graph
   signal.addEventListener('abort', abortAdmissions, { once: true });
   if (signal.aborted) abortAdmissions();
   const sentinel = createLoadSentinel({ repoDir, signal, post, onResult, graphs, waitForQuiet, env, runHeadBootCommand,
-    attributeBreak, readAdmissionStatus: target => readAdmissionStatus({ repoDir, env, target }),
+    attributeBreak,
     readAdmissionSamples: async () => [...admissionSamples.values()] });
   // A broker stream is independent of graph checks: launches and clock-only
   // overruns never start expensive source loads or process/memory walks.

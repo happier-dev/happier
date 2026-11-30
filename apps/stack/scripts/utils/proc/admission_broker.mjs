@@ -586,17 +586,22 @@ export function createAdmissionBroker({ root,
     let nextOverrunAt = null;
     let durationHistoryUnavailableCount = 0;
     for (const slot of slots.values()) {
-      if (!(slot.p99DurationMs > 0)) {
+      const { p99DurationMs, durationClass } = slot.identityDuration ?? slot;
+      if (!(p99DurationMs > 0)) {
         durationHistoryUnavailableCount += 1;
         continue;
       }
-      if (!Number.isFinite(slot.admittedAt)) continue;
+      if (!Number.isFinite(slot.admittedAt) || slot.judgmentFinished) continue;
       const ageMs = Math.max(0, now - slot.admittedAt);
-      const thresholdAt = slot.admittedAt + 2 * slot.p99DurationMs;
-      if (now > thresholdAt) overruns.push({ slotId: slot.slotId,
-        className: Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, slot.className) ? slot.className : 'unknown',
-        durationClass: slot.durationClass, ageMs, p99DurationMs: slot.p99DurationMs });
-      else nextOverrunAt = nextOverrunAt === null ? thresholdAt + 1 : Math.min(nextOverrunAt, thresholdAt + 1);
+      const thresholdAt = slot.admittedAt + p99DurationMs;
+      if (now > thresholdAt) {
+        const [, component, entry] = slot.identityKey ? JSON.parse(slot.identityKey) : [];
+        overruns.push({ slotId: slot.slotId,
+          className: Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, slot.className) ? slot.className : 'unknown',
+          durationClass, ageMs, p99DurationMs, requester: diagnosticRequester(component, entry) });
+      } else {
+        nextOverrunAt = nextOverrunAt === null ? thresholdAt + 1 : Math.min(nextOverrunAt, thresholdAt + 1);
+      }
     }
     const { memoryWithinBoundKiB, ...budget } = slotResourceBudget(now, observation);
     orderWaiting();
@@ -748,6 +753,7 @@ export function createAdmissionBroker({ root,
     const identity = JSON.stringify({ activeCount: snapshot.activeCount,
       durationHistoryUnavailableCount: snapshot.durationHistoryUnavailableCount,
       nextOverrunAt: snapshot.nextOverrunAt, overruns: snapshot.overruns.map(({ ageMs, ...slot }) => slot),
+      waitingCount: snapshot.overruns.length ? snapshot.waitingCount : 0,
       stalledSlotIds: snapshot.stalledJobs.map(slot => slot.slotId) });
     for (const [socket, previous] of subscribers) {
       if (previous === identity) continue;
@@ -1219,6 +1225,7 @@ export function createAdmissionBroker({ root,
       const key = identityKey(item);
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
         slotId, durationClass: item.durationClass, p99DurationMs: item.p99DurationMs, identityKey: key,
+        identityDuration: item.identityDuration,
         memoryWarmupMs: recordedMemoryWarmupMs(key), pressureExempt,
         arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment };
       slots.set(address, slot);
@@ -1306,6 +1313,8 @@ export function createAdmissionBroker({ root,
             slot.className = metadata.className;
             slot.resourceClass = metadata.resourceClass;
             slot.memoryWarmupMs = recordedMemoryWarmupMs(key);
+            const duration = recordedIdentityDuration(metadata);
+            if (duration.p99DurationMs > 0) slot.identityDuration = duration;
           }
           const peaks = recordedIdentityPeaks().get(key);
           const peak = peaks && nearestRank(peaks, 0.95);
@@ -1477,7 +1486,9 @@ export function createAdmissionBroker({ root,
           className: Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass) ? resourceClass : 'unknown',
           cpuCost: item.mappedCpuCost, cpuCores: item.workerCeiling }));
       }
-      if (item.p99DurationMs === undefined) Object.assign(item, recordedIdentityDuration(item));
+      const identityDuration = recordedIdentityDuration(item);
+      if (identityDuration.p99DurationMs > 0) item.identityDuration = identityDuration;
+      if (item.p99DurationMs === undefined) Object.assign(item, identityDuration);
       // A waiter re-registering after a succession resends the releases it was holding
       // (`held`), so the successor does not admit work ahead of it. Capped by its own
       // minimum floor and cores; it still applies only while the waiter is the head.
