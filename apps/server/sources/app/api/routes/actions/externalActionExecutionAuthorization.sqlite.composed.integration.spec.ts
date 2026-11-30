@@ -892,6 +892,70 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('lets a Group Guest open newly published receipt Artifacts on every Link of a shared Environment', async () => {
+        const { storedPlainPrivateLabel } = await import('@/testkit/privateLabelFixture');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const ownerId = fixture.account.id;
+        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const membership = await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: guest.id, role: 'guest' } });
+        const group = await db.teamGroup.create({ data: { teamId: fixture.team.id, name: storedPlainPrivateLabel('Environment readers') } });
+        await db.teamGroupMembership.create({ data: { teamId: fixture.team.id, teamGroupId: group.id,
+            teamMembershipId: membership.id, nativeContribution: true } });
+        const serverId = await getOrCreateServerIdentityId();
+        const source = await inTx(tx => createProjectSourceInTx(tx, ownerId, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Environment share', audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const content = (kind: string, body = '{}') => ({ kind: `v1:other:${kind}`,
+            header: encodePlainArtifactStoredContent({ kind, title: 'Environment share' }),
+            body: encodePlainArtifactStoredContent({ body }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+        const artifact = async (kind: string, body?: string) => {
+            const fields = content(kind, body);
+            const saved = await createArtifact({ actorUserId: ownerId, artifactId: crypto.randomUUID(), kind: fields.kind,
+                header: decodeBase64(fields.header), body: decodeBase64(fields.body), dataEncryptionKey: decodeBase64(fields.dataEncryptionKey) });
+            if (!saved.ok) throw new Error(saved.error);
+            return { contentArtifactId: saved.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const definition = await artifact('deployment-environment.v1', JSON.stringify(createDeploymentEnvironmentDetailV1().content));
+        const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id, createdByAccountId: ownerId,
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: fixture.machine.id,
+            buildMachineId: fixture.machine.id, ...definition } });
+        const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user' });
+        const [ownerToken, guestToken] = await Promise.all([token(ownerId), token(guest.id)]);
+        const headers = (credential: string) => ({ ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${credential}` });
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, artifactsRoutes);
+        try {
+            const shared = await app.inject({ method: 'PUT', url: `/v1/artifacts/${definition.contentArtifactId}/access/grants`,
+                headers: headers(ownerToken), payload: { artifactId: definition.contentArtifactId,
+                    principal: { kind: 'group', teamId: fixture.team.id, groupId: group.id }, accessLevel: 'view' } });
+            expect(shared.statusCode, shared.body).toBe(200);
+            for (const label of ['first Link', 'second Link']) {
+                const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: ownerId,
+                    role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
+                    ...await artifact('deployment-target-link.v1') } });
+                await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+                const root = await mint(app, fixture, 'deployments.deploy', ExternalActionRequestEnvelopeV1Schema.parse({ ...fixture.envelope,
+                    requestId: crypto.randomUUID(), input: { serverId, environmentId: environment.id, targetLinkId: link.id } }), ownerToken);
+                const candidate = root.binding.deploymentCandidatePublication;
+                if (!candidate) throw new Error('Expected a receipt publication slot');
+                const path = '/v1/artifacts';
+                const body = { id: candidate.contentArtifactId, ...content('deployment-receipt.v1', JSON.stringify({ label })) };
+                const published = await app.inject({ method: 'POST', url: path, payload: body,
+                    headers: machineHeaders({ method: 'POST', path, body, authorizationToken: root.token,
+                        effectActionId: root.binding.actionId, privateKey: fixture.keyPair.secretKey }) });
+                expect(published.statusCode, published.body).toBe(200);
+                await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id, operation: 'deploy',
+                    state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: ownerId, actionOperationId: crypto.randomUUID(),
+                    contentArtifactId: candidate.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+                const opened = await app.inject({ method: 'GET', url: `${path}/${candidate.contentArtifactId}`, headers: headers(guestToken) });
+                expect(opened.statusCode, opened.body).toBe(200);
+                expect(opened.json()).toMatchObject({ id: candidate.contentArtifactId, body: body.body });
+                expect((await app.inject({ method: 'GET', url: `${path}/${link.contentArtifactId}`, headers: headers(guestToken) })).statusCode).toBe(404);
+            }
+        } finally { await app.close(); }
+    });
+
     it.each([['plain', 'deployments.deploy', 'team'], ['e2ee', 'deployments.deploy', 'team'],
         ['plain', 'deployments.templates.instantiate', 'team'], ['e2ee', 'deployments.templates.instantiate', 'team'],
         ['plain', 'deployments.deploy', 'account'], ['e2ee', 'deployments.deploy', 'account']] as const)(

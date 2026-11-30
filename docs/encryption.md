@@ -6187,8 +6187,9 @@ Saved Secrets and Tasks, through the same owed loop
 (`GET /v1/artifacts/access/recipients/owed`). The server considers owned Artifacts
 with direct grants and Deployment content that can inherit Project Source readers.
 Source readers admitted as Accounts or Team members can open the full Deployment receipt history.
-Group Guests can open receipts for a Link whose own Artifact grants them access.
-Both scopes include receipts created before the grant. A receipt outside the Guest’s scope returns 404.
+Group Guests can open receipts for a Link whose Artifact grants them access and for its successors after a relink or Move.
+These Source scopes include receipts created before the grant. A Group share on an Environment Artifact also grants direct access to receipt Artifacts published for all of its Links.
+A receipt outside the Guest’s scope returns 404. Revoking a Link grant ends inherited access on the next request and the next repair wake. Previously delivered keys cannot be retracted.
 It uses one read snapshot per candidate page and returns the first page that owes
 envelopes. Each item is the ordinary owner census narrowed to the recipients still
 owed envelopes, using the live membership, actual Source attachment and custody,

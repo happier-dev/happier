@@ -5,6 +5,8 @@ import tweetnacl from 'tweetnacl';
 import {
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
   CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+  DeploymentReceiptGetResultV1Schema,
+  DeploymentTargetLinkResultV1Schema,
   encodePlainArtifactStoredContent,
   openEncryptedDataKeyEnvelopeV1,
   openSessionDataKeyBundleV0,
@@ -176,7 +178,9 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       ] } });
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, installationId, metadata: '{}' } });
-    const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: '{}' } });
+    const otherInstallationId = crypto.randomUUID();
+    const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+      installationId: otherInstallationId, metadata: '{}' } });
     await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'account',
       accountId: guest.id, accessLevel: 'view', createdByAccountId: owner.id } });
     await withAuthenticatedTestApp(app => { artifactsRoutes(app); registerDeploymentRoutes(app); }, async app => {
@@ -302,6 +306,58 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       const memberInventory = await listEnvironments(member.id);
       expect(memberInventory.statusCode, memberInventory.body).toBe(200);
       expect(ungrantedDeploymentIds).toContain(memberInventory.json().currentDeployments[0]?.id);
+
+      const destinationContent = await create(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+      const move = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/targets`,
+        headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { serverId, environmentId: environment.id,
+          expectedRevision: environment.revision, replacesLinkId: link.id, expectedTargetLinkRevision: link.revision,
+          requestKey: crypto.randomUUID(), role: 'runtime', targetId: 'own-server', ...destinationContent.ref,
+          machines: [{ machineId: otherMachine.id, installationId: otherInstallationId }] } });
+      expect(move.statusCode, move.body).toBe(200);
+      const moved = DeploymentTargetLinkResultV1Schema.parse(move.json());
+      assert(moved.ok);
+      expect(moved.targetLinkId).not.toBe(link.id);
+      const createMoveReceipt = async () => {
+        const content = await create(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1);
+        const row = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: moved.targetLinkId,
+          operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
+          actionOperationId: crypto.randomUUID(), ...content.ref } });
+        return { content, path: `${historyPath}/${row.id}`, id: row.id };
+      };
+      const movedReceipt = await createMoveReceipt();
+      expect((await deploymentRead(movedReceipt.path, owner.id)).statusCode).toBe(200);
+      const awaitingKey = await deploymentRead(movedReceipt.path, guest.id);
+      expect(awaitingKey.statusCode, awaitingKey.body).toBe(409);
+      expect(awaitingKey.json()).toMatchObject({ ok: false, error: 'deployment_content_unavailable' });
+      expect((await read(movedReceipt.content.id, guest.id)).statusCode).toBe(409);
+      await createWake(app, owner).run();
+      const guestReceipt = await deploymentRead(movedReceipt.path, guest.id);
+      expect(guestReceipt.statusCode, guestReceipt.body).toBe(200);
+      expect(DeploymentReceiptGetResultV1Schema.parse(guestReceipt.json())).toMatchObject({ ok: true, deployment: { id: movedReceipt.id } });
+      const movedHistory = await deploymentRead(historyPath, guest.id);
+      expect(movedHistory.statusCode, movedHistory.body).toBe(200);
+      expect(movedHistory.json().items.map((item: { id: string }) => item.id).sort())
+        .toEqual([receipt.id, previousReceipt.id, movedReceipt.id].sort());
+      const opened = await read(movedReceipt.content.id, guest.id);
+      expect(opened.statusCode, opened.body).toBe(200);
+      const { dataEncryptionKey, body } = opened.json();
+      const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(dataEncryptionKey), recipientSecretKeyOrSeed: guest.secretKey });
+      assert(dataKey);
+      expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(body), dataKey))
+        .toEqual({ status: 'authenticated', value: movedReceipt.content.document });
+      expect((await deploymentRead(`${historyPath}/${ungrantedDeploymentIds[1]}`, guest.id)).statusCode).toBe(404);
+
+      const revoked = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${linkContent.id}/access/grants`,
+        headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { artifactId: linkContent.id,
+          principal: { kind: 'group', teamId: team.id, groupId: group.id } } });
+      expect(revoked.statusCode, revoked.body).toBe(200);
+      expect((await deploymentRead(movedReceipt.path, guest.id)).statusCode).toBe(404);
+      expect((await read(movedReceipt.content.id, guest.id)).statusCode).toBe(404);
+      const afterRevocation = await createMoveReceipt();
+      await createWake(app, owner).run();
+      expect((await read(afterRevocation.content.id, member.id)).statusCode).toBe(200);
+      expect((await read(afterRevocation.content.id, guest.id)).statusCode).toBe(404);
+      expect(await db.artifactKeyEnvelope.count({ where: { artifactId: afterRevocation.content.id, recipientAccountId: guest.id } })).toBe(0);
     });
   });
 
