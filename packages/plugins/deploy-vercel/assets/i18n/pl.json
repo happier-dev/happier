@@ -1,0 +1,10 @@
+{
+  "vercel.environment.configured": "Skonfigurowano",
+  "vercel.environment.deployed": "Wdrożono",
+  "vercel.environment.loading": "Ładowanie projektu Vercel",
+  "vercel.environment.provisioned": "Gotowe do dokończenia łączenia",
+  "vercel.environment.status": "Stan projektu",
+  "vercel.environment.unavailable": "Szczegóły projektu Vercel są niedostępne",
+  "vercel.environment.unknown": "Nieznany",
+  "vercel.environment.unlinked": "Nie połączono żadnego projektu Vercel"
+}

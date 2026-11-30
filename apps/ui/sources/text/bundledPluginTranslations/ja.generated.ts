@@ -4830,5 +4830,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "subAgentGuidance.settings.agents.claude.footer": "エージェント固有のサブエージェント動作は、引き続きエージェント設定画面で管理されます。",
   "subAgentGuidance.settings.agents.claude.openSubtitle": "Agent Teams とその他の Claude 固有のサブエージェント動作を管理します。",
   "subAgentGuidance.settings.agents.claude.openTitle": "Claude サブエージェントのオプション",
-  "subAgentGuidance.settings.agents.claude.title": "Claude チームエージェント"
+  "subAgentGuidance.settings.agents.claude.title": "Claude チームエージェント",
+  "vercel.environment.configured": "構成済み",
+  "vercel.environment.deployed": "デプロイ済み",
+  "vercel.environment.loading": "Vercel プロジェクトを読み込んでいます",
+  "vercel.environment.provisioned": "リンクを完了する準備ができました",
+  "vercel.environment.status": "プロジェクトの状態",
+  "vercel.environment.unavailable": "Vercel プロジェクトの詳細は利用できません",
+  "vercel.environment.unknown": "不明",
+  "vercel.environment.unlinked": "リンクされた Vercel プロジェクトはありません"
 });

@@ -7,6 +7,8 @@ import { targetInputTypes, targetOptionsResources } from './platform/options.js'
 import { vercelGitIntegrations } from './platform/operations.js';
 import { vercelSelectorSchema } from './platform/selection.js';
 
+const locales = ['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'] as const;
+
 export const plugin = definePlugin({
   ...pluginIdentity,
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
@@ -20,6 +22,7 @@ export const plugin = definePlugin({
       id: 'environment-provider-native', kind: 'reactNative', artifact: 'environment-provider',
       requiredHostMethods: ['readResource', 'watchResource'],
     }],
+    translations: locales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` })),
   },
   hostAccess: { required: [{ id: 'vercel-api', capability: 'network', reason: 'Inspect the selected Vercel project and manage its reviewed deployments.',
     scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://api.vercel.com' }], methods: ['GET', 'POST', 'PATCH', 'DELETE'] },
@@ -29,7 +32,12 @@ export const plugin = definePlugin({
   actions: { ...accountActions, 'deploy-upload-v1': uploadAction },
   // Vercel's mark beside its name: the same packaged triangle as the Vercel AI Gateway plugin, inked like text.
   brand: { iconResourceId: 'brand-icon', monochrome: true },
-  resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' }, ...targetOptionsResources },
+  resources: {
+    'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
+    ...targetOptionsResources,
+    ...Object.fromEntries(locales.map(locale => [`i18n-${locale.toLowerCase()}`,
+      { kind: 'asset' as const, path: `assets/i18n/${locale}.json`, contentType: 'application/json' }])),
+  },
   inputTypes: targetInputTypes,
   // Vercel client getPollingDelay starts at one second; only demanded pending receipts use this cadence.
   deploymentTargets: { [runtimeTargetId]: { statusIntervalMs: 1000, role: 'runtime', title: 'Vercel', targetKind: 'vercel', icon: 'server-outline',

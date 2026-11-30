@@ -4831,7 +4831,15 @@ export type BundledPluginTranslationKey =
     | 'subAgentGuidance.settings.agents.claude.footer'
     | 'subAgentGuidance.settings.agents.claude.openSubtitle'
     | 'subAgentGuidance.settings.agents.claude.openTitle'
-    | 'subAgentGuidance.settings.agents.claude.title';
+    | 'subAgentGuidance.settings.agents.claude.title'
+    | 'vercel.environment.configured'
+    | 'vercel.environment.deployed'
+    | 'vercel.environment.loading'
+    | 'vercel.environment.provisioned'
+    | 'vercel.environment.status'
+    | 'vercel.environment.unavailable'
+    | 'vercel.environment.unknown'
+    | 'vercel.environment.unlinked';
 
 export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationKey[] = Object.freeze([
   "agentInput.agent.codebuddy",
@@ -9665,5 +9673,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "subAgentGuidance.settings.agents.claude.footer",
   "subAgentGuidance.settings.agents.claude.openSubtitle",
   "subAgentGuidance.settings.agents.claude.openTitle",
-  "subAgentGuidance.settings.agents.claude.title"
+  "subAgentGuidance.settings.agents.claude.title",
+  "vercel.environment.configured",
+  "vercel.environment.deployed",
+  "vercel.environment.loading",
+  "vercel.environment.provisioned",
+  "vercel.environment.status",
+  "vercel.environment.unavailable",
+  "vercel.environment.unknown",
+  "vercel.environment.unlinked"
 ]);

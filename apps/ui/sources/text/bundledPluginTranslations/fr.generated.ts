@@ -4830,5 +4830,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "subAgentGuidance.settings.agents.claude.footer": "L’écran des réglages de l’agent reste responsable du comportement de ses sous-agents.",
   "subAgentGuidance.settings.agents.claude.openSubtitle": "Gère Agent Teams et les autres comportements propres aux sous-agents Claude.",
   "subAgentGuidance.settings.agents.claude.openTitle": "Options des sous-agents Claude",
-  "subAgentGuidance.settings.agents.claude.title": "Agents d’équipe Claude"
+  "subAgentGuidance.settings.agents.claude.title": "Agents d’équipe Claude",
+  "vercel.environment.configured": "Configuré",
+  "vercel.environment.deployed": "Déployé",
+  "vercel.environment.loading": "Chargement du projet Vercel",
+  "vercel.environment.provisioned": "Prêt à terminer la liaison",
+  "vercel.environment.status": "État du projet",
+  "vercel.environment.unavailable": "Les détails du projet Vercel ne sont pas disponibles",
+  "vercel.environment.unknown": "Inconnu",
+  "vercel.environment.unlinked": "Aucun projet Vercel lié"
 });

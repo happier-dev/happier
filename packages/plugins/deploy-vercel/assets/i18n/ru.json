@@ -1,0 +1,10 @@
+{
+  "vercel.environment.configured": "Настроен",
+  "vercel.environment.deployed": "Развёрнут",
+  "vercel.environment.loading": "Загрузка проекта Vercel",
+  "vercel.environment.provisioned": "Готово к завершению привязки",
+  "vercel.environment.status": "Статус проекта",
+  "vercel.environment.unavailable": "Сведения о проекте Vercel недоступны",
+  "vercel.environment.unknown": "Неизвестно",
+  "vercel.environment.unlinked": "Проект Vercel не привязан"
+}

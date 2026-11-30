@@ -1,0 +1,10 @@
+{
+  "vercel.environment.configured": "已設定",
+  "vercel.environment.deployed": "已部署",
+  "vercel.environment.loading": "正在載入 Vercel 專案",
+  "vercel.environment.provisioned": "已準備好完成連結",
+  "vercel.environment.status": "專案狀態",
+  "vercel.environment.unavailable": "無法取得 Vercel 專案詳細資訊",
+  "vercel.environment.unknown": "未知",
+  "vercel.environment.unlinked": "未連結 Vercel 專案"
+}

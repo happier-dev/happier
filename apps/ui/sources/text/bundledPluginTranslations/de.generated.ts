@@ -4830,5 +4830,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "subAgentGuidance.settings.agents.claude.footer": "Agent-spezifisches Subagent-Verhalten bleibt Sache des Agent-Einstellungsbildschirms.",
   "subAgentGuidance.settings.agents.claude.openSubtitle": "Agent Teams und weiteres Claude-spezifisches Subagent-Verhalten verwalten.",
   "subAgentGuidance.settings.agents.claude.openTitle": "Claude-Subagent-Optionen",
-  "subAgentGuidance.settings.agents.claude.title": "Claude-Team-Agents"
+  "subAgentGuidance.settings.agents.claude.title": "Claude-Team-Agents",
+  "vercel.environment.configured": "Konfiguriert",
+  "vercel.environment.deployed": "Bereitgestellt",
+  "vercel.environment.loading": "Vercel-Projekt wird geladen",
+  "vercel.environment.provisioned": "Bereit zum Abschließen der Verknüpfung",
+  "vercel.environment.status": "Projektstatus",
+  "vercel.environment.unavailable": "Details zum Vercel-Projekt sind nicht verfügbar",
+  "vercel.environment.unknown": "Unbekannt",
+  "vercel.environment.unlinked": "Kein Vercel-Projekt verknüpft"
 });

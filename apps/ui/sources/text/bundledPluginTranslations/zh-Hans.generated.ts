@@ -4830,5 +4830,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "subAgentGuidance.settings.agents.claude.footer": "代理专属的子代理行为仍由代理设置页面管理。",
   "subAgentGuidance.settings.agents.claude.openSubtitle": "管理 Agent Teams 和其他 Claude 子代理专属行为。",
   "subAgentGuidance.settings.agents.claude.openTitle": "Claude 子代理选项",
-  "subAgentGuidance.settings.agents.claude.title": "Claude 团队代理"
+  "subAgentGuidance.settings.agents.claude.title": "Claude 团队代理",
+  "vercel.environment.configured": "已配置",
+  "vercel.environment.deployed": "已部署",
+  "vercel.environment.loading": "正在加载 Vercel 项目",
+  "vercel.environment.provisioned": "已准备好完成关联",
+  "vercel.environment.status": "项目状态",
+  "vercel.environment.unavailable": "Vercel 项目详情不可用",
+  "vercel.environment.unknown": "未知",
+  "vercel.environment.unlinked": "未关联 Vercel 项目"
 });

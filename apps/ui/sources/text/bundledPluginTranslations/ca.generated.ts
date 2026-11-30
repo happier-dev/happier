@@ -4830,5 +4830,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "subAgentGuidance.settings.agents.claude.footer": "La pantalla de configuració de l’agent continua gestionant el comportament específic dels seus subagents.",
   "subAgentGuidance.settings.agents.claude.openSubtitle": "Gestiona Agent Teams i altres comportaments específics dels subagents de Claude.",
   "subAgentGuidance.settings.agents.claude.openTitle": "Opcions dels subagents de Claude",
-  "subAgentGuidance.settings.agents.claude.title": "Agents d’equip de Claude"
+  "subAgentGuidance.settings.agents.claude.title": "Agents d’equip de Claude",
+  "vercel.environment.configured": "Configurat",
+  "vercel.environment.deployed": "Desplegat",
+  "vercel.environment.loading": "S'està carregant el projecte de Vercel",
+  "vercel.environment.provisioned": "Llest per acabar d'enllaçar",
+  "vercel.environment.status": "Estat del projecte",
+  "vercel.environment.unavailable": "Els detalls del projecte de Vercel no estan disponibles",
+  "vercel.environment.unknown": "Desconegut",
+  "vercel.environment.unlinked": "Cap projecte de Vercel enllaçat"
 });

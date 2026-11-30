@@ -4830,5 +4830,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "subAgentGuidance.settings.agents.claude.footer": "代理專屬的子代理行為仍由代理設定畫面管理。",
   "subAgentGuidance.settings.agents.claude.openSubtitle": "管理 Agent Teams 和其他 Claude 子代理專屬行為。",
   "subAgentGuidance.settings.agents.claude.openTitle": "Claude 子代理選項",
-  "subAgentGuidance.settings.agents.claude.title": "Claude 團隊代理"
+  "subAgentGuidance.settings.agents.claude.title": "Claude 團隊代理",
+  "vercel.environment.configured": "已設定",
+  "vercel.environment.deployed": "已部署",
+  "vercel.environment.loading": "正在載入 Vercel 專案",
+  "vercel.environment.provisioned": "已準備好完成連結",
+  "vercel.environment.status": "專案狀態",
+  "vercel.environment.unavailable": "無法取得 Vercel 專案詳細資訊",
+  "vercel.environment.unknown": "未知",
+  "vercel.environment.unlinked": "未連結 Vercel 專案"
 });
