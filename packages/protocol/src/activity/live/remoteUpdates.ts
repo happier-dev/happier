@@ -261,9 +261,11 @@ export type LocalActivityItemForm = Readonly<{
     verdictOwed: boolean;
   }>;
   triage?: Readonly<{
-    outstandingCount?: number;
-    blockingCount?: number;
+    outstanding?: number;
+    partial?: true;
     sourceLabel?: string;
+    headTitle?: string;
+    tailTitles?: readonly string[];
   }>;
   executionRun?: LocalActivityExecutionRunForm;
 }>;
@@ -324,7 +326,7 @@ export function projectLocalActivityItemForm(
   const { parent: _parent, ...executionMeasures } = executionRun ?? {};
   const showTitle = ceiling !== 'status_only';
   const { stepNames: _stepNames, ...workflowStructure } = workflow ?? {};
-  const { sourceLabel: _sourceLabel, ...triageStructure } = triage ?? {};
+  const { sourceLabel: _sourceLabel, headTitle: _headTitle, tailTitles: _tailTitles, ...triageStructure } = triage ?? {};
   return {
     ...(workflow && { workflow: showTitle ? workflow : workflowStructure }),
     ...(review && { review }),
@@ -341,16 +343,17 @@ function fitLocalActivityContent<T extends FittableActivityContent & LocalActivi
   if (fullForm) return fullForm;
   const workflow = content.item?.workflow;
   const triage = content.item?.triage;
+  const hasTriageLabels = triage?.sourceLabel || triage?.headTitle || triage?.tailTitles?.length;
   const childDetails = content.item?.executionRun;
   const hasOptionalDetail = content.executionRun?.children?.length || workflow?.stepNames
-    || triage?.sourceLabel || childDetails?.children?.length;
+    || hasTriageLabels || childDetails?.children?.length;
   const compact = hasOptionalDetail ? {
     ...content,
     ...(content.executionRun?.children?.length && { executionRun: { ...content.executionRun, children: undefined } }),
-    ...(content.item && (workflow?.stepNames || triage?.sourceLabel || childDetails?.children?.length) && { item: {
+    ...(content.item && (workflow?.stepNames || hasTriageLabels || childDetails?.children?.length) && { item: {
       ...content.item,
       ...(workflow?.stepNames && { workflow: { ...workflow, stepNames: undefined } }),
-      ...(triage?.sourceLabel && { triage: { ...triage, sourceLabel: undefined } }),
+      ...(hasTriageLabels && { triage: { ...triage, sourceLabel: undefined, headTitle: undefined, tailTitles: undefined } }),
       ...(childDetails?.children?.length && { executionRun: { ...childDetails, children: undefined } }),
     } }),
   } : content;

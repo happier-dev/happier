@@ -33,6 +33,17 @@ function projectWorkflowSteps(item: ActivitySurfaceItemViewModel): HomeWidgetTem
     };
 }
 
+function projectTriageQueue(item: ActivitySurfaceItemViewModel, since: number): HomeWidgetTemplateData | null {
+    const queue = item.triage;
+    if (queue?.outstanding === undefined) return null;
+    const titles = queue.headTitle === undefined ? [] : [queue.headTitle, ...(queue.tailTitles ?? [])];
+    return {
+        template: 'list',
+        count: queue.partial ? { atLeast: queue.outstanding, coverage: '' } : { exact: queue.outstanding },
+        rows: titles.map(title => ({ title, state: 'unknown', since })),
+    };
+}
+
 /** Adapt the same admitted Activity facts the islands and existing widget use. */
 export function projectHomeWidgetActivitySubjects(
     admission: ActivitySurfaceDeliveryAdmission,
@@ -71,12 +82,13 @@ export function projectHomeWidgetActivitySubjects(
         const state = projectHomeWidgetRowState(item.workStatus);
         const needsYou = candidate.template === 'needs_you'
             ? { since, question: item.subtitle ?? undefined } : undefined;
-        const data = kind.kind === 'workflow' ? projectWorkflowSteps(item) : null;
+        const data = kind.kind === 'workflow' ? projectWorkflowSteps(item)
+            : kind.kind === 'triage' ? projectTriageQueue(item, since) : null;
         result.push({
             ...kind, id: item.key, title: item.title, subtitle: item.workStatus.word, source: '',
             recency: asOf, state: 'ok', privacy: item.previewCeiling, unit: { kind: 'count' },
             window: { start: since, end: asOf, label: '' }, needsYou,
-            data: data ?? (kind.kind === 'workflow'
+            data: data ?? (kind.kind !== 'reviews'
                 ? { template: 'status', status: state, detail: item.workStatus.word, since }
                 : { template: 'list', count: { exact: 1 }, rows: [{
                     state, title: item.title, whisper: item.subtitle ?? undefined, since, needsYou: needsYou !== undefined,

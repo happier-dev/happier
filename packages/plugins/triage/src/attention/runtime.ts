@@ -11,6 +11,7 @@ import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributio
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { REVIEW_ACCOUNT_DATA_INSTANCE_V1, readOneReviewAttentionV1 } from '../reviews/source.js';
+import { buildTriageQueueNoticeActivity, readTriageAttentionQueue } from './queue.js';
 
 type Operation = NonNullable<TriageAdmittedSourceV1['operations']['readAttention']>;
 type Feed = {
@@ -21,7 +22,8 @@ type Feed = {
   cursor?: { v: 1; token: string };
 };
 
-async function followFeed(context: BackgroundServiceContext, instance: TriageConfiguredSourceInstanceV1, operation: Operation, feed: Feed) {
+async function followFeed(context: BackgroundServiceContext, instance: TriageConfiguredSourceInstanceV1, operation: Operation, feed: Feed,
+  readQueue: () => ReturnType<typeof readTriageAttentionQueue>) {
   const signal = feed.controller.signal;
   while (!signal.aborted) {
     const result = TriageReadAttentionResultV1Schema.parse(await context.services.actions.executeAdmittedTargetedOperation(operation, {
@@ -36,6 +38,8 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
       if (delay > 0) await sleepWithSignal(delay, signal);
       continue;
     }
+    const queue = result.items.some(item => !item.reviewAttention && item.noticeActivity?.kind !== 'review')
+      ? await readQueue() : undefined;
     const publishItem = (
       entryRef: { source: typeof instance.instance.source } & (typeof result.items)[number]['localRef'],
       item: (typeof result.items)[number],
@@ -46,7 +50,8 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
           clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention',
           title: item.title, type: item.type, resolved: item.resolved,
           ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
-          ...(item.noticeActivity ? { noticeActivity: item.noticeActivity } : {}),
+          ...(!item.reviewAttention && { noticeActivity: buildTriageQueueNoticeActivity(instance, queue, item.noticeActivity) }),
+          ...(item.reviewAttention && item.noticeActivity && { noticeActivity: item.noticeActivity }),
           page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) },
         },
       });
@@ -73,6 +78,9 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
   const feeds = new Map<string, Feed>();
   const stop = () => { for (const feed of feeds.values()) feed.controller.abort(); };
   const observation = context.services.targetedContributions.observeForSelf(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1, { onInvalidated: () => reconcile.trigger() });
+  let queueRead: ReturnType<typeof readTriageAttentionQueue> | undefined;
+  const readQueue = () => queueRead ??= readTriageAttentionQueue(context, options => observation.readCurrent(options))
+    .finally(() => { queueRead = undefined; });
   const reconcile = createCoalescedScheduler({
     onError: () => { if (!context.signal.aborted) context.services.logger.warn('Triage attention source discovery failed'); },
     drain: async () => {
@@ -113,7 +121,7 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
       for (const start of pendingStarts) {
         const controller = new AbortController();
         const feed: Feed = { revision: start.record.revision, occurrenceId: start.occurrenceId, controller, cursor: start.cursor };
-        feed.running = followFeed(context, start.record.value.configured, start.operation, feed).catch(() => {
+        feed.running = followFeed(context, start.record.value.configured, start.operation, feed, readQueue).catch(() => {
           if (!controller.signal.aborted) context.services.logger.warn('Triage attention feed stopped', { sourceInstanceId: start.id });
         }).finally(() => { feed.running = undefined; });
         feeds.set(start.id, feed);

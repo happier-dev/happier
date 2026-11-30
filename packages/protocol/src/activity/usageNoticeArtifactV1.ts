@@ -12,7 +12,7 @@ export { AccountNoticeRecoveryChoiceV1Schema, AccountNoticeRecoveryChoicesV1Sche
   AccountNoticeDismissInputV1Schema, AccountNoticeDismissResultV1Schema,
   type AccountNoticeRecoveryChoiceV1, type AccountNoticeDismissInputV1 } from './accountNoticeRecoveryV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../plugins/actions/protocolComposableSchema.js';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../plugins/actions/protocolComposableSchema.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
@@ -99,13 +99,15 @@ export type AccountNoticeInvestigationV1 = z.infer<typeof AccountNoticeInvestiga
 defineStoredReadProjection(AccountNoticeInvestigationV1Schema, () => AccountNoticeInvestigationV1Schema);
 export const AccountNoticeActivityV1ProtocolSchema = lazyDefinition(() => {
   const count = defineProtocolNumber({ integer: true, minimum: 0 }).optional();
+  const title = defineProtocolString({ minLength: 1 });
   return defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('review'),
       verdictOwed: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
       findingsBySeverity: ReviewFindingSeverityCountsProtocolSchema.optional(), blockingCount: count,
     }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('triage'), sourceLabel: defineProtocolString({ minLength: 1 }),
-      outstandingCount: count, blockingCount: count,
+    defineProtocolObject({ kind: defineProtocolLiteral('triage'), sourceLabel: title,
+      outstanding: count, partial: defineProtocolLiteral(true).optional(), headTitle: title.optional(),
+      tailTitles: defineProtocolArray(title, { maxItems: 2 }).optional(),
     }, { policy: 'closed' }),
   ]);
 });

@@ -72,6 +72,26 @@ it('fits dense local forms without losing progress, the held step, or the leadin
   expect(countLiveActivityContentBytes(encodeHappierFocusLiveActivityContent(fitted))).toBeLessThanOrEqual(4096);
 });
 
+it('keeps the Triage floor within the ActivityKit budget and exposes its titles from title-only', () => {
+  const queue = { outstanding: 400, partial: true, sourceLabel: 'Issues', headTitle: 'Head', tailTitles: ['Tail'] } as const;
+  expect(projectLocalActivityItemForm({ triage: queue }, 'status_only').triage).toEqual({ outstanding: 400, partial: true });
+  for (const ceiling of ['title_only', 'include_preview'] as const) {
+    expect(projectLocalActivityItemForm({ triage: queue }, ceiling).triage).toEqual(queue);
+  }
+
+  const longText = '😀"\\\n'.repeat(4096);
+  const item = { kind: 'account_notice', template: 'needs_you', openTarget: 'opaque-triage-target',
+    triage: { ...queue, headTitle: longText, tailTitles: [longText, longText] },
+  } satisfies LocalActivityItemDescriptor;
+  const otherItems = Array.from({ length: 301 }, () => ({ kind: 'account_notice', glyph: 'triage', form: 'status' } as const));
+  const fitted = projectLocalActivityItemContent({
+    item, title: longText, subtitle: longText, previewText: null, statusText: longText, otherItems,
+  });
+  expect(fitted?.item.triage).toMatchObject({ outstanding: 400, partial: true });
+  expect(fitted?.otherItems[0]).toEqual(otherItems[0]);
+  expect(countLiveActivityContentBytes(encodeHappierFocusLiveActivityContent(fitted))).toBeLessThanOrEqual(4096);
+});
+
 it('preserves local activity item identity and counts within the actual ActivityKit byte limit', () => {
   const interactionTarget = 'open-activity-item:' + 'a'.repeat(64);
   const item = { kind: 'workflow_run', template: 'progress', openTarget: interactionTarget,

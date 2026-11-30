@@ -32,13 +32,11 @@ export function buildAccountNoticeActivityItem(
     const review = activity?.kind === 'review' ? {
         verdictOwed: activity.verdictOwed, findingsBySeverity: activity.findingsBySeverity, blockingCount: activity.blockingCount,
     } : header.reviewAttention ? { verdictOwed: header.reviewAttention.requestedVerdict } : undefined;
-    const triage = activity?.kind === 'triage' ? {
-        sourceLabel: activity.sourceLabel, outstandingCount: activity.outstandingCount, blockingCount: activity.blockingCount,
-    } : undefined;
+    const { kind: _kind, ...triage } = activity?.kind === 'triage' ? activity : { kind: undefined };
     return {
         // A requested Review verdict is a Review; every other Triage notice is a Triage entry.
         kind: 'item', glyph: review ? 'review' : 'triage', scope, subject: { kind: 'account_notice', artifactId: artifact.id, pluginId: source.pluginId, itemId: source.itemId },
-        ...(review && { review }), ...(triage && { triage }),
+        ...(review && { review }), ...(activity?.kind === 'triage' && { triage }),
         sourceKey, occurrenceKey: artifact.id, activityInstanceKey: activityItemInstanceKey(scope, sourceKey),
         meaningfulActivityAt: artifact.updatedAt, active: true, hasAttention: needsYou,
         sinceMs: row.createdAt,

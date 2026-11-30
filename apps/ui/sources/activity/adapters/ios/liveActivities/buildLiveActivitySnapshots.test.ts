@@ -12,6 +12,8 @@ import { buildAccountNoticeActivityItem } from '@/activity/source/buildAccountNo
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { readInboxArtifactEntry } from '@/sync/domains/artifacts/inboxArtifacts';
 import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol';
+import { projectHomeWidgetActivitySubjects } from '../widgets/homeWidgetActivitySubjects';
+import { projectHomeWidgetSnapshot } from '../widgets/homeWidgetData';
 
 import { resolveIosActivitySurfacePolicies } from '../runtime/resolveIosActivitySurfacePolicies';
 import {
@@ -104,7 +106,8 @@ describe('buildLiveActivitySnapshots', () => {
                     ...(glyph === 'review' && { reviewAttention: { requestedVerdict: true, subjectKind: 'comparison' } }),
                     noticeActivity: glyph === 'review'
                         ? { kind: 'review', findingsBySeverity: { blocker: 1, low: 2 }, blockingCount: 1, verdictOwed: true }
-                        : { kind: 'triage', sourceLabel: 'Project issues' },
+                        : { kind: 'triage', sourceLabel: 'Project issues', outstanding: 4, partial: true,
+                            headTitle: 'First task', tailTitles: ['Second task'] },
                 },
             });
             const entry = readInboxArtifactEntry({ ...artifact, createdAt: sinceMs, updatedAt: nowMs });
@@ -115,8 +118,19 @@ describe('buildLiveActivitySnapshots', () => {
             if (glyph === 'review') {
                 expect(live?.item?.review).toEqual({ findingsBySeverity: { blocker: 1, low: 2 }, blockingCount: 1, verdictOwed: true });
             } else {
-                expect(item.triage?.sourceLabel).toBe('Project issues');
-                expect(live?.item?.triage).not.toHaveProperty('sourceLabel');
+                expect(item.triage).toEqual({ sourceLabel: 'Project issues', outstanding: 4, partial: true,
+                    headTitle: 'First task', tailTitles: ['Second task'] });
+                expect(live?.item?.triage).toEqual({ outstanding: 4, partial: true });
+                for (const privacy of ['status_only', 'title_only', 'include_preview'] as const) {
+                    const [subject] = projectHomeWidgetActivitySubjects({
+                        items: [item], candidates: [], fingerprint: '', privacyModeFor: () => privacy,
+                    }, new Map([[scope.serverId, scope]]), policy);
+                    expect(subject?.kind).toBe('triage');
+                    expect(projectHomeWidgetSnapshot(subject!, false).data).toMatchObject({
+                        template: 'list', count: { atLeast: 4 },
+                        rows: privacy === 'status_only' ? [] : [{ title: 'First task' }, { title: 'Second task' }],
+                    });
+                }
             }
             expect(live).not.toHaveProperty('item.progress');
             expect(JSON.stringify(live)).not.toContain('private-item');

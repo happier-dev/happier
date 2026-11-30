@@ -9,6 +9,8 @@ import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollecti
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { REVIEW_ACCOUNT_DATA_INSTANCE_V1 } from '../reviews/source.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../internalTasks/contribution.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/identity.js';
 
 function createDeferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -20,7 +22,7 @@ function createDeferred<T = void>() {
 type Notice = Parameters<PluginInvocationContext['services']['notifications']['send']>[0];
 
 describe('registered Triage attention producer', () => {
-  it('uses provider cadence, stable notice identity across invocations, exact detail, and never resolves on failure', async () => {
+  it.each([false, true])('publishes the viewer queue (partial: %s) with stable notice identity, provider cadence and exact detail', async (partial) => {
     vi.useFakeTimers();
     const fixture = createTriageSourceV1Fixture();
     const { control, watchableCollections } = createTestkitCorpusCollections();
@@ -28,6 +30,22 @@ describe('registered Triage attention producer', () => {
       instanceTag: `a${'0'.repeat(42)}`, sourceQualifiedId: 'happier.example.source/example-forge',
       lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: fixture.configuredInstance,
     }));
+    const entry = fixture.getResult;
+    if (entry.kind !== 'present') throw new Error('Expected a present fixture');
+    const scanEntry = (entryId: string, title: string, createdAtMs: number,
+      involvement: typeof entry.viewer.involvement = ['assignee'],
+      presentation: typeof entry.snapshot.state.presentation = 'active',
+      kindId = 'issue') => ({
+      ...entry, localRef: { ...entry.localRef, kindId, entryId },
+      viewer: { involvement }, snapshot: { ...entry.snapshot, title, createdAtMs, state: { presentation, nativeLabel: presentation } },
+    });
+    const observations = [
+      scanEntry('11', 'First task', 6), scanEntry('12', 'Second task', 5),
+      scanEntry('13', 'Third task', 4), scanEntry('14', 'Fourth task', 3),
+      scanEntry('15', 'Authored only', 7, ['author']),
+      scanEntry('16', 'Already done', 8, ['assignee'], 'resolved'),
+      scanEntry('17', 'Not a task', 9, ['assignee'], 'active', 'pull-request'),
+    ];
     const notices: Notice[] = [];
     let reads = 0;
     let terminal = false;
@@ -42,18 +60,30 @@ describe('registered Triage attention producer', () => {
           events: { host: { subscribe: () => ({ dispose() {} }) } },
           storage: { account: { collection: () => watchableCollections.sourceInstances } },
           targetedContributions: { observeForSelf: () => ({
-            readCurrent: async () => ({ contributions: [{ descriptor: fixture.descriptor,
+            readCurrent: async () => ({ contributions: [{
+              descriptor: { ...fixture.descriptor,
+                kinds: fixture.descriptor.kinds.map(kind => kind.id === 'issue' ? { ...kind, task: true } : kind) },
               contributor: { pluginId: fixture.configuredInstance.instance.source.pluginId,
                 contributionId: fixture.configuredInstance.instance.source.localId },
-              operations: { readAttention: { role: 'readAttention' } },
+              operations: { readAttention: { role: 'readAttention' }, scan: { role: 'scan' } },
+            }, {
+              descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+              contributor: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, contributionId: INTERNAL_TASK_SOURCE_V1.localId },
+              operations: {},
             }] }), dispose() {},
           }) },
-          actions: { executeAdmittedTargetedOperation: async () => {
-            reads += 1;
-            return failed ? { kind: 'failed', failure: { class: 'transient', code: 'source_offline' } }
-              : { kind: 'page', items: [{ localRef: fixture.getInput.localRef, reason: 'reviewRequested',
-                type: 'decision', title: 'Review this pull request', resolved: terminal }], nextPage: false, pollIntervalMs: 90_000 };
-          } },
+          actions: {
+            execute: async () => ({ status: 'ok', scope: { serverId: 'home', accountId: 'account' },
+              todos: [], undoneOrder: [], completedOrder: [] }),
+            executeAdmittedTargetedOperation: async (operation: { role: string }) => {
+              if (operation.role === 'scan') return { kind: 'complete', observations,
+                evidence: partial ? { kind: 'partial', reason: 'provider_truncated' } : { kind: 'walkFinished' } };
+              reads += 1;
+              return failed ? { kind: 'failed', failure: { class: 'transient', code: 'source_offline' } }
+                : { kind: 'page', items: [{ localRef: fixture.getInput.localRef, reason: 'reviewRequested',
+                  type: 'decision', title: 'Review this pull request', resolved: terminal }], nextPage: false, pollIntervalMs: 90_000 };
+            },
+          },
           notifications: { send: async (notice: Notice) => { notices.push(notice); return { deliveries: [], replayed: false }; } },
           logger: { warn() {} },
         },
@@ -72,6 +102,11 @@ describe('registered Triage attention producer', () => {
       expect(notices).toHaveLength(1);
       expect(notices[0]).toMatchObject({ type: 'decision', resolved: false,
         page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(fixture.detailInput.observation.entryRef) } });
+      expect(notices[0]?.noticeActivity).toMatchObject({ kind: 'triage', outstanding: 4,
+        headTitle: 'First task', tailTitles: ['Second task', 'Third task'] });
+      expect(notices[0]?.noticeActivity).not.toHaveProperty('blockingCount');
+      if (partial) expect(notices[0]?.noticeActivity).toHaveProperty('partial', true);
+      else expect(notices[0]?.noticeActivity).not.toHaveProperty('partial');
       await vi.advanceTimersByTimeAsync(89_999);
       expect(reads).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
@@ -184,6 +219,7 @@ describe('attention parallel fan-out', () => {
     const gates = new Map<string, ReturnType<typeof createDeferred>>();
     const startedTitles: string[] = [];
     const settledTitles: string[] = [];
+    const distinctStarted = createDeferred();
     const kit = await createPluginTestkit({ manifest: TRIAGE_PLUGIN.manifest, module: TRIAGE_PLUGIN });
     const refA = { ...fixture.getInput.localRef, entryId: 'entry-a' };
     const refB = { ...fixture.getInput.localRef, entryId: 'entry-b' };
@@ -227,6 +263,7 @@ describe('attention parallel fan-out', () => {
             startedTitles.push(notice.title);
             const gate = createDeferred();
             gates.set(notice.title, gate);
+            if (notice.title === 'C-open') distinctStarted.resolve();
             await gate.promise;
             settledTitles.push(notice.title);
             return { deliveries: [], replayed: false };
@@ -239,7 +276,7 @@ describe('attention parallel fan-out', () => {
     if (!runner) throw new Error('Missing real attention registration');
     const running = runner(context);
     try {
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await distinctStarted.promise;
       // Distinct entries A, B, C must all start concurrently before any settles,
       // while the second transition for A waits for A-open to settle.
       expect(startedTitles).toEqual(['A-open', 'B-open', 'C-open']);

@@ -561,7 +561,9 @@ export async function listTriageEntries(
  * of its own.
  */
 export function createTriageListEntriesDeps(
-    context: TriageDataActionContext,
+    context: Pick<TriageDataActionContext, 'signal' | 'requestId'> & Readonly<{
+        services: Pick<TriageDataActionContext['services'], 'storage' | 'targetedContributions' | 'actions'>;
+    }>,
     lens?: Readonly<{ taskOnly?: boolean }>,
 ): TriageListEntriesDepsV1 {
     return {
