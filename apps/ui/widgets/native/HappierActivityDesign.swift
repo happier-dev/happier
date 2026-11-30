@@ -184,8 +184,8 @@ enum ActivityItemGlyph: String {
     self = glyph
   }
 
-  /// The template asset of the glyph the desktop notch draws for each kind (Phosphor's tree structure, eye and pull
-  /// request; `activityItemGlyphIcon.ts` owns the choice), so an item reads the same on every surface.
+  /// The template asset of the glyph the desktop notch draws for each kind, in the default icon family
+  /// (`activityItemGlyphIcon.ts` owns the choice), so an item reads the same on every surface.
   var assetName: String { "item-glyph-\(rawValue)" }
 
   /// The kind's name, for a status-only surface that has no title to show.
@@ -261,7 +261,7 @@ struct ActivityMark: View {
     ZStack(alignment: .bottomTrailing) {
       Group {
         if let itemGlyph {
-          // The notch's own Phosphor drawing, in the agent marks' box and ink, so the column reads as one set.
+          // The notch's own drawing, in the agent marks' box and ink, so the column reads as one set.
           Image(itemGlyph.assetName)
             .renderingMode(.template)
             .resizable()

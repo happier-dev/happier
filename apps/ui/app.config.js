@@ -33,7 +33,7 @@ function normalizeVariantOverride(raw) {
 
 // Live Activity identity marks: one template asset per Agent plugin's canonical agent-mark.svg,
 // keyed by the plugin (Agent) id the snapshot's identity.assetKey carries, plus the notch's
-// Phosphor glyph for each item kind (activityItemGlyphIcon.ts), keyed by the snapshot's item.glyph.
+// glyph for each item kind (activityItemGlyphIcon.ts), keyed by the snapshot's item.glyph.
 function resolveLiveActivityAgentMarkAssets() {
     const pluginsDir = path.join(__dirname, '../../packages/plugins');
     const assets = {};
