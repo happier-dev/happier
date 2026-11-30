@@ -8,7 +8,7 @@ import { projectPluginRegistrySources } from './pluginRegistrySources';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { registrySourceRevision } from './registrySourceRevision';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { readCurrentAppShellPluginUiProjection, subscribeCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { readCurrentAppShellPluginUiProjection, readCurrentAppShellRegistrySourcesPending, subscribeCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 
 const noSubscription = () => () => {};
 
@@ -20,6 +20,11 @@ export function useRegistrySourceRevision(enabled = true, sourceIds?: readonly s
 /** Lists acquire additions as a new selection, retaining unchanged source pages while it settles. */
 export function useRegistryListSourceSelection(kind: RegistryKindV1 | undefined, enabled = true, sourceIds?: readonly string[], scope?: ServerAccountScope) {
     return useRegistrySourceSelection(enabled, sourceIds, kind, scope);
+}
+
+/** The exact Action acquires its Account row. Only an unanswered plugin source can hold the read here. */
+export function useRegistryItemSourceSelection(kind: RegistryKindV1, enabled: boolean, sourceIds: readonly string[], scope?: ServerAccountScope) {
+    return useRegistrySourceSelection(enabled, sourceIds, kind, scope, { waitForAccountRow: false });
 }
 
 /** A selected listing consumes its configured descriptor without acquiring the source-list catalog. */
@@ -39,12 +44,18 @@ export function useRegistrySourceDescriptor(sourceId: string, enabled = true): R
     return React.useMemo(() => (JSON.parse(selection) as RegistrySourceDescriptorV1[])[0], [selection]);
 }
 
-export function useRegistrySourceSelection(enabled: boolean, sourceIds?: readonly string[], kind?: RegistryKindV1, scope?: ServerAccountScope) {
+function useRegistrySourceSelection(enabled: boolean, sourceIds?: readonly string[], kind?: RegistryKindV1, scope?: ServerAccountScope,
+    { waitForAccountRow = true }: { waitForAccountRow?: boolean } = {}) {
     const presented = useLayoutPresentationActive();
     const active = enabled && presented;
     // A Machine still owing its registry sources may carry the only source of this kind (Deploy an app's starters),
     // so an empty selection waits for it; one that answered them, or failed, no longer may. A known catalog never waits.
-    const pluginsResolving = useAppShellPluginUiProjection(value => value.registrySourcesPending === true, active);
+    const activePluginsResolving = useAppShellPluginUiProjection(value => value.registrySourcesPending === true, active && scope === undefined);
+    const readScopedPluginsPending = React.useCallback(() => scope ? readCurrentAppShellRegistrySourcesPending({ scope, declarationsOnly: true }) : false,
+        [scope?.serverId, scope?.accountId]);
+    const scopedPluginsResolving = React.useSyncExternalStore(scope && active ? subscribeCommittedAppShellPluginUiProjection : noSubscription,
+        readScopedPluginsPending, readScopedPluginsPending);
+    const pluginsResolving = scope === undefined ? activePluginsResolving : scopedPluginsResolving;
     const activeSources = useAppShellPluginUiProjection(value => scope === undefined ? value.pluginUiProjection?.registrySourcesById : undefined, active);
     const readSources = React.useCallback(() => scope ? readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true })?.registrySourcesById : undefined,
         [scope?.serverId, scope?.accountId]);
@@ -59,14 +70,14 @@ export function useRegistrySourceSelection(enabled: boolean, sourceIds?: readonl
     const select = React.useCallback((snapshot: PromptLibraryCatalogValueSnapshot<'registry-sources'>) => {
         // Partial plugin membership cannot veto known catalogs; each admitted source reports its own failure.
         const { sources, matching, resolving } = selectRegistrySources({ record: snapshot.value,
-            recordLoading: snapshot.value === null && snapshot.status === 'loading', pluginSources, pluginsResolving, kind, selectedIds });
+            recordLoading: waitForAccountRow && snapshot.value === null && snapshot.status === 'loading', pluginSources, pluginsResolving, kind, selectedIds });
         const fingerprint = (ids: readonly string[] | undefined) => ids === undefined
             ? JSON.stringify([snapshot.revision, pluginSources]) : registrySourceRevision(sources, ids);
         const matchingIds = matching.map(source => source.id);
         const consumedIds = kind === undefined ? selectedIds : matchingIds;
         const titles = kind === undefined ? [] : matching.map(source => [source.id, source.title]);
         return JSON.stringify([fingerprint(consumedIds), fingerprint(priorIds), consumedIds ?? null, resolving, titles]);
-    }, [selectedIds, priorIds, pluginSources, kind, pluginsResolving]);
+    }, [selectedIds, priorIds, pluginSources, kind, pluginsResolving, waitForAccountRow]);
     const selection = usePromptLibraryCatalogSelection('registry-sources', select, scope, { enabled: active, rowOnly: true });
     const [fingerprint, priorFingerprint, consumedIds, resolving, titles] = React.useMemo(
         () => JSON.parse(selection) as [string, string, string[] | null, boolean, [string, string][]], [selection]);
