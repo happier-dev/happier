@@ -49,10 +49,37 @@ it('projects a followed Workflow hold and opens its committed invocation', () =>
     const overview = buildActivityOverviewFromSource({ source, nowMs: 1_000 });
     expect(overview.items).toEqual([expect.objectContaining({
         scope, subject: { kind: 'workflow_run', runId: 'run-a' },
-        template: 'needs_you', openTarget: {
+        template: 'needs_you', subtitle: 'Review step', openTarget: {
             kind: 'workflow_run', serverId: scope.serverId, id: 'run-a', invocationId: summary.heldStep?.invocationId,
         },
     })]);
+});
+
+it('uses the sole observed running Workflow step name for the activity preview', () => {
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    const summary = createWorkflowRunSummaryFixture({
+        id: 'run-a',
+        stepProgress: {
+            completed: 1,
+            total: 2,
+            destinations: [{
+                sourceKey: 'source-a', blockId: 'step-a', name: 'Compile', sessionIds: [],
+                observation: { recordId: '018f9427-ce27-4182-8f02-941f590b88ef', sequence: '1',
+                    attempt: '1', contentRevision: '1', lifecycle: 'completed' },
+            }, {
+                sourceKey: 'source-a', blockId: 'step-b', name: 'Run checks', sessionIds: [],
+                observation: { recordId: '018f9427-ce27-4182-8f02-941f590b88ff', sequence: '2',
+                    attempt: '1', contentRevision: '1', lifecycle: 'running' },
+            }],
+        },
+    });
+    const source: ActivityAttentionSource = {
+        ...createSource({ sessions: [] }),
+        audienceScopes: new Map([[scope.serverId, scope]]),
+        nonSession: { scope, workflowRuns: [{ id: summary.id, updatedAt: 950, metadata: null, summary }] },
+    };
+    const overview = buildActivityOverviewFromSource({ source, nowMs: 1_000 });
+    expect(overview.items).toMatchObject([{ subtitle: 'Run checks', progress: { completed: 1, total: 2 } }]);
 });
 
 it('keeps a Triage update quiet and retires a resolved notice', () => {

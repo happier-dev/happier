@@ -1,6 +1,7 @@
 import { readSessionAwarenessPresentationRankV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { followDeliveryMuteScopeKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import type { OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import type { WorkflowRunStepProgressV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveInboxItemPageRoute, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { isTerminalWorkflowRunState, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
@@ -14,6 +15,16 @@ import type { ActivityAttentionItem } from '../attention/activityAttentionTypes'
 import { activityItemInstanceKey } from './activityItemInstanceKey';
 
 export type ActivityWorkflowRunRow = Pick<WorkflowRunRow, 'id' | 'metadata' | 'summary' | 'updatedAt'>;
+
+function readSingleRunningStepName(progress: WorkflowRunStepProgressV1 | null | undefined): string | null {
+    let runningStepName: string | undefined;
+    for (const destination of progress?.destinations ?? []) {
+        if (destination.observation?.lifecycle !== 'running') continue;
+        if (runningStepName !== undefined) return null;
+        runningStepName = destination.name?.trim() ?? '';
+    }
+    return runningStepName || null;
+}
 
 export function buildWorkflowActivityItem(
     row: ActivityWorkflowRunRow,
@@ -48,7 +59,9 @@ export function buildWorkflowActivityItem(
         workStatus: hold ? { ...workStatus, attentionType: holdType } : { ...workStatus, attentionType: 'update' },
         attentionState, priority: readSessionAwarenessPresentationRankV1(attentionState),
         title: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row.metadata), summary.state),
-        subtitle: hold?.label ?? (active && progress ? describeWorkflowRunProgress(summary.stepProgress) : null),
+        subtitle: hold?.label ?? (active && progress
+            ? readSingleRunningStepName(summary.stepProgress) ?? describeWorkflowRunProgress(summary.stepProgress)
+            : null),
         openTarget, openRoute: resolveInboxItemPageRoute(openTarget),
         template: hold ? 'needs_you' : active && progress ? 'progress' : 'status',
         ...(progress ? { progress } : {}),
