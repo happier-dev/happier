@@ -19093,6 +19093,83 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
         } finally { await screen.unmount(); }
     });
 
+    it('defers loading a daemonProjection React Native artifact while establishing until its live occurrence selection settles', async () => {
+        const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const scope = pluginSurfaceAccountLifetime.value!.scope;
+        await primeCrossPathArtifact();
+        const hostApiMethods: PluginUiHostMethodV1[] = ['context', 'executeAction'];
+        const { model, placement, targetFixture } = await projectPlacementFromBinding(bindingDeclaration({
+            id: 'daemon-establishing-page', container: 'appPage', target: { kind: 'app' },
+        }), { hostApiMethods });
+        const machineId = 'machine_1';
+        const serverIdentityId = 'srv_server_dash_1';
+        const pluginId = placement.pluginId;
+        const bundleId = 'reactNativeBundle:acme.browser:native-panel';
+        const origin = mountedExecutionOrigin(pluginId, machineId, 'materialization-cross-path-current', serverIdentityId);
+        const requiredPlacement = { ...placement, renderer: { ...placement.renderer, requiredHostMethods: hostApiMethods } };
+        const daemonBundle = {
+            ...model.reactNativeBundlesById[bundleId]!,
+            generatedV2: true,
+            artifactSelectionOwner: 'daemonProjection' as const,
+        };
+        const machineProjection = {
+            phase: 'current' as const, interactionEnabled: true, machineId, serverId: scope.serverId, serverIdentityId,
+            selectableExecutionOrigins: [origin], projection: {
+                ...model,
+                surfacePlacementsById: { [placement.id]: requiredPlacement },
+                reactNativeBundlesById: { [bundleId]: daemonBundle },
+                installedPackagesById: {
+                    ...model.installedPackagesById,
+                    [pluginId]: {
+                        ...model.installedPackagesById[pluginId]!,
+                        executionOrigin: origin,
+                        sourceCustody: targetFixture.mountedTarget.sourceCustody,
+                        declaresContributionPoints: false,
+                        declaresDaemonActions: true,
+                    },
+                },
+            },
+        };
+        const currentProjection = unionPluginUiProjections([machineProjection], new Map([[pluginId, origin]])).pluginUiProjection!;
+        const warmCacheEstablishing = unionPluginUiProjections([{
+            ...machineProjection,
+            phase: 'establishing',
+            interactionEnabled: false,
+            projection: { ...machineProjection.projection, actionsById: {} },
+        }]).pluginUiProjection!;
+        const priorTargets = storage.getState().settings.machineAdministrationTargetsLocalV1;
+        onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
+            machineAdministrationTargetsLocalV1: priorTargets } }));
+        storage.setState({ settings: { ...storage.getState().settings,
+            machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(priorTargets, pluginId, origin) } });
+        const backend = { backendId: 'commonJs' as const, available: true, loadInstalledBundle: async () => () => null };
+        const render = (projection: typeof currentProjection) => <AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: projection, pluginBrowserProjection: null, phase: projection === warmCacheEstablishing ? 'establishing' : 'current',
+            interactionEnabled: projection !== warmCacheEstablishing,
+            machineId: null, serverId: scope.serverId, platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
+            reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+        }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[placement.id]!}
+            pluginUiProjection={projection} platform="web" reactNativeLoaderBackend={backend} /></AppShellPluginUiProjectionValueProvider>;
+        reactNativeSurfaceProps.length = 0;
+        const screen = await renderScreen(render(warmCacheEstablishing));
+        try {
+            await vi.waitFor(() => expect(reactNativeSurfaceProps.length, surfaceFixtureDiagnostics(screen, pluginId)).toBeGreaterThan(0));
+            const establishingSurface = reactNativeSurfaceProps.at(-1) as { load?: unknown; renderContext: RenderContext };
+            expect(establishingSurface.renderContext.surface.machineConnectionPending).toBe(true);
+            expect(establishingSurface.load).toBeUndefined();
+
+            await screen.update(render(currentProjection));
+            await vi.waitFor(() => {
+                const latest = reactNativeSurfaceProps.at(-1) as { load?: unknown; renderContext: RenderContext };
+                expect(latest.renderContext.surface.machineConnectionPending).toBe(false);
+                expect(typeof latest.load).toBe('function');
+            });
+        } finally { await screen.unmount(); }
+    });
+
     async function createApprovalPageFixture(requireApproval = true) {
         const { createHomeGovernanceHarness } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const homes = createHomeGovernanceHarness();

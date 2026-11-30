@@ -647,6 +647,21 @@ describe('plugin surface execution requirement', () => {
                 declaredExecution: { daemonActions: false, contributionPoints: true } } } },
             surface: { renderer: { ...surface.renderer, requiredHostMethods: ['context'] } } })).toBe(true);
     });
+    it('recognizes daemon-projected declaresDaemonActions when actionsById is stripped (warm cache)', () => {
+        const surface = { renderer: { kind: 'reactNative', contributionId: 'tickets', requiredHostMethods: ['context', 'executeAction'] } };
+        const installed = { id: 'fixture.other-external-tickets', displayName: 'Other Tickets', enabled: true,
+            source: { kind: 'localPath', locator: '/tmp/other-tickets' },
+            declaresContributionPoints: false,
+            declaresDaemonActions: true } satisfies PluginUiInstalledPackageProjection;
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { [installed.id]: installed } };
+        expect(readPluginSurfaceMachineDemand({ pluginId: installed.id, projection, surface })).toBe('actions');
+        expect(isPluginSurfaceMachineBound({ pluginId: installed.id, projection, surface })).toBe(true);
+        expect(readPluginSurfaceMachineDemand({
+            pluginId: installed.id,
+            projection: { ...projection, installedPackagesById: { [installed.id]: { ...installed, declaresDaemonActions: false } } },
+            surface,
+        })).toBe('none');
+    });
     it('tells a surface that reads its own data on a Machine from one bound only by its plugin\'s Actions or contributed sources', () => {
         // Triage's My tasks: Account Actions and contributed task sources; its plugin also has daemon Actions.
         const surface = { renderer: { kind: 'hostedHtml', contributionId: 'tasks', requiredHostMethods: ['executeAction', 'openSurface'] } };

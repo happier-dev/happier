@@ -586,15 +586,23 @@ function buildInstalledPackagesById(params: Readonly<{
     const metadataByPluginId = collectPluginContributionMetadata(params.registry);
     const brandAssetsByPluginId = params.brandAssetsByPluginId ?? {};
     const pointPluginIds = new Set((params.registry.pluginContributionPoints ?? []).map((point) => point.pluginId));
+    const daemonActionPluginIds = new Set(params.registry.actions
+        .filter((action) => {
+            if (!action.pluginId) return false;
+            const execution = PluginActionDeclaredExecutionV2Schema.safeParse(action.definition.execution);
+            return execution.success && execution.data.target === 'daemon';
+        })
+        .map((action) => action.pluginId!));
     const executionTargetsByPluginId = new Map((params.registry.pluginDeclarations ?? [])
         .filter((plugin) => plugin.manifest.executionTarget !== undefined)
         .map((plugin) => [plugin.pluginId, plugin.manifest.executionTarget!]));
     // The current occurrence's custody and whether it declares contribution
-    // points, so a mount of a plugin without points needs no targeted read.
+    // points or daemon actions, so lightweight consumers can gate targeted
+    // reads and Machine demand without full action/point catalogs.
     const readOccurrenceFacts = (
         pluginId: string,
         occurrenceId: string | undefined,
-    ): Pick<PluginProjectionInstalledPackageV2, 'sourceCustody' | 'declaresContributionPoints' | 'executionOrigin'> => {
+    ): Pick<PluginProjectionInstalledPackageV2, 'sourceCustody' | 'declaresContributionPoints' | 'declaresDaemonActions' | 'executionOrigin'> => {
         if (!occurrenceId) return {};
         const current = params.pluginFinalPolicyCurrentRuntimesById?.get(pluginId);
         const parsedOrigin = PluginMachineExecutionOriginV1Schema.safeParse(params.pluginExecutionOriginsByPluginId?.[pluginId]);
@@ -602,7 +610,11 @@ function buildInstalledPackagesById(params: Readonly<{
             ? Object.freeze(parsedOrigin.data) : undefined;
         return {
             ...(current?.occurrenceId === occurrenceId
-                ? { sourceCustody: current.sourceCustody, declaresContributionPoints: pointPluginIds.has(pluginId) }
+                ? {
+                    sourceCustody: current.sourceCustody,
+                    declaresContributionPoints: pointPluginIds.has(pluginId),
+                    declaresDaemonActions: daemonActionPluginIds.has(pluginId),
+                }
                 : {}),
             ...(executionOrigin ? { executionOrigin } : {}),
         };

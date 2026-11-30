@@ -4137,7 +4137,15 @@ function PluginSurfaceHostMount(props: Readonly<(
         // on web, iOS, and Android. Tests may inject the same backend contract.
         const effectiveReactNativeLoaderBackend =
             props.reactNativeLoaderBackend ?? resolveDefaultReactNativeLoaderBackend();
-        const installedArtifactLoad = runtime?.decision.state === 'load'
+        // A daemon-projected artifact cannot resolve a selection until its live
+        // daemon occurrence finishes establishing; withholding the loader while
+        // connecting lets PluginReactNativeSurface hold its loading placeholder
+        // instead of failing immediately with artifact_not_current.
+        const daemonProjectionPending = contribution?.artifactSelectionOwner === 'daemonProjection'
+            && !daemonProjectionSelection
+            && (machineConnectionPending || pluginExecution.loading);
+        const installedArtifactLoad = !daemonProjectionPending
+            && runtime?.decision.state === 'load'
             && runtime.loadPolicy?.source === 'installedArtifact'
             && cacheIdentity
             && generatedArtifactAdmissionSatisfied

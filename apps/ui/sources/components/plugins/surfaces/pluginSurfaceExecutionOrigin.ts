@@ -87,6 +87,7 @@ export function readPluginSurfaceMachineDemand(params: PluginSurfaceMachineDeman
     const installed = params.projection?.installedPackagesById[params.pluginId];
     const actions = Object.values(params.projection?.actionsById ?? {});
     const runsDaemonActions = (methods.includes('executeAction') && (installed?.declaredExecution?.daemonActions === true
+        || installed?.declaresDaemonActions === true
         || actions.some(action => action.pluginId === params.pluginId && action.execution.target === 'daemon')))
         || (Array.isArray(params.surface.headerActions) && params.surface.headerActions.some(action => {
             const command = record(record(action)?.command);

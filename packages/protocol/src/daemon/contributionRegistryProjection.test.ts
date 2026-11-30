@@ -2664,6 +2664,29 @@ describe('daemon contribution registry projection (wire)', () => {
     }).success).toBe(false);
   });
 
+  it('parses declaresDaemonActions boolean on installed-package projections when present', () => {
+    const base = {
+      id: 'acme.plugin',
+      displayName: 'Acme Plugin',
+      version: '1.2.3',
+      enabled: true,
+      source: { kind: 'path', locator: '/tmp/acme' },
+    } as const;
+
+    expect(PluginProjectionInstalledPackageV2Schema.parse({
+      ...base,
+      declaresDaemonActions: true,
+    })).toMatchObject({ id: 'acme.plugin', declaresDaemonActions: true });
+    expect(PluginProjectionInstalledPackageV2Schema.parse({
+      ...base,
+      declaresDaemonActions: false,
+    })).toMatchObject({ id: 'acme.plugin', declaresDaemonActions: false });
+    expect(PluginProjectionInstalledPackageV2Schema.safeParse({
+      ...base,
+      declaresDaemonActions: 'yes',
+    }).success).toBe(false);
+  });
+
   it('parses v2 plugin projection descriptors without executable handler internals', () => {
     expect(typeof PluginProjectionV2Schema?.parse).toBe('function');
     expect((protocol as { PluginProjectedHookV2Schema?: unknown }).PluginProjectedHookV2Schema).toBeUndefined();

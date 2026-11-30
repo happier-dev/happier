@@ -1207,12 +1207,13 @@ export const PluginProjectionInstalledPackageV2Schema = lazyZodSchema(() => z.st
   occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
   /**
    * The current occurrence's source custody and whether it declares
-   * contribution points. A mount of a plugin without points needs no
-   * targeted read: its targeted-contribution snapshot is empty by definition.
+   * contribution points or daemon-targeted actions, so lightweight and
+   * warm-cached projections can determine Machine demand without full registries.
    */
   sourceCustody: zMini.optional(PluginSourceCustodyV1Schema),
   executionOrigin: zMini.optional(PluginMachineExecutionOriginV1Schema),
   declaresContributionPoints: z.optional(z.boolean()),
+  declaresDaemonActions: z.optional(z.boolean()),
   executionTarget: zMini.optional(PluginExecutionTargetV2Schema),
   brand: z.optional(PluginProjectionBrandAssetV2Schema),
 }).check(z.superRefine((entry, context) => {

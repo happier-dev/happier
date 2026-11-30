@@ -496,6 +496,96 @@ describe('buildPluginProjectionV2', () => {
         // mount asks the daemon instead of assuming an empty snapshot.
         const metadataOnly = buildPluginProjectionV2({ registry, generation: 1 });
         expect(metadataOnly.installedPackagesById[plain]).not.toHaveProperty('declaresContributionPoints');
+        expect(metadataOnly.installedPackagesById[plain]).not.toHaveProperty('declaresDaemonActions');
+    });
+
+    it('projects declaresDaemonActions for current occurrences independently of client-only actions and actionsById hydration', () => {
+        const daemonPlugin = 'acme.daemon-tickets';
+        const clientOnlyPlugin = 'acme.client-only';
+        const occurrenceIds = { [daemonPlugin]: 'occ-daemon', [clientOnlyPlugin]: 'occ-client' };
+        const custody = { kind: 'development', registeredRootId: 'root-actions' } as const;
+        const current = (pluginId: string): PluginFinalPolicyCurrentRuntime => ({
+            pluginId,
+            occurrenceId: occurrenceIds[pluginId as keyof typeof occurrenceIds]!,
+            applied: true,
+            sourceCustody: custody,
+        });
+        const registry: ResolvedContributionRegistry = {
+            ...createEmptyResolvedContributionRegistry(),
+            occurrenceIdsByPluginId: occurrenceIds,
+            actions: [{
+                provenance: 'external',
+                source: { kind: 'path' },
+                pluginId: daemonPlugin,
+                definition: {
+                    kindVersion: 1,
+                    id: 'list-tickets',
+                    title: 'List tickets',
+                    description: null,
+                    safety: 'safe',
+                    placements: [],
+                    slash: null,
+                    bindings: null,
+                    examples: null,
+                    surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false, plugin: false },
+                    inputHints: null,
+                    inputSchema: {},
+                    execution: { target: 'daemon' },
+                    scopes: ['global'],
+                    contributionSurfaces: ['ui'],
+                    placementBindings: [],
+                    dangerLevel: 'safe',
+                },
+            }, {
+                provenance: 'external',
+                source: { kind: 'path' },
+                pluginId: clientOnlyPlugin,
+                definition: {
+                    kindVersion: 1,
+                    id: 'open-client-panel',
+                    title: 'Open client panel',
+                    description: null,
+                    safety: 'safe',
+                    placements: [],
+                    slash: null,
+                    bindings: null,
+                    examples: null,
+                    surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false, plugin: false },
+                    inputHints: null,
+                    inputSchema: {},
+                    execution: { target: 'client', client: { artifactId: 'client-ui', exportName: 'activate' }, platforms: ['web'] },
+                    scopes: ['global'],
+                    contributionSurfaces: ['ui'],
+                    placementBindings: [],
+                    dangerLevel: 'safe',
+                },
+            }],
+        };
+
+        const projection = buildPluginProjectionV2({
+            registry,
+            generation: 2,
+            pluginFinalPolicyCurrentRuntimesById: new Map([
+                [daemonPlugin, current(daemonPlugin)],
+                [clientOnlyPlugin, current(clientOnlyPlugin)],
+            ]),
+        });
+
+        expect(projection.installedPackagesById[daemonPlugin]).toMatchObject({
+            occurrenceId: occurrenceIds[daemonPlugin],
+            sourceCustody: custody,
+            declaresDaemonActions: true,
+        });
+        expect(projection.installedPackagesById[clientOnlyPlugin]).toMatchObject({
+            occurrenceId: occurrenceIds[clientOnlyPlugin],
+            sourceCustody: custody,
+            declaresDaemonActions: false,
+        });
+        expect(PluginProjectionV2Schema.safeParse(projection).success).toBe(true);
+
+        const metadataOnly = buildPluginProjectionV2({ registry, generation: 2 });
+        expect(metadataOnly.installedPackagesById[daemonPlugin]).not.toHaveProperty('declaresDaemonActions');
+        expect(metadataOnly.installedPackagesById[clientOnlyPlugin]).not.toHaveProperty('declaresDaemonActions');
     });
 
     it('projects canonical exact action danger and localized confirmation metadata', () => {
