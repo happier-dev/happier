@@ -21,6 +21,7 @@ import { readTriageSelectedObservationV1 } from '../window/selectedObservation.j
 import { useTriageListWindow } from '../window/useTriageListWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
 import type { TriageTaskFieldChoicesV1 } from '@happier-dev/triage-protocol/v1';
+import { createTriageTaskDraftCrumbSlotV1, TriageTaskDraftCrumbSlotContext } from './taskDraftCrumb.js';
 import { TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1, TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1, TRIAGE_TASK_PROPERTIES_TEST_ID_V1, TriageCreateTaskFields, TriageEditTaskScope, TriageTaskControlsPlacementContext, TriageTaskRowStatusControl, useTriageTaskCommit } from './taskFields.js';
 import { TriageDetailStory } from '@happier-dev/triage-sources/ui';
 import { TriageEntryActionControls } from '../header/entryActionControls.js';
@@ -561,6 +562,32 @@ it('holds Create until there is a title and keeps a rarer property behind the pi
   expect(saved.map(write => write.fields)).toEqual([{ title: 'Bucket usage by the Account time zone' }]);
 });
 
+// Delta check 29 (e): a pushed (phone) New task keeps the pushed-page pattern. Its band names the page ("New task"),
+// the destination is a chip in the body with no crumb arrow, and nothing is published to the pane band's crumb.
+it.each([false, true])('places the New task destination in the band beside the list and in the body when pushed (pushed: %s)', async (pushed) => {
+  const source = createTriageSourceV1Fixture();
+  const slot = createTriageTaskDraftCrumbSlotV1();
+  let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-create-crumb', mountNonce: `crumb-${pushed}` },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageTaskDraftCrumbSlotContext.Provider value={slot}>
+        <TriageCreateTaskFields pushed={pushed} sources={[{ sourceInstanceId: source.configuredInstance.instance.sourceInstanceId,
+          configured: source.configuredInstance, displayLabel: 'Engineering' }]} sourcesLoaded sourcesUnavailableReason={null}
+          onApplied={async () => undefined} onClose={() => undefined} />
+      </TriageTaskDraftCrumbSlotContext.Provider>),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions: targetedTaskSource(source.configuredInstance.instance.source, 'issue', 'create',
+        false, ['title', 'body']) }),
+      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      handlers: { executeAction: () => ({ kind: 'refused', reason: 'unavailable' }) },
+    });
+  });
+  mounted.push(fixture);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  const inBody = document.querySelector(`[data-testid="${TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1}"]`) !== null;
+  expect({ published: slot.read() !== null, inBody }).toEqual(pushed ? { published: false, inBody: true } : { published: true, inBody: false });
+});
+
 async function mountAssigneeDraft(options: Readonly<{ internal: boolean;
   directory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null }>) {
   const configured = options.internal ? INTERNAL_TASK_SOURCE_RECORD_V1.value.configured : createTriageSourceV1Fixture().configuredInstance;
@@ -788,7 +815,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             {task.controls}
             <TriageEntryActionControls target={{ kind: 'entry', sectionId: 'open', entryRef,
               sourceInstanceId: observation.sourceInstanceId }} actions={[]} workflowSubject="issue" viewerIsAuthor={false}
-              reviewPreparation="unsupported" leading={task.status} onAction={() => undefined} />
+              reviewPreparation="unsupported" leading={<>{task.status}{task.properties}</>} onAction={() => undefined} />
             {options.reading ? null : <TriageDetailStory kind="report"><Text value="The checkout stays disabled." /></TriageDetailStory>}
           </> : <>{task.status}{task.properties}{task.controls}<TriageTaskStory task={task} notes={null} renderAgentStep={() => null} /></>}
         </TriageEditTaskScope>;
@@ -840,15 +867,17 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
     rereads: () => rereads, reads: () => reads, entryRef };
 }
 
-it('keeps a tabbed story\'s properties out of the header while the detail still reads, so the tabs never move (N17)', async () => {
-  const properties = () => document.querySelectorAll(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}"]`).length;
-  // Once the read settled with nothing claiming them, the properties stand above the story's place.
-  await mountEditor({ fields: ['assigneeIds'], values: { assigneeIds: ['ada'] }, storyPlacement: true });
-  await vi.waitFor(() => expect(properties()).toBe(1));
+// N17 stays true with delta check 29: a tabbed story's properties are its action row's pills, from first paint and
+// while the detail still reads, never a block inserted above the tabs when the read lands.
+it('keeps a tabbed story\'s properties on its action row while the detail still reads, so the tabs never move (N17)', async () => {
+  const properties = () => [...document.querySelectorAll<HTMLElement>(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}"]`)];
   const reading = await mountEditor({ fields: ['assigneeIds'], values: { assigneeIds: ['ada'] }, storyPlacement: true, reading: true });
   await vi.waitFor(() => expect(reading.reads()).toBeGreaterThan(0));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
-  expect(properties()).toBe(1);
+  expect(properties()).toHaveLength(1);
+  // On the row with the verbs, not above the story.
+  const verbs = document.querySelector('[data-testid="triage-action-row-verbs"]');
+  expect(verbs?.parentElement?.contains(properties()[0]!)).toBe(true);
 });
 
 it('picks assignees from the source directory once the source declares one, committing the chosen set', async () => {
@@ -1253,7 +1282,8 @@ it('checks the task\'s current status in its workflow menu, and choosing it agai
   expect(transitioned).toHaveLength(0);
 });
 
-it('leads a PRs & Issues issue with its work: properties in the report, the status change last in ⋯', async () => {
+// Delta check 29 (cut 68): PRs & Issues details wear the same property pills on the action row as Tasks.
+it('leads a PRs & Issues issue with its work: properties as the action row\'s pills, the status change last in ⋯', async () => {
   const transitions = [
     { id: 'reopen', label: 'Open', state: { presentation: 'active', nativeLabel: 'Open' } },
     { id: 'close', label: 'Closed', state: { presentation: 'resolved', nativeLabel: 'Closed', completionReason: 'completed' } },
@@ -1262,11 +1292,12 @@ it('leads a PRs & Issues issue with its work: properties in the report, the stat
     fields: ['assigneeIds', 'labelIds'], values: { assigneeIds: [], labelIds: ['docs'] } });
   // No status control before the work: the row's own control is gone, its change is a row of ⋯.
   await expect(fixture.queryByRole('button', { name: 'Change status, Open' })).resolves.toBeUndefined();
-  // The properties are facts of the report: drawn once, inside its first step, and still edited in place.
+  // The properties are the action row's pills, drawn once, before the work, and still edited in place.
   const properties = document.querySelectorAll('[data-testid="triage-task-properties"]');
   expect(properties).toHaveLength(1);
   const report = [...document.querySelectorAll<HTMLElement>('*')].find(node => node.childElementCount === 0 && node.textContent === 'The report');
-  expect(report!.compareDocumentPosition(properties[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(report!.compareDocumentPosition(properties[0]!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+  expect(document.querySelector('[data-testid="triage-task-properties.labelIds"]'), 'pills, not label rows').toBeNull();
   await expect(fixture.getByRole('button', { name: 'Labels, docs' })).resolves.toBeDefined();
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More actions' })); });
   const closed = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(node => node.textContent?.includes('Closed'));

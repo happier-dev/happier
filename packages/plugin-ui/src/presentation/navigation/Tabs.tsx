@@ -601,7 +601,11 @@ export function HappierTabs(props: Readonly<{
           reversing the row preserves its visual placement. Strip-only hosts
           keep their existing order because the destination lives elsewhere. */}
       {trailingBeforeTabs ? props.trailing : null}
-      <View style={props.trailing === undefined ? undefined : { flex: 1, minWidth: 0 }}>
+      {/* A page strip puts its first tab's label, not its fill, on the content edge (polish-1130 §2): the strip
+          stands one tab padding into the leading gutter, the way a plain button's label keeps a text edge. The offset
+          is visual only, so the strip's measured room does not change. */}
+      <View style={[props.trailing === undefined ? undefined : { flex: 1, minWidth: 0 },
+        pageStrip ? { position: 'relative', [rtl ? 'right' : 'left']: -plain.paddingHorizontalPx } : undefined]}>
       <HappierScrollArea horizontal testID={`${props.testID ?? 'tabs'}:viewport`} scrollerRef={stripScroller}
         onScroll={recordStripScroll} scrollEventThrottle={32}
         onLayout={(event) => { reportStrip('viewport', event.nativeEvent.layout.width); }}>

@@ -331,7 +331,7 @@ export function DetailPage(props: DetailPageProps): ReactElement {
  */
 export type PushedDetailHeaderPlacementInternal = 'band' | 'story' | 'backOnly';
 
-export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title' | 'subtitle' | 'leading' | 'subtitleLeading' | 'subtitleAttention' | 'actions' | 'onClose' | 'testID'>
+export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title' | 'subtitle' | 'leading' | 'subtitleLeading' | 'subtitleAttention' | 'titlePresentation' | 'actions' | 'onClose' | 'testID'>
   & {
     placement?: PushedDetailHeaderPlacementInternal;
     /** The page the way back returns to, by name ("‹ PRs & Issues"); without it the way back is the Back glyph. */
@@ -366,7 +366,12 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   // When the route draws Back instead, the route already has the actions.
   const localBackActions = !backInBand && placement !== 'story' && chrome?.largeTitle === true
     ? chrome.renderNavigationActions?.(null, 'page') : null;
-  const back = (style?: HappierStyleProp, textEdge: 'start' | null = null) => <View style={[style, localBackActions == null ? null : {
+  // Where this header draws its own way back, the item's quiet controls (pin, open at the source) share that row
+  // (lab polish-1130 phone push bar): the title row keeps only the mark and the name, and the facts run from the
+  // mark's edge under both. Where the navigation draws the way back, they stay on the title's line.
+  const actionsInBackRow = !backInBand && props.actions != null;
+  const backRowActions = actionsInBackRow || localBackActions != null;
+  const back = (style?: HappierStyleProp, textEdge: 'start' | null = null) => <View style={[style, !backRowActions ? null : {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexGrow: 1,
   }]}><HappierTextActionEdgeContext.Provider value={textEdge}>{backLabel === undefined ? <IconButton
     icon={<Icon name="back" tone="secondary" />}
@@ -375,7 +380,8 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
     {...backTestID}
   /> : <Button variant="plain" size="small" singleLine icon={<Icon name="back" tone="secondary" />} title={backLabel}
     onPress={props.onClose} {...backTestID} />}</HappierTextActionEdgeContext.Provider>
-    {localBackActions == null ? null : <View style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx }}>
+    {!backRowActions ? null : <View style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx }}>
+      {actionsInBackRow ? props.actions : null}
       {localBackActions}
     </View>}
   </View>;
@@ -406,8 +412,9 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
             ...(typeof props.subtitle === 'string' ? [props.subtitle] : props.subtitle).map((text, index) => (
               index === 0 ? { key: 'subtitle', text, icon: props.subtitleLeading } : { key: `subtitle:${index}`, text })),
           ] })}
-        {...(props.leading === undefined ? {} : { leading: props.leading })}
-        actions={props.actions}
+        // A crumb title leads with a control only beside the list (the pane's band); the pushed page names itself.
+        {...(props.leading === undefined || props.titlePresentation === 'crumb' ? {} : { leading: props.leading, ...(actionsInBackRow ? { markSpan: 'title' as const } : {}) })}
+        {...(actionsInBackRow ? {} : { actions: props.actions })}
         // A detail's actions are its item's own quiet controls (pin, open at the source): they hang from the title's
         // first line, as in the details pane's band, instead of wrapping onto a row of their own on a phone.
         actionsLayout="hang"

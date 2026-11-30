@@ -2701,7 +2701,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     </TriageTaskControlsPlacementContext.Provider>
   );
   const renderDetailContent = (key: string, { headerHosted, pushed }: CollectionDetailRenderContext): React.ReactNode => key === TRIAGE_TASK_DRAFT_KEY_V1
-    ? <TriageCreateTaskFields key={props.createDraftId ?? localTaskDraft?.input.draftId ?? 'task-draft'}
+    ? <TriageCreateTaskFields key={props.createDraftId ?? localTaskDraft?.input.draftId ?? 'task-draft'} pushed={pushed}
       draftId={props.createDraftId ?? localTaskDraft?.input.draftId} sources={configuredSources.sources}
       sourcesLoaded={configuredSources.loaded} sourcesUnavailableReason={configuredSources.unavailableReason}
       sourceSnapshot={window.snapshot}

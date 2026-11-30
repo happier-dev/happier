@@ -279,6 +279,8 @@ export function TriageCreateTaskFields(props: Readonly<{
   onClose(): void;
   /** The source created the task: the draft becomes that task's detail in place. */
   onCreated?(created: Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: TriageSourceInstanceIdV1 }>): void;
+  /** The draft is the page (a phone): its band names the page, and the destination is a chip leading the draft. */
+  pushed?: boolean;
 }>): React.ReactElement {
   const context = useSurfaceContext();
   const host = usePluginHostApi();
@@ -617,6 +619,9 @@ export function TriageCreateTaskFields(props: Readonly<{
   const placeName = [chosen.family, ...(chosen.family === chosen.source.displayLabel || chosen.place !== undefined ? [] : [chosen.source.displayLabel]),
     ...(chosen.place === undefined ? [] : [chosen.place.label]), ...(narrower === undefined ? [] : [narrower.label])].join(' · ');
   const placeLocked = settled;
+  // Beside the list the destination is the first crumb of the pane's band ("Happier tasks ▾ › New task"); pushed
+  // (a phone) the band names the page, and the destination is a chip leading the draft, with no crumb arrow.
+  const destinationInBand = crumbSlot !== null && props.pushed !== true;
   const menuGroups = [...new Set([...choices.map(choice => choice.group), ...(narrowerPlaces.length === 0 ? [] : [chosen.group])])];
   // Where it goes is a crumb that opens the places, by source, anchored to it (polish-1130 §4): the pane's band says
   // "[mark] Happier tasks ▾ › New task" and the draft stays where it is. A place the source must narrow first opens
@@ -624,8 +629,11 @@ export function TriageCreateTaskFields(props: Readonly<{
   const destination = (
     <Row gap="xsmall" align="center">
       <Menu open={placeOpen && !placeLocked} onOpenChange={next => { setPlaceQuery(''); setPlaceOpen(next && !placeLocked); }}
-        disabled={placeLocked} trigger={placeName} triggerDisclosure triggerTextVariant="label"
-        triggerContent={<Row gap="xsmall" align="center">{mark(chosen)}<Text variant="label" value={placeName} numberOfLines={1} /></Row>}
+        disabled={placeLocked} trigger={placeName}
+        {...(destinationInBand
+          ? { triggerDisclosure: true, triggerTextVariant: 'label' as const,
+            triggerContent: <Row gap="xsmall" align="center">{mark(chosen)}<Text variant="label" value={placeName} numberOfLines={1} /></Row> }
+          : { triggerAppearance: 'control' as const, triggerMark: mark(chosen) })}
         triggerAccessibilityLabel={text('plugins.triage.tasks.where.changeNamed', 'Where: {place}. Change', { place: placeName })}
         testID={TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1}
         groups={menuGroups.map(group => ({ id: group, accessibilityLabel: group,
@@ -653,12 +661,10 @@ export function TriageCreateTaskFields(props: Readonly<{
           }
           choose(next);
         }} />
-      <Icon name="forward" size="small" tone="secondary" />
+      {destinationInBand ? <Icon name="forward" size="small" tone="secondary" /> : null}
     </Row>
   );
-  // Hosted, the crumb leads the pane's band; elsewhere it leads the draft itself.
-  const destinationInBand = crumbSlot !== null;
-  crumb.current = destination;
+  crumb.current = destinationInBand ? destination : null;
   // Status, Assignee, Labels and Due date are pills on one row, the same pills a task's detail wears; Parent and
   // Blocked by wait behind ⋯ and join the row once one is set or chosen there.
   // Parent and Blocked by wait behind the pills' ⋯ until set, chosen there in one step (polish-1130 follow-up c).
@@ -964,14 +970,12 @@ export function TriageEditTaskScope(props: Readonly<{
       ? projectTriageTaskBlockersV1({ blockedBy: snapshot.relations?.blockedBy ?? [], candidates, text }) : null;
   const subTasks = snapshot.relations?.children;
   const childEntries = (subTasks?.entries ?? []).map(ref => projectTriageTaskRelationEntryV1(ref, candidates, text));
-  // One property list, placed by the detail: pills on the action row (the header placement), or rows in the story's
-  // first step (the story placement). The same pickers and commits either way.
-  const propertyList = (presentation: 'rows' | 'pills') => properties.length === 0 ? null : <PropertyList items={properties} disabled={disabled}
-    presentation={presentation} accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
-  const listInControls = storyPlacement;
-  const controls = editing || (workflow.form === null && (!listInControls || properties.length === 0) && !readFailed && write.result === null) ? null : <Stack gap="medium">
+  // One property list, as pills on the entry's action row in every placement (Tasks and PRs & Issues alike, delta
+  // check 29): the same pickers and commits wherever the detail is opened from.
+  const propertyPills = properties.length === 0 ? null : <PropertyList items={properties} disabled={disabled}
+    presentation="pills" accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
+  const controls = editing || (workflow.form === null && !readFailed && write.result === null) ? null : <Stack gap="medium">
     {workflow.form}
-    {listInControls ? propertyList('rows') : null}
     {valuesNotice}
     <TaskWriteNotice result={write.result} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure} checking={write.checking} onCheckAgain={checkAgain}
       context={{ sourceName: descriptor?.displayName, operation: 'edit', target: write.progress }}
@@ -1021,10 +1025,10 @@ export function TriageEditTaskScope(props: Readonly<{
   const complete = completeTransition === undefined ? null
     : { label: completeTransition.label, action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       controller: workflow.control(completeTransition), disabled: statusDisabled };
-  if (!storyPlacement) return place({ status, properties: propertyList('pills'), controls, relations, edit, form, complete }, null, null);
+  if (!storyPlacement) return place({ status, properties: propertyPills, controls, relations, edit, form, complete }, null, null);
   const statusInMore = transitions.length === 0 ? null : { label: transitionLabel, items: statusMenu.items,
     radioGroups: statusMenu.radioGroups, disabled: statusDisabled, onSelect: selectStatus };
-  return place({ status: null, properties: null, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, complete },
+  return place({ status: null, properties: propertyPills, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, complete },
     { facts: controls, claim: claimFacts }, statusInMore);
 }
 
