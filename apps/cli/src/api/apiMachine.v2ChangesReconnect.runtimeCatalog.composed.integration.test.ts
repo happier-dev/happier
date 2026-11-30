@@ -3448,8 +3448,10 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 })));
                 const assertAudience = async (before: Awaited<ReturnType<typeof checkpoints>>) => {
                     for (const account of before) {
-                        expect(await db.accountChange.findMany({ where: { accountId: account.accountId, entityId: 'teams', cursor: { gt: account.cursor } } }),
-                            `newer Team fact for ${account.accountId === departed.id ? 'departed broker custodian' : 'current member'}`).not.toEqual([]);
+                        const rows = await db.accountChange.findMany({ where: { accountId: account.accountId,
+                            kind: 'account', cursor: { gt: account.cursor } }, select: { entityId: true } });
+                        expect(rows).toEqual([{ entityId: account.accountId === custodian.id
+                            ? `connected-service-source:${service.pluginId}/${service.localId}` : 'connected-services-source' }]);
                     }
                 };
                 homeDomainAction.mockClear(); passes.length = 0; retained.mockClear();

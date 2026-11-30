@@ -28,6 +28,21 @@ describe('Connected Services Account changes', () => {
       .toBeNull();
   });
 
+  it('coalesces shared source changes separately while preserving service scope', () => {
+    const personal = buildConnectedServicesAccountChangeV1(ref);
+    const source = buildConnectedServicesAccountChangeV1(ref, { sharedSource: true });
+    const recipient = buildConnectedServicesAccountChangeV1(undefined, { sharedSource: true });
+    expect(source.entityId).not.toBe(personal.entityId);
+    expect(recipient.entityId).not.toBe(buildConnectedServicesAccountChangeV1().entityId);
+    for (const [fact, scope] of [[source, { scope: 'service', ref }], [recipient, { scope: 'all' }]] as const) {
+      expect(readConnectedServicesAccountChangeV1(fact)).toEqual({ ...scope, sharedSource: true });
+      expect(readConnectedServicesAccountChangeV1({ kind: fact.kind, entityId: fact.entityId }))
+        .toEqual({ ...scope, sharedSource: true });
+    }
+    expect(readConnectedServicesAccountChangeV1({ ...source, hint: { ...source.hint, connectedServiceRef: { ...ref, localId: 'other' } } }))
+      .toBeNull();
+  });
+
   it('rejects mismatched identities, malformed routing hints and unrelated entities', () => {
     const change = buildConnectedServicesAccountChangeV1(ref);
     for (const invalid of [

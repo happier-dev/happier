@@ -7913,7 +7913,7 @@ export class ApiMachineClient {
                 // Keep Home-owned facts explicit even when material authority also
                 // changed: direct delivery consumes those facts independently of
                 // its snapshot subscription, while retained checks consume `all`.
-                if (hasTeamChange) facts.push('teams');
+                if (hasTeamChange || connectedServicesChanges.some(change => change.sharedSource === true)) facts.push('teams');
                 if (hasTeamCredentialMaterialChange) facts.push('team-credential-material');
                 if (hasConnectedServicesChange) facts.push('connected-services');
                 if (!facts.includes('all')) {

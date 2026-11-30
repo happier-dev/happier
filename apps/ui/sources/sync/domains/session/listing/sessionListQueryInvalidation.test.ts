@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+    buildConnectedServicesAccountChangeV1,
+    HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
+} from '@happier-dev/protocol/changes';
 
 import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
+import { planSyncActionsFromChanges, plannedChangesAffectSessionListQuery } from '@/sync/runtime/orchestration/changesPlanner';
 
+import { createSessionListQueryHomeController } from './sessionListQueryController';
 import {
     invalidateSessionListQueryHome,
     resolveSessionListQueryInvalidationForAccountChange,
@@ -100,5 +107,61 @@ describe('filtered-list Account-change invalidation', () => {
         publishHomeAccountChange('home-a', ['session-1'], { feedPageConsumed: true, sessionListQueryAffects: true });
         expect(invalidate).toHaveBeenCalledTimes(1);
         dispose();
+    });
+
+    it('uses zero Session-list requests for successive service and unknown Account pages', async () => {
+        const fetchPage = vi.fn(async () => ({
+            sessionIds: [], nextCursor: null, hasNext: false, attentionNextCursor: null,
+            attentionHasNext: false, current: true, source: 'v2' as const,
+        }));
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage });
+        const dispose = subscribeSessionListQueryHomeInvalidation(() => new Map([['home-a', controller]]));
+        try {
+            await controller.update({ selected: true, online: true, supported: true, query: {
+                v: 1, storage: 'active', scope: 'my_work', includeInactive: true, attention: 'any',
+                audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+            } });
+            expect(controller.getSnapshot().phase).toBe('ready');
+            expect(fetchPage).toHaveBeenCalledTimes(1);
+            fetchPage.mockClear();
+
+            const publishPage = (cursor: number, change: { kind: 'account'; entityId: string; hint?: unknown }) => {
+                const plan = planSyncActionsFromChanges([{ ...change, cursor, changedAt: cursor }]);
+                publishHomeAccountChange('home-a', [change.entityId], {
+                    feedPageConsumed: true, changeKinds: ['account'],
+                    sessionListQueryAffects: plannedChangesAffectSessionListQuery(plan),
+                });
+                return plan;
+            };
+            for (let cursor = 1; cursor <= 3; cursor++) {
+                const change = { kind: 'account' as const, entityId: `future-account-row-${cursor}`, hint: null };
+                for (const source of ['socket', 'catch-up-pending'] as const) {
+                    publishHomeAccountChangeWake('home-a', {
+                        t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId],
+                    }, source);
+                }
+                expect(publishPage(cursor * 2 - 1, change).invalidate).toMatchObject({
+                    settings: true, profile: true, sessions: false,
+                });
+                const service = buildConnectedServicesAccountChangeV1(
+                    { pluginId: 'acme.accounts', localId: 'api-key' }, { sharedSource: true },
+                );
+                publishHomeAccountChangeWake('home-a', {
+                    t: 'account-change', changeKinds: ['account'], entityIds: [service.entityId],
+                }, 'socket');
+                expect(publishPage(cursor * 2, service).invalidate).toMatchObject({
+                    savedSecretResources: true, sessions: false,
+                });
+            }
+            expect(fetchPage).toHaveBeenCalledTimes(0);
+
+            for (const [index, entityId] of [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1].entries()) {
+                publishPage(7 + index, { kind: 'account', entityId, hint: null });
+                await vi.waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(index + 1));
+            }
+        } finally {
+            dispose();
+            controller.dispose();
+        }
     });
 });

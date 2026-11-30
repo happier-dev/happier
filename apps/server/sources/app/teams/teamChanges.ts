@@ -242,22 +242,22 @@ export async function readAccountTeamMembershipsChangeAudienceInTx(
 export type AccountCredentialSourceChange = 'source' | 'credential_rotation';
 
 /**
- * Invalidates Team credential projections whose readiness depends on a source
- * Account's Connected Account or Pool state. Source mutation stays owned by the
- * connected-service repository; this owner only expands its current resource
- * references into the ordinary Team-change audience. A source write cannot
- * change Team membership, so Discussion audiences are left alone.
+ * Resolves the current readers of the affected credential sources. The
+ * Connected Account publisher uses the same service fact for these readers
+ * and the custodian. A source write cannot change Team membership.
  */
-export async function publishAccountCredentialSourceTeamsChangedInTx(
+export async function readAccountCredentialSourceWakeRecipientsInTx(
     tx: Tx,
-    input: Readonly<{ accountId: string; service?: QualifiedConnectedAccountServiceRef; change?: AccountCredentialSourceChange }>,
-): Promise<number> {
-    const teamIds = await readAccountCredentialSourceTeamIdsInTx(tx, input.accountId, input.service, input.change ?? 'source');
-    return await publishTeamsChangedInTx(tx, {
-        teamIds,
-        // Departed custodians retain their source administration projection.
-        additionalAccountIds: [input.accountId],
-    }, { discussions: 'unchanged' });
+    input: Readonly<{ accountId: string; service?: QualifiedConnectedAccountServiceRef; change: AccountCredentialSourceChange }>,
+): Promise<readonly string[]> {
+    const teamIds = await readAccountCredentialSourceTeamIdsInTx(tx, input.accountId, input.service, input.change);
+    if (!teamIds.length) return [];
+    const audience = { teamIds, additionalAccountIds: [input.accountId] };
+    const recipients = await readTeamsChangedAudienceInTx(tx, audience);
+    beforeAccountChangePublication(tx, recipients, async () => {
+        assertAccountChangePublicationAudienceInTx(tx, await readTeamsChangedAudienceInTx(tx, audience));
+    });
+    return recipients;
 }
 
 async function readAccountCredentialSourceTeamIdsInTx(

@@ -569,11 +569,17 @@ describe('planSyncActionsFromChanges', () => {
         const profileId = buildProfilePhysicalKey('changed-profile');
         expect(publishHomeAccountChangeForRouting('home', [profileId], { source: 'socket', changeKinds: ['account'] }))
             .toMatchObject({ entityIds: [profileId], accountSettingsAffects: false, profileCatalogAffects: true });
-        for (const entityId of ['self', 'future-account-key', TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
-            buildConnectedServicesAccountChangeV1().entityId, 'home-governance']) {
+        for (const entityId of ['self', TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, 'home-governance']) {
             const wake = publishHomeAccountChangeForRouting('home', [entityId], { source: 'socket', changeKinds: ['account'] });
             expect(wake).toMatchObject({ accountSettingsAffects: true, workflowTriggersAffect: true });
             expect(wake).not.toHaveProperty('changeKinds');
+        }
+        for (const [entityId, accountSettingsAffects] of [
+            ['future-account-key', true], [buildConnectedServicesAccountChangeV1().entityId, false],
+        ] as const) {
+            expect(publishHomeAccountChangeForRouting('home', [entityId], { source: 'socket', changeKinds: ['account'] }))
+                .toMatchObject({ entityIds: [entityId], changeKinds: ['account'], accountSettingsAffects,
+                    sessionListQueryAffects: false, workflowTriggersAffect: true });
         }
         const mixed = publishHomeAccountChangeForRouting('home', [CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, 'discussion-one'], {
             source: 'socket', changeKinds: ['account', 'discussion'],
@@ -717,11 +723,12 @@ describe('planSyncActionsFromChanges', () => {
         const team = buildChange({ cursor: 2, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
         const mixed = planSyncActionsFromChanges([buildChange({ cursor: 1, ...service }), team]);
         expect(plannedChangesAffectSessionListQuery(mixed)).toBe(true);
-        for (const entityId of [team.entityId, 'future-account-row']) {
-            expect(publishHomeAccountChangeWake('home', {
-                t: 'account-change', changeKinds: ['account'], entityIds: [service.entityId, entityId],
-            }, 'socket').sessionListQueryAffects).toBeUndefined();
-        }
+        expect(publishHomeAccountChangeWake('home', {
+            t: 'account-change', changeKinds: ['account'], entityIds: [service.entityId, team.entityId],
+        }, 'socket').sessionListQueryAffects).toBeUndefined();
+        expect(publishHomeAccountChangeWake('home', {
+            t: 'account-change', changeKinds: ['account'], entityIds: [service.entityId, 'future-account-row'],
+        }, 'socket')).toMatchObject({ sessionListQueryAffects: false, accountSettingsAffects: true });
         const settings = planSyncActionsFromChanges([buildChange({
             cursor: 5, kind: 'account', entityId: 'self', hint: { settingsVersion: 8 },
         })]);

@@ -248,7 +248,11 @@ selections keep the facet rule: the change planner names the inputs the hints ca
 move (attention always, metadata for metadata versions, liveness for activity
 hints), and a fully read corpus re-reads only if it selects one of them. A row
 without a current viewer projection keeps the conservative re-read. Focused-Home
-Machine rows never re-read a Session list.
+Machine rows and Connected Service credential-source changes leave Session lists
+current. An addressed Account row with an unrecognized entity uses the
+Account projection recovery. Team membership, Home authority and legacy
+Account currentness still trigger Session-list recovery when they can change
+qualified membership.
 
 In 0.3 development, a focused client ignores a Session-only advisory wake when
 every named Session already applied that exact Account cursor and the wake

@@ -559,15 +559,12 @@ export function publishHomeAccountChangeForRouting(
     const accountWakePlan = (details?.source === 'catch-up-pending' || details?.source === 'socket') && otherAccountEntityIds
         ? planSyncActionsFromChanges(otherAccountEntityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })))
         : null;
-    // Generic self/unknown keys need both incumbent readers. Authority changes
-    // also retain the coarse wake that withdraws Session-record access; the
-    // planner's access/list decisions must exclude those before narrowing.
+    // An addressed Account row uses the planner's recovery for the projections
+    // it can affect. Session and Account access changes keep the broad wake.
     const accountSessionListUnaffected = accountWakePlan !== null
         && accountWakePlan.unsupportedChanges.length === 0
-        && !(accountWakePlan.invalidate.settings && accountWakePlan.invalidate.profile)
         && plannedChangesAffectSessionListQuery(accountWakePlan) === false;
-    const scopedAccountPlan = accountSessionListUnaffected && !accountWakePlan.invalidate.savedSecretResources
-        ? accountWakePlan : null;
+    const scopedAccountPlan = accountSessionListUnaffected ? accountWakePlan : null;
     // Known non-Account domains can exclude unrelated catalogs by kind. Reuse
     // the planner with conservative missing hints rather than widening every
     // Session publication into a Profile/Settings/Workflow refresh.
@@ -656,8 +653,6 @@ export function publishHomeAccountChangeForRouting(
         ...(details?.sessionAccessAffects === false ? { sessionAccessAffects: false as const } : {}),
         ...(details?.sessionSystemRecords !== undefined
             ? { sessionSystemRecords: Object.freeze([...details.sessionSystemRecords]) } : {}),
-        // A known Connected Service wake can still need broad Saved Secret
-        // recovery while proving the Session list is unaffected.
         ...((!coarse || accountSessionListUnaffected) && sessionListQueryAffects !== undefined
             ? { sessionListQueryAffects }
             : {}),

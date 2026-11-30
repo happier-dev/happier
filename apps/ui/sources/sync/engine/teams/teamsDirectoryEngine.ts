@@ -12,7 +12,7 @@ import {
     type TeamCredentialResourceCatalogEntryV1,
 } from '@happier-dev/protocol/teams';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
-import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { readConnectedServicesAccountChangeV1, TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import { runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
@@ -619,6 +619,13 @@ function credentialResourcesTargetFor(
  * Like the directory and Group reads, acquisition uses the Team Action front
  * door so per-Action settings apply. The shared loader owns demand and freshness.
  */
+function teamCredentialResourcesMatchWake({ entityIds }: { entityIds?: readonly string[] }): boolean {
+    return entityIds === undefined || entityIds.some(entityId =>
+        entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
+        || entityId === TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1
+        || readConnectedServicesAccountChangeV1({ kind: 'account', entityId })?.sharedSource === true);
+}
+
 const credentialResourcesLoader = createScopedSnapshotLoader<TeamCredentialResourcesTarget>({
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     onCredentialMutation: () => false,
@@ -674,9 +681,7 @@ const credentialResourcesLoader = createScopedSnapshotLoader<TeamCredentialResou
     invalidateTarget: ({ scope, address, queryKey }) => {
         invalidateTeamCredentialResourcesSnapshot(scope, address, queryKey);
     },
-    matchesWake: (event) => event.entityIds === undefined
-        || event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
-        || event.entityIds.includes(TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1),
+    matchesWake: teamCredentialResourcesMatchWake,
 });
 
 type TeamCredentialResourceTarget = ScopedLoadTarget & Readonly<{
@@ -760,9 +765,7 @@ const credentialResourceLoader = createScopedSnapshotLoader<TeamCredentialResour
     invalidateTarget: ({ scope, address, resourceId }) => {
         invalidateTeamCredentialResourceSnapshot(scope, address, resourceId);
     },
-    matchesWake: (event) => event.entityIds === undefined
-        || event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
-        || event.entityIds.includes(TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1),
+    matchesWake: teamCredentialResourcesMatchWake,
 });
 
 type TeamCredentialResourceCatalogTarget = ScopedLoadTarget & Readonly<{
@@ -958,9 +961,7 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
     invalidateTarget: ({ scope, address, application, executionMachineId, resourceId }, reason) => {
         invalidateTeamCredentialResourceCatalog(scope, address, application, { retainSelection: reason === 'reload' }, executionMachineId, resourceId);
     },
-    matchesWake: (event) => event.entityIds === undefined
-        || event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
-        || event.entityIds.includes(TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1),
+    matchesWake: teamCredentialResourcesMatchWake,
 });
 
 /** Observes one Team's shared credential resources under its exact Home Account scope. */

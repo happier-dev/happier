@@ -4734,10 +4734,15 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(custodianPageWithMaterial.statusCode, custodianPageWithMaterial.body).toBe(200);
         expect(custodianPageWithMaterial.body).not.toContain("source-secret-material-must-not-leak");
         expect(custodianPageWithMaterial.body).not.toContain("recipient-secret-material-must-not-leak");
-        await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: custodian.id }));
-        await expect(db.accountChange.findFirst({
-            where: { accountId: recipient.id, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID },
-        })).resolves.not.toBeNull();
+        const beforeSourceChange = await db.account.findUniqueOrThrow({
+            where: { id: recipient.id }, select: { seq: true },
+        });
+        await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: custodian.id, service }));
+        const sourceChanges = await db.accountChange.findMany({
+            where: { accountId: recipient.id, kind: "account", cursor: { gt: beforeSourceChange.seq } },
+            select: { entityId: true },
+        });
+        expect(sourceChanges).toEqual([{ entityId: "connected-services-source" }]);
 
 
         const groupRecipientCatalog = await post("/v1/teams/credential-resources/entitled/list", groupRecipient.id, { teamId: team.id });
@@ -4908,10 +4913,15 @@ describe("Team credential resource routes (SQLite integration)", () => {
         await db.accountChange.deleteMany({
             where: { accountId: custodian.id, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID },
         });
-        await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: custodian.id }));
-        await expect(db.accountChange.findFirst({
-            where: { accountId: custodian.id, kind: "account", entityId: TEAM_CHANGE_ENTITY_ID },
-        })).resolves.not.toBeNull();
+        const beforeDepartedSourceChange = await db.account.findUniqueOrThrow({
+            where: { id: custodian.id }, select: { seq: true },
+        });
+        await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: custodian.id, service }));
+        const departedSourceChanges = await db.accountChange.findMany({
+            where: { accountId: custodian.id, kind: "account", cursor: { gt: beforeDepartedSourceChange.seq } },
+            select: { entityId: true },
+        });
+        expect(departedSourceChanges).toEqual([{ entityId: `connected-service-source:${service.pluginId}/${service.localId}` }]);
         const departedCustodianPage = await post(
             "/v1/teams/credential-resources/list",
             custodian.id,

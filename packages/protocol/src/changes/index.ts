@@ -175,13 +175,15 @@ export function isAccountCurrentnessChangeV1(change: Readonly<{ kind: string; en
   if (change.entityId === ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1) return true;
   return change.entityId === 'self' && readAccountSettingsVersionChangeV1(change) === null;
 }
-/** Separate coalescing rows keep service invalidations relative to the reader's cursor. */
+/** Coalesce service and shared-source facts independently so neither can replace the other. */
 const CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1 = 'connected-service:';
+const CONNECTED_SERVICE_SHARED_SOURCE_CHANGE_PREFIX_V1 = 'connected-service-source:';
 const CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'connected-services';
+const CONNECTED_SERVICES_SHARED_SOURCE_CHANGE_ENTITY_ID_V1 = 'connected-services-source';
 export const ConnectedServicesAccountChangeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     kind: z.literal('account'),
-    entityId: z.literal(CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1),
+    entityId: z.enum([CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1, CONNECTED_SERVICES_SHARED_SOURCE_CHANGE_ENTITY_ID_V1]),
     hint: z.strictObject({ connectedServices: z.literal(true) }),
   }),
   z.strictObject({
@@ -191,19 +193,34 @@ export const ConnectedServicesAccountChangeV1Schema = lazyZodSchema(() => z.unio
       connectedServices: z.literal(true),
       connectedServiceRef: asProtocolZod(ConnectedAccountServiceIdentityV1Schema),
     }),
-  }).check(z.refine(change => change.entityId === `${CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1}${buildQualifiedPluginContributionKey(change.hint.connectedServiceRef)}`)),
+  }).check(z.refine(change => {
+    const key = buildQualifiedPluginContributionKey(change.hint.connectedServiceRef);
+    return change.entityId === `${CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1}${key}`
+      || change.entityId === `${CONNECTED_SERVICE_SHARED_SOURCE_CHANGE_PREFIX_V1}${key}`;
+  })),
 ]));
 
-export function buildConnectedServicesAccountChangeV1(service?: QualifiedConnectedAccountServiceRef) {
-  return ConnectedServicesAccountChangeV1Schema.parse(service
-    ? { kind: 'account', entityId: `${CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1}${buildQualifiedPluginContributionKey(service)}`,
-      hint: { connectedServices: true, connectedServiceRef: service } }
-    : { kind: 'account', entityId: CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: { connectedServices: true } });
+export function buildConnectedServicesAccountChangeV1(
+  service?: QualifiedConnectedAccountServiceRef,
+  options?: Readonly<{ sharedSource?: boolean }>,
+) {
+  if (service) {
+    const prefix = options?.sharedSource ? CONNECTED_SERVICE_SHARED_SOURCE_CHANGE_PREFIX_V1 : CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1;
+    return ConnectedServicesAccountChangeV1Schema.parse({
+      kind: 'account', entityId: `${prefix}${buildQualifiedPluginContributionKey(service)}`,
+      hint: { connectedServices: true, connectedServiceRef: service },
+    });
+  }
+  return ConnectedServicesAccountChangeV1Schema.parse({ kind: 'account',
+    entityId: options?.sharedSource ? CONNECTED_SERVICES_SHARED_SOURCE_CHANGE_ENTITY_ID_V1 : CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    hint: { connectedServices: true },
+  });
 }
 
-export type ConnectedServicesAccountChangeScopeV1 =
+export type ConnectedServicesAccountChangeScopeV1 = (
   | Readonly<{ scope: 'service'; ref: QualifiedConnectedAccountServiceRef }>
-  | Readonly<{ scope: 'all' }>;
+  | Readonly<{ scope: 'all' }>
+) & Readonly<{ sharedSource?: true }>;
 
 /** Also reads content-free wake identities; a supplied durable hint must agree with its entity. */
 export function readConnectedServicesAccountChangeV1(
@@ -216,19 +233,24 @@ export function readConnectedServicesAccountChangeV1(
     return hint !== null && typeof hint === 'object' && !Array.isArray(hint)
       && 'connectedServices' in hint && hint.connectedServices === true ? { scope: 'all' } : null;
   }
-  if (change.entityId !== CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1
-    && !change.entityId.startsWith(CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1)) return null;
+  const sharedSource = change.entityId === CONNECTED_SERVICES_SHARED_SOURCE_CHANGE_ENTITY_ID_V1
+    || change.entityId.startsWith(CONNECTED_SERVICE_SHARED_SOURCE_CHANGE_PREFIX_V1);
+  const all = change.entityId === CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1
+    || change.entityId === CONNECTED_SERVICES_SHARED_SOURCE_CHANGE_ENTITY_ID_V1;
+  const prefix = sharedSource ? CONNECTED_SERVICE_SHARED_SOURCE_CHANGE_PREFIX_V1 : CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1;
+  if (!all && !change.entityId.startsWith(prefix)) return null;
+  const sourceFact = sharedSource ? { sharedSource: true as const } : {};
   if (change.hint === undefined) {
-    if (change.entityId === CONNECTED_SERVICES_ACCOUNT_CHANGE_ENTITY_ID_V1) return { scope: 'all' };
-    const key = change.entityId.slice(CONNECTED_SERVICE_ACCOUNT_CHANGE_PREFIX_V1.length);
+    if (all) return { scope: 'all', ...sourceFact };
+    const key = change.entityId.slice(prefix.length);
     const separator = key.indexOf('/');
     const ref = ConnectedAccountServiceIdentityV1Schema.safeParse({ pluginId: key.slice(0, separator), localId: key.slice(separator + 1) });
-    return separator > 0 && ref.success ? { scope: 'service', ref: ref.data } : null;
+    return separator > 0 && ref.success ? { scope: 'service', ref: ref.data, ...sourceFact } : null;
   }
   const parsed = ConnectedServicesAccountChangeV1Schema.safeParse({ kind: change.kind, entityId: change.entityId, hint: change.hint });
   if (!parsed.success) return null;
   return 'connectedServiceRef' in parsed.data.hint
-    ? { scope: 'service', ref: parsed.data.hint.connectedServiceRef } : { scope: 'all' };
+    ? { scope: 'service', ref: parsed.data.hint.connectedServiceRef, ...sourceFact } : { scope: 'all', ...sourceFact };
 }
 
 export { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from './providerAccountUsage.js';
