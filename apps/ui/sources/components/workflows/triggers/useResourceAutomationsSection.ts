@@ -115,19 +115,25 @@ export type ResourceAutomationsSectionRead = SelectedAutomationsSectionRead & Re
 /** The selected read owns membership; every section consumes the same admitted rows and editor. */
 type SessionEditorContext = Readonly<{ sessionId: string; sets: readonly WorkflowTriggerSetV1[] }>;
 
-function useSelectedAutomationRows(read: ReturnType<typeof useWorkflowTriggerSets>, accountId: string | undefined,
+/**
+ * A selected page carries list-safe attachments only; `sets` names what each row runs. A Session's rows read
+ * the Session's loaded sets (the same ones its editor and Scheduled use), so an inline target keeps its name.
+ */
+function useSelectedAutomationRows(sets: readonly WorkflowTriggerSetV1[], attachedPage: ReturnType<typeof useWorkflowTriggerSets>['attachedPage'],
+    accountId: string | undefined,
     { resolveWorkflowTitle, isWorkflowTitlePending }: Pick<ReturnType<typeof useTriggerThenOptions>,
         'resolveWorkflowTitle' | 'isWorkflowTitlePending'>) {
-    return React.useMemo(() => read.attachedPage ? projectAccountTriggerRows({
-        sets: read.sets, attachedPage: read.attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending,
-    }) : EMPTY_ROWS, [read.sets, read.attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending]);
+    return React.useMemo(() => attachedPage ? projectAccountTriggerRows({
+        sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending,
+    }) : EMPTY_ROWS, [sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending]);
 }
 
 function useSelectedAutomationsProjection(read: ReturnType<typeof useWorkflowTriggerSets>,
     accountLifetime: ServerAccountScopeLifetime | null | undefined, session?: SessionEditorContext): SelectedAutomationsSectionRead {
-    const editor = useAccountWorkflowEditor({ read: session ? { ...read, sets: session.sets } : read, accountLifetime,
+    const sets = session ? session.sets : read.sets;
+    const editor = useAccountWorkflowEditor({ read: session ? { ...read, sets } : read, accountLifetime,
         ...(session ? { lifetimeSessionId: session.sessionId } : {}) });
-    const projected = useSelectedAutomationRows(read, accountLifetime?.scope.accountId, editor);
+    const projected = useSelectedAutomationRows(sets, read.attachedPage, accountLifetime?.scope.accountId, editor);
     const rows = React.useMemo(() => projected.filter(row => row.attachment?.relation === 'direct'), [projected]);
     const also = React.useMemo(() => projectAlsoRunsHereRows(projected.filter(row => row.attachment?.relation === 'context')), [projected]);
     const skippedNotSharedCount = read.attachedPage?.skippedNotSharedCount ?? 0;
@@ -199,7 +205,7 @@ export function useResourceAutomationPreview(subject: AutomationSubjectV1, readT
     const { read, accountLifetime, demanded } = useResourceAutomationSelection({ subject });
     const titles = useTriggerThenOptions({ libraryEnabled: false, accountLifetime,
         ...(demanded && readTitles ? { sets: read.sets, attachedPage: read.attachedPage } : {}) });
-    const selectedRows = useSelectedAutomationRows(read, accountLifetime?.scope.accountId, titles);
+    const selectedRows = useSelectedAutomationRows(read.sets, read.attachedPage, accountLifetime?.scope.accountId, titles);
     return { selectedRows, status: read.status };
 }
 

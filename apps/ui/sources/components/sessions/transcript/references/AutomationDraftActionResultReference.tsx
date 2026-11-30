@@ -16,6 +16,7 @@ import { resolveTriggerEditorHref } from '@/components/workflows/triggers/trigge
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { getStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
@@ -56,7 +57,14 @@ export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draf
     const { binding } = useServerCredentialAccountScopeBinding(source?.kind === 'app' ? serverId ?? source.serverId : null);
     const theme = useWorkTheme();
     const [state, setState] = React.useState<Activation>('off');
-    const { set, trigger } = draft;
+    // The draft is the Action result's saved snapshot (always off). The focused Account's Automation projection
+    // holds the persisted set once any Session surface has read it or a write committed, so a reloaded card
+    // reads its real state there; an Account outside that projection keeps the snapshot and this card's own write.
+    const live = getStorage()(current => current.workflowTriggerSetsById[draft.set.automationId]);
+    const liveTrigger = live?.triggers.find(row => row.id === draft.trigger.id);
+    const set = live && liveTrigger ? live : draft.set;
+    const trigger = live && liveTrigger ? liveTrigger : draft.trigger;
+    const on = live && liveTrigger ? live.enabled && liveTrigger.enabled : state === 'on';
     const then = set.target ? readTriggerThen(set.target, set.context?.executionTarget, set.context?.inputs) : null;
     const runsInChoice = then?.kind === 'sendPrompt' ? then.runsIn : undefined;
     const sessionId = runsInChoice?.kind === 'session' ? runsInChoice.sessionId : set.scopeSessionId;
@@ -83,7 +91,7 @@ export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draf
         }
     };
 
-    const canEnable = binding && state !== 'on' && (typeof state !== 'object' || state.canRetry);
+    const canEnable = binding && !on && (typeof state !== 'object' || state.canRetry);
     const { theme: appTheme } = useUnistyles();
     const factIcon = (name: 'chat-circle' | 'calendar' | 'pause') =>
         <Icon name={name} size={ICON_SIZE.xs} color={appTheme.colors.text.tertiary} />;
@@ -91,7 +99,7 @@ export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draf
     const details: HappierWorkUpdateDetail[] = [
         ...(runsIn ? [{ id: 'runs-in', icon: factIcon('chat-circle'), label: t('workflows.triggers.then.runsIn'), value: runsIn }] : []),
         { id: 'when', icon: factIcon('calendar'), label: t('workflows.triggers.card.when'), value: formatTriggerSummary(trigger) },
-        ...(state === 'on' ? [] : [{ id: 'state', icon: factIcon('pause'), label: t('botTemplates.automationDraftState'), value: t('botTemplates.automationDraftOffUntilOn') }]),
+        ...(on ? [] : [{ id: 'state', icon: factIcon('pause'), label: t('botTemplates.automationDraftState'), value: t('botTemplates.automationDraftOffUntilOn') }]),
     ];
     return <HappierWorkUpdateCard
         testID="transcript-automation-draft"
@@ -101,10 +109,10 @@ export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draf
         mark={<Icon name="calendar" size={ICON_SIZE.sm} />}
         title={t('botTemplates.automationDraftTitle')}
         tone="neutral"
-        state={state === 'on' ? t('common.done') : joinHappierFacts(t('botTemplates.automationDraftProposed'), t('botTemplates.automationDraftOff'))}
+        state={on ? t('common.done') : joinHappierFacts(t('botTemplates.automationDraftProposed'), t('botTemplates.automationDraftOff'))}
         details={<HappierWorkUpdateDetailTable testID="transcript-automation-draft-detail" rows={details} theme={theme} host={WORK_HOST} />}
         // One quiet promise, then Edit and the one primary (lab A5): nothing starts until the person turns it on.
-        facts={state === 'on' ? undefined : [{ id: 'note', label: t('botTemplates.automationDraftNothingRuns') }]}
+        facts={on ? undefined : [{ id: 'note', label: t('botTemplates.automationDraftNothingRuns') }]}
         actions={review || canEnable ? <>
             {review ? <RoundButton testID="transcript-automation-draft-review" size="small"
                 display="secondary" title={t('common.edit')} onPress={review} /> : null}

@@ -367,25 +367,47 @@ it('shows an off Session-lifetime inline schedule in Automations and turns on th
   await vi.waitFor(() => expect(control()?.props.value).toBe(true));
 });
 
-it('renders the saved off Automation card with Turn on for the approved Action result', async () => {
+it('names an inline Session-lifetime reminder by what it runs in Automations, and keeps an unreadable attachment unavailable', async () => {
+  const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+  const [step] = definition.blocks;
+  if (step?.kind !== 'step') throw new Error('fixture definition must start with a step');
+  // The subject read returns list-safe attachments only (no sets): the row's name comes from the
+  // Session's loaded sets, the same target the session list's Scheduled row names.
+  const target = { kind: 'inline', definition: { ...definition, blocks: [{ ...step, name: 'Cut 65 spec reminder' }],
+    defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } } } as const;
+  const write = await addWorkflowTrigger({ target, lifetimeSession: { sessionId: 'session-1' },
+    trigger: { kind: 'schedule', enabled: false, schedule: { kind: 'cron', scheduleExpr: '0 9 * * 0', everyMs: null, timezone: 'UTC' } } });
+  contextAttachmentsBySession.set('session-1', [WorkflowAttachedTriggerV1Schema.parse({ automationId: 'unreadable', triggerId: 'gone',
+    workflowDefinitionId: null, relation: 'direct', enabled: true, revision: 1,
+    summary: { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] },
+    setUpBy: { accountId: 'account-a', displayName: 'Owner' } })]);
+
+  const screen = await renderScreen(<SessionAutomationsTestPane />);
+  await vi.waitFor(() => expect(screen.findByTestId(`subject-triggers:${write.set.automationId}:${write.triggerId}-switch`)).not.toBeNull());
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain('Cut 65 spec reminder'));
+  expect(screen.getTextContent().split('workflows.triggers.row.workflowUnavailable')).toHaveLength(2);
+});
+
+const automationDraftArgs = { lifetimeSession: { sessionId: 'session-1' }, target: { kind: 'inline', definition: {
+  ...definition, defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } },
+} }, trigger: { kind: 'schedule', enabled: false, schedule: {
+  kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC',
+} } } as const;
+
+/** The approved `workflow.trigger.add` result as the transcript delivers it: its saved snapshot is the off draft. */
+async function renderAutomationDraftCard(saved: unknown) {
   const { WORKFLOW_TRIGGER_ADD_ACTION_ID } = await import('@happier-dev/protocol/actions/workflowTriggerActionIds');
   const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
   const { buildApprovalDecisionResult } = await import('@happier-dev/protocol/actions/executor/approvalResults');
   const { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY, withSessionInputAuthorityV1 } =
     await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
-  const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
   const { MessageView } = await import('@/components/sessions/transcript/MessageView');
   const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
   const sessionId = 'session-1';
   const serverId = home.serverId;
   const actionId = WORKFLOW_TRIGGER_ADD_ACTION_ID;
   const artifactId = 'approve-qa-reminder';
-  const actionArgs = { lifetimeSession: { sessionId }, target: { kind: 'inline', definition: {
-    ...definition, defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } },
-  } }, trigger: { kind: 'schedule', enabled: false, schedule: {
-    kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC',
-  } } } as const;
-  const saved = await addWorkflowTrigger(actionArgs);
+  const actionArgs = automationDraftArgs;
   const settled = ApprovalRequestV2Schema.parse({
     v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent', sessionId },
     requestedSurface: 'agent', actionId, summary: 'Add a QA reminder', actionArgs,
@@ -404,11 +426,17 @@ it('renders the saved off Automation card with Turn on for the approved Action r
       [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
     },
   };
-  const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+  return renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
     <AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
       <MessageView sessionId={sessionId} serverId={serverId} metadata={null} message={message} />
     </AppSessionTranscriptSourceProvider></AppPaneProvider>
   </InjectedAuthProvider>);
+}
+
+it('renders the saved off Automation card with Turn on for the approved Action result', async () => {
+  const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+  const saved = await addWorkflowTrigger(automationDraftArgs);
+  const screen = await renderAutomationDraftCard(saved);
   await vi.waitFor(() => expect(screen.findByTestId('transcript-automation-draft-enable')).not.toBeNull());
   expect(screen.getTextContent()).toContain('botTemplates.automationDraftProposed');
   expect(screen.getTextContent()).toContain('botTemplates.automationDraftOff');
@@ -416,6 +444,33 @@ it('renders the saved off Automation card with Turn on for the approved Action r
   await screen.pressByTestIdAsync('transcript-automation-draft-enable');
   await vi.waitFor(() => expect(rows[0]?.triggers[0]).toMatchObject({ id: saved.triggerId, enabled: true }));
   await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.done'));
+});
+
+it('after a reload, the Automation card reads the persisted trigger state the Session already loaded', async () => {
+  const { addWorkflowTrigger, listWorkflowTriggerPage, writeAccountTriggerEnabled } =
+    await import('@/sync/domains/workflows/workflowTriggerActions');
+  const saved = await addWorkflowTrigger(automationDraftArgs);
+  await writeAccountTriggerEnabled(saved.set, saved.triggerId!, true);
+  // A reload: the store starts empty and the Session's own read (Automations pane, Scheduled) hydrates it.
+  resetTriggerSets();
+  const requestsBeforeCard = automationHttp.mock.calls.length;
+  await listWorkflowTriggerPage({ lifetimeSession: { sessionId: 'session-1' } });
+  const hydratedRequests = automationHttp.mock.calls.length;
+  expect(hydratedRequests).toBeGreaterThan(requestsBeforeCard);
+
+  const screen = await renderAutomationDraftCard(saved);
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.done'));
+  expect(screen.findByTestId('transcript-automation-draft-enable')).toBeNull();
+  expect(screen.getTextContent()).not.toContain('botTemplates.automationDraftProposed');
+  expect(screen.getTextContent()).not.toContain('botTemplates.automationDraftOffUntilOn');
+  // The card consumes the loaded projection; it never reads the trigger again itself.
+  expect(automationHttp.mock.calls.length).toBe(hydratedRequests);
+
+  // Turned off elsewhere (the Automations switch): the same card says off and offers Turn on again.
+  const current = getStorage().getState().workflowTriggerSetsById[saved.set.automationId]!;
+  await act(async () => { await writeAccountTriggerEnabled(current, saved.triggerId!, false); });
+  await vi.waitFor(() => expect(screen.findByTestId('transcript-automation-draft-enable')).not.toBeNull());
+  expect(screen.getTextContent()).toContain('botTemplates.automationDraftProposed');
 });
 
 it('updates the Automations pause switch when another client pauses the Bot', async () => {
