@@ -30,6 +30,7 @@
   ["machines.managed.birth.get","manage"],
   ["machines.managed.references.get","manage"],
   ["machines.managed.inspect","manage"],
+  ["machines.managed.exec","manage"],
   ["machines.managed.bootstrap.retry","manage"],
   ["machines.managed.cancel","manage"],
   ["machines.managed.credentials.install","manage"],

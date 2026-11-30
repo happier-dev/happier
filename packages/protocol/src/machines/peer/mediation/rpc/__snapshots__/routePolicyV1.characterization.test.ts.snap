@@ -444,6 +444,21 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "actionSpecId": "machines.managed.exec",
+    "method": "machines.managed.exec",
+    "ownerPacket": "PMS-5",
+    "rationale": "Managed-resource Actions require current Manage, exact installation and row admission before reviewed native effects.",
+    "routeClass": "server_required",
+    "rpcClassification": "action_spec_bound",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "auth",
+    "sharedMachineAccess": "manage",
+  },
+  {
     "actionSpecId": "machines.managed.bootstrap.retry",
     "method": "machines.managed.bootstrap.retry",
     "ownerPacket": "PMS-5",
