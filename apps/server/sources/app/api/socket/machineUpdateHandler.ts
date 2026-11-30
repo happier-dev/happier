@@ -11,6 +11,7 @@ import { machineAliveEventsCounter, websocketEventsCounter } from "@/app/monitor
 import { buildUpdateMachineUpdate, eventRouter } from "@/app/events/eventRouter";
 import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import { Socket } from "socket.io";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
@@ -924,32 +925,26 @@ export function machineUpdateHandler(
                 socket.disconnect(true);
                 return;
             }
-            await inTx(async (tx) => {
-                const recipientAccountIds = await acquireMachinePublicationLocksInTx(tx, machineId);
+            const readContent = async (tx: Tx) => {
                 // Metadata is an offline content edit, not installation execution admission.
                 // The canonical access owner keeps a legacy owner's nullable installation valid.
                 const machine = await readMachineAdmissionFactsInTx(tx, { actorAccountId: userId, machineId });
                 const admission = await resolveMachineAccessFromFactsInTx(tx, machine, userId);
                 if (!machine || !admission || admission.role !== 'manage' || admission.accessState !== 'ready') {
-                    afterTx(tx, () => callback?.({ result: 'error', message: 'Forbidden' }));
-                    return null;
+                    return { kind: 'refused', response: { result: 'error', message: 'Forbidden' } } as const;
                 }
                 const machineState = classifyMachineAvailabilityState(machine);
                 if (machineState === "revoked") {
-                    afterTx(tx, () => callback?.({ result: 'error', message: 'Machine revoked' }));
-                    return null;
+                    return { kind: 'refused', response: { result: 'error', message: 'Machine revoked' } } as const;
                 }
                 if (machineState === "replaced") {
-                    afterTx(tx, () => callback?.({ result: 'error', message: 'Machine replaced' }));
-                    return null;
+                    return { kind: 'refused', response: { result: 'error', message: 'Machine replaced' } } as const;
                 }
                 if (!hasCurrentMachineSocketInstallation(socket, machine.installationId)) {
-                    afterTx(tx, () => callback?.({ result: 'error', message: 'Machine installation changed' }));
-                    return null;
+                    return { kind: 'refused', response: { result: 'error', message: 'Machine installation changed' } } as const;
                 }
                 if (encodedMachineEnvelope(machine.dataEncryptionKey) !== expectedDataEncryptionKey) {
-                    afterTx(tx, () => callback?.({ result: 'key-mismatch' }));
-                    return null;
+                    return { kind: 'refused', response: { result: 'key-mismatch' } } as const;
                 }
                 const upgradeRequired =
                     readMarkedMachineSocketUpgradeRequired(
@@ -957,22 +952,40 @@ export function machineUpdateHandler(
                         machine.dataEncryptionKey,
                     );
                 if (upgradeRequired) {
-                    afterTx(tx, () => callback?.(upgradeRequired));
-                    return null;
+                    return { kind: 'refused', response: upgradeRequired } as const;
                 }
                 if (!machineStoredContentMatchesAccountMode({
                     mode: admission.encryptionMode,
                     dataEncryptionKey: machine.dataEncryptionKey,
                     metadata,
                 }) || (admission.encryptionMode === 'plain' && !isSafePlainMachinePublication({ metadata }))) {
-                    afterTx(tx, () => callback?.({ result: 'error', message: 'Invalid parameters' }));
-                    return null;
+                    return { kind: 'refused', response: { result: 'error', message: 'Invalid parameters' } } as const;
                 }
 
                 if (machine.metadataVersion !== expectedVersion) {
-                    afterTx(tx, () => callback?.({ result: 'version-mismatch', version: machine.metadataVersion, metadata: machine.metadata }));
+                    return { kind: 'refused', response: { result: 'version-mismatch', version: machine.metadataVersion, metadata: machine.metadata } } as const;
+                }
+
+                return { kind: 'admitted', machine, admission } as const;
+            };
+            await inTx(async (tx) => {
+                const observed = await readContent(tx);
+                if (observed.kind === 'refused') {
+                    afterTx(tx, () => callback?.(observed.response));
                     return null;
                 }
+
+                const recipientAccountIds = await acquireMachinePublicationLocksInTx(tx, machineId);
+                // SQLite already owns the writer slot. ReadCommitted providers
+                // must refresh authority and content behind the publication fence.
+                const current = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
+                    ? observed
+                    : await readContent(tx);
+                if (current.kind === 'refused') {
+                    afterTx(tx, () => callback?.(current.response));
+                    return null;
+                }
+                const { machine, admission } = current;
 
                 const { count } = await tx.machine.updateMany({
                     where: {

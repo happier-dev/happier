@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
@@ -7,6 +7,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -89,8 +90,66 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey),
         })) });
-        return { owner, recipient, ids, content, ownerEnvelope, recipientEnvelope };
+        return { owner, recipient, ids, content, ownerEnvelope, recipientEnvelope, dataKey, recipientKeys };
     }
+
+    it('invalidates the census when the recipient wrapping changes at the same Machine versions', async () => {
+        const data = await fixture('e2ee', 1, 1);
+        const [machineId] = data.ids;
+        const originalTransaction = db.$transaction;
+        db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
+            return Reflect.apply(client.$transaction, client, args);
+        } });
+        try {
+            await withAuthenticatedTestApp(machinesRoutes, async app => {
+                const read = (etag?: string) => app.inject({ method: 'GET', url: '/v1/machines', headers: {
+                    ...headers(data.recipient.id), accept: MACHINE_PRESENCE_EVENTS_PROJECTION_V1,
+                    ...(etag ? { 'if-none-match': etag } : {}),
+                } });
+                const initial = await read();
+                expect(initial.statusCode, initial.body).toBe(200);
+                expect(initial.json()).toMatchObject([{ id: machineId, dataEncryptionKey: encodeBase64(data.recipientEnvelope),
+                    access: { accessState: 'ready' } }]);
+                const etag = initial.headers.etag;
+                expect(typeof etag).toBe('string');
+                // A heartbeat changes the response clock without changing presence.
+                await db.machine.update({ where: { id: machineId }, data: {
+                    lastActiveAt: new Date(9999), updatedAt: new Date(initial.json()[0].updatedAt),
+                } });
+                statements.length = 0;
+                let serializedRows = 0;
+                const stringify = JSON.stringify;
+                const spy = vi.spyOn(JSON, 'stringify').mockImplementation((...args: Parameters<typeof stringify>) => {
+                    const value: unknown = args[0];
+                    if (value && typeof value === 'object' && 'id' in value && value.id === machineId && 'metadata' in value) serializedRows++;
+                    return stringify(...args);
+                });
+                try {
+                    expect((await read(String(etag))).statusCode).toBe(304);
+                } finally {
+                    spy.mockRestore();
+                }
+                const blobSelects = statements.filter(({ query }) => /^SELECT\b/i.test(query.trimStart())
+                    && /FROM "(?:public"\.")?Machine"/.test(query) && query.includes('"metadata"') && query.includes('"daemonState"')).length;
+                console.info('MACHINE_CENSUS_304_BASELINE', { blobSelects, serializedRows });
+
+                // Re-delivery can reseal the same Machine key to the same recipient
+                // without changing the owner's wrapper, versions, or access state.
+                const rotated = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                    dataKey: data.dataKey, recipientPublicKey: data.recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes,
+                }));
+                await db.machineKeyEnvelope.update({
+                    where: { machineId_recipientAccountId: { machineId, recipientAccountId: data.recipient.id } },
+                    data: { encryptedDataKey: rotated },
+                });
+                const changed = await read(String(etag));
+                expect(changed.statusCode, changed.body).toBe(200);
+                expect(changed.headers.etag).not.toBe(etag);
+                expect(changed.json()).toMatchObject([{ id: machineId, metadataVersion: 3, daemonStateVersion: 5,
+                    dataEncryptionKey: encodeBase64(rotated), access: { accessState: 'ready' } }]);
+            });
+        } finally { db.$transaction = originalTransaction; }
+    });
 
     it('bounds present-user read-batch SQL across 100 Machines and a growing Team audience', async () => {
         const data = await fixture('e2ee', 100, 1);
