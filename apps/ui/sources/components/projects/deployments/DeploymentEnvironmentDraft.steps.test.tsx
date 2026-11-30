@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
+import { DEPLOY_HOST_DOCKER_ITEM } from '@happier-dev/protocol/deployments/deployHostReadiness';
+import { OWN_SERVER_DEPLOYMENT_TARGET_V1 } from '@happier-dev/deployments';
 import {
   act,
   createMachineFixture,
@@ -78,6 +80,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     const saved: unknown[] = [];
     const deployed: unknown[] = [];
     const frames: DeploymentDraftFrame[] = [];
+    const hostReads: string[] = [];
     const onExit = vi.fn();
     try {
       homes.answer(serverId, 'GET /v1/projects/sources', {
@@ -88,6 +91,23 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         },
       });
       const unconfirmed = Symbol();
+      await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'runtime',
+        installationId: 'runtime-installation',
+        actionId: 'machines.setup.plan',
+        tokenEpoch: 0,
+        requesterInvocation: 'none',
+        execute: () => {
+          hostReads.push(frames[frames.length - 1]?.step ?? 'where');
+          return {
+            targets: [{ homeId: `srv_${'d'.repeat(32)}`, machineId: 'runtime', plan: {
+              desiredRevision: 0, sources: [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }],
+              exclusions: [], support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
+            } }],
+            review: { machineId: 'runtime', machines: [{ machineId: 'runtime', online: true }] },
+          };
+        },
+      });
       await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'runtime',
         installationId: 'runtime-installation',
@@ -174,6 +194,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
             sourceId={null}
             projectChoice={projectChoice}
             definitionKind="compose"
+            initialTargetKey={OWN_SERVER_DEPLOYMENT_TARGET_V1.id}
             phone={false}
             actions={actions}
             steps={steps}
@@ -216,6 +237,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
 
       await act(async () => frame().press());
       await settle(() => expect(frame().step).toBe('configure'));
+      await settle(() => expect(hostReads).toEqual(['configure']));
       await act(async () =>
         field('project-deployments.draft.project.newName')!.props.onChangeText(
           'Operations',

@@ -20,6 +20,8 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
 const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
 const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
+const { DeploymentSourceMethodChoice } = await import('./DeploymentSourceMethodChoice');
+const { DeployWherePlatformFooter } = await import('./DeployWherePlaceFooter');
 const { createDeploymentActions } = await import('./deploymentActions');
 
 // COR6-164/ui-23-workers.png: the platform is selected, but the only controller
@@ -30,7 +32,7 @@ it.each(['project', 'dialog'] as const)('lets the %s platform draft select its c
     accountId: 'alice', serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
   const previous = storage.getState();
-  const plugin = createDeploymentTargetsTestPlugin('com.example.controller-placement');
+  const plugin = createDeploymentTargetsTestPlugin('com.example.controller-placement', undefined, { upload: true });
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
     activate: api => plugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
     accountLifetime: account.accountLifetime, publishProjection: true });
@@ -59,9 +61,16 @@ it.each(['project', 'dialog'] as const)('lets the %s platform draft select its c
       const field = () => screen.findAllByType(SessionMachineField)
         .find(node => node.props.testID === 'project-deployments.draft.machine');
       if (surface === 'dialog') {
+        const placeFooters = () => screen.findAllByType(DeployWherePlatformFooter)
+          .filter(node => node.props.testID.startsWith('project-deployments.draft.target:'));
+        expect(placeFooters()).toHaveLength(2);
         await waitForHomeGovernance(() => expect(frames.at(-1)?.primary.disabled).toBe(false));
         await act(async () => frames.at(-1)!.press());
         await waitForHomeGovernance(() => expect(frames.at(-1)?.step).toBe('configure'));
+        expect(placeFooters()).toHaveLength(0);
+        const delivery = screen.findAllByType(DeploymentSourceMethodChoice)[0]!;
+        expect(delivery.props.methods).toContain('upload');
+        await act(async () => delivery.props.onChange('upload'));
       }
       await waitForHomeGovernance(() => expect(field()?.props.machineId).toBe('d227'));
       await act(async () => field()!.props.onSelectMachine({ id: '6440' }));

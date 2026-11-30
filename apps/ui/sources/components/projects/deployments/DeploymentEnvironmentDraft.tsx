@@ -434,7 +434,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const imagePortNumber = configure.port.value ?? Number.NaN;
     // A Compose Environment reads the chosen Machine's readiness once; required host settings and an explicit
     // Review precede its setup Plan. Saving can wait for it; nothing runs until Apply.
-    const host = useDeployHostReadiness(onPlatform || creatingMachine ? null : props.lifetime,
+    const readHostSetup = !stepped || configureVisited;
+    const host = useDeployHostReadiness(!readHostSetup || onPlatform || creatingMachine ? null : props.lifetime,
       onPlatform || creatingMachine || chosenPresence !== 'online' ? null : chosen?.id ?? null);
     const [hostApply, setHostApply] = React.useState<Readonly<{ pending: boolean; error: string | null }>>(HOST_APPLY_IDLE);
     React.useEffect(() => setHostApply(HOST_APPLY_IDLE), [chosen?.id]);
@@ -1549,8 +1550,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       </View>
     );
     if (stepped) {
-      // One instance for every step: a visited step stays mounted while another shows, so its choices (the platform
-      // editor's resource, a typed document) are there when the person comes back.
+      // Keep the visited Setup editor's resource and document when the person goes back to Where.
       return (
         <View testID="project-deployments.draft">
           {handoff && props.lifetime ? (
@@ -1582,7 +1582,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 platformTitle={onPlatform ? runsOnTitle : null} onOpenEnvironment={openHandoffEnvironment} onPhase={onHandoffPhase} />
             </ItemGroup>
           ) : null}
-          <View style={draftStep === 'where' ? null : styles.hiddenStep}>{stepWhere}</View>
+          {draftStep === 'where' ? stepWhere : null}
           {configureVisited ? renderPlatformEditor(renderConfigure) ?? renderConfigure(null, null) : null}
         </View>
       );
