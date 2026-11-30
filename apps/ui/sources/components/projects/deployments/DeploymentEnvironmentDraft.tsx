@@ -1552,11 +1552,16 @@ export const DeploymentEnvironmentDraft = React.memo(
       </View>
     );
 
+    // The press created the Environment (or more) and then something refused: Setup hands off like a deploy does.
+    const handedOffRefused = stepped && draftStep === 'configure' && partial !== undefined && refusal?.kind === 'refused';
     const renderConfigure = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => (
       <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
         {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
             the refusal; a Machine that stopped answering is said by its own notice. */}
         {partialProgress ?? (machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>)}
+        {/* Once the press made something and then was refused, the hand-off replaces Setup (lab dt10): the route line
+            above and what happened stand alone; the form stays mounted, out of sight, with the person's choices. */}
+        <View style={handedOffRefused ? styles.hiddenStep : null}>
         {/* Setup is the map (lab deploy-target-step-1129 dt9–dt12): what deploys, beside where it lands. */}
         {renderSetupMap(platformEditor)}
         {hostBlocks}
@@ -1584,13 +1589,14 @@ export const DeploymentEnvironmentDraft = React.memo(
                 t('newApp.deploy.mayDeploy', { who: deployersLabel(deployerMode) })].join(' · ')} onPress={() => setMoreOpen(true)} />
           </ItemGroup>
         )}
+        </View>
       </View>
     );
     if (stepped) {
       // Keep the visited Setup editor's resource and document when the person goes back to Where.
       return (
         <View testID="project-deployments.draft">
-          {handoff && props.lifetime ? (
+          {(handoff || handedOffRefused) && props.lifetime ? (
             <ItemGroup surface="none" header="none" testID="project-deployments.draft.handoff">
               <BareSectionContent>
                 <View style={styles.handoff}>
