@@ -1,7 +1,7 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
-  TriageSourceConnectedAccountInputsV1, TriageListScopeUnitsResultV1Schema, TriageSourceScopeUnitV1Schema,
+  TriageSourceConnectedAccountInputsV1, TriageSourceScopeUnitV1Schema,
   decodeTriagePagingTokenV1, encodeTriagePagingTokenV1, type TriageListScopeUnitsResultV1,
 } from '@happier-dev/triage-protocol/v1';
 import { decodeGitlabConfiguration } from './configuration.js';
@@ -75,7 +75,7 @@ export async function listGitlabScopeUnitsAction(input: unknown, context: Plugin
     v: 1, binding: draft.binding, localInstanceKey: draft.localInstanceKey, query, url: next.url,
   }) : null;
   const incomplete = listed.length !== result.response.body.length || next.kind !== 'end';
-  return TriageListScopeUnitsResultV1Schema.parse(incomplete
+  return incomplete
     ? { kind: 'page', status: 'partial', selection, units: listed, ...(nextToken === null ? {} : { nextCursor: { v: 1, token: nextToken } }) }
-    : { kind: 'page', status: 'complete', selection, units: listed });
+    : { kind: 'page', status: 'complete', selection, units: listed };
 }

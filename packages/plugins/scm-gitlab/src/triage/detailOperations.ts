@@ -26,7 +26,7 @@ import type {
   TriagePullRequestStatusV1,
   TriagePullRequestStatusResultV1,
 } from '@happier-dev/triage-protocol/v1';
-import { TriageGetInputV1Schema, TriagePullRequestStatusResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageGetInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
   fitActionResultPageV1,
@@ -199,7 +199,7 @@ export async function readGitlabPullRequestStatus(input: unknown, context: Plugi
     ...(checks?.rows.map((value) => ({ kind: 'check' as const, value })) ?? []),
     ...(review?.reviewers.map((value) => ({ kind: 'reviewer' as const, value })) ?? []),
   ];
-  return TriagePullRequestStatusResultV1Schema.parse(fitActionResultSequenceV1(candidates, (included, omitted) => {
+  return fitActionResultSequenceV1(candidates, (included, omitted) => {
     const checkRows = included.filter((item) => item.kind === 'check').map((item) => item.value);
     const reviewers = included.filter((item) => item.kind === 'reviewer').map((item) => item.value);
     const checksOmitted = checks !== null && checkRows.length < checks.rows.length;
@@ -210,7 +210,7 @@ export async function readGitlabPullRequestStatus(input: unknown, context: Plugi
       review: review === null ? null : { ...review, reviewers, incomplete: review.incomplete || reviewers.length < review.reviewers.length },
       ...(textTruncated || omitted > 0 ? { projectionTruncated: true as const } : {}),
     };
-  }).result);
+  }).result;
 }
 
 /**
