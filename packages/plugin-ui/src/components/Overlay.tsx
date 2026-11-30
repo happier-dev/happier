@@ -187,6 +187,7 @@ const statusTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 6,
 const statusMarksStyle = { flexDirection: 'row', alignItems: 'center', gap: 2 } as const;
 const statusMarkStyle = { width: 4, height: 12, borderRadius: 2 } as const;
 const statusWordsStyle = { flexShrink: 1 } as const;
+const segmentAnchorStyle = { flexShrink: 1, minWidth: 0 } as const;
 /** A composed control's part: as tall as a quiet token, its words and glyph on one line. */
 const segmentTriggerStyle = {
   flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 26, paddingHorizontal: 8, minWidth: 0, flexShrink: 1,
@@ -333,7 +334,8 @@ function PopoverPresentation({
   // the column the way a bare control would be. Where the column aligns its content (an end-aligned header) it hugs.
   const textDisclosure = triggerDisclosure && !iconOnly && !buttonFace && !fieldTrigger && !statusTrigger;
   return (
-    <View ref={anchorRef} collapsable={false}>
+    // A segment gives way inside the composed control that holds it (a token's value), so its words truncate there.
+    <View ref={anchorRef} collapsable={false} style={segmentTrigger ? segmentAnchorStyle : undefined}>
       {triggerHidden ? null : <HappierPressable
         themeSurface={buttonFace ? { surface: 'button', part: 'root' } : undefined}
         controlRef={(node) => {

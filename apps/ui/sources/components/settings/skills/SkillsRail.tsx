@@ -415,7 +415,7 @@ export const SkillsListView = React.memo(function SkillsListView(
         testID="skills.rail"
         title={t('capabilities.skills.title')}
         count={count}
-        strip={columnFilter.tokenRow}
+        conditions={columnFilter.tokenRow}
         headerAction={<>{filterInHeader}{addButton}</>}
         search={search}
         filters={filters}
@@ -438,7 +438,7 @@ export const SkillsListView = React.memo(function SkillsListView(
       <SkillsHomeOverviewView library={library} showHeader={false} reach={props.reach} />
       <CollectionList
         testID="skills.page.list"
-        strip={columnFilter.tokenRow}
+        conditions={columnFilter.tokenRow}
         search={search}
         filters={filters}
         scrollContent={body}

@@ -522,11 +522,9 @@ function SearchResults(
             testID: 'store.search.field',
             ...(filter.filterButton ? { trailing: filter.filterButton } : {}),
           }}
-          band={!phone || filter.tokenRow ? <>
-            {/* Kinds narrow what is fetched before it is fetched; a phone reaches the same choice in the filter editor. */}
-            {phone ? null : <SearchKindBar selectedKind={selectedKind} setKind={setKind} contributedKinds={allContributedKinds} />}
-            {filter.tokenRow ?? null}
-          </> : undefined}
+          // Kinds narrow what is fetched before it is fetched; a phone reaches the same choice in the filter editor.
+          band={phone ? undefined : <SearchKindBar selectedKind={selectedKind} setKind={setKind} contributedKinds={allContributedKinds} />}
+          conditions={filter.tokenRow}
           status={query.length > 0 && !loading && count > 0 ? (
             <Text variant="meta" style={styles.count} testID="store.search.count">
               {t('capabilities.store.search.results', { count })}

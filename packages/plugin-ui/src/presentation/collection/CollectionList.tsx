@@ -138,13 +138,18 @@ export type HappierCollectionListProps = Readonly<{
    */
   subtitle?: Readonly<{ text: string; leading?: ReactNode; testID?: string }> | null;
   /**
-   * The band under the header: a saved-space list's spaces strip and the conditions it carries beyond
-   * its space. Every list that has spaces puts them here, between the title and search.
+   * The band under the header: a saved-space list's spaces strip, a view switch. Every list that has spaces puts them
+   * here, between the title and search. Never the filter tokens: they are {@link conditions}.
    */
   strip?: ReactNode;
   /**
-   * The conditions a saved-space list carries beyond its space (its removable tokens), only while something is on.
-   * They take a line of their own under the strip, so a title control that yielded to the strip's row never narrows them.
+   * Further lines of the band, under the strip's slot and still above the search (a second row of spaces under a view
+   * switch, a live listening line), so the strip stands in the same place whatever a view carries.
+   */
+  stripLines?: ReactNode;
+  /**
+   * The list's filter tokens (DESIGN.md "One filter pattern"), only while something is on: one quiet line of their
+   * own directly under the search field, or where the band would stand when the list shows no field.
    */
   conditions?: ReactNode;
   /** Present only when the list is long enough to need it. */
@@ -635,7 +640,7 @@ function useToolsStyles(insetPx: number | undefined) {
 const stripStyle: ViewStyle = { paddingLeft: M.contentInset, paddingRight: M.rowInset, marginBottom: M.headerGap };
 // Directly under the title row the band (its strip row and the conditions line under it) is one slot on the rail grid.
 const bandSlotStyle: ViewStyle = { paddingLeft: M.contentInset, paddingRight: M.rowInset, ...resolveHappierColumnBandSlotStyle() };
-const bandConditionsStyle: ViewStyle = { paddingLeft: M.contentInset, paddingRight: M.rowInset };
+const bandLinesStyle: ViewStyle = { paddingLeft: M.contentInset, paddingRight: M.rowInset };
 const stripWithAccessoryStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: TITLE_ACCESSORY_GAP };
 // The band packs from the title's leading text edge: a yielded control follows the strip, never pushed to the far edge.
 const stripLeadStyle: ViewStyle = { flexShrink: 1, minWidth: 0 };
@@ -754,7 +759,7 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   }, []);
   const accessoryInRow = hasAccessory && showHeader && accessoryFits;
   const accessoryYielded = hasAccessory && !accessoryInRow;
-  const band = props.strip != null || accessoryYielded || props.conditions != null;
+  const band = props.strip != null || accessoryYielded || props.stripLines != null;
   // The band stands on the rail grid when it follows the title row directly; under a subtitle it keeps the header gap.
   const bandOnGrid = band && showHeader && !props.subtitle;
   const search = props.search ?? null;
@@ -764,6 +769,8 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   // The one search-behind-a-magnifier rule, shared with every main screen's head.
   const searchDisclosure = useHappierSearchDisclosure(search?.value ?? '', searchCollapses ? clearSearch : undefined);
   const searchOpen = !searchCollapses || searchDisclosure.open;
+  // Something stands above the tools (a header, the open field, a band), so they keep its gap rather than leading.
+  const toolsLed = showHeader || (search !== null && searchOpen) || props.strip != null || props.stripLines != null;
   const SearchToggle = host.SearchToggle;
   const surfaceStyle = host.useSurfaceStyle ? host.useSurfaceStyle() : host.surfaceStyle;
   return (
@@ -800,7 +807,7 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
         </View>
       ) : null}
       {/* A control that yielded the title row ends the strip's row, or takes a row of its own without one; the
-          conditions always take the line under it. */}
+          band's further lines take the lines under it. */}
       {band ? (
         <View style={bandOnGrid ? bandSlotStyle : stripStyle}>
           {accessoryYielded ? (
@@ -809,13 +816,13 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
               <View onLayout={onAccessoryLayout}>{props.titleAccessory}</View>
             </View>
           ) : props.strip}
-          {bandOnGrid && props.strip != null ? null : props.conditions}
+          {bandOnGrid && props.strip != null ? null : props.stripLines}
         </View>
       ) : null}
       {/* On the rail grid the strip row holds its one slot whatever follows it, so switching to a view that carries
-          conditions never moves the strip: they take the lines under the slot. */}
-      {band && bandOnGrid && props.strip != null && props.conditions != null ? (
-        <View style={bandConditionsStyle}>{props.conditions}</View>
+          further lines never moves the strip: they take the lines under the slot. */}
+      {band && bandOnGrid && props.strip != null && props.stripLines != null ? (
+        <View style={bandLinesStyle}>{props.stripLines}</View>
       ) : null}
       {props.search && searchOpen ? (
         <SearchField
@@ -829,7 +836,9 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
           {...(searchCollapses && searchDisclosure.focusOnOpen ? { autoFocus: true } : {})}
         />
       ) : null}
-      {showFilters ? <View style={showHeader || (props.search && searchOpen) || props.strip ? tools.filters : tools.untitledFilters}>{props.filters!.content}</View> : null}
+      {/* What is on, said once under the toolbar it narrows, on the field's edges (DESIGN.md "One filter pattern"). */}
+      {props.conditions != null ? <View style={toolsLed ? tools.filters : tools.untitledFilters}>{props.conditions}</View> : null}
+      {showFilters ? <View style={toolsLed || props.conditions != null ? tools.filters : tools.untitledFilters}>{props.filters!.content}</View> : null}
       {props.scrollContent !== undefined ? props.scrollContent : (
         <Scroller style={[scrollerStyle, surfaceStyle]}>
           {props.children}

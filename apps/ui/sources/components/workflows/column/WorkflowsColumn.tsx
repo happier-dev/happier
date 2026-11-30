@@ -377,14 +377,15 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
         search={activeChrome?.search ?? null}
         strip={<View testID="workflows-column:view-band" style={styles.viewBand}>{viewSwitch}</View>}
         // Under the switch, never in its slot: the switch stands in the same place on every view (DA-3 F5).
-        conditions={<>
+        stripLines={<>
             {/* The spaces take their own line under the switch (scene 8 column), so neither squeezes the other. */}
             {activeChrome?.strip ? <View style={styles.viewBandStrip}>{activeChrome.strip}</View> : null}
             {/* The listening line takes its own line under the switch: beside it, its time would be cut (r3 live). */}
             {activeChrome?.conditionsHead ?? null}
-            {activeChrome?.conditionRow ?? null}
             {activeChrome?.overlays ?? null}
         </>}
+        // What is on, under the search it narrows (DESIGN.md "One filter pattern").
+        conditions={activeChrome?.conditionRow ?? null}
         headerAction={<View style={styles.headerActions}>{activeChrome?.filterButton ?? null}{activeChrome?.viewMenu ?? null}{props.headerAction}</View>}
         // Both lists stay built once shown and the switch only presents one: a switch never rebuilds a list.
         scrollContent={<>

@@ -532,7 +532,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                 title={t('settingsAgents.title')}
                 count={total}
                 headerAction={<>{total > 0 && !searchable ? columnFilter.filterButton : null}<AddAgentMenu catalog={props.catalog} /></>}
-                strip={columnFilter.tokenRow}
+                conditions={columnFilter.tokenRow}
                 search={search}
             >
                 <CollectionIndexRow testID="settings-agents-collection.all"
@@ -621,7 +621,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                 </View>
             )}
         >
-            <CollectionList testID="settings-agents-collection.page.list" strip={columnFilter.tokenRow} search={search} scrollContent={gridSections} />
+            <CollectionList testID="settings-agents-collection.page.list" conditions={columnFilter.tokenRow} search={search} scrollContent={gridSections} />
         </SettingsCollectionPage>
     );
 });

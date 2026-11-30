@@ -417,8 +417,8 @@ function ServicesPageHeader(props: Readonly<{
             {spaceHeader.titleControl}
             <View style={styles.spaceStrip}>{spaceHeader.strip}</View>
           </View>
-          {spaceHeader.conditionRow}
         </>}
+        conditions={spaceHeader.conditionRow}
       />
       {spaceHeader.overlays}
     </>

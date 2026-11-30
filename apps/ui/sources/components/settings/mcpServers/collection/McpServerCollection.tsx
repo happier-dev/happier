@@ -277,7 +277,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
                 // The filter button sits in the search well once the list has a search field (lab `sfcols:mcpFilter`).
                 headerAction: total > 0 && !searchable ? <>{filter.filterButton}{addMenu}</> : addMenu,
             } : {})}
-            strip={filter.tokenRow}
+            conditions={filter.tokenRow}
             search={searchable ? { ...search, trailing: filter.filterButton } : null}
             // Two views of one column (P8): the servers you added, and what other agents already run.
             filters={rail || total > 0 ? {

@@ -442,7 +442,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
                 title={t('settingsProviders.title')}
                 count={data ? shownCount : null}
                 headerAction={collection.total > 0 && !searchable ? <>{filter.filterButton}{addMenu}</> : addMenu}
-                strip={filter.tokenRow}
+                conditions={filter.tokenRow}
                 search={searchable ? { ...search, trailing: filter.filterButton } : null}
                 filters={filters}
             >
@@ -594,7 +594,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
                 answersFor={[PROVIDERS_SETTINGS.sectionRefs.local]}>
                 <CollectionList
                     testID="settings-providers-screen"
-                    strip={home ? null : filter.tokenRow}
+                    conditions={home ? null : filter.tokenRow}
                     search={!home && searchable ? { ...search, trailing: filter.filterButton } : null}
                     filters={filters}
                     scrollContent={pageSections}

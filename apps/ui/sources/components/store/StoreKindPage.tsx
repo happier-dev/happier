@@ -364,7 +364,7 @@ export function StoreKindFrameBody(props: Readonly<{
             testID: `store.kind.${props.kind}.search`,
             ...(props.filter?.filterButton ? { trailing: props.filter.filterButton } : {}),
           }}
-          band={props.stacked || accessory || props.condition || props.filter?.tokenRow ? <>
+          band={props.stacked || accessory || props.condition ? <>
             {props.stacked ? <>
               <View style={styles.phoneScope}>{props.scoped ? props.scopeChip : null}{accessory}{props.createEntry}</View>
               {props.condition ?? null}
@@ -375,8 +375,8 @@ export function StoreKindFrameBody(props: Readonly<{
                 {props.condition ? <View style={styles.filterRowEnd}>{props.condition}</View> : null}
               </View>
             ) : null}
-            {props.filter?.tokenRow ?? null}
           </> : undefined}
+          conditions={props.filter?.tokenRow}
         />
         {props.children}
       </PageContentColumn>

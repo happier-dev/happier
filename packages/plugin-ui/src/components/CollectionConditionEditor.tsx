@@ -284,7 +284,7 @@ function StaticSegment(props: Readonly<{ words: string; tone: 'secondary' | 'mut
   return (
     <View style={[segmentStyle, staticSegmentStyle, { paddingHorizontal: theme.spacing.small }]}>
       {props.icon === undefined ? null : <Icon name={props.icon} size="small" tone={props.tone} />}
-      <HappierText variant="meta" tone={props.tone} numberOfLines={1}>{props.words}</HappierText>
+      <HappierText variant="meta" tone={props.tone} numberOfLines={1} style={staticWordsStyle}>{props.words}</HappierText>
     </View>
   );
 }
@@ -403,9 +403,9 @@ function StaticToken(props: Readonly<{ token: CollectionConditionToken; testID: 
     <View testID={testID} style={[tokenStyle, { borderColor: palette.controlBorder, backgroundColor: palette.fieldBackground }]}>
       <StaticSegment words={token.field} tone="secondary" {...(token.icon === undefined ? {} : { icon: token.icon })} />
       {token.operator === '' ? null : <View style={divider}><StaticSegment words={token.operator} tone="muted" /></View>}
-      {token.value === '' ? null : <View style={divider}><StaticSegment words={token.value} tone="neutral" /></View>}
+      {token.value === '' ? null : <View style={[divider, valueSegmentStyle]}><StaticSegment words={token.value} tone="neutral" /></View>}
       {token.removable ? (
-        <View style={divider}>
+        <View style={[divider, keepSizeStyle]}>
           <RemoveSegment testID={`${testID}:remove`} label={statics.removeLabel(token.field)} onPress={() => statics.onRemove(token.rowId)} />
         </View>
       ) : null}
@@ -432,13 +432,15 @@ function EditableToken(props: Readonly<{ token: CollectionConditionToken; testID
   const divider = { borderLeftWidth: 1, borderLeftColor: palette.controlBorder };
   return (
     <View testID={testID} style={[tokenStyle, { borderColor: palette.controlBorder, backgroundColor: palette.fieldBackground }]}>
-      {token.whole ? null : <TokenValues token={token} words={token.field} tone="secondary" withGlyph testID={`${testID}:field`} />}
-      {token.whole ? null : <View style={divider}><TokenOperator token={token} testID={`${testID}:operator`} /></View>}
-      <View style={token.whole ? null : divider}>
+      {token.whole ? null : <View style={keepSizeStyle}>
+        <TokenValues token={token} words={token.field} tone="secondary" withGlyph testID={`${testID}:field`} />
+      </View>}
+      {token.whole ? null : <View style={[divider, keepSizeStyle]}><TokenOperator token={token} testID={`${testID}:operator`} /></View>}
+      <View style={token.whole ? valueSegmentStyle : [divider, valueSegmentStyle]}>
         <TokenValues token={token} words={token.whole ? token.field : token.value} tone="neutral" withGlyph={token.whole} testID={`${testID}:value`} />
       </View>
       {token.removable ? (
-        <View style={divider}>
+        <View style={[divider, keepSizeStyle]}>
           <RemoveSegment testID={`${testID}:remove`} label={filter.labels.remove(token.field)}
             onPress={() => filter.onChange({ type: 'remove', rowId: token.rowId })} />
         </View>
@@ -450,6 +452,12 @@ function EditableToken(props: Readonly<{ token: CollectionConditionToken; testID
 const segmentStyle = { minHeight: 26, justifyContent: 'center' } as const;
 const removeStyle = { paddingHorizontal: 6, alignItems: 'center' } as const;
 const staticSegmentStyle = { flexDirection: 'row', alignItems: 'center', gap: 4 } as const;
+// A token narrower than its words gives way in its value alone: the property, operator and × keep their size, so
+// every token stays whole with its × inside it (delta 29: a long Machine name pushed the × past the rail's edge).
 const tokenStyle = {
   flexDirection: 'row', alignItems: 'stretch', overflow: 'hidden', borderWidth: 1, borderRadius: HAPPIER_RADIUS_V1.sm, maxWidth: '100%',
+  flexShrink: 1, minWidth: 0,
 } as const;
+const valueSegmentStyle = { flexShrink: 1, minWidth: 0 } as const;
+const keepSizeStyle = { flexShrink: 0 } as const;
+const staticWordsStyle = { flexShrink: 1, minWidth: 0 } as const;

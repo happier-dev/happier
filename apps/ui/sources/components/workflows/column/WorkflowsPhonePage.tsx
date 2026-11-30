@@ -177,12 +177,11 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
                 segmentSizing="equal"
               />
               {definitions ? spaceHeader.strip : null}
-              {definitions ? spaceHeader.conditionRow : null}
               {runsShown ? runHeader.strip : null}
-              {runsShown ? runHeader.conditionRow : null}
               {eventsShown ? eventsHead : null}
             </>
           }
+          conditions={definitions ? spaceHeader.conditionRow : runsShown ? runHeader.conditionRow : null}
         />
         {spaceHeader.overlays}
         {runHeader.overlays}

@@ -69,8 +69,13 @@ export type MainScreenHeaderProps = Readonly<{
    * when `actions` already draws it. `create` still lends the bar its "+".
    */
   createTrigger?: React.ReactNode;
-  /** What stands right under the title: filter chips, a view switch, a saved space's strip. */
+  /** What stands right under the title: a view switch, a saved space's strip, navigating chips. */
   band?: React.ReactNode;
+  /**
+   * The list's filter tokens, only while something is on: one quiet line under the search field it narrows (or under
+   * the band while the field is closed), never above it (DESIGN.md "One filter pattern").
+   */
+  conditions?: React.ReactNode;
   /** The page's count line ("40 artifacts · 1 saved today"), last before the body: the owner's counts, one per part. */
   count?: readonly HappierPageCountPart[];
   /** The counts are still being read: the line keeps its place, empty, so nothing moves when they arrive. */
@@ -156,7 +161,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
           }
         />
       </NavigationLargeTitleProvider>
-      {props.band != null || (search && searchState.open) || props.status != null || hasCount ? (
+      {props.band != null || (search && searchState.open) || props.conditions != null || props.status != null || hasCount ? (
         // The sheets' measure (capped and centred like `ItemGroup`), so the rows stand on the cards' edge at any width.
         <View style={styles.underBand}>
           <View style={[styles.under, { maxWidth: columnMaxWidth, paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() }]}>
@@ -187,6 +192,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
               }
             />
           ) : null}
+          {props.conditions}
           {props.status}
           {countLine === null || props.countTrailing == null ? countLine : (
             <View style={styles.countLine} {...(props.testID === undefined ? {} : { testID: `${props.testID}:countLine` })}>

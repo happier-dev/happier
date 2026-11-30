@@ -586,7 +586,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
             title={t('connectedServicesCollection.indexTitle')}
             count={accountCount > 0 ? accountCount : undefined}
             headerAction={header}
-            strip={columnFilter.tokenRow}
+            conditions={columnFilter.tokenRow}
             search={searchable ? {
                 value: query,
                 onChangeText: setQuery,
