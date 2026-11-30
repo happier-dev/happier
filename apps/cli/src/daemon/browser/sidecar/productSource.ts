@@ -89,9 +89,16 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             terminalViews: readonly BrowserDaemonViewV1[];
             profileId: string; extensionDirectories: readonly string[]; presentation: 'headless' | 'window' };
         const sessions = new Map<string, SessionLaunch>();
-        for (const command of await profileStore.readRetainedSessionPages()) {
+        const retainedPages = await profileStore.readRetainedSessionPages();
+        const profileIds = [...new Set(retainedPages.flatMap(command => command.profileId ? [command.profileId] : []))];
+        const loadedProfiles = await Promise.allSettled(profileIds.map(profileId => profileStore.loadPersistentProfile(profileId)));
+        const profilesById = new Map(profileIds.map((profileId, index) => [profileId, loadedProfiles[index]]));
+        for (const command of retainedPages) {
             const profileId = command.profileId ?? deriveSessionBrowserProfileId(command.browserSessionId);
-            if (command.profileId) await profileStore.loadPersistentProfile(profileId);
+            if (command.profileId) {
+                const loaded = profilesById.get(profileId)!;
+                if (loaded.status === 'rejected') throw loaded.reason;
+            }
             else profileStore.register({ profileId, storageMode: 'ephemeral',
                 owner: { kind: 'session', id: command.browserSessionId }, cleanupOnSessionClose: true });
             sessions.set(command.browserSessionId, { profileId, closing: true, pendingCommands: 0,

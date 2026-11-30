@@ -126,7 +126,7 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
     return { directory, exists: entry !== null };
   }
 
-  async function loadPersistentProfile(profileId: string): Promise<BrowserProfileV1 | null> {
+  async function readPersistentProfile(profileId: string): Promise<BrowserProfileV1 | null> {
     const existing = profilesById.get(profileId);
     if (existing) return existing.storageMode === 'user' || existing.storageMode === 'plugin' ? existing : null;
     const { directory, exists } = await readProfileDirectory(profileId);
@@ -140,7 +140,12 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
     if (profile.profileId !== profileId || (profile.storageMode !== 'user' && profile.storageMode !== 'plugin')) {
       throw new TypeError('Stored browser profile identity does not match its persistent directory.');
     }
-    profilesById.set(profileId, profile);
+    return profile;
+  }
+
+  async function loadPersistentProfile(profileId: string): Promise<BrowserProfileV1 | null> {
+    const profile = await readPersistentProfile(profileId);
+    if (profile) profilesById.set(profileId, profile);
     return profile;
   }
 
@@ -259,18 +264,17 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
         throw error;
       });
-      const pages: Extract<BrowserCommandV1, { kind: 'openView' }>[] = [];
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+      const pages = await Promise.allSettled(entries.filter(entry => entry.isDirectory()).map(async entry => {
         const content = await readFile(join(profilesRoot, entry.name, 'session-page.json'), 'utf8').catch((error: unknown) => {
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
           throw error;
         });
-        if (!content) continue;
-        const command = BrowserOpenViewCommandV1Schema.parse(JSON.parse(content));
-        pages.push(command);
-      }
-      return pages;
+        return content ? BrowserOpenViewCommandV1Schema.parse(JSON.parse(content)) : null;
+      }));
+      return pages.flatMap(page => {
+        if (page.status === 'rejected') throw page.reason;
+        return page.value ? [page.value] : [];
+      });
     },
     register(registration) {
       const profile = buildRegisteredProfile(registration);
@@ -296,7 +300,14 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
         if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
         throw error;
       });
-      for (const entry of entries) if (entry.isDirectory()) await loadPersistentProfile(entry.name);
+      const loaded = await Promise.allSettled(entries.filter(entry => entry.isDirectory())
+        .map(entry => readPersistentProfile(entry.name)));
+      // Disk completion order must not change registration order or the prefix
+      // registered before a malformed profile stops the census.
+      for (const result of loaded) {
+        if (result.status === 'rejected') throw result.reason;
+        if (result.value) profilesById.set(result.value.profileId, result.value);
+      }
       return [...profilesById.values()].filter(profile => profile.storageMode === 'user' || profile.storageMode === 'plugin');
     },
 
