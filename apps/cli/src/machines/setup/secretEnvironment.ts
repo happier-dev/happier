@@ -34,7 +34,7 @@ export async function prepareMachineSetupSecretEnvironment(input: MachineSetupSe
         if (!context) {
             const snapshot = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
                 credentials: custody.credentials, mode: 'blocking', refresh: 'force', publication: 'invocation', honorAccountSettingsModeEnv: false,
-                shouldCommit: () => !input.signal.aborted }));
+                signal: input.signal, shouldCommit: () => !input.signal.aborted }));
             if (snapshot.source !== 'network' || input.signal.aborted) {
                 throw Object.assign(new Error('saved_secret_unavailable'), { code: 'saved_secret_unavailable' });
             }

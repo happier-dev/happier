@@ -473,8 +473,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const homeHubArtifactPort = roleArtifactStore && homeAccountId ? createHomeHubArtifactPortV1(createAcknowledgedAccountArtifactTransport(roleArtifactStore), {
     accountId: homeAccountId, readWidgets: (signal, layout) => readHomeWidgets(signal, layout),
   }) : null;
-  const readRawRoleSettings = params.credentials ? async (options?: Readonly<{ requireCurrentNetwork: boolean }>) => {
-    if (params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent()) {
+  const readRawRoleSettings = params.credentials ? async (options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => {
+    if (params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent(options?.signal)) {
       throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
     }
     if (params.savedSecretOperationContext && !options?.requireCurrentNetwork) {
@@ -485,9 +485,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
       return captured.rawSettings;
     }
     const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-    const current = await bootstrapAccountSettingsContext({ credentials: params.credentials!, mode: 'blocking',
-      ...(params.savedSecretOperationContext ? { publication: 'invocation' as const, refresh: 'force' as const, honorAccountSettingsModeEnv: false } : {}),
+    const load = () => bootstrapAccountSettingsContext({ credentials: params.credentials!, mode: 'blocking', signal: options?.signal,
       ...(options?.requireCurrentNetwork ? { refresh: 'force', publication: 'invocation', honorAccountSettingsModeEnv: false } as const : {}) });
+    const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl;
+    const current = await (options?.requireCurrentNetwork && home ? runWithServerHttpBaseUrl(home, load) : load());
     if (!current.rawSettings || (options?.requireCurrentNetwork && current.source !== 'network')) {
       throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
     }

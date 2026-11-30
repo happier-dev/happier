@@ -21,7 +21,7 @@ export function createCliArtifactsActionDeps(
     artifactCallerContext: (context: ActionExecutorContext) => ActionExecutorContext;
     callMachineAction: CliMachineActionCall;
     homeAccountId: string | null;
-    readRawRoleSettings: ((options?: Readonly<{ requireCurrentNetwork: boolean }>) => Promise<Readonly<Record<string, unknown>>>) | undefined;
+    readRawRoleSettings: ((options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => Promise<Readonly<Record<string, unknown>>>) | undefined;
     mutateRawAccountSettings: Parameters<typeof prepareAccountRoleArtifactDeletionV1>[0]['mutateRawAccountSettings'];
     requireLocalPromptActionMachine: (machineId: string) => Promise<Readonly<{
     ok: true;
@@ -70,7 +70,7 @@ export function createCliArtifactsActionDeps(
           if (!homeAccountId || !readRawRoleSettings) {
             throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
           }
-          const rawSettings = await readRawRoleSettings({ requireCurrentNetwork: true });
+          const rawSettings = await readRawRoleSettings({ requireCurrentNetwork: true, signal });
           signal?.throwIfAborted();
           let targetRead: ReturnType<typeof store.read> | undefined;
           const readTarget = () => targetRead ??= store.read(artifactId, { signal, includeSharedAudience: false });

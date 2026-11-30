@@ -609,11 +609,21 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     if (!retainedRole) throw new Error('Expected retained Role identity');
     const roleArtifactId = retainedRole.artifactId;
     const deleted: string[] = [];
-    http.get.mockImplementation(async (url: string) => {
+    let cancellation: AbortController | undefined;
+    let settingsReadSignal: Pick<AbortSignal, 'aborted'> | undefined;
+    let settingsHome: string | undefined;
+    http.get.mockImplementation(async (url: string, config?: { signal?: AbortSignal }) => {
       const path = new URL(url).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
-      if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: rawSettings } } };
+      if (path === '/v2/account/settings') {
+        if (cancellation) {
+          settingsHome = new URL(url).origin;
+          settingsReadSignal = config?.signal;
+          cancellation.abort();
+        }
+        return { status: 200, data: { version: 1, content: { t: 'plain', v: rawSettings } } };
+      }
       const id = path.split('/').at(-1);
       if (id === artifactId || id === roleArtifactId) return { status: 200, data: { id,
         header: encodePlainArtifactStoredContent({ kind: id === artifactId ? 'html' : 'role.v1', title: 'Owned artifact' }),
@@ -636,6 +646,11 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       .toEqual({ ok: true, result: { artifactId, deleted: true } });
     expect(await executor.execute('artifact.delete', { artifactId: roleArtifactId, expectedRevision }, context))
       .toMatchObject({ ok: false, errorCode: 'scope-retired' });
+    cancellation = new AbortController();
+    expect(await executor.execute('artifact.delete', { artifactId, expectedRevision }, { ...context, signal: cancellation.signal }))
+      .toMatchObject({ ok: false });
+    expect(settingsReadSignal?.aborted).toBe(true);
+    expect(settingsHome).toBe('https://ordinary-artifact-delete.test');
     expect(deleted).toEqual([`/v1/artifacts/${artifactId}/revision/1/1`]);
   });
   it('deletes an owned template release through the CLI Action and ordinary Artifact transport', async () => {

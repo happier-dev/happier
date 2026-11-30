@@ -8,9 +8,11 @@ import { commitActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, 
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { createNativeSoftwareInstallFixture, osStore } from '@/testkit/machines/nativeSoftwareInstall';
+import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { nativeTerminal } from '@/testkit/machines/nativeSoftwareOs';
 import { createMachineSetupPlanAction } from './machineSetupAction';
+import { prepareMachineSetupSecretEnvironment } from './secretEnvironment';
 import { createCombinedMachineSetupActionDeps } from './composeMachineSetup';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { readFile } from 'node:fs/promises';
@@ -36,6 +38,38 @@ describe('admitted Machine setup snapshot lifetime', () => {
     nativeTerminal.exit = undefined;
     nativeTerminal.onLaunch = undefined;
     nativeTerminal.autoExit = false;
+  });
+  it('cancels the captured Home Settings read for a custodian Setup script', async () => {
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
+    const controller = new AbortController();
+    const started = Promise.withResolvers<{ url: string; authorized: boolean }>();
+    const pendingResponse = Promise.withResolvers<{ status: number; data: unknown }>();
+    const boundaryGet = vi.mocked(axios.get).getMockImplementation()!;
+    let homeSignal: { aborted: boolean } | undefined;
+    let readSecretMaterial = false;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      const pathname = new URL(String(url)).pathname;
+      if (pathname === '/v2/account/settings') {
+        homeSignal = config?.signal as typeof homeSignal;
+        started.resolve({ url: String(url), authorized: config?.headers?.Authorization === `Bearer ${fixture.credentials.token}` });
+        return pendingResponse.promise;
+      }
+      if (pathname.startsWith('/v1/account/saved-secrets/')) readSecretMaterial = true;
+      return boundaryGet(url, config);
+    });
+    const settlement = prepareMachineSetupSecretEnvironment({ credentials: fixture.credentials,
+      serverHttpBaseUrl: configuration.apiServerUrl, signal: controller.signal, isCurrent: async () => true,
+      sources: [{ items: [], scripts: [{ body: 'test -n "$SETUP_TOKEN"', affects: 'none' }],
+        secretRefs: { v: 1, bindings: { SETUP_TOKEN: { ref: 'setup-token' } } } }],
+    }).catch(error => error);
+    const read = await Promise.race([started.promise, settlement.then(error => { throw error; })]);
+    controller.abort();
+    pendingResponse.resolve({ status: 200, data: { version: 1, content: { t: 'plain', v: {} } } });
+    await expect(settlement).resolves.toBeInstanceOf(Error);
+    expect(new URL(read.url).origin).toBe(normalizeServerHttpBaseUrl(configuration.apiServerUrl));
+    expect(read.authorized).toBe(true);
+    expect(homeSignal?.aborted).toBe(true);
+    expect(readSecretMaterial).toBe(false);
   });
   it.each(['owner', 'member', 'plain-member', 'plain-member-personal', 'plain-member-retained-personal', 'wrong-recipient', 'unadmitted-member'] as const)('opens the Home-selected preset with its admitted %s custody', async principal => {
     const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
