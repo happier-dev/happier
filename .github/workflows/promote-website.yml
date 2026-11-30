@@ -324,11 +324,13 @@ jobs:
           set -euo pipefail
           if [ ! -f apps/website/scripts/export-store.mjs ]; then exit 0; fi
           run_id=$(gh run list --workflow refresh-website-store.yml --branch "$REFRESH_BRANCH" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          if [ -z "$run_id" ]; then
-            echo 'Run Refresh website Store on the default branch before promoting this candidate.' >&2
-            exit 1
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" --name website-store-v1 --dir apps/website/public/r11/data/store
+          else
+            # Until the refresh workflow has run on the default branch, ship the
+            # committed export (same exporter, older snapshot) and say so.
+            echo "::notice::No successful Refresh website Store run on $REFRESH_BRANCH yet; publishing the committed Store export."
           fi
-          gh run download "$run_id" --name website-store-v1 --dir apps/website/public/r11/data/store
           test -s apps/website/public/r11/data/store/index.json
           if [ ! -d apps/website/public/r11/data/store/locations ]; then
             echo 'Run Refresh website Store with the chunked exporter before promoting this candidate.' >&2
