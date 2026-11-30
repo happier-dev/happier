@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { create as createTar } from 'tar';
 import { describe, expect, it } from 'vitest';
-import { createNativeComposeImageIdentity, resolveNativeComposeDeploymentImageReferences } from './nativeComposeImageIdentity';
+import { createNativeComposeImageIdentity, removeNativeComposeDeploymentImageReferences, resolveNativeComposeDeploymentImageReferences } from './nativeComposeImageIdentity';
 import { withFiniteComposeFixture } from './serviceExec.testkit';
 
 describe('native Compose image CONFIG identity', () => {
@@ -168,5 +168,46 @@ describe('native Compose image CONFIG identity', () => {
             await expect(owner.resolve({ service: 'app', reference: `app@${manifestDigest}`, platform: 'linux/amd64' }))
                 .rejects.toMatchObject({ details: { reason: 'deployment_image_identity_mismatch' } });
         } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
+    it('batches docker image rm --no-prune into one spawn and falls back per-ref only on batch failure', async () => {
+        const refs = ['ref-a', 'ref-b', 'ref-c'];
+        const calls: string[][] = [];
+        expect(await removeNativeComposeDeploymentImageReferences(refs, async args => {
+            calls.push([...args]);
+            return { exitCode: 0, stdout: '' };
+        })).toBeNull();
+        expect(calls).toEqual([['image', 'rm', '--no-prune', 'ref-a', 'ref-b', 'ref-c']]);
+
+        const fallbackCalls: string[][] = [];
+        expect(await removeNativeComposeDeploymentImageReferences(refs, async args => {
+            fallbackCalls.push([...args]);
+            return { exitCode: args.includes('ref-b') ? 1 : 0, stdout: '' };
+        })).toBe('image_removal_failed');
+        expect(fallbackCalls).toEqual([
+            ['image', 'rm', '--no-prune', 'ref-a', 'ref-b', 'ref-c'],
+            ['image', 'rm', '--no-prune', 'ref-a'],
+            ['image', 'rm', '--no-prune', 'ref-b'],
+            ['image', 'rm', '--no-prune', 'ref-c'],
+        ]);
+
+        // Reject empty or option-like refs without spawning docker
+        let optionSpawns = 0;
+        expect(await removeNativeComposeDeploymentImageReferences(['ref-a', '--force'], async () => {
+            optionSpawns += 1;
+            return { exitCode: 0, stdout: '' };
+        })).toBe('image_removal_failed');
+        expect(await removeNativeComposeDeploymentImageReferences([''], async () => {
+            optionSpawns += 1;
+            return { exitCode: 0, stdout: '' };
+        })).toBe('image_removal_failed');
+        expect(optionSpawns).toBe(0);
+
+        // Return null when per-ref retry removes all refs cleanly after a batch error
+        let callIndex = 0;
+        expect(await removeNativeComposeDeploymentImageReferences(['ref-a', 'ref-b'], async () => {
+            callIndex += 1;
+            return { exitCode: callIndex === 1 ? 1 : 0, stdout: '' };
+        })).toBeNull();
     });
 });

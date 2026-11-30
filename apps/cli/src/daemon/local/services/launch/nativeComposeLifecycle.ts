@@ -10,6 +10,7 @@ export { readNativeComposeLogsForHost } from './nativeComposeLogs';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { logger } from '@/ui/logger';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { readSQLiteRuntimeAvailabilityV1 } from '@happier-dev/deployments';
 import type { ManagedServiceNativeObservationV1 } from '@happier-dev/plugin-sdk/managed-services';
 import { tmpdir } from 'node:os';
@@ -1328,11 +1329,10 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             const localImages = new Map<string, Readonly<{ reference: string; config: Record<string, unknown> }>>();
             let storage: NativeComposeStorageReview | undefined;
             if (input.storage || input.imageAcquisition) {
-                for (const service of services) {
-                    if (unresolvedImages.includes(service)) continue;
-                    const local = await identity.locate(localReferences(service), pin(service));
-                    if (local) localImages.set(service, local);
-                }
+                const resolvable = services.filter(service => !unresolvedImages.includes(service));
+                const located = await mapWithConcurrency(resolvable, 4, async service =>
+                    [service, await identity.locate(localReferences(service), pin(service))] as const);
+                for (const [service, local] of located) if (local) localImages.set(service, local);
                 if (input.storage && localImages.size === services.length) storage = await inspectStorage(model,
                     new Map([...localImages].map(([service, local]) => [service, local.config])));
                 else if (input.storage) review = { ...review, inspection: 'unknown', risks: [...review.risks,
@@ -1399,21 +1399,24 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         if (input.storage?.sharedData && current.sharedData) await assertNativeComposeSharedDataPaths({
             storage: input.storage.sharedData, paths: current.sharedData.paths });
         request.onPhase?.('pull');
-        for (const service of current.services) {
+        const acquiredEntries = await mapWithConcurrency(current.services, 4, async service => {
             const image = pin(service);
             const local = await identity.acquire(image, { references: localReferences(service), acquisition: input.imageAcquisition, authority,
                 pull: async (registry, reference) => { await run(['image', 'pull', '--platform', image.platform, reference], request.signal, registry, true, authority); } });
-            acquired.set(service, local);
-        }
+            return [service, local] as const;
+        });
+        for (const [service, local] of acquiredEntries) acquired.set(service, local);
         const imageConfigs = new Map([...acquired].map(([service, local]) => [service, local.config]));
         if (candidate?.startFirst) assertNativeComposeStartFirstConfiguration(capture.model, imageConfigs);
         if (input.storage || candidate?.startFirst) await inspectStorage(capture.model, imageConfigs);
-        for (const service of current.services) {
+        await mapWithConcurrency(current.services, 4, async service => {
             const { reference } = acquired.get(service)!;
             const { ownedTag, activationRef } = imageReferences(service);
-            await run(['image', 'tag', reference, ownedTag], request.signal, undefined, true, authority);
-            await run(['image', 'tag', reference, activationRef], request.signal, undefined, true, authority);
-        }
+            await Promise.all([
+                run(['image', 'tag', reference, ownedTag], request.signal, undefined, true, authority),
+                run(['image', 'tag', reference, activationRef], request.signal, undefined, true, authority),
+            ]);
+        });
         return { current, capture, identity, authority };
     };
     const owner: NativeComposeEnvironmentProject = {

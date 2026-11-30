@@ -2,7 +2,8 @@ import { ActionFailureCauseV1Schema, createActionExecuteFailureError } from '@ha
 import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '@/deployments/deploymentFailure';
 import { isDeepStrictEqual } from 'node:util';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import type { DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { hasDeploymentReceiptContentV1, type DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { join } from 'node:path';
@@ -1018,9 +1019,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         // controller. Each receiving member owns its local native placement.
         const current = await readEnvironmentSnapshot(request, request.input.expectedRevision, request.environment);
         admitOwnServerDeploymentTargetSource(current.link);
-        const reviews: OwnServerDeploymentReview[] = [];
-        for (const member of current.link.members) reviews.push(await host.reviewMember({ request: { ...request, environment: current.environment },
-            machineId: member.machineId, installationId: member.installationId }));
+        const reviews = await mapWithConcurrency(current.link.members, 4, member =>
+            host.reviewMember!({ request: { ...request, environment: current.environment },
+                machineId: member.machineId, installationId: member.installationId }));
         if (!reviews.length) refuse('target_mismatch');
         const firstEffect = reviews[0].reviewedEffect;
         return { runtimePlatform: reviews[0].runtimePlatform, inputBasis: OwnServerDeploymentInputBasisV1Schema.parse({ ...reviews[0].inputBasis,
@@ -1258,9 +1259,19 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     // A failed candidate may have applied permits before activation;
                     // restoration's current receipt is excluded from history below.
                     if (restored && hadPrivatePublications(receipt)) return true;
+                    const serving = restored ? selected : snapshot.servingReceipt;
+                    if (serving && serving.deployment.id === snapshot.link.activeDeploymentId
+                        && hadPrivatePublications(serving)) return true;
+                    const servingBoundsHistory = serving !== null && serving !== undefined
+                        && serving.deployment.id === snapshot.link.activeDeploymentId
+                        && (serving.deployment.state === 'succeeded' || serving.deployment.state === 'running_unverified')
+                        && serving.content.machineResults.some(member => member.machineId === host.machineId
+                            && member.installationId === input.installationId && member.activation === 'succeeded');
                     if (!host.readBuildHistory) refuse('deployment_executor_unavailable');
                     for await (const value of host.readBuildHistory({ environmentId: receipt.deployment.environmentId,
-                        targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context })) {
+                        targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context,
+                        skip: header => header.id === receipt.deployment.id,
+                        ...(servingBoundsHistory ? { stopBefore: header => header.id === snapshot.link.activeDeploymentId } : {}) })) {
                         if (value.deployment.id === receipt.deployment.id) continue;
                         if (hadPrivatePublications(value)) return true;
                         // The exact successful serving member bounds prior attempts.
@@ -1383,7 +1394,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             // Environment's current receipt before this recovery,
                             // never search history for a matching/latest backup.
                             for await (const value of host.readBuildHistory({ environmentId: receipt.deployment.environmentId,
-                                targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context })) {
+                                targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context,
+                                skip: header => header.id === receipt.deployment.id,
+                                stopAfter: header => header.id !== receipt.deployment.id && hasDeploymentReceiptContentV1(header) })) {
                                 if (value.deployment.id === receipt.deployment.id) continue;
                                 current = value; break;
                             }

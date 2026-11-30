@@ -14,6 +14,7 @@ import { readEnvironmentDomainSecretLaunchAdmissionForHost,
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { createOwnServerDomainContentWriter } from './ownServerDomainActions';
 import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 const refuse = (code: string, details?: Readonly<{ requiredFact: string }>): never => {
     throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { ...(details ? { details } : {}) });
@@ -93,22 +94,31 @@ export async function prepareCloudflareDomainForHost(input: Readonly<{
         return refuse('required_fact_unavailable', { requiredFact: 'cloudflarePreparation' });
     const admissions: Awaited<ReturnType<typeof readEnvironmentDomainSecretLaunchAdmissionForHost>>[] = [];
     const acknowledged: Grant[] = [];
+    let settled = false;
     try {
-        for (const member of origin.members) {
+        const memberCaptures = origin.members.map(member => {
             const capture = domain.placements?.find(item => item.desired && item.placement.machineId === member.machineId
                 && item.placement.installationId === member.installationId && item.placement.nativeServer === member.nativeServer);
             if (!capture) return refuse('target_mismatch');
+            return capture;
+        });
+        const orderedAdmissions = await mapWithConcurrency(memberCaptures, 4, async capture => {
             const admitted = await readEnvironmentDomainSecretLaunchAdmissionForHost({ credentials: host.installedCredentials ?? host.credentials,
                 serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: host.machineId,
                 installationId: identity.installationId, environmentId: domain.environmentId, targetLinkId: capture.placement.targetLinkId,
                 context, signal: context.signal ?? new AbortController().signal, materialization: { kind: 'domain', domainId: domain.id,
                     expectedDomainRevision: domain.revision, actionOperationId: capture.placement.actionOperationId, capture } });
+            if (settled) {
+                await admitted.release?.();
+                return admitted;
+            }
             admissions.push(admitted);
-        }
+            return admitted;
+        });
         const service = bindMachineConnectorSecretsForHost({ credentials: host.installedCredentials ?? host.credentials,
             serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl, context, domain,
             signal: context.signal ?? new AbortController().signal,
-            domainAdmissions: admissions.flatMap(item => item.domainAdmission ? [item.domainAdmission] : []),
+            domainAdmissions: orderedAdmissions.flatMap(item => item.domainAdmission ? [item.domainAdmission] : []),
             assertCurrent: async () => { context.signal?.throwIfAborted(); }, onGrant: grant => acknowledged.push(grant) });
         const result = await child.invoke({ action: { pluginId: credentialRef.service.pluginId, localId: 'cloudflare-named/configure' }, role: 'configure',
             input: { credentialRef, accountId: selected.controller.accountId, zoneId: selected.controller.zoneId,
@@ -152,7 +162,10 @@ export async function prepareCloudflareDomainForHost(input: Readonly<{
             : prepared?.code ?? 'provider_unavailable', 'preparation', { providerCode: prepared?.code ?? 'provider_unavailable',
             providerOutput: prepared?.providerOutput, failureCause: prepared?.failureCause, tunnelId });
         return { domain: updated, content: preparedContent };
-    } finally { await Promise.all(admissions.map(item => item.release?.())); }
+    } finally {
+        settled = true;
+        await Promise.all(admissions.map(item => item.release?.()));
+    }
 }
 
 /** Shared creation is proof for this exact Cloudflare account and tunnel only. */

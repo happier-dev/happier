@@ -616,3 +616,41 @@ it.each(['failed', 'succeeded', 'cancelled', 'outcome_unknown'] as const)(
         } finally { subWithout.dispose(); }
     },
 );
+
+it('memoizes deployments.domains.list per environment within one observe pass across multiple pending receipts', async () => {
+    const f = fixture(undefined, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, true);
+    let domainsListCalls = 0;
+    const baseExecute = f.context.services.actions.execute;
+    f.context.services.actions.execute = (async (id: string, input: Record<string, unknown>, options?: unknown) => {
+        if (id === 'deployments.domains.list') domainsListCalls += 1;
+        if (id === 'deployments.receipts.get') {
+            return {
+                ok: true,
+                deployment: { ...receipt, id: String(input.deploymentId), state: 'succeeded', settledAtMs: 1200 },
+            };
+        }
+        return baseExecute(id as never, input as never, options as never);
+    }) as typeof f.context.services.actions.execute;
+    const adapter = createDeploymentReceiptEventSourceAdapter(f.context.services.events.host, () => 1200, f.context);
+    const source = adapter.decode(f.definition)!;
+    const sub = adapter.subscribeWake!(async () => {});
+    try {
+        const first = await adapter.observe({
+            context: f.context,
+            definition: f.definition,
+            source,
+        });
+        await adapter.save!({ context: f.context, definition: f.definition, source, checkpoint: first.checkpoint! });
+        domainsListCalls = 0;
+        // Trigger two different receipts in the same environment before the next observe() pass
+        await f.receiptChanged(config.environmentId, 'receipt-1');
+        await f.receiptChanged(config.environmentId, 'receipt-2');
+        const second = await adapter.observe({
+            context: f.context,
+            definition: f.definition,
+            source,
+        });
+        expect(second.observations).toHaveLength(2);
+        expect(domainsListCalls).toBe(1);
+    } finally { sub.dispose(); }
+});

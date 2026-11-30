@@ -1,4 +1,5 @@
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { withDeploymentDomainHealthCheckDefaultV1 } from '@happier-dev/protocol/deployments/deploymentDomainHealthCheckV1';
 import { previewOwnServerDomainDns } from './ownServerDomainDnsPreview';
 import { deploymentOutputValidationFailure } from '../../outputValidation';
@@ -127,8 +128,7 @@ async function discoverOwnServerDomainPlacement(request: Readonly<{
     const { ingress, collector, collectorMachineId, membersForIngress, destinations } = selectedDestinations;
     const { context, environment } = request;
     const discoveryInput = { ...request.input, ...(collectorMachineId ? { telemetryMachineId: collectorMachineId } : {}) };
-    const machines: DeploymentDomainTopologyV1['machines'] = [];
-    for (const destination of destinations) {
+    const discovered = await mapWithConcurrency(destinations, 4, async destination => {
         const nativeScope = { environmentId: environment.environment.id, domainId: request.input.domainId,
             step: 'native_execution' as const, machineId: destination.machineId };
         let observed: unknown;
@@ -141,21 +141,26 @@ async function discoverOwnServerDomainPlacement(request: Readonly<{
             const diagnostic = projectDeploymentFailure(context.signal?.aborted ? 'cancelled'
                 : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'native_route_unavailable',
                 error, 'deployment.domain.native_execution');
-            return { ...failure(diagnostic.errorCode, (error instanceof Error && 'details' in error ? error.details : undefined)
+            return { ok: false as const, failure: { ...failure(diagnostic.errorCode, (error instanceof Error && 'details' in error ? error.details : undefined)
                 ?? diagnostic.details,
-                diagnostic.failureCause, diagnostic.effectAttempted, nativeScope), error: diagnostic.error };
+                diagnostic.failureCause, diagnostic.effectAttempted, nativeScope), error: diagnostic.error } };
         }
         if (observed && typeof observed === 'object' && 'errorCode' in observed && typeof observed.errorCode === 'string')
-            return failure(observed.errorCode, 'details' in observed ? observed.details : {
+            return { ok: false as const, failure: failure(observed.errorCode, 'details' in observed ? observed.details : {
                 environmentId: request.environment.environment.id, domainId: request.input.domainId,
                 step: 'native_execution' },
                 'failureCause' in observed ? observed.failureCause : undefined,
-                'effectAttempted' in observed ? observed.effectAttempted : undefined, nativeScope);
+                'effectAttempted' in observed ? observed.effectAttempted : undefined, nativeScope) };
         const parsed = DeploymentDomainMachineTopologyV1Schema.safeParse(observed);
-        if (!parsed.success) return failure('invalid_action_transport_output');
+        if (!parsed.success) return { ok: false as const, failure: failure('invalid_action_transport_output') };
         if (parsed.data.machineId !== destination.machineId || parsed.data.installationId !== destination.installationId)
-            return failure('target_mismatch');
-        machines.push(parsed.data);
+            return { ok: false as const, failure: failure('target_mismatch') };
+        return { ok: true as const, data: parsed.data };
+    });
+    const machines: DeploymentDomainTopologyV1['machines'] = [];
+    for (const entry of discovered) {
+        if (!entry.ok) return entry.failure;
+        machines.push(entry.data);
     }
     const members = membersForIngress.flatMap(member => {
         const observed = machines.find(machine => machine.machineId === member.machineId && machine.installationId === member.installationId);
@@ -692,35 +697,66 @@ export function createOwnServerDomainActions(host: Readonly<{
                 // Both effects spend the captured admission, not another Action.
                 const observations = [];
                 let dnsComparison: DeploymentDomainDnsComparisonV1 | undefined;
-                for (const capture of [...captures.filter(capture => !capture.desired), ...captures.filter(capture => capture.desired)]) {
+                const dispatchCapture = async (capture: (typeof captures)[number]) => {
                     context.signal?.throwIfAborted();
                     const cloudflareConnector = privateContent && cloudflareDomainConnectorForTarget(privateContent, capture.placement);
-                    dispatchedMachineId = capture.placement.machineId;
-                    const result = await host.dispatch({ v: 1, kind: 'domain', actionId,
-                        input: { serverId: input.serverId, environmentId: input.environmentId, domainId: input.domainId },
-                        machineId: dispatchedMachineId, installationId: capture.placement.installationId,
-                        expectedDomainRevision: domain.revision, capture,
-                        ...(topology ? { topology } : {}),
-                        ...(actionOperationId ? { actionOperationId } : {}),
-                        ...(cloudflareConnector && (capture.desired || capture.retireSharedTunnel === true) ? { cloudflareConnector } : {}),
-                    }, context);
-                    dispatchedMachineId = undefined;
+                    let result: unknown;
+                    try {
+                        result = await host.dispatch({ v: 1, kind: 'domain', actionId,
+                            input: { serverId: input.serverId, environmentId: input.environmentId, domainId: input.domainId },
+                            machineId: capture.placement.machineId, installationId: capture.placement.installationId,
+                            expectedDomainRevision: domain.revision, capture,
+                            ...(topology ? { topology } : {}),
+                            ...(actionOperationId ? { actionOperationId } : {}),
+                            ...(cloudflareConnector && (capture.desired || capture.retireSharedTunnel === true) ? { cloudflareConnector } : {}),
+                        }, context);
+                    } catch (error) {
+                        const diagnostic = projectDeploymentException(error, { signal: context.signal, phase: 'deployment.domain.native_execution' });
+                        return { ok: false as const, failure: { ...failure(diagnostic.errorCode,
+                            (error instanceof Error && 'details' in error ? error.details : undefined) ?? diagnostic.details,
+                            diagnostic.failureCause, diagnostic.effectAttempted,
+                            nativeScope && { ...nativeScope, tunnelId: undefined, machineId: capture.placement.machineId }), error: diagnostic.error } };
+                    }
                     if (result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string')
-                        return failure(result.errorCode, 'details' in result ? result.details : undefined,
+                        return { ok: false as const, failure: failure(result.errorCode, 'details' in result ? result.details : undefined,
                             'failureCause' in result ? result.failureCause : undefined,
                             'effectAttempted' in result ? result.effectAttempted : undefined,
-                            { ...nativeScope, tunnelId: undefined, machineId: capture.placement.machineId });
+                            { ...nativeScope, tunnelId: undefined, machineId: capture.placement.machineId }) };
                     if (actionId === 'deployments.domains.verify') {
                         const observation = DeploymentDomainVerifyChildResultV1Schema.safeParse(result);
-                        if (!observation.success) return failure('invalid_action_transport_output');
+                        if (!observation.success) return { ok: false as const, failure: failure('invalid_action_transport_output') };
                         const { dnsComparison: comparison, ...semantic } = observation.data;
-                        if (capture.desired && capture.listener === 'public') dnsComparison = comparison;
-                        observations.push(semantic);
-                        continue;
+                        return { ok: true as const, observation: semantic,
+                            ...(capture.desired && capture.listener === 'public' ? { dnsComparison: comparison } : {}) };
                     }
                     const observation = DeploymentDomainObservationV1Schema.safeParse(result);
-                    if (!observation.success) return failure('invalid_action_transport_output');
-                    observations.push(observation.data);
+                    if (!observation.success) return { ok: false as const, failure: failure('invalid_action_transport_output') };
+                    return { ok: true as const, observation: observation.data };
+                };
+                for (const wave of [captures.filter(capture => !capture.desired), captures.filter(capture => capture.desired)]) {
+                    if (!wave.length) continue;
+                    // Group by machineId so captures on the same machine (e.g. privateOrigin + public)
+                    // serialize on its machineNativeEffectAdmission while distinct machines run concurrently.
+                    const byMachine = new Map<string, Array<{ index: number; capture: (typeof captures)[number] }>>();
+                    for (const [index, capture] of wave.entries()) {
+                        const group = byMachine.get(capture.placement.machineId) ?? [];
+                        group.push({ index, capture });
+                        byMachine.set(capture.placement.machineId, group);
+                    }
+                    const waveResults = new Array<Awaited<ReturnType<typeof dispatchCapture>>>(wave.length);
+                    await mapWithConcurrency([...byMachine.values()], 4, async group => {
+                        for (const { index, capture } of group) {
+                            const entry = await dispatchCapture(capture);
+                            waveResults[index] = entry;
+                            if (!entry.ok) return;
+                        }
+                    });
+                    for (const entry of waveResults) {
+                        if (!entry) continue;
+                        if (!entry.ok) return entry.failure;
+                        if ('dnsComparison' in entry && entry.dnsComparison !== undefined) dnsComparison = entry.dnsComparison;
+                        observations.push(entry.observation);
+                    }
                 }
                 // Native removal retires the final connector before provider
                 // retirement. Home already captured whether it is shared.

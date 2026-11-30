@@ -44,26 +44,58 @@ export async function* readDeploymentReceiptHistoryHeadersForHost(input: Receipt
     for await (const page of readDeploymentReceiptHistoryPagesForHost(input)) yield* page;
 }
 
+export type ReceiptHistoryStopOptions = Readonly<{
+    /** Skip headers that the caller does not need opened or yielded. */
+    skip?(header: DeploymentReceiptHeaderV1): boolean;
+    /** Stop history iteration before opening or yielding this header. */
+    stopBefore?(header: DeploymentReceiptHeaderV1): boolean;
+    /** Stop history iteration after opening and yielding this header. */
+    stopAfter?(header: DeploymentReceiptHeaderV1): boolean;
+    /** Bound how many settled receipts on a page are decrypted per batch for early-break callers. */
+    settledBatchSize?: number;
+}>;
+
 /** Settled headers are immutable; live receipts and conflicted headers reopen
  * through the canonical exact current reader. */
-export async function* readOwnServerDeploymentReceiptHistoryForHost(input: ReceiptHistoryPages & Readonly<{
+export async function* readOwnServerDeploymentReceiptHistoryForHost(input: ReceiptHistoryPages & ReceiptHistoryStopOptions & Readonly<{
     readCurrent(deploymentId: string): Promise<DeploymentReceiptDetailV1>;
     open(deployment: DeploymentReceiptHeaderV1): Promise<DeploymentReceiptDetailV1>;
     openSettledPage?(deployments: readonly DeploymentReceiptHeaderV1[]): Promise<readonly PromiseSettledResult<DeploymentReceiptDetailV1>[]>;
 }>) {
+    const batchSize = input.settledBatchSize !== undefined && input.settledBatchSize > 0
+        ? Math.floor(input.settledBatchSize) : undefined;
     for await (const page of readDeploymentReceiptHistoryPagesForHost(input)) {
-        const settled = page.filter(deployment => hasDeploymentReceiptContentV1(deployment)
-            && deployment.operation !== 'teardown' && isDeploymentSettledV1(deployment.state));
-        const opened = input.openSettledPage && settled.length ? await input.openSettledPage(settled) : undefined;
-        let settledIndex = 0;
+        const selected: DeploymentReceiptHeaderV1[] = [];
+        let stopped = false;
         for (const deployment of page) {
-            if (!hasDeploymentReceiptContentV1(deployment)) continue;
+            if (input.stopBefore?.(deployment)) { stopped = true; break; }
+            if (input.skip?.(deployment)) {
+                if (input.stopAfter?.(deployment)) { stopped = true; break; }
+                continue;
+            }
+            if (hasDeploymentReceiptContentV1(deployment)) selected.push(deployment);
+            if (input.stopAfter?.(deployment)) { stopped = true; break; }
+        }
+        const settled = selected.filter(deployment => deployment.operation !== 'teardown' && isDeploymentSettledV1(deployment.state));
+        let opened: readonly PromiseSettledResult<DeploymentReceiptDetailV1>[] | undefined;
+        let settledBatchStart = 0;
+        let settledIndex = 0;
+        const readSettled = async (index: number): Promise<PromiseSettledResult<DeploymentReceiptDetailV1> | undefined> => {
+            if (!input.openSettledPage) return undefined;
+            if (!opened || index >= settledBatchStart + opened.length) {
+                settledBatchStart = index;
+                const slice = batchSize ? settled.slice(index, index + batchSize) : settled.slice(index);
+                opened = slice.length ? await input.openSettledPage(slice) : [];
+            }
+            return opened[index - settledBatchStart];
+        };
+        for (const deployment of selected) {
             let receipt: DeploymentReceiptDetailV1;
             if (deployment.operation === 'teardown' || !isDeploymentSettledV1(deployment.state)) {
                 receipt = await input.readCurrent(deployment.id);
             } else {
                 try {
-                    const retained = opened?.[settledIndex++];
+                    const retained = await readSettled(settledIndex++);
                     if (retained?.status === 'rejected') throw retained.reason;
                     receipt = retained ? retained.value : await input.open(deployment);
                 } catch (error) {
@@ -74,6 +106,7 @@ export async function* readOwnServerDeploymentReceiptHistoryForHost(input: Recei
             const content = receipt.content.platform === undefined ? receipt.content : DeploymentOwnServerContentV1Schema.parse(receipt.content);
             yield { ...receipt, content };
         }
+        if (stopped) return;
     }
 }
 

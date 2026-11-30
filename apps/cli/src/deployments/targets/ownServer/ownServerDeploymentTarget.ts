@@ -229,7 +229,7 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
     }>>;
     readReceipt(request: OwnServerDeploymentReadContext & Readonly<{ deploymentId: string;
         nativeIncumbentSource?: DeploymentChildExecutionProofV1['nativeIncumbentSource'] }>): Promise<OwnServerDeploymentReceipt>;
-    readBuildHistory?(request: OwnServerDeploymentReadContext & Readonly<{
+    readBuildHistory?(request: OwnServerDeploymentReadContext & import('../../readReceiptForHost').ReceiptHistoryStopOptions & Readonly<{
         targetLinkId?: string; environment?: DeploymentEnvironmentDetailV1;
         /** Archive retirement collects Home's live references from the same pages. */
         liveReferences?: import('../../readReceiptForHost').DeploymentLiveReferencesForHost;

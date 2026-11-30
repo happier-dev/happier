@@ -113,8 +113,9 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                 deploymentId, context }, receiptHost);
             const projection = createDeploymentMemberVersionProjectionV1(link, links);
             const opened = new Map<string, DeploymentReceiptDetailV1>();
-            const receiptHistory = (signal: AbortSignal) => readOwnServerDeploymentReceiptHistoryForHost({ environmentId: environment.id,
+            const receiptHistory = (signal: AbortSignal, settledBatchSize?: number) => readOwnServerDeploymentReceiptHistoryForHost({ environmentId: environment.id,
                 lineage: getDeploymentTargetLinkLineageV1(link, links),
+                ...(settledBatchSize !== undefined ? { settledBatchSize } : {}),
                 readPage: next => deploymentAction!('deployments.receipts.list', { serverId: input.serverId,
                     environmentId: environment.id, attemptsOnly: true, ...(next ? { cursor: next } : {}) }, { signal }),
                 readCurrent: deploymentId => readDeploymentReceiptForHost({ environmentId: environment.id,
@@ -126,7 +127,7 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                         () => artifacts.readArtifactContents(ids, { signal, authorizationHeaders: headers })),
                 }),
             });
-            for await (const receipt of receiptHistory(input.signal)) {
+            for await (const receipt of receiptHistory(input.signal, 4)) {
                 opened.set(receipt.deployment.id, receipt);
                 const complete = projection.addReceipt(receipt);
                 if (complete || projection.getVersions()[input.machineId]?.deploymentId != null) break;

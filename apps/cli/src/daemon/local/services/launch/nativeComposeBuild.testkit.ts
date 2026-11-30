@@ -413,7 +413,9 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                         aliases.set(reference, { ...image, service: `${image.service}-moved`, ...imageData(`${image.service}-moved`, image.platform) });
                     }
                     return { exitCode: 0, stdout: JSON.stringify([{
-                        Id: options?.prebuiltContainerd || options?.publication ? nativeContainerdId(image) : image.configDigest }]) };
+                        Id: options?.prebuiltContainerd || options?.publication ? nativeContainerdId(image) : image.configDigest,
+                        ...(options?.publication ? { Descriptor: { digest: image.manifestDigest, mediaType: 'application/vnd.oci.image.manifest.v1+json' } } : {}),
+                    }]) };
                 }
                 if (request.args[1] === 'save') {
                     await writeArchive(image.service, image.platform, request.args[request.args.indexOf('--output') + 1], reference);

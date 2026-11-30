@@ -14,15 +14,21 @@ export async function readNativeComposeProjectVolumeNames(input: Readonly<{
     activatedVolumes?: readonly string[];
 }>): Promise<string[]> {
     const names = new Set<string>();
-    for (const project of input.projects) {
-        const listed = await input.run(['volume', 'ls', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.Name}}']);
+    const projectList = [...input.projects];
+    const [projectResults, activatedResult] = await Promise.all([
+        Promise.all(projectList.map(project =>
+            input.run(['volume', 'ls', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.Name}}']))),
+        input.activatedVolumes?.length
+            ? input.run(['volume', 'ls', '--filter', 'label=happier.operation', '--format', '{{.Name}}'])
+            : Promise.resolve(null),
+    ]);
+    for (const listed of projectResults) {
         if (listed.exitCode !== 0) return unavailable();
         for (const name of listed.stdout.trim().split('\n').filter(Boolean)) names.add(name);
     }
-    if (input.activatedVolumes?.length) {
-        const listed = await input.run(['volume', 'ls', '--filter', 'label=happier.operation', '--format', '{{.Name}}']);
-        if (listed.exitCode !== 0) return unavailable();
-        const owned = new Set(listed.stdout.trim().split('\n').filter(Boolean));
+    if (input.activatedVolumes?.length && activatedResult) {
+        if (activatedResult.exitCode !== 0) return unavailable();
+        const owned = new Set(activatedResult.stdout.trim().split('\n').filter(Boolean));
         for (const name of input.activatedVolumes) if (owned.has(name)) names.add(name);
     }
     return [...names].sort();

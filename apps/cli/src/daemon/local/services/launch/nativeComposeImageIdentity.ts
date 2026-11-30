@@ -270,6 +270,12 @@ export async function readNativeComposeDeploymentImageReferences(environmentInst
 export async function removeNativeComposeDeploymentImageReferences(
     references: readonly string[], run: Parameters<typeof readNativeComposeDeploymentImageReferences>[1],
 ): Promise<'image_removal_failed' | null> {
+    if (!references.length) return null;
+    if (references.some(reference => !reference || reference.startsWith('-'))) return 'image_removal_failed';
+    const batch = await run(['image', 'rm', '--no-prune', ...references]);
+    if (batch.exitCode === 0) return null;
+    if (references.length === 1) return 'image_removal_failed';
+    // Retry per-ref on batch failure so removable aliases are still cleaned and status reflects actual per-ref outcomes.
     let failure: 'image_removal_failed' | null = null;
     for (const reference of references) {
         if ((await run(['image', 'rm', '--no-prune', reference])).exitCode !== 0) failure = 'image_removal_failed';
@@ -323,8 +329,12 @@ export function createNativeComposeImageIdentity(input: Readonly<{
     directory(): Promise<string>;
 }>) {
     const proven = new Map<string, Readonly<{ reference: string; config: Record<string, unknown> }>>();
+    const inFlightProofs = new Map<string, Promise<Readonly<{ reference: string; config: Record<string, unknown> }>>>();
     const preparedArchives = new Map<string, Readonly<{ path: string; reference?: string }>>();
+    const verifiedArchiveConfigs = new Map<string, Record<string, unknown>>();
     const imageKey = (image: DeploymentImageV1) => JSON.stringify([image.service, image.platform, image.configDigest, image.manifestDigest]);
+    const archiveKey = (path: string, image: DeploymentImageV1) =>
+        JSON.stringify([path, image.configDigest, image.manifestDigest, image.platform]);
     const prove = async (reference: string, image: DeploymentImageV1, inspection?: unknown): Promise<Record<string, unknown>> => {
         const key = JSON.stringify([reference, image.configDigest, image.manifestDigest, image.platform]);
         const existing = proven.get(key);
@@ -340,17 +350,34 @@ export function createNativeComposeImageIdentity(input: Readonly<{
         const saveReference = Array.isArray(repoDigests)
             ? repoDigests.find((value): value is string => typeof value === 'string') ?? nativeId : nativeId;
         const nativeKey = JSON.stringify([nativeId, image.configDigest, image.manifestDigest, image.platform]);
-        const file = join(await input.directory(), `image-${createHash('sha256').update(nativeKey).digest('hex')}.tar`);
-        try {
-            await input.run(['image', 'save', '--platform', image.platform, '--output', file, saveReference]);
-            const saved = await verifyNativeComposeImageArchive(file, image);
-            // Classic and containerd stores retain different manifest metadata.
-            // Receipt CONFIG bytes and platform establish portable equality.
-            const snapshot = { reference: saveReference, config: saved.config };
-            proven.set(key, snapshot);
-            proven.set(nativeKey, snapshot);
-            return saved.config;
-        } finally { await rm(file, { force: true }); }
+        const existingNative = proven.get(nativeKey);
+        if (existingNative) {
+            proven.set(key, existingNative);
+            return existingNative.config;
+        }
+        let pending = inFlightProofs.get(nativeKey);
+        if (!pending) {
+            pending = (async () => {
+                const dir = await mkdtemp(join(await input.directory(), 'prove-'));
+                const file = join(dir, 'image.tar');
+                try {
+                    await input.run(['image', 'save', '--platform', image.platform, '--output', file, saveReference]);
+                    const saved = await verifyNativeComposeImageArchive(file, image);
+                    // Classic and containerd stores retain different manifest metadata.
+                    // Receipt CONFIG bytes and platform establish portable equality.
+                    const snapshot = { reference: saveReference, config: saved.config };
+                    proven.set(nativeKey, snapshot);
+                    return snapshot;
+                } finally {
+                    inFlightProofs.delete(nativeKey);
+                    await rm(dir, { recursive: true, force: true });
+                }
+            })();
+            inFlightProofs.set(nativeKey, pending);
+        }
+        const snapshot = await pending;
+        proven.set(key, snapshot);
+        return snapshot.config;
     };
     /** Only declared/admitted lookup aliases; never scan the image inventory.
      * Every result is stabilized to an immutable alias after portable CONFIG proof. */
@@ -621,10 +648,39 @@ export function createNativeComposeImageIdentity(input: Readonly<{
                 await input.run(['image', 'save', '--platform', image.platform, '--output', path, request.ownedTag], request.signal);
             }
             if (!path) return refuse('deployment_image_identity_unavailable');
-            await verifyNativeComposeImageArchive(path, image);
+            const saved = await verifyNativeComposeImageArchive(path, image);
+            verifiedArchiveConfigs.set(archiveKey(path, image), saved.config);
             const transport = await readNativeComposeArchiveTransportIdentity(path);
             request.signal?.throwIfAborted();
             return { image, path, ...transport };
+        },
+        /** Record a loaded image's verified identity from an already-verified archive
+         * while still confirming the loaded ownedTag via docker image inspect. */
+        async proveLoadedArchive(reference: string, image: DeploymentImageV1, archivePath: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+            const key = JSON.stringify([reference, image.configDigest, image.manifestDigest, image.platform]);
+            const existing = proven.get(key);
+            if (existing) return existing.config;
+            const verifiedConfig = verifiedArchiveConfigs.get(archiveKey(archivePath, image));
+            if (!verifiedConfig) return prove(reference, image);
+            const inspected = await input.run(['image', 'inspect', '--platform', image.platform, reference], signal);
+            if (inspected.exitCode !== undefined && inspected.exitCode !== 0) return refuse('deployment_image_identity_unavailable');
+            const observed = readNativeImageJson(inspected.stdout);
+            if (!Array.isArray(observed) || observed.length !== 1 || !record(observed[0])) return refuse('deployment_image_identity_unavailable');
+            const nativeId = observed[0].Id;
+            if (typeof nativeId !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(nativeId)) return refuse('deployment_image_identity_unavailable');
+            const descriptorDigest = record(observed[0].Descriptor) && typeof observed[0].Descriptor.digest === 'string'
+                ? observed[0].Descriptor.digest : undefined;
+            if (nativeId !== image.configDigest && descriptorDigest !== image.manifestDigest) {
+                return prove(reference, image, observed);
+            }
+            const repoDigests = observed[0].RepoDigests;
+            const saveReference = Array.isArray(repoDigests)
+                ? repoDigests.find((value): value is string => typeof value === 'string') ?? nativeId : nativeId;
+            const nativeKey = JSON.stringify([nativeId, image.configDigest, image.manifestDigest, image.platform]);
+            const snapshot = { reference: saveReference, config: verifiedConfig };
+            proven.set(key, snapshot);
+            proven.set(nativeKey, snapshot);
+            return verifiedConfig;
         },
         /** Publication may change compressed manifest representation, never the
          * retained source archive's portable CONFIG/platform identity. */

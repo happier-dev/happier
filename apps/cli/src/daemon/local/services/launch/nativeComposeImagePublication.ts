@@ -6,6 +6,7 @@ import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
 import { createNativeComposeImageIdentity, resolveNativeComposeDeploymentOwnedImageTag, resolveNativeComposeRegistryForReference, normalizeNativeComposePlatform,
     type NativeComposeImageAcquisition, type NativeComposeRegistryAcquisition, type NativeComposeEffectAuthority } from './nativeComposeImageIdentity';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 function record(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -64,49 +65,64 @@ export async function publishNativeComposeImages(input: Readonly<{
         });
     });
     const published = new Map<string, DeploymentImageV1>();
-    for (const [index, destination] of destinations.entries()) {
-        const sourceImages = input.images.filter(image => image.service === destination.service);
-        const variants: DeploymentImageV1[] = [];
-        for (const image of sourceImages) {
-            await input.assertCurrent(input.signal);
-            const ownedTag = resolveNativeComposeDeploymentOwnedImageTag({ environmentInstanceId: input.source.environmentInstanceId,
-                deploymentId: input.source.deploymentId, service: image.service, platform: image.platform });
-            const archive = await input.identity.exportImage(image, { references: [image.configDigest], ownedTag, signal: input.signal, authority: input.authority });
-            await input.run(['image', 'load', '--platform', image.platform, '--input', archive.path], input.signal, true, destination.registry, input.authority);
-            await input.identity.prove(ownedTag, image);
-            const variantTag = `${destination.repository}:${ownedTag.slice(ownedTag.lastIndexOf(':') + 1)}`;
-            await input.run(['image', 'tag', ownedTag, variantTag], input.signal, true, destination.registry, input.authority);
-            await input.run(['image', 'push', '--platform', image.platform, variantTag], input.signal, true, destination.registry, input.authority);
-            const raw = await input.run(['buildx', 'imagetools', 'inspect', '--raw', variantTag], input.signal, true, destination.registry);
-            const digest = `sha256:${createHash('sha256').update(raw.stdout).digest('hex')}`;
-            const selected = await input.identity.resolveVariants({ service: image.service,
-                reference: `${destination.repository}@${digest}`, platforms: [image.platform] },
+    const destinationEntries = destinations.map((destination, index) => ({ destination, index }));
+    // Serialize destinations sharing the same repository so variantTag pushes never race,
+    // while keeping distinct repositories concurrent.
+    const byRepository = new Map<string, typeof destinationEntries>();
+    for (const entry of destinationEntries) {
+        const group = byRepository.get(entry.destination.repository) ?? [];
+        group.push(entry);
+        byRepository.set(entry.destination.repository, group);
+    }
+    const publishedEntries = await mapWithConcurrency([...byRepository.values()], 4, async group => {
+        const groupRetained: Array<readonly [string, DeploymentImageV1]> = [];
+        for (const { destination, index } of group) {
+            const sourceImages = input.images.filter(image => image.service === destination.service);
+            const variants = await mapWithConcurrency(sourceImages, 4, async image => {
+                await input.assertCurrent(input.signal);
+                const ownedTag = resolveNativeComposeDeploymentOwnedImageTag({ environmentInstanceId: input.source.environmentInstanceId,
+                    deploymentId: input.source.deploymentId, service: image.service, platform: image.platform });
+                const archive = await input.identity.exportImage(image, { references: [image.configDigest], ownedTag, signal: input.signal, authority: input.authority });
+                await input.run(['image', 'load', '--platform', image.platform, '--input', archive.path], input.signal, true, destination.registry, input.authority);
+                await input.identity.proveLoadedArchive(ownedTag, image, archive.path, input.signal);
+                const variantTag = `${destination.repository}:${ownedTag.slice(ownedTag.lastIndexOf(':') + 1)}`;
+                await input.run(['image', 'tag', ownedTag, variantTag], input.signal, true, destination.registry, input.authority);
+                await input.run(['image', 'push', '--platform', image.platform, variantTag], input.signal, true, destination.registry, input.authority);
+                const raw = await input.run(['buildx', 'imagetools', 'inspect', '--raw', variantTag], input.signal, true, destination.registry);
+                const digest = `sha256:${createHash('sha256').update(raw.stdout).digest('hex')}`;
+                const selected = await input.identity.resolveVariants({ service: image.service,
+                    reference: `${destination.repository}@${digest}`, platforms: [image.platform] },
+                { signal: input.signal, registries: [destination.registry] });
+                if (selected.length !== 1 || selected[0].configDigest !== image.configDigest
+                    || normalizeNativeComposePlatform(selected[0].platform) !== normalizeNativeComposePlatform(image.platform)
+                    || selected[0].indexDigest !== undefined) return refuse('deployment_image_identity_mismatch');
+                return selected[0];
+            });
+            const metadataPath = join(await input.directory(), `publication-${index}.metadata.json`);
+            await input.run(['buildx', 'imagetools', 'create', '--metadata-file', metadataPath, '--tag', destination.reference,
+                ...variants.map(image => image.registryReference!)], input.signal, true, destination.registry);
+            const metadata: unknown = JSON.parse(await readFile(metadataPath, 'utf8'));
+            const descriptor = record(metadata) ? metadata['containerimage.descriptor'] : undefined;
+            if (!record(descriptor) || typeof descriptor.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(descriptor.digest)
+                || !['application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json'].includes(String(descriptor.mediaType))) {
+                return refuse('deployment_image_manifest_mismatch');
+            }
+            const images = await input.identity.resolveVariants({ service: destination.service,
+                reference: `${destination.repository}@${descriptor.digest}`, platforms: sourceImages.map(image => image.platform) },
             { signal: input.signal, registries: [destination.registry] });
-            if (selected.length !== 1 || selected[0].configDigest !== image.configDigest
-                || normalizeNativeComposePlatform(selected[0].platform) !== normalizeNativeComposePlatform(image.platform)
-                || selected[0].indexDigest !== undefined) return refuse('deployment_image_identity_mismatch');
-            variants.push(selected[0]);
+            for (const image of images) {
+                const source = sourceImages.find(candidate => normalizeNativeComposePlatform(candidate.platform) === normalizeNativeComposePlatform(image.platform));
+                const variant = variants.find(candidate => normalizeNativeComposePlatform(candidate.platform) === normalizeNativeComposePlatform(image.platform));
+                if (!source || !variant || image.configDigest !== source.configDigest || image.manifestDigest !== variant.manifestDigest
+                    || image.indexDigest !== descriptor.digest) return refuse('deployment_image_identity_mismatch');
+                await input.identity.retainPublishedArchive(source, image);
+                groupRetained.push([JSON.stringify([image.service, normalizeNativeComposePlatform(image.platform)]), image]);
+            }
         }
-        const metadataPath = join(await input.directory(), `publication-${index}.metadata.json`);
-        await input.run(['buildx', 'imagetools', 'create', '--metadata-file', metadataPath, '--tag', destination.reference,
-            ...variants.map(image => image.registryReference!)], input.signal, true, destination.registry);
-        const metadata: unknown = JSON.parse(await readFile(metadataPath, 'utf8'));
-        const descriptor = record(metadata) ? metadata['containerimage.descriptor'] : undefined;
-        if (!record(descriptor) || typeof descriptor.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(descriptor.digest)
-            || !['application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json'].includes(String(descriptor.mediaType))) {
-            return refuse('deployment_image_manifest_mismatch');
-        }
-        const images = await input.identity.resolveVariants({ service: destination.service,
-            reference: `${destination.repository}@${descriptor.digest}`, platforms: sourceImages.map(image => image.platform) },
-        { signal: input.signal, registries: [destination.registry] });
-        for (const image of images) {
-            const source = sourceImages.find(candidate => normalizeNativeComposePlatform(candidate.platform) === normalizeNativeComposePlatform(image.platform));
-            const variant = variants.find(candidate => normalizeNativeComposePlatform(candidate.platform) === normalizeNativeComposePlatform(image.platform));
-            if (!source || !variant || image.configDigest !== source.configDigest || image.manifestDigest !== variant.manifestDigest
-                || image.indexDigest !== descriptor.digest) return refuse('deployment_image_identity_mismatch');
-            await input.identity.retainPublishedArchive(source, image);
-            published.set(JSON.stringify([image.service, normalizeNativeComposePlatform(image.platform)]), image);
-        }
+        return groupRetained;
+    });
+    for (const entries of publishedEntries) {
+        for (const [key, image] of entries) published.set(key, image);
     }
     await input.assertCurrent(input.signal);
     return input.images.map(image => published.get(JSON.stringify([image.service, normalizeNativeComposePlatform(image.platform)])) ?? image);

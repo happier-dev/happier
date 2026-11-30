@@ -14,3 +14,28 @@ it.each([
             throw new Error(`Unexpected Docker command: ${args.join(' ')}`);
         } })).toBe(reason);
 });
+
+it('lists networks across multiple projects concurrently', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const result = await removeUnusedNativeComposeNetworks({
+        projects: ['project-a', 'project-b'],
+        run: async args => {
+            if (args[0] === 'network' && args[1] === 'ls') {
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                if (inFlight >= 2) releaseFirst();
+                if (args.includes('label=com.docker.compose.project=project-a')) {
+                    await Promise.race([firstGate, new Promise(resolve => setTimeout(resolve, 25))]);
+                }
+                inFlight -= 1;
+                return { exitCode: 0, stdout: '' };
+            }
+            throw new Error(`Unexpected Docker command: ${args.join(' ')}`);
+        },
+    });
+    expect(result).toBeNull();
+    expect(maxInFlight).toBe(2);
+});

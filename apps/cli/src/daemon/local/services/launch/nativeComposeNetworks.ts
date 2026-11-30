@@ -8,9 +8,10 @@ export async function removeUnusedNativeComposeNetworks(input: Readonly<{
 }>): Promise<string | null> {
     const networkIds = new Set<string>();
     const format = input.retainedNetworkNames ? '{{.ID}}\t{{.Name}}' : '{{.ID}}';
-    for (const project of input.projects) {
-        const networks = await input.run(['network', 'ls', '--no-trunc', '--filter',
-            `label=com.docker.compose.project=${project}`, '--format', format]);
+    const listedProjects = await Promise.all(input.projects.map(project =>
+        input.run(['network', 'ls', '--no-trunc', '--filter',
+            `label=com.docker.compose.project=${project}`, '--format', format])));
+    for (const networks of listedProjects) {
         if (networks.exitCode !== 0) return 'network_observation_unavailable';
         for (const row of networks.stdout.trim().split('\n').filter(Boolean)) {
             const [id, name] = row.split('\t');
@@ -28,14 +29,15 @@ export async function removeUnusedNativeComposeNetworks(input: Readonly<{
         },
     });
     if (detached.status !== 'ready') return detached.reason;
-    for (const id of networkIds) {
+    const removals = await Promise.all([...networkIds].map(async id => {
         // Network inspect omits stopped containers. Docker's all-state listing
         // is the holder authority, including another retained generation.
         const holders = await input.run(['ps', '--all', '--no-trunc', '--filter', `network=${id}`, '--format', '{{.ID}}']);
         if (holders.exitCode !== 0) return 'network_observation_unavailable';
-        if (holders.stdout.trim()) continue;
+        if (holders.stdout.trim()) return null;
         const removal = await input.run(['network', 'rm', id]);
         if (removal.exitCode !== 0) return removal.exitCode === null ? 'network_removal_unproved' : 'network_removal_failed';
-    }
-    return null;
+        return null;
+    }));
+    return removals.find(result => result !== null) ?? null;
 }

@@ -21,6 +21,8 @@ describe('admitted native registry publication', () => {
                 expect(requests.filter(request => request.args[0] === 'buildx' && request.args[1] === 'bake' && !request.args.includes('--print'))).toHaveLength(2);
                 expect(requests.filter(request => request.args[0] === 'image' && request.args[1] === 'push')).toHaveLength(4);
                 expect(requests.filter(request => request.args[0] === 'buildx' && request.args[2] === 'create')).toHaveLength(2);
+                expect(requests.filter(request => request.args[0] === 'image' && request.args[1] === 'save')).toHaveLength(0);
+                expect(requests.filter(request => request.args[0] === 'image' && request.args[1] === 'inspect')).toHaveLength(4);
                 const archives = await project.exportImages({ images, context });
                 expect(archives).toHaveLength(4);
                 for (const archive of archives) expect(archive.sha256).toBe(digest(await readFile(archive.path)).slice(7));

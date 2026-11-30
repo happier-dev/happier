@@ -67,3 +67,51 @@ it('opens settled attempts in one batch per page while keeping live attempts exa
     expect(ids).toEqual(['older', 'newer', 'running']);
     expect(calls).toEqual([['older', 'newer'], ['running']]);
 });
+
+it('stops at header boundaries before opening or decrypting settled receipts past the stop header', async () => {
+    const fixture = createDeploymentReceiptDetailV1();
+    const page = Array.from({ length: 50 }, (_, index) => ({
+        ...fixture.deployment,
+        id: `deploy-${index}`,
+        contentArtifactId: `artifact-${index}`,
+        state: 'succeeded' as const,
+    }));
+    const openedBatches: string[][] = [];
+    let pagesRead = 0;
+    const base = {
+        environmentId: fixture.deployment.environmentId,
+        async readPage(cursor?: string) {
+            pagesRead += 1;
+            return { ok: true, items: cursor ? [] : page, nextCursor: cursor ? null : 'page-2' };
+        },
+        async readCurrent(id: string) { throw new Error(`unexpected live read ${id}`); },
+        async open(deployment: typeof fixture.deployment) { openedBatches.push([deployment.id]); return { ...fixture, deployment }; },
+        async openSettledPage(deployments: readonly (typeof fixture.deployment)[]) {
+            openedBatches.push(deployments.map(deployment => deployment.id));
+            return deployments.map(deployment => ({ status: 'fulfilled' as const, value: { ...fixture, deployment } }));
+        },
+    };
+    const zeroIds: string[] = [];
+    for await (const receipt of readOwnServerDeploymentReceiptHistoryForHost({
+        ...base,
+        skip: header => header.id === 'deploy-0',
+        stopBefore: header => header.id === 'deploy-1',
+    } as Parameters<typeof readOwnServerDeploymentReceiptHistoryForHost>[0])) {
+        zeroIds.push(receipt.deployment.id);
+    }
+    expect(zeroIds).toEqual([]);
+    expect(openedBatches).toEqual([]);
+    expect(pagesRead).toBe(1);
+
+    const oneIds: string[] = [];
+    for await (const receipt of readOwnServerDeploymentReceiptHistoryForHost({
+        ...base,
+        skip: header => header.id === 'deploy-0',
+        stopAfter: header => header.id === 'deploy-1',
+    } as Parameters<typeof readOwnServerDeploymentReceiptHistoryForHost>[0])) {
+        oneIds.push(receipt.deployment.id);
+    }
+    expect(oneIds).toEqual(['deploy-1']);
+    expect(openedBatches).toEqual([['deploy-1']]);
+    expect(pagesRead).toBe(2);
+});

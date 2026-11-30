@@ -5,6 +5,7 @@ import type { DeploymentEnvironmentContentV1, DeploymentEnvironmentHeaderV1 } fr
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { DeploymentEnvironmentListResultV1Schema, type DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentPreviewForkEligibilityV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 /** One admission proves the actual code execution Machines from complete inventory. */
 export async function preparePreviewForkEligibilityForHost(input: Readonly<{
@@ -17,17 +18,26 @@ export async function preparePreviewForkEligibilityForHost(input: Readonly<{
     const machines = new Set([...(input.buildMachineId ? [input.buildMachineId] : []), ...input.runtime.machines]);
     if (!input.buildMachineId || !input.runtime.machines.length) return { kind: 'unavailable', reason: 'placement_unavailable' };
     try {
-        for (const machineId of machines) {
+        let stopped = false;
+        const machineResults = await mapWithConcurrency([...machines], 6, async (machineId): Promise<DeploymentPreviewForkEligibilityV1> => {
+            if (stopped) return { kind: 'eligible' };
             let cursor: string | null = null;
             do {
+                if (stopped) return { kind: 'eligible' };
                 const page = DeploymentEnvironmentListResultV1Schema.parse(await list({ serverId: input.serverId,
                     machineId, ...(cursor ? { cursor } : {}) }));
-                if (!page.ok) return { kind: 'unavailable', reason: 'inventory_unavailable' };
-                if (page.coverage !== 'complete') return { kind: 'unavailable', reason: 'inventory_incomplete' };
-                if (page.items.some(environment => environment.protection === 'production'))
+                if (!page.ok) { stopped = true; return { kind: 'unavailable', reason: 'inventory_unavailable' }; }
+                if (page.coverage !== 'complete') { stopped = true; return { kind: 'unavailable', reason: 'inventory_incomplete' }; }
+                if (page.items.some(environment => environment.protection === 'production')) {
+                    stopped = true;
                     return { kind: 'ineligible', reason: 'production_workload' };
+                }
                 cursor = page.nextCursor;
             } while (cursor);
+            return { kind: 'eligible' };
+        });
+        for (const result of machineResults) {
+            if (result.kind !== 'eligible') return result;
         }
         return { kind: 'eligible' };
     } catch (error) {

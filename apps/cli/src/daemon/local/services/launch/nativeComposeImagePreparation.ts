@@ -18,6 +18,7 @@ import { publishNativeComposeImages } from './nativeComposeImagePublication';
 import { classifyNativeComposeFailure, NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE } from './nativeComposeFailure';
 import { createNativeRailpackBuilder, type NativeRailpackOverrides } from './nativeComposeRailpack';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 export type NativeComposeBuildSelection = Readonly<{
     signal?: AbortSignal;
@@ -332,14 +333,14 @@ export function createNativeComposeImagePreparation(input: Readonly<{
             const builtPlatforms: string[] = [];
             const images: DeploymentImageV1[] = [];
             const railpackBuilds: DeploymentRailpackBuildV1[] = [];
-            let localSourceReferences: ReadonlyMap<string, string> | undefined;
+            let localSourceReferences: Promise<ReadonlyMap<string, string>> | undefined;
             const localSourceReference = async (service: string) => {
-                localSourceReferences ??= await withPrebuiltModel(prebuilt, signal, async definitions => new Map(prebuilt.map(({ service }) => {
+                localSourceReferences ??= withPrebuiltModel(prebuilt, signal, async definitions => new Map(prebuilt.map(({ service }) => {
                     const definition = definitions[service];
                     if (!record(definition) || typeof definition.image !== 'string' || !definition.image.trim()) return refuse('deployment_image_unavailable');
                     return [service, definition.image] as const;
                 })));
-                return localSourceReferences.get(service) ?? refuse('deployment_image_unavailable');
+                return (await localSourceReferences).get(service) ?? refuse('deployment_image_unavailable');
             };
             if (prebuilt.length && options?.build && !options.planOnly) {
                 const selections = prebuilt.map(({ service }) => {
@@ -349,7 +350,7 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                     return { service, approved, requiredPlatforms, missing };
                 });
                 const prepare = async (definitions?: Record<string, unknown>, redact?: (value: string) => string) => {
-                    for (const { service, approved, requiredPlatforms, missing } of selections) {
+                    const perService = await mapWithConcurrency(selections, 4, async ({ service, approved, requiredPlatforms, missing }) => {
                         const definition = definitions?.[service];
                         const referenceFor = (image: DeploymentImageV1) => image.registryReference
                             ?? (record(definition) && typeof definition.image === 'string' ? definition.image : undefined);
@@ -373,7 +374,7 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                             }
                             variants.push(...selected);
                         }
-                        for (const platform of requiredPlatforms) {
+                        return mapWithConcurrency(requiredPlatforms, 4, async platform => {
                             const pins = variants.filter(image => normalizeNativeComposePlatform(image.platform) === platform);
                             if (pins.length !== 1) return refuse('deployment_prebuilt_platform_pin_unavailable');
                             const pin = pins[0];
@@ -387,9 +388,18 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                                 acquisition: input.imageAcquisition,
                                 async pull(registry, reference) { await input.run(['image', 'pull', '--platform', platform, reference], signal, true, registry, options.authority); },
                             });
-                            acquiredReferences.set(imageKey(image), located.reference);
                             const { registryReference, ...portable } = image;
-                            images.push(registryReference && (!redact || redact(registryReference) === registryReference) ? image : portable);
+                            return {
+                                key: imageKey(image),
+                                reference: located.reference,
+                                image: registryReference && (!redact || redact(registryReference) === registryReference) ? image : portable,
+                            };
+                        });
+                    });
+                    for (const rows of perService) {
+                        for (const row of rows) {
+                            acquiredReferences.set(row.key, row.reference);
+                            images.push(row.image);
                         }
                     }
                 };
@@ -401,7 +411,7 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                 } else await prepare();
             } else if (prebuilt.length) {
                 await withPrebuiltModel(prebuilt, signal, async (definitions, redact) => {
-                    for (const { service } of prebuilt) {
+                    const batches = await mapWithConcurrency(prebuilt, 4, async ({ service }) => {
                         const definition = definitions[service];
                         if (!record(definition) || typeof definition.image !== 'string' || !definition.image.trim()) return refuse('deployment_image_unavailable');
                         const resolved: DeploymentImageV1[] = [];
@@ -432,13 +442,17 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                         } else {
                             // Existing runtime/local discovery has no registry
                             // demand authority. Builder planning owns index IO.
-                            for (const platform of requiredPlatforms) resolved.push(await identity.resolve({ service, reference: definition.image, platform }, { signal }));
+                            resolved.push(...await mapWithConcurrency(requiredPlatforms, 4,
+                                platform => identity.resolve({ service, reference: definition.image as string, platform }, { signal })));
                         }
-                        for (const image of resolved.filter(image => options?.planOnly || needsPlatform(service, image.platform, options?.servicePlatforms))) {
-                            const { registryReference, ...portable } = image;
-                            images.push(registryReference && redact(registryReference) === registryReference ? image : portable);
-                        }
-                    }
+                        return resolved
+                            .filter(image => options?.planOnly || needsPlatform(service, image.platform, options?.servicePlatforms))
+                            .map(image => {
+                                const { registryReference, ...portable } = image;
+                                return registryReference && redact(registryReference) === registryReference ? image : portable;
+                            });
+                    });
+                    for (const batch of batches) images.push(...batch);
                 });
             }
             if (input.railpack && selectedBuilds.length) {
@@ -509,15 +523,17 @@ export function createNativeComposeImagePreparation(input: Readonly<{
         },
         async exportImages(request: Readonly<{ images: readonly DeploymentImageV1[]; signal?: AbortSignal;
             authority?: NativeComposeEffectAuthority }>): Promise<readonly NativeComposeImageArchive[]> {
-            const archives: NativeComposeImageArchive[] = [];
+            await input.assertCurrent(request.signal);
             for (const image of request.images) {
-                await input.assertCurrent(request.signal);
                 if (!prepared.has(imageKey(image))) return refuse('deployment_image_identity_unavailable');
-                archives.push(await identity.exportImage(image, { references: [
+            }
+            const archives = await mapWithConcurrency(request.images, 4, async image => {
+                await input.assertCurrent(request.signal);
+                return identity.exportImage(image, { references: [
                     ...(acquiredReferences.has(imageKey(image)) ? [acquiredReferences.get(imageKey(image))!] : []),
                     ownedTag(image.service, image.platform), image.configDigest, ...(image.registryReference ? [image.registryReference] : [])],
-                    ownedTag: ownedTag(image.service, image.platform), signal: request.signal, authority: request.authority }));
-            }
+                    ownedTag: ownedTag(image.service, image.platform), signal: request.signal, authority: request.authority });
+            });
             await input.assertCurrent(request.signal);
             return archives;
         },

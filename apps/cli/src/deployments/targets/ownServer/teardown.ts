@@ -210,23 +210,29 @@ export function createOwnServerTeardownForHost(host: Host) {
                     // a missing Docker executable alone cannot prove absence.
                     if (!mayHaveWorkload) return proved();
                     const networkIds = new Set<string>();
-                    for (const project of projects) {
-                        const result = await run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}']);
+                    const projectObservations = await Promise.all([...projects].map(async project => {
+                        const [result, networks] = await Promise.all([
+                            run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}']),
+                            run(['network', 'ls', '--no-trunc', '--filter',
+                                `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}']),
+                        ]);
+                        return { result, networks };
+                    }));
+                    for (const { result, networks } of projectObservations) {
                         if (result.exitCode !== 0) return { kind: 'unknown', reason: 'observation_unavailable' };
                         if (result.stdout.trim()) return { kind: 'needed' };
-                        const networks = await run(['network', 'ls', '--no-trunc', '--filter',
-                            `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}']);
                         if (networks.exitCode !== 0) return { kind: 'unknown', reason: 'network_observation_unavailable' };
                         for (const id of networks.stdout.trim().split(/\r?\n/u).filter(Boolean)) networkIds.add(id);
                         if (networkIds.size > 1) return { kind: 'needed' };
                     }
-                    for (const networkId of networkIds) {
-                        const network = await observeNativeCaddyRetainedNetwork({ networkId }, {
+                    const networkStates = await Promise.all([...networkIds].map(networkId =>
+                        observeNativeCaddyRetainedNetwork({ networkId }, {
                             run: async command => {
                                 const result = await run(command.args);
                                 return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr ?? '' };
                             },
-                        });
+                        })));
+                    for (const network of networkStates) {
                         if (network === 'unavailable') return { kind: 'unknown', reason: 'network_observation_unavailable' };
                         if (network === 'needed') return { kind: 'needed' };
                     }
@@ -255,15 +261,23 @@ export function createOwnServerTeardownForHost(host: Host) {
                         keys, settleNative: runtime.settleNative }, async () => {
                         let undoExpectedStop: (() => void) | undefined;
                         try {
-                            for (const project of projects) {
-                                const listed = await run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}']);
+                            const listedProjects = await Promise.all([...projects].map(async project => ({
+                                project,
+                                listed: await run(['ps', '--all', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}']),
+                            })));
+                            const withContainers: Array<{ project: string; ids: string[] }> = [];
+                            for (const { project, listed } of listedProjects) {
                                 if (listed.exitCode !== 0) return { kind: 'unknown' as const, reason: 'observation_unavailable' };
                                 const ids = listed.stdout.trim() ? listed.stdout.trim().split('\n') : [];
-                                if (!ids.length) continue;
+                                if (ids.length) withContainers.push({ project, ids });
+                            }
+                            if (withContainers.length) {
                                 undoExpectedStop ??= await runtime.expectEnvironmentStop({
                                     homeServerIdentityId: identity.homeServerIdentityId, environmentId: operation.environmentId,
                                 });
-                                if (!await removeWitnessedContainers({ ids, project, stopWithNativeGrace: true, run })) {
+                                const removed = await Promise.all(withContainers.map(({ project, ids }) =>
+                                    removeWitnessedContainers({ ids, project, stopWithNativeGrace: true, run })));
+                                if (removed.some(ok => !ok)) {
                                     return { kind: 'unknown' as const, reason: 'removal_unproved' };
                                 }
                             }
@@ -305,9 +319,10 @@ export function createOwnServerTeardownForHost(host: Host) {
                 return DeploymentTeardownPreviewV1Schema.parse({ ok: true, kind: 'preview', volumes: resources.map(resource => ({
                     name: resource.id, machineId: resource.machineId })) });
             }
-            const receipt = await host.readReceipt({ environmentId: job.input.environmentId,
-                deploymentId: job.deploymentId, context });
-            const environment = await host.readEnvironment({ environmentId: job.input.environmentId, targetLinkId: job.input.targetLinkId, context });
+            const [receipt, environment] = await Promise.all([
+                host.readReceipt({ environmentId: job.input.environmentId, deploymentId: job.deploymentId, context }),
+                host.readEnvironment({ environmentId: job.input.environmentId, targetLinkId: job.input.targetLinkId, context }),
+            ]);
             const link = select(environment, job.input.targetLinkId);
             if ('errorCode' in link) return link;
             const intent = receipt.content.teardown;

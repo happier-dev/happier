@@ -409,12 +409,16 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
         // Prove tools in the admitted service image, not on the host, before
         // mutations. pg_amcheck requires PostgreSQL 14+. No per-step probes.
         const targets = operation === 'backup' && backupTargets.length ? backupTargets : destination ? [destination] : [];
-        for (const target of targets) {
-            if (operation === 'repository' || !('database' in target) || target.adapter === 'mysql-v1') continue;
+        const preflightChecks = targets.flatMap(target => {
+            if (operation === 'repository' || !('database' in target) || target.adapter === 'mysql-v1') return [];
             const tools = operation === 'backup' ? ['pg_dump']
                 : ['pg_amcheck', 'psql', 'createdb', 'pg_restore', ...(operation === 'restoreWithSafety' ? ['pg_dump'] : [])];
-            for (const tool of tools) {
-                const preflight = await execute({ kind: 'service', mode: 'exec', service: target.service, argv: [tool, '--version'] });
+            return tools.map(tool => ({ service: target.service, tool }));
+        });
+        if (preflightChecks.length) {
+            const preflights = await Promise.all(preflightChecks.map(({ service, tool }) =>
+                execute({ kind: 'service', mode: 'exec', service, argv: [tool, '--version'] })));
+            for (const preflight of preflights) {
                 if (preflight.kind !== 'completed') throw new PluginError({ code: 'outcome_unknown', message: 'Native restore tool preflight did not settle' });
                 if (preflight.exitCode !== 0) return unsupported();
             }

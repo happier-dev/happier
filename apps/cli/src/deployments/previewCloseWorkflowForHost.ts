@@ -10,6 +10,7 @@ import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonV
 import { readWorkflowDataCreationResult } from './targets/workflowDataCreationResult';
 import { DeploymentDeployActionInputV1Schema, DeploymentReceiptResultV1Schema,
     type DeploymentPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 export type PreviewCloseWorkflowHost = Readonly<{
     readEnvironments(): Promise<readonly DeploymentEnvironmentHeaderV1[]>;
@@ -24,17 +25,20 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
     const literal = (value: unknown) => ({ kind: 'literal' as const, value: normalizeStrictJsonValue(value) });
     const key = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
     const candidates: DeploymentEnvironmentHeaderV1[] = [];
-    for (const preview of await host.readEnvironments()) {
+    const previews = await host.readEnvironments();
+    const companionLists = host.readCompanions
+        ? await mapWithConcurrency(previews, 6, preview => host.readCompanions!(preview.id))
+        : previews.map(() => [] as readonly DeploymentEnvironmentHeaderV1[]);
+    for (const [index, preview] of previews.entries()) {
         // The app may still use the companion's native network.
         if (preview.deletedAtMs === undefined) candidates.push(preview);
         // Relation lookup keeps failed or partially provisioned companions reachable on close.
-        candidates.push(...(await host.readCompanions?.(preview.id) ?? []));
+        candidates.push(...(companionLists[index] ?? []));
     }
-    for (const candidate of candidates) {
+    const candidateReads = await mapWithConcurrency(candidates, 6, async candidate => {
         const child = await host.readEnvironment(candidate.id);
         const header = child.environment;
         const runId = child.content.previewCreationRunId;
-        let previous: string | undefined;
         let nativeCleanup: DeploymentPreviewCleanupV1 | undefined;
         const captures: { runId: string; invocationId: string; targetLinkId: string }[] = [];
         if (runId) {
@@ -70,6 +74,10 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
                 cursor = page.nextCursor;
             } while (cursor);
         }
+        return { child, header, nativeCleanup, captures };
+    });
+    for (const { child, header, nativeCleanup, captures } of candidateReads) {
+        let previous: string | undefined;
         for (const capture of captures) {
             const link = child.targetLinks.find(row => row.targetLink.id === capture.targetLinkId)!.targetLink;
             const id = `data-close-${blocks.length}`;

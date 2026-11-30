@@ -43,6 +43,7 @@ import { createPlatformFailureEnrollmentForHost } from './platformFailureEnrollm
 import { createPreviewEnrollmentForHost } from './previewEnrollment';
 import { deploymentAuthorizationFailure, refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
 import { logger } from '@/ui/logger';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { projectUnsignedHomeAuthorizationHttpFailure } from '@/api/client/homeAuthorizationHttpFailure';
@@ -585,8 +586,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!link) return refuse('target_mismatch');
         return getDeploymentTargetLinkLineageV1(link, environment.targetLinks.map(item => item.targetLink));
     };
-    const readReceiptHistory = (request: Parameters<typeof receiptHistoryPages>[0], lineage?: ReadonlySet<string>) =>
+    const readReceiptHistory = (request: Parameters<typeof receiptHistoryPages>[0] & import('./readReceiptForHost').ReceiptHistoryStopOptions, lineage?: ReadonlySet<string>) =>
         readOwnServerDeploymentReceiptHistoryForHost({ ...receiptHistoryPages(request, lineage),
+            ...(request.skip ? { skip: request.skip } : {}),
+            ...(request.stopBefore ? { stopBefore: request.stopBefore } : {}),
+            ...(request.stopAfter ? { stopAfter: request.stopAfter } : {}),
+            ...(request.settledBatchSize !== undefined ? { settledBatchSize: request.settledBatchSize } : {}),
             readCurrent: deploymentId => targetHostReaders.readReceipt({ ...request, deploymentId }),
             open: deployment => openReceipt(deployment, request.context),
             ...(request.context.externalActionExecutionAuthorization ? {} : {
@@ -601,7 +606,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const retainedLinks = environment.targetLinks.map(item => item.targetLink);
         const lineage = getDeploymentTargetLinkLineageV1(link, retainedLinks);
         const projection = createDeploymentMemberVersionProjectionV1(link, retainedLinks);
-        for await (const receipt of readReceiptHistory(request, lineage)) {
+        for await (const receipt of readReceiptHistory({ ...request, settledBatchSize: 4 }, lineage)) {
             if (projection.addReceipt(receipt)) break;
         }
         const versions = projection.getVersions();
@@ -1523,6 +1528,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const readCurrentHealth = async (request: z.infer<(typeof DeploymentActionInputSchemasV1)['deployments.health.current']>,
         context: ActionExecutorContext, admitted?: Readonly<{ environment: DeploymentEnvironmentDetailV1['environment'];
             targetLinks: readonly DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'][];
+            domains?: readonly DeploymentDomainHeaderV1[];
             current?: CurrentDomainEdgeObservation;
             source?: Parameters<CurrentDomainEdgeObservation['readDomainProofs']>[3] }>) => {
     let lease: ReturnType<typeof tryAcquireAuthoritativePluginRuntimeRegistryLease> = null;
@@ -1543,18 +1549,43 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const domainHealth = [];
             let observation = null;
             const proof = current?.readProof(environment.id, link.id);
-            for (const domainId of new Set(request.domainIds)) {
-                const loaded = await storage('deployments.domains.get', { serverId: host.serverId,
-                    environmentId: environment.id, domainId }, context);
-                if ('errorCode' in loaded) { current?.withdrawDomain(environment.id, domainId); return loaded; }
-                const detail = DeploymentDomainMutationResultV1Schema.parse(loaded);
-                if (!detail.ok) {
-                    current?.withdrawDomain(environment.id, domainId);
-                    if (detail.error === 'deployment_unavailable') continue;
-                    return failure(detail.error);
+            const uniqueDomainIds = [...new Set(request.domainIds)];
+            const admittedDomains = admitted?.domains
+                ? new Map(admitted.domains.map(domain => [domain.id, domain])) : undefined;
+            let domainReadFailed = false;
+            const resolvedDomains = admittedDomains
+                ? uniqueDomainIds.map(domainId => {
+                    const domain = admittedDomains.get(domainId);
+                    return domain ? { kind: 'ok' as const, domainId, domain } : { kind: 'absent' as const, domainId };
+                })
+                : await mapWithConcurrency(uniqueDomainIds, 6, async domainId => {
+                    if (domainReadFailed || context.signal?.aborted) return { kind: 'skipped' as const, domainId };
+                    const loaded = await storage('deployments.domains.get', { serverId: host.serverId,
+                        environmentId: environment.id, domainId }, context);
+                    if ('errorCode' in loaded) {
+                        domainReadFailed = true;
+                        current?.withdrawDomain(environment.id, domainId);
+                        return { kind: 'error' as const, domainId, result: loaded };
+                    }
+                    const parsed = DeploymentDomainMutationResultV1Schema.parse(loaded);
+                    if (!parsed.ok) {
+                        current?.withdrawDomain(environment.id, domainId);
+                        if (parsed.error === 'deployment_unavailable') return { kind: 'absent' as const, domainId };
+                        domainReadFailed = true;
+                        return { kind: 'error' as const, domainId, result: failure(parsed.error) };
+                    }
+                    if (parsed.environmentId !== environment.id) return { kind: 'absent' as const, domainId };
+                    return { kind: 'ok' as const, domainId, domain: parsed.domain };
+                });
+            for (const entry of resolvedDomains) {
+                if (entry.kind === 'error') return entry.result;
+                if (entry.kind === 'skipped') continue;
+                if (entry.kind === 'absent') {
+                    current?.withdrawDomain(environment.id, entry.domainId);
+                    continue;
                 }
-                const domain = detail.domain;
-                if (detail.environmentId !== environment.id || domain.id !== domainId
+                const { domainId, domain } = entry;
+                if (domain.id !== domainId
                     || domain.environmentId !== environment.id || domain.targetLinkId !== link.id
                     || domain.deletedAtMs !== undefined) {
                     current?.withdrawDomain(environment.id, domainId);
@@ -1757,6 +1788,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                         const current = await readCurrentHealth({ serverId: scope.serverId, machineId: host.machineId,
                                             environmentId: subject.environmentId, targetLinkId: link.id, domainIds: domains.map(domain => domain.id) },
                                         currentContext, { environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink),
+                                            domains,
                                             current: lease?.registry.currentDomainEdgeObservation,
                                             source: { sourceInstanceId, observerMachineId: source.observer.machineId, checks: source.source.checks } });
                                         return readHealthCheckReadiness({ source, observerMachineId, observerOnline, domains,

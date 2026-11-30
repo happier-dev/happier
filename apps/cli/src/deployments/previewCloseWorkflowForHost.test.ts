@@ -166,3 +166,36 @@ it('closes a PR using its saved creation Run and exact native capture before rem
         { kind: 'action', actionId: 'deployments.teardown', input: { removeEnvironment: { kind: 'literal', value: true } } },
     ]);
 });
+
+it('reads preview companions and candidate environments concurrently while preserving block order', async () => {
+    const p1 = createDeploymentEnvironmentDetailV1();
+    p1.environment.id = 'preview-1';
+    p1.environment.purpose = 'preview';
+    const p2 = createDeploymentEnvironmentDetailV1();
+    p2.environment.id = 'preview-2';
+    p2.environment.purpose = 'preview';
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const definition = await readPreviewCloseWorkflowForHost({
+        readEnvironments: async () => [p1.environment, p2.environment],
+        readCompanions: async () => [],
+        readEnvironment: async id => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            if (inFlight >= 2) releaseFirst();
+            if (id === 'preview-1') {
+                await Promise.race([firstGate, new Promise(resolve => setTimeout(resolve, 25))]);
+            }
+            inFlight -= 1;
+            return id === 'preview-1' ? p1 : p2;
+        },
+        readInvocations: async () => WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [] }),
+    });
+    expect(maxInFlight).toBe(2);
+    expect(definition?.blocks.map(block => block.kind === 'action' ? block.input.environmentId : null)).toEqual([
+        { kind: 'literal', value: 'preview-1' },
+        { kind: 'literal', value: 'preview-2' },
+    ]);
+});

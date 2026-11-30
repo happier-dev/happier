@@ -116,4 +116,40 @@ describe('target enablement retention offer', () => {
             firstTargetLink: { machines: [{ machineId: 'machine', installationId: 'installation' }] },
         } }, { homeId: 'home', managedMachineAction: undefined }, null)).toBeNull();
     });
+    it('queries multiple target machines concurrently while preserving child order', async () => {
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let releaseFirst!: () => void;
+        const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+        const multiMachineRequest: Request = {
+            actionId: 'deployments.targets.link', context: {}, input: {
+                serverId: 'home', environmentId: 'environment', expectedRevision: 1, requestKey: 'link-multi',
+                targetId: 'own-server', role: 'runtime',
+                machines: [
+                    { machineId: 'machine-1', installationId: 'installation-1' },
+                    { machineId: 'machine-2', installationId: 'installation-2' },
+                ],
+                ...reference,
+            },
+        };
+        const prepared = await prepareDeploymentTargetEnablementRetention(multiMachineRequest, {
+            homeId: 'home',
+            managedMachineAction: async ({ input }) => {
+                const enrolledMachineId = (input as { enrolledMachineId: string }).enrolledMachineId;
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                if (inFlight >= 2) releaseFirst();
+                if (enrolledMachineId === 'machine-1') {
+                    await Promise.race([firstGate, new Promise(resolve => setTimeout(resolve, 25))]);
+                }
+                inFlight -= 1;
+                return { machines: [{ ...machine, id: `alloc-${enrolledMachineId}`, enrolledMachineId }] };
+            },
+        }, null);
+        expect(maxInFlight).toBe(2);
+        expect(prepared && 'children' in prepared ? prepared.children.map(child => child.role) : []).toEqual([
+            'target-retention:machine-1',
+            'target-retention:machine-2',
+        ]);
+    });
 });
