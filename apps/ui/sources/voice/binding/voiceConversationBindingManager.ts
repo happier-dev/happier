@@ -1,3 +1,4 @@
+import type { VoiceCarrierPreparation } from '@/voice/persistence/voiceConversationSession';
 import { readVoiceConversationBindingMetadata } from './voiceConversationBindingMetadata';
 import { storage } from '@/sync/domains/state/storage';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
@@ -63,7 +64,7 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
         requestedTargetSessionId?: string | null;
         requestedTargetServerId?: string | null;
         signal?: AbortSignal;
-    }>) => Promise<VoiceConversationBindingResolution | null>;
+    }>) => Promise<(VoiceConversationBindingResolution & { carrierPreparation?: VoiceCarrierPreparation }) | null>;
     resolveExistingBindingByConversationSessionId?: (
         conversationSessionId: string,
     ) => VoiceSessionBinding | null;
@@ -118,6 +119,8 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             // An exact synced binding is discovery, not local admission, until this
             // explicit Start binds it on this client. Later remote writes cannot steal it.
             store.getState().bind(existing);
+            const admitted = store.getState().getByControlSessionId(controlSessionId);
+            if (admitted && resolution.carrierPreparation) Object.assign(admitted, { carrierPreparation: resolution.carrierPreparation });
             params.onConversationSelection?.({ kind: 'continue', conversationSessionAddress: existing.conversationSessionAddress });
             return existing;
         }
@@ -145,6 +148,8 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
         }
         params.signal?.throwIfAborted();
         store.getState().bind(nextBinding);
+        const admitted = store.getState().getByControlSessionId(controlSessionId);
+        if (admitted && resolution.carrierPreparation) Object.assign(admitted, { carrierPreparation: resolution.carrierPreparation });
         params.onConversationSelection?.({ kind: 'continue', conversationSessionAddress: nextBinding.conversationSessionAddress });
 
         if (

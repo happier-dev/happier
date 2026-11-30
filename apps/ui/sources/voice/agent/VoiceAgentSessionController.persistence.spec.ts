@@ -369,6 +369,10 @@ async function dispatchMachineRpc(method: string, payload: unknown) {
     if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
       return { error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND' };
     }
+    if (method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
+      const input = payload as { sessionId: string };
+      return { type: 'success', sessionId: input.sessionId };
+    }
     if (method !== RPC_METHODS.SESSION_SPAWN_NEW) throw new Error(`Unexpected machine RPC: ${method}`);
     const input = SessionSpawnNewInputV2Schema.parse(payload);
     const spawned = await spawnSession({

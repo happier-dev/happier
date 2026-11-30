@@ -679,6 +679,44 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     sessionDetailResponse.mockClear();
   });
 
+  it('W4A commits the initial binding with scope and system metadata atomically', async () => {
+    state.settings.voice.providers.local_conversation.config.conversationMode = 'agent';
+    await loadConversationSession();
+    const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+    const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+    const { voiceSessionBindingManager } = await import('@/voice/binding/voiceConversationBindingRuntime');
+    const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+    const assembly = await createBuiltinVoiceAdapterAssembly();
+    registerVoiceAdapters(assembly.adapters);
+    try {
+      const binding = await voiceSessionBindingManager.ensureBound({ adapterId: 'local_conversation', controlSessionId: '__voice_agent__',
+        requestedTargetSessionId: null, requestedTargetServerId: homeId,
+        conversationSelection: { kind: 'new', creationKey: 'w4a-atomic' } });
+      expect(binding?.conversationSessionId).toBe('voice-home-session');
+      const { readVoiceSessionOwnerMetadataFromState } = await import('@/voice/shared/readVoiceSessionOwnerMetadata');
+      expect(readVoiceSessionOwnerMetadataFromState(storage.getState(), 'voice-home-session')).toMatchObject({
+        systemSessionV1: { key: 'voice_conversation' }, voiceConversationScopeV1: { kind: 'voice_home' },
+        voiceConversationBindingV1: { adapterId: 'local_conversation', controlSessionId: '__voice_agent__' },
+      });
+      expect(metadataPatchModes.filter(mode => mode === 'owner')).toHaveLength(1);
+    } finally {
+      voiceSessionBindingStore.getState().unbind('voice-home-session');
+      resetVoiceAdapterRegistryForTests();
+      await assembly.dispose();
+    }
+  });
+
+  it('W4A loads projections and parses settings once during Home carrier creation', async () => {
+    const projections = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+    const settings = await import('@/sync/domains/settings/voiceSettings');
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    const load = vi.spyOn(projections, 'loadDaemonMergedProjectionInputs');
+    const parse = vi.spyOn(settings, 'voiceSettingsParse');
+    await ensureVoiceConversationSessionForVoiceHome(null, undefined, { kind: 'new', creationKey: 'w4a-projection' });
+    expect({ projectionLoads: load.mock.calls.length, settingsParses: parse.mock.calls.length })
+      .toEqual({ projectionLoads: 1, settingsParses: 1 });
+  });
+
   it('VI-LIFE creates fresh conversations without retiring or adopting an unrelated recipe candidate', async () => {
     state.settings.voice.providers.local_conversation.config.agent.rootSessionPolicy = 'new';
     let created = 0;
@@ -1593,13 +1631,13 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
 
+    let prepared: { newlyCreated: boolean; hydratedInCurrentAttempt: boolean } | undefined;
     await expect(ensureVoiceConversationSessionForVoiceHome(null, undefined, {
       kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'absolute-voice-home-session' },
-    })).resolves.toBe('absolute-voice-home-session');
+    }, undefined, undefined, { onPrepared: preparation => { prepared = preparation; } })).resolves.toBe('absolute-voice-home-session');
     expect(spawnResponse).not.toHaveBeenCalled();
-    expect(resumeResponse).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({
-      sessionId: 'absolute-voice-home-session', directory: '/Users/test/repo',
-    }) }));
+    expect(resumeResponse).not.toHaveBeenCalled();
+    expect(prepared).toEqual({ newlyCreated: false, hydratedInCurrentAttempt: true });
   });
 
   it('keeps Home carrier creation independent of recent project paths with an explicit creation key', async () => {
@@ -2259,7 +2297,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     }, undefined, { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'unproven-cold-resume' } });
     if (active) {
       await expect(ensured).resolves.toBe('unproven-cold-resume');
-      expect(resumeResponse).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({ sessionId: 'unproven-cold-resume' }) }));
+      expect(resumeResponse).not.toHaveBeenCalled(); // W4A-03: active reachable carrier uses lazy recovery.
     } else {
       await expect(ensured).rejects.toMatchObject({ code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
       expect(resumeResponse).not.toHaveBeenCalled();

@@ -1,5 +1,7 @@
 import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
 import {
+    type VoiceCarrierAttempt,
+    type VoiceCarrierPreparation,
     ensureVoiceConversationSessionForSessionRoot,
     ensureVoiceConversationSessionForVoiceHome,
 } from '@/voice/persistence/voiceConversationSession';
@@ -52,9 +54,10 @@ async function ensureVoiceHomeConversationSessionIdWithRecovery(params: Readonly
     conversationSelection?: VoiceConversationSelection;
     onConversationSelection?: (selection: VoiceConversationSelection) => void;
     onAgentSelection?: VoiceAgentSelectionObserver;
+    attempt?: VoiceCarrierAttempt;
 }>): Promise<string> {
     try {
-        return await ensureVoiceConversationSessionForVoiceHome(null, params.signal, params.conversationSelection, params.onConversationSelection, params.onAgentSelection);
+        return await ensureVoiceConversationSessionForVoiceHome(null, params.signal, params.conversationSelection, params.onConversationSelection, params.onAgentSelection, params.attempt);
     } catch (error) {
         if (params.conversationSelection?.kind === 'continue') throw error;
         const isGlobalNativeSessionVoiceAgent =
@@ -65,7 +68,7 @@ async function ensureVoiceHomeConversationSessionIdWithRecovery(params: Readonly
         const recoveryDecision = await recoverUnavailableGlobalVoiceAutoMachine();
         if (recoveryDecision.kind !== 'retry' && recoveryDecision.kind !== 'switch') throw error;
         applyRecoveredGlobalVoiceMachineDecision(recoveryDecision);
-        return await ensureVoiceConversationSessionForVoiceHome(null, params.signal, params.conversationSelection, params.onConversationSelection, params.onAgentSelection);
+        return await ensureVoiceConversationSessionForVoiceHome(null, params.signal, params.conversationSelection, params.onConversationSelection, params.onAgentSelection, params.attempt);
     }
 }
 
@@ -107,7 +110,7 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
     conversationSelection?: VoiceConversationSelection;
     onConversationSelection?: (selection: VoiceConversationSelection) => void;
     onAgentSelection?: VoiceAgentSelectionObserver;
-}>): Promise<VoiceConversationBindingResolution | null> {
+}>): Promise<(VoiceConversationBindingResolution & { carrierPreparation?: VoiceCarrierPreparation }) | null> {
     const providerId = normalizeNonEmptyString(params.providerId);
     if (!providerId) return null;
     const controlSessionId = normalizeNonEmptyString(params.controlSessionId);
@@ -171,9 +174,12 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
     params.onConversationSelection?.(conversationSelection);
     if (conversationSelection.kind === 'continue') {
         const address = conversationSelection.conversationSessionAddress;
+        let hydratedInCurrentAttempt = false;
+        let carrierPreparation: VoiceCarrierPreparation | undefined;
         let metadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), address);
         if (!metadata && areServerProfileIdentifiersEquivalent(address.serverId, getActiveServerSnapshot().serverId)) {
             await sync.ensureSessionVisibleForMessageRoute(address.sessionId, { serverId: address.serverId, hydrateMessages: false });
+            hydratedInCurrentAttempt = true;
             params.signal?.throwIfAborted();
             metadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), address);
         }
@@ -181,9 +187,13 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
             ? targetSessionAddress : resolveHiddenCarrierLogicalTarget(address, metadata);
         const conversationSessionId = await ensureVoiceConversationSessionForSessionRoot({
             sessionRootAddress: address, signal: params.signal, conversationSelection,
+            attempt: { onPrepared: preparation => {
+                const hydrated = preparation.hydratedInCurrentAttempt || hydratedInCurrentAttempt;
+                if (preparation.newlyCreated || hydrated) carrierPreparation = { ...preparation, hydratedInCurrentAttempt: hydrated };
+            } },
             onAgentSelection: params.onAgentSelection, onConversationSelection: params.onConversationSelection,
         });
-        return { controlSessionId, conversationSessionId,
+        return { controlSessionId, conversationSessionId, ...(carrierPreparation ? { carrierPreparation } : {}),
             conversationSessionAddress: { serverId: address.serverId, sessionId: conversationSessionId }, transcriptMode,
             targetSessionAddress: logicalTargetSessionAddress };
     }
@@ -197,12 +207,21 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
             ? targetSessionAddress
             : normalizeSessionAddress(targetServerId, controlSessionId);
 
+    let carrierPreparation: VoiceCarrierPreparation | undefined;
+    const attempt: VoiceCarrierAttempt = {
+        initialBinding: { adapterId: providerId, controlSessionId, transcriptMode,
+            targetSessionAddress: requestedCarrierAddress ? resolveHiddenCarrierLogicalTarget(requestedCarrierAddress, requestedMetadata) : targetSessionAddress },
+        onPrepared: preparation => {
+            if (preparation.newlyCreated || preparation.hydratedInCurrentAttempt) carrierPreparation = preparation;
+        },
+    };
     const conversationSessionId =
         rootSessionAddress && !shouldForceVoiceHomeForLocalConversation(params.settings)
             ? await ensureVoiceConversationSessionForSessionRoot({ sessionRootAddress: rootSessionAddress, signal: params.signal,
-                conversationSelection, onAgentSelection: params.onAgentSelection, onConversationSelection: params.onConversationSelection })
+                conversationSelection, attempt, onAgentSelection: params.onAgentSelection, onConversationSelection: params.onConversationSelection })
             : await ensureVoiceHomeConversationSessionIdWithRecovery({
                   transcriptMode,
+                  attempt,
                   controlSessionId,
                   settings: params.settings,
                   signal: params.signal,
@@ -219,6 +238,7 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
         controlSessionId,
         conversationSessionId,
         conversationSessionAddress,
+        ...(carrierPreparation ? { carrierPreparation } : {}),
         transcriptMode,
         targetSessionAddress: requestedCarrierAddress ? resolveHiddenCarrierLogicalTarget(requestedCarrierAddress, requestedMetadata) : targetSessionAddress,
     };

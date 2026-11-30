@@ -25,7 +25,8 @@ import type {
     VoiceAgentStartParams,
 } from '@/voice/agent/types';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import { ensureVoiceConversationSessionId, resolveVoiceConversationBackendTarget } from '@/voice/persistence/voiceConversationSession';
+import { takeVoiceCarrierPreparation } from '@/voice/binding/voiceConversationBindingRuntime';
+import { ensureVoiceConversationRuntime, ensureVoiceConversationSessionId, resolveVoiceConversationBackendTarget } from '@/voice/persistence/voiceConversationSession';
 import {
     doesVoiceAgentRunMetadataMatchBackendTarget,
 } from '@/voice/persistence/voiceAgentRunMetadata';
@@ -230,6 +231,7 @@ export async function initializeVoiceAgentHandle({
         return undefined;
     };
 
+    const carrierPreparation = takeVoiceCarrierPreparation(sessionId);
     const hydratedSessions = new Set<string>();
     const ensureSessionContextReady = async (
         target: SessionAddress | string | null,
@@ -325,7 +327,8 @@ export async function initializeVoiceAgentHandle({
             }
         })(),
         // The carrier supplies owner metadata; daemon replay owns its transcript.
-        ensureSessionContextReady(boundConversationSessionId, { forceRefresh: true, hydrateMessages: false }),
+        carrierPreparation?.hydratedInCurrentAttempt ? Promise.resolve()
+            : ensureSessionContextReady(boundConversationSessionId, { forceRefresh: !carrierPreparation?.newlyCreated, hydrateMessages: false }),
         assertDaemonVoiceAgentRuntimeSupported(),
     ]);
     // Independent reads overlap, while refusals retain their original precedence.
@@ -372,7 +375,7 @@ export async function initializeVoiceAgentHandle({
         throw Object.assign(new Error('voice_agent_requires_session'), { code: 'VOICE_AGENT_REQUIRES_SESSION' });
     }
 
-    if (backend === 'daemon') {
+    if (backend === 'daemon' && !carrierPreparation?.hydratedInCurrentAttempt) {
         await ensureSessionContextReady(daemonConversationSessionId, { forceRefresh: true, hydrateMessages: false });
     }
 
@@ -868,9 +871,21 @@ export async function initializeVoiceAgentHandle({
         let attemptedGlobalMachineRecovery = false;
         try {
             await ensureExistingGlobalDaemonRunHasPersistentTranscript();
-            await reconcileExistingDaemonRuns();
+            if (!carrierPreparation?.newlyCreated) await reconcileExistingDaemonRuns();
             return await startDaemonForCurrentSession();
-        } catch (error) {
+        } catch (initialError) {
+            let error = initialError;
+            const code = readRpcErrorCode(error);
+            if (code === 'RPC_METHOD_NOT_AVAILABLE' || code === 'execution_run_not_found') {
+                try {
+                    await ensureVoiceConversationRuntime({ sessionId: rpcSessionId, accountLifetime, signal, forceResume: true });
+                    await ensureExistingGlobalDaemonRunHasPersistentTranscript();
+                    await reconcileExistingDaemonRuns();
+                    return await startDaemonForCurrentSession();
+                } catch (recoveryError) {
+                    error = recoveryError;
+                }
+            }
             if (
                 !attemptedGlobalMachineRecovery
                 && backend === 'daemon'

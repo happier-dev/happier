@@ -26,8 +26,9 @@ export async function resolveVoiceExecutionAgentCatalogEntry(params: Readonly<{
     machineId: string | null | undefined;
     serverId: string;
     signal?: AbortSignal;
+    projectionInputs?: Awaited<ReturnType<typeof loadDaemonMergedProjectionInputs>>;
 }>) {
-    const projection = await loadDaemonMergedProjectionInputs({
+    const projection = params.projectionInputs !== undefined ? params.projectionInputs : await loadDaemonMergedProjectionInputs({
         machineId: params.machineId, serverId: params.serverId, signal: params.signal,
         sections: ['agentsById', 'installedPackagesById'],
     });
@@ -62,6 +63,7 @@ export async function resolveVoiceConfiguredAgentTarget(params: Readonly<{
     selection: VoiceConfiguredAgentSelection;
     accountScope?: ServerAccountScope | null;
     signal?: AbortSignal;
+    projectionInputs?: Awaited<ReturnType<typeof loadDaemonMergedProjectionInputs>>;
 }>): Promise<ResolvedVoiceConfiguredAgentTarget> {
     const agentId = normalizeNonEmptyString(params.selection.agentId);
     const targetKeySelection = normalizeNonEmptyString(params.selection.agentTargetKey);
@@ -85,7 +87,7 @@ export async function resolveVoiceConfiguredAgentTarget(params: Readonly<{
 
     if (!scope || !lifetime || !areAccountSettingsScopesEqual(scope, lifetime.scope)) return unavailable();
     const enabledAgentIds = getEnabledAgentIds({ backendEnabledByTargetKey });
-    let projectionInputs: Awaited<ReturnType<typeof loadDaemonMergedProjectionInputs>> = null;
+    let projectionInputs: Awaited<ReturnType<typeof loadDaemonMergedProjectionInputs>> = params.projectionInputs ?? null;
     const resolveFromCurrentCatalog = () => {
         const snapshot = getAcpCatalogSnapshot(scope);
         return projectVoiceConfiguredAgentTarget({
@@ -109,7 +111,7 @@ export async function resolveVoiceConfiguredAgentTarget(params: Readonly<{
     // Account ACP row into removal of a still-present bundled Agent.
     const currentTarget = resolveFromCurrentCatalog();
     if (currentTarget.ok) return currentTarget;
-    if (identitySelection) {
+    if (identitySelection && params.projectionInputs === undefined) {
         projectionInputs = await loadDaemonMergedProjectionInputs({
             machineId: normalizeNonEmptyString(params.machineId),
             serverId: scope.serverId,

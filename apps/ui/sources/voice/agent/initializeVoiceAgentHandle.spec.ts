@@ -53,6 +53,7 @@ let beforeTranscriptMemoryResponse: (() => Promise<void>) | undefined;
 let corruptCarrierEnvelope = false;
 let corruptAfterRunList = false;
 let corruptedCarrierReads = 0;
+let refusedStartCode: string | null = null;
 let readyStartReceipt: ExecutionRunStartResponse['voiceReady'];
 const transcriptMemory = createAccountKvHttpFixture();
 let rootRunnerPid = 123;
@@ -178,6 +179,12 @@ installDisconnectedServerSocketBoundary(socket => {
         const method = request.method.slice(separator + 1);
         rpcTargets.push({ sessionId, method });
         let result: unknown;
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)
+            return { ok: false, error: 'not found', errorCode: 'RPC_METHOD_NOT_FOUND' };
+        if (method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
+            const params = request.params as { sessionId: string };
+            return { ok: true, result: { type: 'success', sessionId: params.sessionId } };
+        }
         if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) result = EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
         else if (method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET) {
             rootRunnerStatusEntered.resolve();
@@ -212,6 +219,7 @@ describe('initializeVoiceAgentHandle', () => {
         vi.restoreAllMocks();
     });
     beforeEach(async () => {
+        refusedStartCode = null;
         corruptCarrierEnvelope = false;
         corruptAfterRunList = false;
         corruptedCarrierReads = 0;
@@ -291,6 +299,10 @@ describe('initializeVoiceAgentHandle', () => {
                 createExternalActionAccountHttpBoundary({ serverUrl: account.endpointUrl,
                     serverIdentityId, accountId: account.accountId,
                     machineId: 'machine-1', actionId, tokenEpoch: 0,
+                    failure: result => result && typeof result === 'object' && 'refusedStartCode' in result
+                        && typeof result.refusedStartCode === 'string'
+                        ? { errorCode: result.refusedStartCode, error: result.refusedStartCode,
+                            details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } }, effectAttempted: false } : null,
                     execute: async (input, context) => {
                         if (!input || typeof input !== 'object' || Array.isArray(input) || !('sessionId' in input)) throw new Error('Expected a Run Action request');
                         if (actionId === 'execution.run.ensure') {
@@ -304,6 +316,7 @@ describe('initializeVoiceAgentHandle', () => {
                         const { sessionId: _sessionId, ...runInput } = input;
                         if (typeof _sessionId !== 'string') throw new Error('Expected the Run history Session');
                         startedSessions.push(_sessionId);
+                        if (refusedStartCode) { const code = refusedStartCode; refusedStartCode = null; return { refusedStartCode: code }; }
                         const response = await start(ExecutionRunEnsureOrStartRequestSchema.parse({ start: runInput }));
                         const { caller, surface, authority } = context.invocation;
                         const actionInvocation = { caller, surface, authority };
@@ -381,6 +394,19 @@ describe('initializeVoiceAgentHandle', () => {
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         await getServerFeaturesSnapshot({ serverId: serverId, force: true });
         messageRequests.length = 0;
+    });
+
+    it.each(['RPC_METHOD_NOT_AVAILABLE', 'execution_run_not_found'])('lazily resumes the exact active carrier after %s', async code => {
+        omitIncidentalProfile();
+        refusedStartCode = code;
+        const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
+        await initializeVoiceAgentHandle({ sessionId: 's1',
+            getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
+            setDeferredTargetSessionContext: () => {} });
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(rpcTargets.filter(target => target.method === RPC_METHODS.SPAWN_HAPPY_SESSION
+            || target.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)).toHaveLength(1);
+        expect(startedSessions).toEqual(['s1', 's1']);
     });
 
     it('hydrates the coding target transcript once before fresh daemon admission', async () => {
@@ -527,7 +553,7 @@ describe('initializeVoiceAgentHandle', () => {
         }
     });
 
-    it('uses the Home default Agent when transport admission prepares a global carrier', async () => {
+    it.each([false, true])('uses the Home default Agent with fresh carrier=%s', async newlyCreated => {
         const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
         const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
         const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
@@ -548,11 +574,17 @@ describe('initializeVoiceAgentHandle', () => {
             conversationSessionAddress: { serverId: sessionServerId, sessionId: carrierId },
             targetSessionAddress: null,
             lifetime: 'runtime_attempt', transcriptMode: 'synthetic', updatedAt: 1 });
+        Object.assign(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID)!,
+            { carrierPreparation: { newlyCreated, hydratedInCurrentAttempt: true } });
+        const { sync } = await import('@/sync/sync');
+        const hydrate = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute');
         try {
             const transport = createVoiceExecutionTransport();
             await transport.prepareAgentSelection(VOICE_AGENT_GLOBAL_SESSION_ID, new AbortController().signal);
             await transport.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
             expect(buildBackendTargetKeyV2(admittedStart().backendTarget)).toBe(buildAgentUniverseBackendTargetKey('codex'));
+            expect(sessionExecutionRunList).toHaveBeenCalledTimes(newlyCreated ? 0 : 1);
+            expect(hydrate.mock.calls.filter(([id, options]) => id === carrierId && options?.forceRefresh === true)).toHaveLength(0);
         } finally {
             voiceSessionBindingStore.getState().unbind(carrierId);
         }

@@ -1,3 +1,6 @@
+import type { VoiceCarrierPreparation } from '@/voice/persistence/voiceConversationSession';
+import type { VoiceSessionBinding } from './voiceConversationBindingTypes';
+import { voiceSessionBindingStore } from './voiceConversationBindingStore';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
@@ -32,3 +35,12 @@ export const voiceSessionBindingManager = createVoiceSessionBindingManager({
     },
     appendTargetSwitchNote: appendVoiceTargetSessionSwitchNote,
 });
+
+/** Attempt facts are consumed once; a later Start must reconcile the retained carrier. */
+export function takeVoiceCarrierPreparation(controlSessionId: string): VoiceCarrierPreparation | undefined {
+    const binding = voiceSessionBindingStore.getState().getByControlSessionId(controlSessionId) as
+        (VoiceSessionBinding & { carrierPreparation?: VoiceCarrierPreparation }) | null;
+    const preparation = binding?.carrierPreparation;
+    if (binding) delete binding.carrierPreparation;
+    return preparation;
+}

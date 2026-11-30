@@ -64,6 +64,8 @@ import { resolveVoiceExecutionMachineIdFromState, resolveVoiceExecutionMachineSe
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
 import { resolveVoiceConversationSelection } from '@/voice/binding/resolveVoiceConversationSelection';
+import { writeVoiceConversationBindingMetadata } from '@/voice/binding/voiceConversationBindingMetadata';
+import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
 import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
@@ -90,6 +92,13 @@ export {
     isVoiceConversationSystemSessionMetadata,
     VOICE_CONVERSATION_SYSTEM_SESSION_KEY,
 } from './voiceConversationSystemSessionLookup';
+
+type VoiceProjectionInputs = Awaited<ReturnType<typeof loadDaemonMergedProjectionInputs>>;
+export type VoiceCarrierPreparation = Readonly<{ newlyCreated: boolean; hydratedInCurrentAttempt: boolean }>;
+export type VoiceCarrierAttempt = Readonly<{
+    initialBinding?: Omit<VoiceSessionBinding, 'conversationSessionId' | 'conversationSessionAddress' | 'updatedAt'>;
+    onPrepared?: (preparation: VoiceCarrierPreparation) => void;
+}>;
 
 const VOICE_CONVERSATION_METADATA_COMMIT_FAILED =
     'VOICE_CONVERSATION_METADATA_COMMIT_FAILED';
@@ -203,18 +212,18 @@ function resolveVoiceConversationPermissionIntent(state: any) {
     return readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(state)).agent.permissionIntent;
 }
 
-function withCanonicalVoiceSettings(state: any): any {
+function withCanonicalVoiceSettings(state: any, voiceSettings?: VoiceSettings): any {
     return {
         ...state,
         settings: {
             ...(state?.settings ?? {}),
-            voice: readCanonicalVoiceSettingsFromState(state),
+            voice: voiceSettings ?? readCanonicalVoiceSettingsFromState(state),
         },
     };
 }
 
-function resolveVoiceHomeSpawnTarget(state: any): { machineId: string } | null {
-    const machineId = resolveVoiceExecutionMachineIdFromState(withCanonicalVoiceSettings(state));
+function resolveVoiceHomeSpawnTarget(state: any, voiceSettings?: VoiceSettings): { machineId: string } | null {
+    const machineId = resolveVoiceExecutionMachineIdFromState(withCanonicalVoiceSettings(state, voiceSettings));
     return machineId ? { machineId } : null;
 }
 
@@ -222,9 +231,9 @@ export function resolveVoiceHomeDaemonMachineId(state: any = storage.getState())
     return resolveVoiceExecutionMachineIdFromState(withCanonicalVoiceSettings(state));
 }
 
-export async function resolveVoiceConversationBackendTarget(state: any, machineId: string, signal?: AbortSignal, onAgentSelection?: VoiceAgentSelectionObserver): Promise<BackendTargetRefV2> {
+export async function resolveVoiceConversationBackendTarget(state: any, machineId: string, signal?: AbortSignal, onAgentSelection?: VoiceAgentSelectionObserver, voiceSettings?: VoiceSettings, projectionInputs?: VoiceProjectionInputs): Promise<BackendTargetRefV2> {
     const settings = state?.settings ?? {};
-    const agentCfg = readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(state)).agent;
+    const agentCfg = readLocalConversationVoiceSettings(voiceSettings ?? readCanonicalVoiceSettingsFromState(state)).agent;
     const agentSource = normalizeNonEmptyString(agentCfg?.agentSource) ?? 'session';
     const requestedAgentId = normalizeNonEmptyString(agentCfg?.agentId);
 
@@ -237,6 +246,7 @@ export async function resolveVoiceConversationBackendTarget(state: any, machineI
         const resolved = await resolveVoiceConfiguredAgentTarget({
             machineId,
             signal,
+            projectionInputs,
             accountScope: state?.settingsScope ?? null,
             selection: {
                 agentId: requestedAgentId,
@@ -263,7 +273,7 @@ export async function resolveVoiceConversationBackendTarget(state: any, machineI
     const snapshot = getAcpCatalogSnapshot(scope);
     if (snapshot?.catalog.status !== 'ready' || snapshot.stale) await refreshAcpCatalog(scope);
     if (!lifetime.isCurrent()) throw unavailable();
-    const daemonMergedProjectionInputs = await loadDaemonMergedProjectionInputs({
+    const daemonMergedProjectionInputs = projectionInputs !== undefined ? projectionInputs : await loadDaemonMergedProjectionInputs({
         machineId,
         signal,
         serverId: scope.serverId,
@@ -289,8 +299,9 @@ async function resolveVoiceConversationAgentTarget(
     serverId: string,
     accountLifetime?: ActiveServerAccountScopeLifetime,
     signal?: AbortSignal,
+    preloadedProjectionInputs?: VoiceProjectionInputs,
 ) {
-    const projectionInputs = await loadDaemonMergedProjectionInputs({
+    const projectionInputs = preloadedProjectionInputs !== undefined ? preloadedProjectionInputs : await loadDaemonMergedProjectionInputs({
         machineId,
         serverId,
         signal,
@@ -316,12 +327,14 @@ async function resolveVoiceConversationDefaultBindings(params: Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
+    voiceSettings?: VoiceSettings;
+    projectionInputs?: VoiceProjectionInputs;
 }>): Promise<ConnectedServiceBindingsV2 | undefined> {
-    const configuredAgent = readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(storage.getState())).agent;
+    const configuredAgent = readLocalConversationVoiceSettings(params.voiceSettings ?? readCanonicalVoiceSettingsFromState(storage.getState())).agent;
     const explicitBindings = projectVoiceAgentConnectedServices(configuredAgent);
     if (explicitBindings && Object.keys(explicitBindings.bindingsByServiceId).length === 0) return explicitBindings;
     const resolved = await resolveVoiceExecutionAgentCatalogEntry({ backendTarget: params.backendTarget, machineId: params.machineId,
-        serverId: params.accountLifetime.scope.serverId, signal: params.signal });
+        serverId: params.accountLifetime.scope.serverId, signal: params.signal, projectionInputs: params.projectionInputs });
     assertVoiceConversationAccountCurrent(params.accountLifetime);
     if (!resolved) {
         throw Object.assign(new Error('voice_agent_selection_unavailable'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
@@ -372,10 +385,11 @@ export async function resolveQualifiedAgentBackendTargetForMachine(input: Readon
     machineId: string | null | undefined;
     agent: PluginContributionIdentityV1;
     signal?: AbortSignal;
+    projectionInputs?: VoiceProjectionInputs;
 }>): Promise<BackendTargetRefV2 | null> {
     const machineId = normalizeNonEmptyString(input.machineId);
     if (machineId) {
-        const projectionInputs = await loadDaemonMergedProjectionInputs({
+        const projectionInputs = input.projectionInputs !== undefined ? input.projectionInputs : await loadDaemonMergedProjectionInputs({
             machineId,
             serverId: getActiveServerSnapshot().serverId,
             signal: input.signal,
@@ -428,13 +442,14 @@ async function resolveVoiceHomeConversationSessionRequirements(
     requirements: VoiceHomeConversationSessionRequirements,
     machineId: string,
     signal?: AbortSignal,
+    projectionInputs?: VoiceProjectionInputs,
 ): Promise<ResolvedVoiceHomeConversationSessionRequirements> {
     let backendTarget = requirements.backendTarget ?? null;
     if (!backendTarget && requirements.agentIdentity) {
         backendTarget = await resolveQualifiedAgentBackendTargetForMachine({
             machineId,
             agent: requirements.agentIdentity,
-            signal,
+            signal, projectionInputs,
         });
     }
     if (!backendTarget) {
@@ -491,6 +506,8 @@ function toVoiceConversationSpawnError(spawned: unknown): Error {
 async function spawnVoiceConversationSession(params: Readonly<{
     machineId: string;
     serverId: string;
+    voiceSettings?: VoiceSettings;
+    projectionInputs?: VoiceProjectionInputs;
     directory: SessionDirectoryIntentV1;
     backendTarget: PersistedBackendTargetRefV2;
     permissionMode: PermissionIntent;
@@ -509,11 +526,12 @@ async function spawnVoiceConversationSession(params: Readonly<{
         params.serverId,
         params.accountLifetime,
         params.signal,
+        params.projectionInputs,
     );
     params.signal?.throwIfAborted();
     // Explicit Session inheritance wins; otherwise Home and Session carriers
     // consume the same configured Voice choice as ordinary Voice Agent turns.
-    const configuredAgent = readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(storage.getState())).agent;
+    const configuredAgent = readLocalConversationVoiceSettings(params.voiceSettings ?? readCanonicalVoiceSettingsFromState(storage.getState())).agent;
     const configuredModelId = configuredAgent.chatModelSource === 'custom' ? normalizeNonEmptyString(configuredAgent.chatModelId) : null;
     const configuredSelection = configuredAgent.chatModelSource === 'custom' ? configuredAgent.chatModelSelection : null;
     const configuredTeamModel = configuredSelection && 'kind' in configuredSelection ? configuredSelection : null;
@@ -686,13 +704,14 @@ async function touchVoiceConversationSessionWithScope(
     sessionId: string,
     scope: VoiceConversationScopeMetadata,
     startupInstructionsMarker?: AgentSessionStartupInstructionsMarkerV1,
+    initialBinding?: VoiceSessionBinding,
 ): Promise<void> {
     try {
         // A placeholder must not become an authored title: ordinary Session
         // naming uses the first content and the Agent's title Action.
         await sync.patchSessionMetadataWithRetry(sessionId, (metadata) =>
             writeVoiceConversationScopeMetadata({
-                ...metadata,
+                ...(initialBinding ? writeVoiceConversationBindingMetadata(metadata, initialBinding) : metadata),
                 ...buildVoiceConversationSystemSessionMetadata(),
                 ...(startupInstructionsMarker
                     ? { voiceAgentStartupInstructionsV1: startupInstructionsMarker }
@@ -753,10 +772,11 @@ async function recoverPendingVoiceConversationCustody(params: Readonly<{
     }
 }
 
-async function ensureVoiceConversationRuntime(params: Readonly<{
+export async function ensureVoiceConversationRuntime(params: Readonly<{
     sessionId: string;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
+    forceResume?: boolean;
 }>): Promise<void> {
     assertVoiceConversationAccountCurrent(params.accountLifetime);
     const serverId = params.accountLifetime.scope.serverId;
@@ -770,11 +790,14 @@ async function ensureVoiceConversationRuntime(params: Readonly<{
     if (!machineId || !directory || !backendTarget) {
         throw Object.assign(new Error('voice_agent_selection_unavailable'), { code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
     }
+    const machine = resolveMachineForActiveServerFromState(storage.getState(), machineId);
+    if (!params.forceResume && storage.getState().sessions[params.sessionId]?.active === true
+        && canAttemptMachineSpawn({ selectedMachineId: machineId, machine, scope: params.accountLifetime.scope })) return;
     const agentTarget = await resolveVoiceConversationAgentTarget(
         machineId, backendTarget, serverId, params.accountLifetime, params.signal,
     );
-    // A retained transcript or active projection does not prove RPC liveness.
-    // The daemon's existing resume owner adopts a serviceable runner or starts
+    // Inactive carriers and runner-unavailable recovery use the exact Resume owner.
+    // It adopts a serviceable runner or starts
     // the same Session, retaining its Agent/account and native resume identity.
     const resumed = await resumeSession({
         sessionId: params.sessionId, serverId, machineId, directory, agentTarget,
@@ -800,6 +823,7 @@ async function ensureVoiceConversationRuntime(params: Readonly<{
 async function finalizeSpawnedVoiceConversationSession(params: Readonly<{
     sessionId: string;
     scope: VoiceConversationScopeMetadata;
+    attempt?: VoiceCarrierAttempt;
     startupInstructionsMarker?: AgentSessionStartupInstructionsMarkerV1;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
@@ -831,6 +855,8 @@ async function finalizeSpawnedVoiceConversationSession(params: Readonly<{
             params.sessionId,
             params.scope,
             params.startupInstructionsMarker,
+            params.attempt?.initialBinding ? { ...params.attempt.initialBinding,
+                conversationSessionId: params.sessionId, conversationSessionAddress: address, updatedAt: Date.now() } : undefined,
         );
     } catch (cause) {
         params.signal?.throwIfAborted();
@@ -868,8 +894,9 @@ async function buildGlobalVoiceAgentStartupInstructions(
     backendTarget: BackendTargetRefV2,
     serverId: string,
     signal?: AbortSignal,
+    preloadedProjectionInputs?: VoiceProjectionInputs,
 ): Promise<AgentSessionStartupInstructionsV1> {
-    const projectionInputs = await loadDaemonMergedProjectionInputs({
+    const projectionInputs = preloadedProjectionInputs !== undefined ? preloadedProjectionInputs : await loadDaemonMergedProjectionInputs({
         machineId,
         serverId,
         signal,
@@ -899,7 +926,9 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     conversationSelection?: VoiceConversationSelection,
     onConversationSelection?: (selection: VoiceConversationSelection) => void,
     onAgentSelection?: VoiceAgentSelectionObserver,
+    attempt?: VoiceCarrierAttempt,
 ): Promise<string> {
+    const voiceSettings = readCanonicalVoiceSettingsFromState(storage.getState());
     const expectedSettingsScope = storage.getState().settingsScope;
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime || !areAccountSettingsScopesEqual(expectedSettingsScope, accountLifetime.scope)) {
@@ -949,15 +978,18 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
             sessionRootAddress: retained, signal,
             conversationSelection: { kind: 'continue', conversationSessionAddress: retained },
             onAgentSelection,
+            attempt: attempt && { ...attempt, onPrepared: preparation => attempt.onPrepared?.({
+                ...preparation, hydratedInCurrentAttempt: true,
+            }) },
         });
     }
     // Start consumes the current prerequisite, rather than polling a missing
     // target while presenting an active connection attempt. Selection already
     // distinguishes an unobserved Machine from an unavailable one.
-    const target = resolveVoiceHomeSpawnTarget(storage.getState());
+    const target = resolveVoiceHomeSpawnTarget(storage.getState(), voiceSettings);
     assertVoiceConversationAccountCurrent(accountLifetime);
     if (!target) {
-        const selection = resolveVoiceExecutionMachineSelectionFromState(withCanonicalVoiceSettings(storage.getState()));
+        const selection = resolveVoiceExecutionMachineSelectionFromState(withCanonicalVoiceSettings(storage.getState(), voiceSettings));
         if (selection.kind === 'selected_unknown' || selection.kind === 'selected_unreachable') {
             throw Object.assign(new Error('voice_execution_machine_unavailable'), {
                 code: selection.kind === 'selected_unknown'
@@ -972,20 +1004,22 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     const state: any = storage.getState();
     assertTargetMachineStructurallyReadyForSpawn(target.machineId, accountLifetime);
     assertVoiceConversationAccountCurrent(accountLifetime);
+    const projectionInputs = await loadDaemonMergedProjectionInputs({ machineId: target.machineId,
+        serverId: accountLifetime.scope.serverId, signal, sections: ['agentsById', 'installedPackagesById'] });
     const resolvedRequirements = requirements
-        ? await resolveVoiceHomeConversationSessionRequirements(requirements, target.machineId, signal)
+        ? await resolveVoiceHomeConversationSessionRequirements(requirements, target.machineId, signal, projectionInputs)
         : null;
     const backendTarget = resolvedRequirements?.backendTarget
-        ?? await resolveVoiceConversationBackendTarget(state, target.machineId, signal, onAgentSelection);
+        ?? await resolveVoiceConversationBackendTarget(state, target.machineId, signal, onAgentSelection, voiceSettings, projectionInputs);
     const requiredAgent = resolvedRequirements ? resolveAgentExecutionTargetForBackendTarget({ backendTarget }) : null;
     if (requiredAgent) onAgentSelection?.({ identity: requiredAgent.identity,
         machineId: target.machineId, serverId: accountLifetime.scope.serverId });
-    const permissionMode = resolvedRequirements?.permissionIntent ?? resolveVoiceConversationPermissionIntent(state);
-    const fixedAgent = readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(state)).agent.agentSource === 'agent';
+    const permissionMode = resolvedRequirements?.permissionIntent ?? readLocalConversationVoiceSettings(voiceSettings).agent.permissionIntent;
+    const fixedAgent = readLocalConversationVoiceSettings(voiceSettings).agent.agentSource === 'agent';
     let connectedServices = resolvedRequirements?.connectedServices;
     if (!resolvedRequirements && fixedAgent) {
         connectedServices = await resolveVoiceConversationDefaultBindings({ machineId: target.machineId,
-            backendTarget, accountLifetime, signal });
+            backendTarget, accountLifetime, signal, voiceSettings, projectionInputs });
     }
     signal.throwIfAborted();
     assertVoiceConversationAccountCurrent(accountLifetime);
@@ -995,6 +1029,7 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
             backendTarget,
             accountLifetime.scope.serverId,
             signal,
+            projectionInputs,
         )
         : null;
     assertVoiceConversationAccountCurrent(accountLifetime);
@@ -1003,13 +1038,14 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
 
     if (!resolvedRequirements && !fixedAgent) {
         connectedServices = await resolveVoiceConversationDefaultBindings({ machineId: target.machineId,
-            backendTarget, accountLifetime, signal });
+            backendTarget, accountLifetime, signal, voiceSettings, projectionInputs });
     }
     const serverId = accountLifetime.scope.serverId;
     const creationKey = conversationSelection?.kind === 'new'
         ? conversationSelection.creationKey : createUiSessionSpawnUserAttemptId();
     const spawned = await spawnVoiceConversationSession({
         machineId: target.machineId,
+        voiceSettings, projectionInputs,
         serverId,
         accountLifetime,
         signal,
@@ -1041,6 +1077,7 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     await finalizeSpawnedVoiceConversationSession({
         sessionId: spawnedSessionId,
         scope: { kind: 'voice_home' },
+        attempt,
         accountLifetime,
         signal,
         ...(startupInstructions
@@ -1053,6 +1090,7 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     if (spawned.disposition === 'rejoined') {
         await ensureVoiceConversationRuntime({ sessionId: spawnedSessionId, accountLifetime, signal });
     }
+    attempt?.onPrepared?.({ newlyCreated: spawned.disposition === 'created', hydratedInCurrentAttempt: true });
     return spawnedSessionId;
 }
 
@@ -1062,6 +1100,7 @@ export function ensureVoiceConversationSessionForVoiceHome(
     conversationSelection?: VoiceConversationSelection,
     onConversationSelection?: (selection: VoiceConversationSelection) => void,
     onAgentSelection?: VoiceAgentSelectionObserver,
+    attempt?: VoiceCarrierAttempt,
 ): Promise<string> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     const join = (pending: Promise<string>) => {
@@ -1082,14 +1121,14 @@ export function ensureVoiceConversationSessionForVoiceHome(
         }
         const current = join(voiceHomeEnsurePromise);
         return current.then(
-            () => ensureVoiceConversationSessionForVoiceHome(requirements, signal, conversationSelection, onConversationSelection, onAgentSelection),
-            () => ensureVoiceConversationSessionForVoiceHome(requirements, signal, conversationSelection, onConversationSelection, onAgentSelection),
+            () => ensureVoiceConversationSessionForVoiceHome(requirements, signal, conversationSelection, onConversationSelection, onAgentSelection, attempt),
+            () => ensureVoiceConversationSessionForVoiceHome(requirements, signal, conversationSelection, onConversationSelection, onAgentSelection, attempt),
         );
     }
 
     const controller = new AbortController();
     const retirement = captureActiveServerAccountScopeLifetime()?.onRetire(() => controller.abort());
-    const pending = ensureVoiceConversationSessionForVoiceHomeUnguarded(requirements, controller.signal, conversationSelection, onConversationSelection, onAgentSelection);
+    const pending = ensureVoiceConversationSessionForVoiceHomeUnguarded(requirements, controller.signal, conversationSelection, onConversationSelection, onAgentSelection, attempt);
     voiceHomeEnsurePromise = pending;
     voiceHomeEnsureRequirements = requirements;
     voiceHomeEnsureSelection = conversationSelection;
@@ -1139,6 +1178,7 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
     conversationSelection?: VoiceConversationSelection;
     onAgentSelection?: VoiceAgentSelectionObserver;
     onConversationSelection?: (selection: VoiceConversationSelection) => void;
+    attempt?: VoiceCarrierAttempt;
 }>): Promise<string> {
     const rootAddress = normalizeSessionAddress(
         params.conversationSelection?.kind === 'continue' ? params.conversationSelection.conversationSessionAddress.serverId : params.sessionRootAddress?.serverId,
@@ -1161,9 +1201,11 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
     // An explicit Start on a synced Voice conversation resumes that carrier.
     // Its recorded voice_home/session_root scope must not become a root pointing
     // at itself; ordinary coding roots still use the exact scoped lookup below.
+    let hydratedInCurrentAttempt = false;
     let requestedMetadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), rootAddress);
     if (!requestedMetadata) {
         await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId: rootAddress.serverId });
+        hydratedInCurrentAttempt = true;
         requestedMetadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), rootAddress);
     }
     if (params.conversationSelection?.kind !== 'new' && isVoiceConversationSystemSessionMetadata(requestedMetadata)
@@ -1186,6 +1228,7 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
         await recoverPendingVoiceConversationCustody({ sessionId, serverId: rootAddress.serverId,
             accountLifetime, failureMessage: 'Voice conversation custody could not be completed' });
         await ensureVoiceConversationRuntime({ sessionId, accountLifetime, signal: params.signal });
+        params.attempt?.onPrepared?.({ newlyCreated: false, hydratedInCurrentAttempt });
         return sessionId;
     }
 
@@ -1257,6 +1300,7 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
     await finalizeSpawnedVoiceConversationSession({
         sessionId: spawnedSessionId,
         scope: { kind: 'session_root', sessionRootId: sessionId },
+        attempt: params.attempt,
         accountLifetime,
         signal: params.signal,
     });
@@ -1265,5 +1309,6 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
         await ensureVoiceConversationRuntime({ sessionId: spawnedSessionId, accountLifetime, signal: params.signal });
     }
 
+    params.attempt?.onPrepared?.({ newlyCreated: spawned.disposition === 'created', hydratedInCurrentAttempt: true });
     return spawnedSessionId;
 }
