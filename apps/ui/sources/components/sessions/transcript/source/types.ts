@@ -1,3 +1,4 @@
+import type { TranscriptEventEmphasisByMessageId } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import type { SessionToolOutputRead, SessionToolOutputReadTarget } from '@/sync/api/session/sessionToolOutput';
 import type { Message, TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
 import type { MessagesByRefsSelectorOptions } from '@/sync/store/messageSelection';
@@ -52,6 +53,7 @@ export type SessionTranscriptSource = Readonly<{
     useMessagesById(options?: Readonly<{ textUpdates?: boolean }>): Readonly<Record<string, Message>>;
     /** Undefined when this source uses a different transcript projection (retained or read-only history). */
     useHasWorkflowPrompt?(): boolean | undefined;
+    useEventEmphasis?(ids: readonly string[] | null, active: boolean): TranscriptEventEmphasisByMessageId | undefined;
     useMessage(messageId: string): Message | null;
     /** `retain` keeps a held message across a change this reader does not present (see `createMessagesByRefsSelector`). */
     useMessagesByIds(ids: readonly string[], options?: MessagesByRefsSelectorOptions): readonly (Message | null)[];

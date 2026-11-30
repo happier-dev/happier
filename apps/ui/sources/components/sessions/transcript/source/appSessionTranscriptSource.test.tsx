@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { Message } from '@happier-dev/session-core/messages';
+import { resolveTranscriptEventEmphasisByMessageId } from '../events/transcriptEventEmphasis';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import {
     createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture,
@@ -407,6 +408,51 @@ describe('app transcript source', () => {
             await hook.unmount();
         } finally { storage.setState(previous); }
     });
+    it('folds Ready emphasis from committed events and preserves it across unrelated transcript chunks', async () => {
+        const previous = storage.getState();
+        const session = createSessionFixture({ id: 'event-emphasis-source', serverId: getActiveServerSnapshot().serverId,
+            active: true, agentState: {} });
+        const event = (id: string, seq: number, content: Extract<NormalizedMessage, { role: 'event' }>['content']): NormalizedMessage =>
+            ({ id, localId: id, seq, createdAt: seq, isSidechain: false, role: 'event', content });
+        try {
+            const store = storage.getState();
+            store.applySessions([session]);
+            store.applyMessages(session.id, [
+                event('old-event', 10, { type: 'message', message: 'Earlier event' }),
+                event('ready', 20, { type: 'message', message: 'Before authoritative correction' }),
+                event('current-event', 30, { type: 'message', message: 'Current event' }),
+            ]);
+            // Ordinary Ready events are liveness-only. A server correction on an existing event
+            // row exercises the path where Ready really participates in the rendered order.
+            store.applyMessages(session.id, [{ ...event('ready', 20, { type: 'ready' }), isAuthoritativeUpdate: true }]);
+            const oldId = storage.getState().sessionMessages[session.id]!.messageIdsOldestFirst[0]!;
+            const hook = await renderHook(() => {
+                const source = useSessionTranscriptSource();
+                const ids = source.useMessageIdsOldestFirst();
+                return source.useEventEmphasis?.(ids, true);
+            }, {
+                wrapper: props => <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={session.serverId}>{props.children}</AppSessionTranscriptSourceProvider>,
+            });
+            const initial = hook.getCurrent();
+            const { messageIdsOldestFirst, messagesById } = storage.getState().sessionMessages[session.id]!;
+            expect(resolveTranscriptEventEmphasisByMessageId({
+                messageIdsOldestFirst, messagesById, sessionActive: true,
+            })).toEqual({ [oldId]: 'deemphasized' });
+            expect(initial).toEqual({ [oldId]: 'deemphasized' });
+            for (let i = 0; i < 12; i += 1) {
+                await act(async () => store.applyMessages(session.id, [{ id: `chunk-${i}`, localId: null, seq: 40 + i,
+                    createdAt: 40 + i, isSidechain: false, role: 'agent', content: [{ type: 'text', text: 'streamed', uuid: `chunk-${i}`, parentUUID: null }] }]));
+                expect(hook.getCurrent()).toBe(initial);
+            }
+            await act(async () => store.applyMessages(session.id, [event('late-older-event', 5, { type: 'message', message: 'Older page' })]));
+            const newestOldId = storage.getState().sessionMessages[session.id]!.messageIdsOldestFirst[0]!;
+            expect(hook.getCurrent()).toEqual({ [oldId]: 'deemphasized', [newestOldId]: 'deemphasized' });
+            await act(async () => store.resetSessionMessages(session.id));
+            expect(hook.getCurrent()).toEqual({});
+            await hook.unmount();
+        } finally { storage.setState(previous); }
+    });
+
     it('does not notify pending-only consumers for transcript changes when projected counts prove no pending requests', async () => {
         const previous = storage.getState();
         const session = createSessionFixture({ id: 'source-no-pending', active: true, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 });

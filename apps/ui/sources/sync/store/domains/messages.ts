@@ -8,6 +8,7 @@ import {
 
 import { createReducer, reducer, type ReducerState } from "@happier-dev/session-core/reducer";
 import { readWorkflowTurnProvenance } from '@/sync/domains/session/input/readWorkflowTurnProvenance';
+import { applyTranscriptEventEmphasisChanges, EMPTY_TRANSCRIPT_EVENT_EMPHASIS_INDEX, type TranscriptEventEmphasisIndex } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import type { Message } from "@happier-dev/session-core/messages";
 import { messageAttentionImpact } from "@happier-dev/session-core/messages";
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
@@ -80,6 +81,8 @@ export type SessionMessages = {
     runningToolCallMessageIds?: ReadonlySet<string>;
     /** Transient membership of user prompts with stored Workflow invocation provenance. */
     workflowPromptMessageIds?: ReadonlySet<string>;
+    /** Sparse Ready and event rows backing the transcript emphasis projection. */
+    eventEmphasis?: TranscriptEventEmphasisIndex;
     messageRevisionsById?: Record<string, number>;
     // Back-compat alias for older call sites (do not use in new code).
     messagesMap: Record<string, Message>;
@@ -300,6 +303,7 @@ function coerceSessionMessages(input: unknown): SessionMessages {
         executionRunSignalMessageIds: raw.executionRunSignalMessageIds as ReadonlySet<string> | undefined,
         runningToolCallMessageIds: raw.runningToolCallMessageIds as ReadonlySet<string> | undefined,
         workflowPromptMessageIds: raw.workflowPromptMessageIds as ReadonlySet<string> | undefined,
+        eventEmphasis: raw.eventEmphasis as TranscriptEventEmphasisIndex | undefined,
         messageRevisionsById,
         messagesMap: messagesById,
         renderableAggregate,
@@ -496,7 +500,7 @@ export function applyAgentStateUpdateToSessionMessages(params: Readonly<{
     const needsReturnedAnswers = existing.returnedAnswersByRequest === undefined;
     const needsMessageMembershipIndexes = existing.executionRunSignalMessageIds === undefined
         || existing.runningToolCallMessageIds === undefined
-        || existing.workflowPromptMessageIds === undefined;
+        || existing.workflowPromptMessageIds === undefined || existing.eventEmphasis === undefined;
 
     if (!didMessageChange && !didThinkingMetadataChange && !needsLatestWorkerUpdates && !needsReturnedAnswers && !needsMessageMembershipIndexes) {
         return {
@@ -519,6 +523,7 @@ export function applyAgentStateUpdateToSessionMessages(params: Readonly<{
             executionRunSignalMessageIds: applyExecutionRunSignalChanges(existing.executionRunSignalMessageIds, messagesById, processedMessages),
             runningToolCallMessageIds: applyRunningToolCallChanges(existing.runningToolCallMessageIds, messagesById, processedMessages),
             workflowPromptMessageIds: applyWorkflowPromptChanges(existing.workflowPromptMessageIds, messagesById, processedMessages),
+            eventEmphasis: applyTranscriptEventEmphasisChanges(existing.eventEmphasis, messagesById, processedMessages),
             messageRevisionsById,
             messagesMap: messagesById,
             // This reconcile path bypasses the incremental aggregate
@@ -547,6 +552,7 @@ function createEmptySessionMessages(): SessionMessages {
         executionRunSignalMessageIds: new Set(),
         runningToolCallMessageIds: new Set(),
         workflowPromptMessageIds: new Set(),
+        eventEmphasis: EMPTY_TRANSCRIPT_EVENT_EMPHASIS_INDEX,
         messageRevisionsById: {},
         messagesMap: messagesById,
         reducerState: createReducer(),
@@ -649,7 +655,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 const needsMessageMembershipIndexes = state.sessionMessages[sessionId] !== undefined
                     && (existingSession.executionRunSignalMessageIds === undefined
                         || existingSession.runningToolCallMessageIds === undefined
-                        || existingSession.workflowPromptMessageIds === undefined);
+                        || existingSession.workflowPromptMessageIds === undefined || existingSession.eventEmphasis === undefined);
                 const needsUserMessageHistory = state.sessionMessages[sessionId] !== undefined
                     && state.sessionUserMessageHistory?.[sessionId] === undefined;
 
@@ -1095,6 +1101,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                             executionRunSignalMessageIds: applyExecutionRunSignalChanges(existingSession.executionRunSignalMessageIds, messagesById, processedMessages),
                             runningToolCallMessageIds: applyRunningToolCallChanges(existingSession.runningToolCallMessageIds, messagesById, processedMessages),
                             workflowPromptMessageIds: applyWorkflowPromptChanges(existingSession.workflowPromptMessageIds, messagesById, processedMessages),
+                            eventEmphasis: applyTranscriptEventEmphasisChanges(existingSession.eventEmphasis, messagesById, processedMessages),
                             messageRevisionsById,
                             messagesMap: messagesById,
                             renderableAggregate,
@@ -1170,6 +1177,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
             if (rawExistingSession?.isLoaded === true && rawExistingSession.latestWorkerUpdates !== undefined
                 && rawExistingSession.returnedAnswersByRequest !== undefined && rawExistingSession.executionRunSignalMessageIds !== undefined
                 && rawExistingSession.runningToolCallMessageIds !== undefined && rawExistingSession.workflowPromptMessageIds !== undefined
+                && rawExistingSession.eventEmphasis !== undefined
                 && state.sessionUserMessageHistory?.[sessionId] !== undefined) {
                 return state;
             }
@@ -1252,6 +1260,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                             executionRunSignalMessageIds: applyExecutionRunSignalChanges(undefined, messagesById, []),
                             runningToolCallMessageIds: applyRunningToolCallChanges(undefined, messagesById, []),
                             workflowPromptMessageIds: applyWorkflowPromptChanges(undefined, messagesById, []),
+                            eventEmphasis: applyTranscriptEventEmphasisChanges(undefined, messagesById, []),
                             messageRevisionsById,
                             messagesMap: messagesById,
                             latestThinkingMessageId,
@@ -1285,6 +1294,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                         executionRunSignalMessageIds: applyExecutionRunSignalChanges(existingSession.executionRunSignalMessageIds, existingSession.messagesById, []),
                         runningToolCallMessageIds: applyRunningToolCallChanges(existingSession.runningToolCallMessageIds, existingSession.messagesById, []),
                         workflowPromptMessageIds: applyWorkflowPromptChanges(existingSession.workflowPromptMessageIds, existingSession.messagesById, []),
+                        eventEmphasis: applyTranscriptEventEmphasisChanges(existingSession.eventEmphasis, existingSession.messagesById, []),
                         messagesVersion: existingSession.messagesVersion + (existingSession.latestWorkerUpdates === undefined ? 1 : 0),
                         isLoaded: true
                     } satisfies SessionMessages

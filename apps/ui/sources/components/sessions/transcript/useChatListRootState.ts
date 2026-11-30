@@ -301,13 +301,17 @@ export function useChatListRootState(props: ChatListProps) {
         sessionId: props.session.id,
         sessionThinking,
     });
+    const transcriptSource = useSessionTranscriptSource();
+    const indexedEventEmphasis = transcriptSource.useEventEmphasis?.(
+        forkedTranscriptEnabled ? null : messageIdsOldestFirst, props.session.active === true,
+    );
     const eventEmphasisByMessageId = React.useMemo(() => (
-        resolveTranscriptEventEmphasisByMessageId({
+        indexedEventEmphasis ?? resolveTranscriptEventEmphasisByMessageId({
             messageIdsOldestFirst,
             messagesById,
             sessionActive: props.session.active === true,
         })
-    ), [messageIdsOldestFirst, messagesById, props.session.active]);
+    ), [indexedEventEmphasis, messageIdsOldestFirst, messagesById, props.session.active]);
     const hostWakeCounts = React.useMemo(() => (
         resolveTranscriptHostWakeCountByMessageId({ messageIdsOldestFirst, messagesById })
     ), [messageIdsOldestFirst, messagesById]);
@@ -325,7 +329,6 @@ export function useChatListRootState(props: ChatListProps) {
         Object.entries(runtimeIssueRepeatCounts).map(([id, count]) => `${id}:${count}`).join('|'),
     );
 
-    const transcriptSource = useSessionTranscriptSource();
     const hasWorkflowPrompt = transcriptSource.useHasWorkflowPrompt?.();
     const workflowRunCardsAvailable = useTranscriptWorkflowRunCardsAvailable(transcriptSource.serverId);
     const workflowRunStarts = useTranscriptWorkflowRunStarts(transcriptSource.sessionId, transcriptSource.serverId,

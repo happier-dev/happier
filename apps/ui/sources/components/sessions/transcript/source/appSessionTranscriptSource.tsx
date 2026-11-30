@@ -11,6 +11,7 @@ import { useSessionAwareness } from '@/sync/domains/session/awareness/useSession
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { EMPTY_TRANSCRIPT_EVENT_EMPHASIS } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import { areSessionValuesDeepEqual } from '@/sync/store/domains/areStoredSessionsEqual';
 import { getForkedTranscriptSnapshotCached, readForkedTranscriptLineage } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -242,6 +243,16 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
             return React.useMemo(() => scoped && !fork && ids.length === 0 && messages.length > 0
                 ? Object.fromEntries(messages.map((message) => [message.id, message])) : byId, [byId, fork, ids, messages, scoped]);
         },
+        useEventEmphasis: (ids, active) => {
+            const scoped = useMessageScope();
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            return getStorage()((state) => {
+                if (!active) return EMPTY_TRANSCRIPT_EVENT_EMPHASIS;
+                const transcript = state.sessionMessages[normalizedSessionId];
+                return scoped && ids !== null && transcript?.messageIdsOldestFirst === ids
+                    ? transcript.eventEmphasis?.emphasis : undefined;
+            }, { sessionMessages: scoped && active && ids !== null ? [normalizedSessionId] : EMPTY_IDS });
+        },
         useHasWorkflowPrompt: () => {
             const scoped = useMessageScope();
             const normalizedSessionId = normalizeSessionId(sessionId);
@@ -310,7 +321,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
         useRuntimeLastObservedAt: () => useSessionField((session) => typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null),
     } satisfies Pick<SessionTranscriptSource,
-        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useHasWorkflowPrompt' | 'useMessage' | 'useMessagesByIds'
+        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'useAwareness' | 'useRuntimeLastObservedAt'>;
 }
