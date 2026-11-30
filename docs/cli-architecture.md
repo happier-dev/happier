@@ -11110,6 +11110,10 @@ facts. Credential resolution stays Checking until the existing identity owner
 settles; missing transport material is not itself a failed read. Closing or
 hiding the last consumer releases its reads and parked Activity watch.
 
+In 0.3 development, minute history is a local cache. An abrupt power loss can
+discard recent samples because appends skip the durability flush. Machine Guard
+activity receipts use durable appends.
+
 The sampler uses one unref'ed timer on three cadences. With nothing visible, it
 reads once per wall-clock minute boundary: the 7-day minute history is exactly what
 the idle cadence must serve, and minute-record aggregation needs a sample after

@@ -20,7 +20,7 @@ export async function createMinuteHistoryStore(input: Readonly<{
   const nowMs = input.nowMs ?? Date.now;
   const retentionMs = 7 * 86_400_000;
   const episodeKey = (episode: MachineVitalsAlertEpisodeV1) => JSON.stringify([episode.rule, episode.volumeId ?? null]);
-  const journal = await createDayPartitionedJsonl<MachineVitalsMinuteRecordV1>({ directory: input.directory, prefix: 'minutes', nowMs,
+  const journal = await createDayPartitionedJsonl<MachineVitalsMinuteRecordV1>({ directory: input.directory, prefix: 'minutes', nowMs, durability: 'cache',
     timestamp: record => record.t,
     parse: (value) => {
       const minute = MachineVitalsMinuteRecordV1StoredReadSchema.safeParse(value);

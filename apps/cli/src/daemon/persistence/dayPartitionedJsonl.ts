@@ -1,10 +1,7 @@
-import { constants } from 'node:fs';
-import { lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createProtectedLocalStateFileExclusive, ensureProtectedLocalStateDirectory,
-  listProtectedLocalStateDirectory, readProtectedLocalStateFile, removeProtectedLocalStateFile,
-  verifyProtectedLocalStatePath } from '@/utils/fs/protectedLocalState';
+  listProtectedLocalStateDirectory, openProtectedLocalStateFileWithStats, readProtectedLocalStateFile, removeProtectedLocalStateFile } from '@/utils/fs/protectedLocalState';
 
 export type DayPartitionedJsonl<T> = Readonly<{
   append: (record: T) => Promise<void>;
@@ -12,12 +9,32 @@ export type DayPartitionedJsonl<T> = Readonly<{
   pruneOlderThan: (days: number) => Promise<void>;
 }>;
 
+function isErrno(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
+
+async function openPartition(path: string, durability: 'cache' | undefined) {
+  try {
+    return await openProtectedLocalStateFileWithStats(path, 'a+');
+  } catch (error) {
+    if (!isErrno(error, 'ENOENT')) throw error;
+  }
+  try {
+    await createProtectedLocalStateFileExclusive(path, '', { durability });
+  } catch (error) {
+    if (!isErrno(error, 'EEXIST')) throw error;
+  }
+  return openProtectedLocalStateFileWithStats(path, 'a+');
+}
+
 export async function createDayPartitionedJsonl<T>(input: Readonly<{
   directory: string;
   prefix: string;
   timestamp: (record: T) => number;
   parse: (value: unknown) => T | null;
   nowMs?: () => number;
+  /** A power loss may discard cached samples. Journals are durable by default. */
+  durability?: 'cache';
 }>): Promise<DayPartitionedJsonl<T>> {
   if (!/^[a-zA-Z0-9_-]+$/.test(input.prefix)) throw new Error('Invalid JSONL partition prefix');
   const nowMs = input.nowMs ?? Date.now;
@@ -36,26 +53,14 @@ export async function createDayPartitionedJsonl<T>(input: Readonly<{
   return {
     append: (record) => serialize(async () => {
       const path = join(input.directory, `${input.prefix}-${day(input.timestamp(record))}.jsonl`);
+      const { handle, stats: { size } } = await openPartition(path, input.durability);
       try {
-        await createProtectedLocalStateFileExclusive(path, '');
-      } catch (error) {
-        if (!(typeof error === 'object' && error !== null && 'code' in error && error.code === 'EEXIST')) throw error;
-      }
-      await verifyProtectedLocalStatePath(path, 'file');
-      const before = await lstat(path);
-      const flags = process.platform === 'win32' ? 'a+' : constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW;
-      const handle = await open(path, flags);
-      try {
-        const opened = await handle.stat();
-        if (opened.dev !== before.dev || opened.ino !== before.ino || !opened.isFile()) {
-          throw new Error('JSONL partition identity changed while opening');
-        }
         // Separate an interrupted final row from the next complete append.
         const tail = Buffer.alloc(1);
-        if (opened.size > 0) await handle.read(tail, 0, 1, opened.size - 1);
-        const separator = opened.size > 0 && tail[0] !== 10 ? '\n' : '';
+        if (size > 0) await handle.read(tail, 0, 1, size - 1);
+        const separator = size > 0 && tail[0] !== 10 ? '\n' : '';
         await handle.writeFile(`${separator}${JSON.stringify(record)}\n`, 'utf8');
-        await handle.sync();
+        if (input.durability !== 'cache') await handle.sync();
       } finally {
         await handle.close();
       }

@@ -327,7 +327,7 @@ export async function ensureProtectedLocalStateDirectory(
 /** Files remain private when their custodian-owned parent permits only traversal. */
 export async function ensureProtectedLocalStateFileParentDirectory(
   path: string,
-  options: ProtectedLocalStateOptions = {},
+  options: ProtectedLocalStateOptions & Readonly<{ createIfMissing?: boolean }> = {},
 ): Promise<void> {
   await ensureProtectedDirectory(path, options, true);
 }
@@ -429,9 +429,11 @@ export async function createProtectedLocalStateDirectory(
 export async function createProtectedLocalStateFileExclusive(
   path: string,
   contents: string | Uint8Array,
-  options: ProtectedLocalStateOptions = {},
+  options: ProtectedLocalStateOptions & Readonly<{ durability?: 'cache' }> = {},
 ): Promise<void> {
-  await ensureProtectedLocalStateFileParentDirectory(dirname(path), options);
+  // Cache journals admit their private directory before appending.
+  await ensureProtectedLocalStateFileParentDirectory(dirname(path),
+    options.durability === 'cache' ? { ...options, createIfMissing: false } : options);
   const platform = resolvePlatform(options);
   const flags = platform === 'win32'
     ? 'wx'
@@ -451,7 +453,7 @@ export async function createProtectedLocalStateFileExclusive(
       await resolveWindowsAclBoundary(options).applyAndVerify({ path, kind: 'file' });
     }
     await handle.writeFile(contents);
-    await handle.sync();
+    if (options.durability !== 'cache') await handle.sync();
   } catch (error) {
     await handle.close().catch(() => {});
     await rm(path, { force: true }).catch(() => {});
@@ -464,7 +466,7 @@ export async function createProtectedLocalStateFileExclusive(
     await rm(path, { force: true }).catch(() => {});
     throw error;
   }
-  await syncVerifiedPublicationDirectory(path, platform);
+  if (options.durability !== 'cache') await syncVerifiedPublicationDirectory(path, platform);
 }
 
 /**
@@ -522,6 +524,14 @@ export async function openProtectedLocalStateFile(
   mode: 'r' | 'a',
   options: ProtectedLocalStateOptions = {},
 ): Promise<FileHandle> {
+  return (await openProtectedLocalStateFileWithStats(path, mode, options)).handle;
+}
+
+export async function openProtectedLocalStateFileWithStats(
+  path: string,
+  mode: 'r' | 'a' | 'a+',
+  options: ProtectedLocalStateOptions = {},
+): Promise<{ handle: FileHandle; stats: Stats }> {
   const platform = resolvePlatform(options);
   const expectedUid = platform === 'win32' ? undefined : resolveExpectedUid(options);
   const resolvedPath = resolve(path);
@@ -534,13 +544,15 @@ export async function openProtectedLocalStateFile(
   if (platform === 'win32') {
     await resolveWindowsAclBoundary(options).verify({ path: resolvedPath, kind: 'file' });
   }
-  const flags = platform === 'win32' ? mode : (mode === 'a' ? constants.O_WRONLY | constants.O_APPEND : constants.O_RDONLY) | constants.O_NOFOLLOW;
+  const accessFlags = mode === 'r' ? constants.O_RDONLY
+    : constants.O_APPEND | (mode === 'a+' ? constants.O_RDWR : constants.O_WRONLY);
+  const flags = platform === 'win32' ? (mode === 'a+' ? accessFlags : mode) : accessFlags | constants.O_NOFOLLOW;
   const handle = await open(resolvedPath, flags);
   try {
     const opened = await handle.stat();
     validateStats({ stats: opened, kind: 'file', platform, expectedUid });
     assertUnchangedOpenIdentity(fileStats, opened);
-    return handle;
+    return { handle, stats: opened };
   } catch (error) { await handle.close(); throw error; }
 }
 
