@@ -226,6 +226,7 @@ async function executePrivatePluginCollectionUiQuery(
             operation: prepared.operation,
             path: PLUGIN_COLLECTION_UI_QUERY_PATH_V1,
             kind: 'read',
+            readerRef: request.readerContext,
             body: request,
             options: { signal: cancellation.signal },
         });
@@ -347,6 +348,7 @@ async function executeCapturedActivePluginCollectionUiQuery(
         const response = await readPluginCollectionHttpResponse({
             authority,
             path: PLUGIN_COLLECTION_UI_QUERY_PATH_V1,
+            reader: { lifetime: captured.lifetime, ref: request.readerContext },
             init: {
                 method: 'POST',
                 headers: compatibility.headers,

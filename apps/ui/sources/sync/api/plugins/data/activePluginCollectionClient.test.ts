@@ -1144,7 +1144,8 @@ describe('active Account Collection direct client', () => {
         await expect(collection.query({ indexId: contract.indexes[0]!.id, order: 'asc' }))
             .resolves.toEqual({ status: 'rejected', code });
         expect(harness.transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/get')).toHaveLength(1);
-        expect(harness.transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query')).toHaveLength(1);
+        expect(harness.transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query'))
+            .toHaveLength(code === 'collection_update_required' ? 0 : 1);
     });
 
     it('preserves a typed app update refusal from exact Collection reader admission', async () => {

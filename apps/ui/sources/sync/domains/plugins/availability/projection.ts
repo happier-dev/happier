@@ -22,6 +22,7 @@ import {
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
 import { forgetDaemonProjectionSectionStore } from '@/sync/ops/machineProjectionSectionStore';
 import type { PluginAccountAvailabilityInitialFailure } from './initialReadiness';
+import { registerPluginAccountAvailabilityCursorReader } from './availabilityCursor';
 
 import {
     createPluginAccountAvailabilityReaderStore,
@@ -46,6 +47,11 @@ const readerStore = createPluginAccountAvailabilityReaderStore({
         if (!BUNDLED_PLUGIN_UI_APP_DECLARATIONS) throw new Error('Bundled Plugin UI declarations are not prepared');
         return BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
     },
+});
+
+registerPluginAccountAvailabilityCursorReader((scope) => {
+    const current = readerStore.getSnapshot();
+    return current && areServerAccountScopesEqual(current.scope, scope) ? current.snapshot.availabilityCursor : null;
 });
 
 function subscribeToReactProjection(listener: () => void): () => void {

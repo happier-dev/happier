@@ -25,13 +25,13 @@ import tweetnacl from 'tweetnacl';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, createPlainProjectAccountRowListFixture, renderHook } from '@/dev/testkit';
 import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
-import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { sync } from '@/sync/sync';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createPluginUiAccountStorageScope, createPluginUiDataClient } from './pluginUiDataClient';
 import { publishActivePluginCollectionChanges, resetActivePluginCollectionChanges } from './pluginCollectionChangeWatch';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
-import { createActivePluginCollectionClientForContractRef, prepareCollectionOperation, requestCollectionOperation,
+import { createActivePluginCollectionClient, createActivePluginCollectionClientForContractRef, prepareCollectionOperation, requestCollectionOperation,
     type ActivePluginCollectionClientV1 } from './activePluginCollectionClient';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -592,6 +592,92 @@ describe('Collection raw read acquisition after caller admission', () => {
             }, () => currentness, { contract: identityFields ? rowReadContract : noIdentityContract,
                 ...(mode === 'e2ee' ? { credentials: { token: createServedHomeAccountToken('alice'), secret: Buffer.from(secret).toString('base64url') } } : {}) });
         } finally { installDisconnectedServerSocketBoundary(); }
+    });
+
+    it('makes one HTTP query for repeated update refusals until the Account Availability cursor advances', async () => {
+        let writerAcceptsReader = false;
+        const publish = (scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>['scope'], availabilityCursor: number) =>
+            replacePluginAccountAvailabilityProjection({
+                scope, snapshot: { availabilityCursor, intentReads: [], materializations: [], snapshots: [] },
+            });
+        try {
+            await withRowReadClient(request => {
+                if (request.path !== '/v1/plugins/data/query') return undefined;
+                return writerAcceptsReader
+                    ? Response.json({ rows: [], changeCursor: 12 })
+                    : Response.json({ error: 'collection_update_required' }, { status: 409 });
+            }, async (_client, home) => {
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                if (!lifetime) throw new Error('Home must establish its real Account lifetime');
+                const query = (prefix: string) => createActivePluginCollectionClient({ contract: rowReadContract, accountLifetime: lifetime })
+                    .query({ indexId: 'by-id', prefix: [prefix], order: 'asc' });
+                const queries = () => home.requests.filter(request => request.path === '/v1/plugins/data/query');
+
+                publish(lifetime.scope, 10);
+                for (let i = 0; i < 15; i += 1) {
+                    if (i === 7) publish(lifetime.scope, 10);
+                    await expect(query(`link-${i}`)).resolves.toEqual({ status: 'rejected', code: 'collection_update_required' });
+                }
+                expect(queries()).toHaveLength(1);
+
+                const changedDefinition = defineAccountCollection({
+                    ...rowReadDefinition,
+                    schema: defineProtocolObject({ id: defineProtocolString(), note: defineProtocolString() }, { policy: 'closed' }),
+                });
+                const changed = normalizePluginAccountCollectionContractV1({
+                    pluginId, contribution: PluginAccountCollectionContributionV1Schema.parse(
+                        projectPluginAccountCollectionDeclaration(changedDefinition.id, changedDefinition)),
+                });
+                const changedReader = createActivePluginCollectionClient({ contract: changed, accountLifetime: lifetime });
+                await expect(changedReader.query({ indexId: 'by-id', order: 'asc' }))
+                    .resolves.toEqual({ status: 'rejected', code: 'collection_update_required' });
+                expect(queries()).toHaveLength(2);
+
+                writerAcceptsReader = true;
+                publish(lifetime.scope, 11);
+                await expect(query('link-0')).resolves.toEqual({ status: 'ready', rows: [], changeCursor: 12 });
+                expect(queries()).toHaveLength(3);
+            });
+        } finally { clearPluginAccountAvailabilityProjection(); }
+    });
+
+    it('keeps a late refusal from suppressing a fresh read after the Availability cursor advances', async () => {
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        let queries = 0;
+        try {
+            await withRowReadClient(async request => {
+                if (request.path !== '/v1/plugins/data/query') return undefined;
+                queries += 1;
+                if (queries !== 1) return Response.json({ rows: [], changeCursor: 12 });
+                entered.resolve();
+                await release.promise;
+                return Response.json({ error: 'collection_update_required' }, { status: 409 });
+            }, async (client) => {
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                if (!lifetime) throw new Error('Home must establish its real Account lifetime');
+                const publish = (availabilityCursor: number) => replacePluginAccountAvailabilityProjection({
+                    scope: lifetime.scope, snapshot: { availabilityCursor, intentReads: [], materializations: [], snapshots: [] },
+                });
+                const query = () => client.query({ indexId: 'by-id', order: 'asc' });
+                publish(10);
+                const pending = query();
+                try {
+                    await entered.promise;
+                    publish(11);
+                    const fresh = query();
+                    await vi.waitFor(() => expect(queries).toBe(2));
+                    await expect(fresh).resolves.toEqual({ status: 'ready', rows: [], changeCursor: 12 });
+                    release.resolve();
+                    await expect(pending).resolves.toEqual({ status: 'rejected', code: 'collection_update_required' });
+                    await expect(query()).resolves.toEqual({ status: 'ready', rows: [], changeCursor: 12 });
+                    expect(queries).toBe(3);
+                } finally {
+                    release.resolve();
+                    await pending;
+                }
+            });
+        } finally { clearPluginAccountAvailabilityProjection(); }
     });
 
     it('coalesces identical get and query payloads while retaining distinct demands and no settled values', async () => {

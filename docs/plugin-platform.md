@@ -7339,6 +7339,12 @@ An already delivered contract is immutable per digest, so subsequent contract
 requests can send `omitContract: true` and receive `{ access }` after exact-ref
 admission. An unseen digest receives the full contract.
 
+After an HTTP 409 `collection_update_required`, UI reads of the same plugin,
+Collection, and contract digest return that refusal within the bound Account
+lifetime until the Account Availability cursor advances. The next demand then
+re-admits the reader through the server. A response from an older cursor only
+records the refusal for that cursor.
+
 The client compiles the contract schema when an operation first materializes a
 row or validates a value, not when it is created, so an absent get, an empty
 page or a watch never compiles it. In 0.3 development source, Channels

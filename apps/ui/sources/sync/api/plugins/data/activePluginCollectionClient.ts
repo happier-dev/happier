@@ -31,6 +31,7 @@ import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
+import { readPluginAccountAvailabilityCursor } from '@/sync/domains/plugins/availability/availabilityCursor';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     resolveAccountStoredContentCompatibilityHeaders,
@@ -288,6 +289,11 @@ type AccountKvReadJoin = Readonly<{ selection: readonly (string | number | null)
 type CollectionHttpObservation = Readonly<{ ok: boolean; httpStatus: number; body: unknown }>;
 const collectionHttpReads = createScopedResolutionSingleFlight<CollectionHttpObservation>();
 const plainIdentityReads = createScopedResolutionSingleFlight<Awaited<ReturnType<typeof fetchAccountEncryptionIdentity>>>();
+type CollectionReadRefusals = Readonly<{ revision: number; contracts: Set<string> }>;
+const collectionReadRefusals = new WeakMap<ActiveServerAccountScopeLifetime, CollectionReadRefusals>();
+const updateRequired: CollectionHttpObservation = Object.freeze({
+    ok: false, httpStatus: 409, body: Object.freeze({ error: 'collection_update_required' }),
+});
 
 /** Raw Collection reads only; each borrower retains its admission, mode and content opening. */
 export async function readPluginCollectionHttpResponse(input: Readonly<{
@@ -297,10 +303,31 @@ export async function readPluginCollectionHttpResponse(input: Readonly<{
     encryptionMode?: 'plain' | 'e2ee';
     fresh?: boolean;
     kvRead?: AccountKvReadJoin;
+    /** Exact exposed reader admission, shared by get, query, contract and hosted UI query. */
+    reader?: Readonly<{ lifetime: ActiveServerAccountScopeLifetime; ref: PluginCollectionContractRefV1 }>;
 }>): Promise<CollectionHttpObservation> {
-    const consume = async (response: Response): Promise<CollectionHttpObservation> => ({
-        ok: response.ok, httpStatus: response.status, body: await response.json().catch(() => null),
-    });
+    const reader = input.reader;
+    let refusals: CollectionReadRefusals | undefined;
+    let contractKey: string | undefined;
+    if (reader?.lifetime.isCurrent() && !input.init.signal?.aborted) {
+        const revision = readPluginAccountAvailabilityCursor(reader.lifetime.scope) ?? -1;
+        refusals = collectionReadRefusals.get(reader.lifetime);
+        if (!refusals || revision > refusals.revision) {
+            refusals = { revision, contracts: new Set() };
+            collectionReadRefusals.set(reader.lifetime, refusals);
+        }
+        contractKey = createCanonicalJsonSigningInput([reader.ref.pluginId, reader.ref.collectionId, reader.ref.contractDigest]);
+        if (refusals.contracts.has(contractKey)) return updateRequired;
+    }
+    const consume = async (response: Response): Promise<CollectionHttpObservation> => {
+        const body: unknown = await response.json().catch(() => null);
+        if (response.status === 409 && refusals && contractKey && reader?.lifetime.isCurrent()) {
+            const parsed = PluginCollectionReadErrorV1Schema.safeParse(body);
+            // A late response belongs to the Availability revision that issued it.
+            if (parsed.success && parsed.data.error === 'collection_update_required') refusals.contracts.add(contractKey);
+        }
+        return { ok: response.ok, httpStatus: response.status, body };
+    };
     const transport = input.authority.readTransport;
     const requestInit = (signal = input.init.signal) => withAccountStoredContentCompatibilityRequestDeclaration(
         { ...input.init, signal }, PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION);
@@ -309,7 +336,8 @@ export async function readPluginCollectionHttpResponse(input: Readonly<{
     const headers = [...new Headers(input.init.headers)].sort(([left], [right]) => left.localeCompare(right));
     const body: unknown = input.init.body === undefined ? null : JSON.parse(input.init.body);
     const key = createCanonicalJsonSigningInput([transportKey, input.path, input.init.method,
-        body, headers, input.encryptionMode ?? null, ...(input.kvRead ? [input.kvRead.selection] : [])]);
+        body, headers, input.encryptionMode ?? null, ...(input.kvRead ? [input.kvRead.selection] : []),
+        ...(refusals ? [refusals.revision] : [])]);
     const scope = transport.scope ?? transportKey;
     if (input.kvRead?.replace) collectionHttpReads.invalidate(scope, pending => pending === key);
     return await collectionHttpReads.run(key, signal => transport.read(input.path, requestInit(signal), undefined, consume),
@@ -497,6 +525,7 @@ export async function requestCollectionOperation(input: Readonly<{
     /** Exact mutation/absence witnesses cannot borrow an earlier ordinary observation. */
     fresh?: boolean;
     kvRead?: AccountKvReadJoin;
+    readerRef?: PluginCollectionContractRefV1;
     options?: ActivePluginCollectionOperationOptionsV1;
 }>): Promise<
     | Readonly<{ status: 'response'; ok: boolean; httpStatus: number; body: unknown }>
@@ -541,7 +570,8 @@ export async function requestCollectionOperation(input: Readonly<{
         const response = input.kind === 'read'
             ? await readPluginCollectionHttpResponse({ authority: input.operation.authority, path: input.path,
                 init: { method, headers: new Headers(init.headers), ...(serializedBody === undefined ? {} : { body: serializedBody }),
-                    signal: cancellation.signal }, encryptionMode: input.operation.encryptionMode, fresh: input.fresh, kvRead: input.kvRead })
+                    signal: cancellation.signal }, encryptionMode: input.operation.encryptionMode, fresh: input.fresh, kvRead: input.kvRead,
+                reader: input.readerRef ? { lifetime: input.operation.lifetime, ref: input.readerRef } : undefined })
             : await (async (): Promise<CollectionHttpObservation> => {
                 const result = await input.operation.authority.request(input.path, init,
                     input.kind === 'mutation' ? { onIssued: () => { mutationIssued = true; } } : undefined);
@@ -775,6 +805,7 @@ export async function createActivePluginCollectionClientForContractRef<
             operation: prepared.operation,
             path: PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1,
             kind: 'read',
+            readerRef: request.data.ref,
             fresh: input.fresh ?? true,
             body: request.data,
             options: input.options,
@@ -804,7 +835,7 @@ export async function createActivePluginCollectionClientForContractRef<
 
 /**
  * Direct UI adapter for one already-admitted collection contract. It has no
- * store, retry loop, persistence, or independent Account lifecycle: callers
+ * retry loop, persistence, or independent Account lifecycle: callers
  * receive the server's exact CAS result and use the shared AccountChange
  * wakeup to decide when their own desired state needs reconciliation.
  */
@@ -838,6 +869,12 @@ export function createActivePluginCollectionClient<
         return prepared;
     };
 
+    const readerContext: PluginCollectionContractRefV1 = {
+        pluginId: params.contract.pluginId,
+        collectionId: params.contract.collectionId,
+        schemaVersion: params.contract.schemaVersion,
+        contractDigest: params.contract.contractDigest,
+    };
     const get = async (
         rowId: string,
         options?: ActivePluginCollectionOperationOptionsV1,
@@ -846,12 +883,7 @@ export function createActivePluginCollectionClient<
         const request = PluginCollectionGetRequestV1Schema.safeParse({
             pluginId: params.contract.pluginId,
             collectionId: params.contract.collectionId,
-            readerContext: {
-                pluginId: params.contract.pluginId,
-                collectionId: params.contract.collectionId,
-                schemaVersion: params.contract.schemaVersion,
-                contractDigest: params.contract.contractDigest,
-            },
+            readerContext,
             rowId,
         });
         if (!request.success) return rejected('collection_query_invalid');
@@ -862,6 +894,7 @@ export function createActivePluginCollectionClient<
                 operation: prepared.operation,
                 path: PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
                 kind: 'read',
+                readerRef: request.data.readerContext,
                 fresh,
                 body: request.data,
                 options,
@@ -898,12 +931,7 @@ export function createActivePluginCollectionClient<
         const request = PluginCollectionQueryRequestV1Schema.safeParse({
             pluginId: params.contract.pluginId,
             collectionId: params.contract.collectionId,
-            readerContext: {
-                pluginId: params.contract.pluginId,
-                collectionId: params.contract.collectionId,
-                schemaVersion: params.contract.schemaVersion,
-                contractDigest: params.contract.contractDigest,
-            },
+            readerContext,
             ...input,
         });
         if (!request.success) return rejected('collection_query_invalid');
@@ -914,6 +942,7 @@ export function createActivePluginCollectionClient<
                 operation: prepared.operation,
                 path: PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
                 kind: 'read',
+                readerRef: request.data.readerContext,
                 body: request.data,
                 options,
             });
@@ -977,9 +1006,9 @@ export function createActivePluginCollectionClient<
             && typeof candidate.value?.[params.contract.rowIdField] === 'string' ? [String(candidate.value[params.contract.rowIdField])] : []));
         for (const rowId of rowIds) {
             const response = await requestCollectionOperation({ operation, path: PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
-                kind: 'read', fresh: true, options, body: { pluginId: params.contract.pluginId, collectionId: params.contract.collectionId,
-                    readerContext: { pluginId: params.contract.pluginId, collectionId: params.contract.collectionId,
-                        schemaVersion: params.contract.schemaVersion, contractDigest: params.contract.contractDigest }, rowId } });
+                kind: 'read', readerRef: readerContext, fresh: true, options, body: {
+                    pluginId: readerContext.pluginId, collectionId: readerContext.collectionId, readerContext, rowId,
+                } });
             if (response.status === 'unavailable') return response;
             if (!response.ok) return mapReadError(response.body, response.httpStatus);
             const result = PluginCollectionGetResultV1Schema.safeParse(response.body);
