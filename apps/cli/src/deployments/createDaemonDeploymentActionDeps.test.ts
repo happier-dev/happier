@@ -3919,9 +3919,10 @@ describe('installed deployment storage and target composition', () => {
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             throw new Error(`First configuration must not open Environment content: ${String(url)}`);
         });
-        const deps = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl,
-            machineId: 'machine-a', resolveRequesterIdentity: resolveOwnerRequesterIdentity, savedSecretOperationContext: operation,
-            runtime: { async acquire() { throw new Error('Review cannot acquire native execution'); } } });
+        const host = { credentials, serverId: 'home', serverHttpBaseUrl,
+            machineId: 'machine-a', resolveRequesterIdentity: resolveOwnerRequesterIdentity,
+            runtime: { async acquire() { throw new Error('Review cannot acquire native execution'); } } };
+        const deps = createDaemonDeploymentActionDeps({ ...host, savedSecretOperationContext: operation });
         const input = { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
             contentArtifactId: detail.environment.contentArtifactId, contentHeaderVersion: detail.environment.contentHeaderVersion,
             contentBodyVersion: detail.environment.contentBodyVersion, mode: 'preview' as const, defaultsFor: 'previews' as const };
@@ -3932,6 +3933,19 @@ describe('installed deployment storage and target composition', () => {
                 backupRetention: 'account' } } });
         expect(await deps.deploymentAction('deployments.environments.update', { ...input,
             expectedRevision: input.expectedRevision + 1 }, ownerContext)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+
+        const cancellation = new AbortController();
+        let settingsReadSignal: Pick<AbortSignal, 'aborted'> | undefined;
+        vi.mocked(axios.get).mockImplementation(async (url, config) => {
+            expect(String(url)).toBe(`${serverHttpBaseUrl}/v2/account/settings`);
+            settingsReadSignal = config?.signal;
+            cancellation.abort();
+            return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+        });
+        const custodian = createDaemonDeploymentActionDeps(host);
+        expect(await custodian.deploymentAction('deployments.environments.update', input,
+            { ...ownerContext, signal: cancellation.signal })).toMatchObject({ ok: false });
+        expect(settingsReadSignal?.aborted).toBe(true);
     });
 
     it('prepares Team creation with the admitted Source audience rather than personal Account defaults', async () => {

@@ -43,8 +43,16 @@ it.each(['controller', 'alternate'] as const)('serves Environment alert-defaults
         const updates: unknown[] = [];
         // Only Home HTTP is replaced: Account admission, opened Environment
         // content preparation and the canonical deployment router remain real.
-        vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const settingsReadCancellation = new AbortController();
+        let settingsReadSignal: Pick<AbortSignal, 'aborted'> | undefined;
+        vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v2/account/settings') {
+                expect(new URL(String(url)).origin).toBe('https://home.test');
+                settingsReadSignal = config?.signal;
+                settingsReadCancellation.abort();
+                return { status: 200, data: { version: 2, content: { t: 'plain', v: {} } } };
+            }
             if (path.endsWith('/account/encryption/currentness')) return { status: 200,
                 data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
             if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
@@ -79,9 +87,9 @@ it.each(['controller', 'alternate'] as const)('serves Environment alert-defaults
             }
             throw new Error(`Unexpected defaults request ${request.method} ${path}`);
         });
-        const deps = createCliActionDeps({ token, credentials, sessionId: '', mode: 'plain', ctx: null,
-            serverId: profileId, serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.test',
-            savedSecretOperationContext: operationContext });
+        const host = { token, credentials, sessionId: '', mode: 'plain' as const, ctx: null,
+            serverId: profileId, serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.test' };
+        const deps = createCliActionDeps({ ...host, savedSecretOperationContext: operationContext });
         const context = { surface: 'plugin', authority: 'account_automation', runtimeAccountId: 'owner',
             actionRequestId: 'health-defaults', actionCaller: { kind: 'plugin', pluginId: 'happier.machine.services',
                 contributionLocalId: 'health/setup', contributionQualifiedId: 'happier.machine.services/health/setup', occurrenceId: 'current' },
@@ -100,6 +108,11 @@ it.each(['controller', 'alternate'] as const)('serves Environment alert-defaults
             .toMatchObject({ ok: false, errorCode: 'deployment_executor_unavailable' });
         expect(updates).toHaveLength(0);
         expect(creates).toEqual([]);
+
+        const custodian = createCliActionDeps(host);
+        expect(await custodian.deploymentAction!('deployments.environments.update', { ...input, mode: 'preview' },
+            { ...context, signal: settingsReadCancellation.signal })).toMatchObject({ ok: false });
+        expect(settingsReadSignal?.aborted).toBe(true);
 
         const pluginId = HEALTH_CHECK_EVENT_REFS_V1.status.pluginId;
         const machineId = watcher === 'controller' ? environment.controllerMachineId : 'eadc2422-b42b-478d-97b1-af9b530d5f09';

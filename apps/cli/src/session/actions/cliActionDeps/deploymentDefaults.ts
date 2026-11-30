@@ -35,7 +35,7 @@ export async function prepareCliDeploymentAlertDefaults(input: DeploymentEnviron
                 if (host.savedSecretOperationContext) return host.savedSecretOperationContext.readSnapshot();
                 const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
                 return bootstrapAccountSettingsContext({ credentials: host.credentials, mode: 'blocking',
-                    publication: 'invocation', refresh: 'force', honorAccountSettingsModeEnv: false });
+                    publication: 'invocation', refresh: 'force', honorAccountSettingsModeEnv: false, signal: context.signal });
             },
         });
     });

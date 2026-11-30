@@ -928,7 +928,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         async readAccountSnapshot() {
             if (host.savedSecretOperationContext) return host.savedSecretOperationContext.readSnapshot();
             return bootstrapAccountSettingsContext({ credentials: host.credentials, mode: 'blocking',
-                publication: 'invocation', refresh: 'force', honorAccountSettingsModeEnv: false });
+                publication: 'invocation', refresh: 'force', honorAccountSettingsModeEnv: false, signal: context.signal });
         },
     });
     const readCreationDefaultInputs = (request: DeploymentCreationDefaultRequestForHost) => atHome(() =>
