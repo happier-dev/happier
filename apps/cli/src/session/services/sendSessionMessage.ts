@@ -506,6 +506,8 @@ async function waitForAssistantOutcomeAfterCurrentUserTurn(params: Readonly<{
         return outcome;
       }
     } catch (error) {
+      // Authentication failures end the wait; the caller reports them as wait_failed.
+      if (readAuthenticationStatus(error) !== null) throw error;
       // Missing proof is not success. Keep polling until the caller's wait budget expires.
       params.reportReadFailure('outcome_read', error);
     }

@@ -887,6 +887,18 @@ describe('sendSessionMessage', () => {
             }
         });
 
+        it('ends the wait on an authentication failure from the projection read without logging it', async () => {
+            const { HttpStatusError } = await import('@/api/client/httpStatusError');
+            const { result, infoFile } = await sendAndWaitForRowsAfterCurrentUser(codexRows, {
+                fetchTurns: async () => {
+                    throw new HttpStatusError(401, 'Unauthorized (401)');
+                },
+            });
+
+            expect(result).toEqual({ ok: false, code: 'wait_failed', message: 'Unauthorized (401)' });
+            expect(infoFile).not.toHaveBeenCalled();
+        });
+
         it('retries projection read errors at most once per 500 ms', async () => {
             const readTimes: number[] = [];
             const { result, infoFile } = await sendAndWaitForRowsAfterCurrentUser(codexRows, {
