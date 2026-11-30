@@ -9,6 +9,12 @@ import {
     normalizePluginReleaseFactsV1,
 } from "@happier-dev/protocol";
 
+import { AutomationConversationActionHttpPathsV1 } from "@happier-dev/protocol/automations/event";
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from "@happier-dev/protocol/plugins/installations/manifests";
+
+import { signPluginInstallationPublisherHeader } from "../../../../cli/src/plugins/installations/publisherProof";
+import { registerAutomationConversationRoutes } from "@/app/api/routes/automations/registerAutomationConversationRoutes";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -479,28 +485,65 @@ describe("Automation conversation target verification database boundary", () => 
             },
         });
 
-        const { result, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("Automation", () =>
-            listAutomationConversationTargetsV1({ accountId: ACCOUNT_ID, caller, input: { limit: 100 } }));
-        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
-        expect(result).toEqual({
-            items: [
-                {
-                    automationId: "automation-direct-disabled",
-                    label: "Disabled direct target",
-                    execution: { targetType: "execution_run", enabled: false },
+        const keys = tweetnacl.sign.keyPair();
+        await db.machine.update({
+            where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
+            data: { installationPublicKey: new Uint8Array(keys.publicKey) },
+        });
+        const path = AutomationConversationActionHttpPathsV1["automation.conversation.targets.list"];
+        const body = {
+            v: 1,
+            caller: {
+                pluginId: caller.pluginId,
+                contributionLocalId: "binding/create-v1",
+                occurrenceId: "conversation-target-list",
+                sourceCustody: caller.sourceCustody,
+                materialization: {
+                    machineId: caller.machineId,
+                    materializationId: caller.materializationId,
+                    pluginId: caller.pluginId,
                 },
-                {
-                    automationId: "automation-direct-owned",
-                    label: "Owned direct target",
-                    execution: { targetType: "execution_run", enabled: true },
-                },
-                {
-                    automationId: "automation-schedule-owned",
-                    label: "Owned schedule",
-                    execution: { targetType: "execution_run", enabled: true },
-                },
-            ],
-            nextCursor: null,
+            },
+            input: { limit: 100 },
+        };
+        const publisher = signPluginInstallationPublisherHeader({
+            machineId: MACHINE_ID, path, body,
+            identity: {
+                version: 1,
+                installationId: MACHINE_INSTALLATION_ID,
+                createdAt: Date.now(),
+                publicKey: Buffer.from(keys.publicKey).toString("base64url"),
+                privateKey: Buffer.from(keys.secretKey).toString("base64url"),
+            },
+        });
+        await withAuthenticatedTestApp(registerAutomationConversationRoutes, async app => {
+            const { result: response, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("Automation", () =>
+                app.inject({
+                    method: "POST", url: path, payload: body,
+                    headers: { "x-test-user-id": ACCOUNT_ID, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisher },
+                }));
+            expect(response.statusCode, response.body).toBe(200);
+            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+            expect(response.json()).toEqual({
+                items: [
+                    {
+                        automationId: "automation-direct-disabled",
+                        label: "Disabled direct target",
+                        execution: { targetType: "execution_run", enabled: false },
+                    },
+                    {
+                        automationId: "automation-direct-owned",
+                        label: "Owned direct target",
+                        execution: { targetType: "execution_run", enabled: true },
+                    },
+                    {
+                        automationId: "automation-schedule-owned",
+                        label: "Owned schedule",
+                        execution: { targetType: "execution_run", enabled: true },
+                    },
+                ],
+                nextCursor: null,
+            });
         });
     });
 
