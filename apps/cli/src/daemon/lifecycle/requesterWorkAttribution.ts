@@ -124,18 +124,26 @@ export async function canUseLocalRuntimeReviewAccount(
     // Session runner's credentials. Its Machine custodian can be another Account.
     if (ownerContext.callerInputAuthorization || ownerContext.externalActionExecutionAuthorization) {
       return localAccountId !== null && hasOriginalRuntimeAccountAuthorities(ownerContext, localAccountId)
-        && await canUseAttributedRuntimeAccount(ownerContext, localAccountId, serverId, 'sessionOwner');
+        && await canUseAttributedRuntimeAccount(ownerContext, localAccountId, serverId, 'accountOwner');
     }
     return await canUseLocalRuntimeAccount(ownerContext, localAccountId, serverId);
   }
   if (!context?.sessionActionOrigin) {
     const bootstrap = context?.requesterSessionBootstrap;
-    if (context?.executionRunWorkflowRunId && context.machineAdmission && bootstrap?.allowNativeAccountCredentials
-      && bootstrap.attribution.accountId === localAccountId) {
-      // The claimed Workflow carries the receiver's own-Account custody in its
-      // bootstrap. Keep every independent scope and the Machine admission.
-      const { requesterSessionBootstrap: _admittedWorkflowRequester, ...workflowContext } = context;
-      return await canUseLocalRuntimeAccount(workflowContext, localAccountId, serverId);
+    if (context?.executionRunWorkflowRunId && context.machineAdmission) {
+      if (bootstrap?.allowNativeAccountCredentials && bootstrap.attribution.accountId === localAccountId) {
+        // The claimed Workflow carries the receiver's own-Account custody in its
+        // bootstrap. Its Machine custodian can be another Account.
+        const { requesterSessionBootstrap: _admittedWorkflowRequester, ...workflowContext } = context;
+        return localAccountId !== null && hasOriginalRuntimeAccountAuthorities(workflowContext, localAccountId)
+          && await canUseAttributedRuntimeAccount(workflowContext, localAccountId, serverId, 'accountOwner');
+      }
+      if (context.actionCaller?.kind === 'workflowRun' && context.actionCaller.runId === context.executionRunWorkflowRunId) {
+        // A claimed Workflow coordinator runs with its requester's own credentials;
+        // on a shared Machine, the Machine custodian can be another Account.
+        return localAccountId !== null && hasOriginalRuntimeAccountAuthorities(context, localAccountId)
+          && await canUseAttributedRuntimeAccount(context, localAccountId, serverId, 'accountOwner');
+      }
     }
     return await canUseLocalRuntimeAccount(context, localAccountId, serverId);
   }
@@ -161,12 +169,12 @@ export async function canUseLocalRuntimeReviewAccount(
 
 async function canUseAttributedRuntimeAccount(
   context: Parameters<typeof canUseLocalRuntimeAccount>[0], localAccountId: string, serverId?: string,
-  custody: 'machine' | 'sessionOwner' = 'machine',
+  custody: 'machine' | 'accountOwner' = 'machine',
 ): Promise<boolean> {
   const attributedAccountId = projectRpcRequesterWorkAttribution(context, context?.serverId ?? serverId)?.accountId
     ?? context?.runtimeAccountId;
   return (attributedAccountId === undefined || attributedAccountId === localAccountId)
-    && (custody === 'sessionOwner' || hasInstalledRuntimeAccountCustody(context?.machineAdmission,
+    && (custody === 'accountOwner' || hasInstalledRuntimeAccountCustody(context?.machineAdmission,
       context?.externalActionExecutionAuthorization, context?.callerInputAuthorization))
     && await isMachineCredentialCurrent(context);
 }

@@ -56,3 +56,48 @@ it('retains refused launch admission for revoked access, authentication failure 
   }
   expect(await isRequesterLaunchAdmissionCurrent({})).toBe(true);
 });
+
+it('allows a guest-owned claimed Workflow coordinator to use its own Review account on a shared Machine while refusing cross-person and revoked callers', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000a1';
+  let current = true;
+  const machineAdmission = {
+    actorAccountId: 'guest', custodianAccountId: 'custodian',
+    machineId: 'machine', installationId: 'installation',
+    role: 'manage' as const, encryptionMode: 'plain' as const,
+  };
+  const workflowContext = {
+    executionRunWorkflowRunId: runId,
+    actionCaller: {
+      kind: 'workflowRun' as const,
+      runId,
+      authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'read-only' as const },
+    },
+    requesterWorkAttributionV1: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' },
+    runtimeAccountId: 'guest',
+    machineAdmission,
+    verifyMachineAdmissionCurrent: async () => current,
+  };
+  // Guest's own Workflow coordinator executor holds guest credentials (localAccountId === 'guest').
+  expect(await canUseLocalRuntimeReviewAccount(workflowContext, 'guest', 'home')).toBe(true);
+  // Custodian's executor (localAccountId === 'custodian') must NEVER lend its Review account to a guest Workflow.
+  expect(await canUseLocalRuntimeReviewAccount(workflowContext, 'custodian', 'home')).toBe(false);
+  // Third party on guest's executor must fail closed.
+  expect(await canUseLocalRuntimeReviewAccount({
+    ...workflowContext,
+    machineAdmission: { ...machineAdmission, actorAccountId: 'third-party' },
+  }, 'guest', 'home')).toBe(false);
+  // Mismatched Workflow Run id fails closed.
+  expect(await canUseLocalRuntimeReviewAccount({
+    ...workflowContext,
+    actionCaller: { ...workflowContext.actionCaller, runId: '00000000-0000-4000-8000-0000000000b2' },
+  }, 'guest', 'home')).toBe(false);
+  // Restricted API token cannot borrow native own-Account Review custody.
+  const credential = { accountId: 'guest', principalId: 'guest', credentialId: '00000000-0000-4000-8000-000000000001',
+    grant: ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['review.prepare_round'] }, targets: { sessions: [], machines: ['machine'] },
+      approve: false, origins: [], models: null, permissionModes: null, create: null }),
+  };
+  expect(await canUseLocalRuntimeReviewAccount({ ...workflowContext, externalActionCredential: credential }, 'guest', 'home')).toBe(false);
+  // Revoked Machine admission fails closed.
+  current = false;
+  expect(await canUseLocalRuntimeReviewAccount(workflowContext, 'guest', 'home')).toBe(false);
+});

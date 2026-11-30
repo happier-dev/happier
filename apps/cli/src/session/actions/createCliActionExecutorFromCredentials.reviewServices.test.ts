@@ -17,7 +17,9 @@ import { resolveSessionRoleRpcOrigin } from './sessionRoleRpcOrigin';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
-import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { buildWorkflowActionContext, createWorkflowActionContextResolver } from '@/daemon/workflows/workflowActionContext';
+import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
+import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -396,3 +398,199 @@ it('keeps host Review services on their captured Home with refreshed Account cre
     await expect(resolve(context)).resolves.toEqual({});
     expect(reads).toHaveLength(6);
 });
+
+it('allows a guest-owned Workflow step to run review.prepare_round and review.settle_round under guest custody on a shared Machine while refusing cross-person and custodian borrowing', () =>
+  withConfiguredDaemonTestHome({ prefix: 'guest-workflow-review-custody-', machineId: 'machine' }, async ({ homeDir }) => {
+    const issueToken = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const guestToken = issueToken('guest');
+    const custodianToken = issueToken('custodian');
+    const serverApiUrl = 'https://home.example.test';
+    const runId = '00000000-0000-4000-8000-00000000a680';
+    const reviewId = 'review-a68-guest';
+    const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+    let admissionCurrent = true;
+    const machineAdmission = {
+      actorAccountId: 'guest', custodianAccountId: 'custodian',
+      machineId: 'machine', installationId: 'installation',
+      role: 'manage' as const, encryptionMode: 'plain' as const,
+    };
+
+    const artifacts = new Map<string, {
+      id: string; ownerAccountId: string; access: 'owner'; encryptionMode: 'plain'; publicAudience: 'none';
+      header: string; headerVersion: number; body: string; bodyVersion: number;
+      dataEncryptionKey: string; seq: number; createdAt: number; updatedAt: number;
+    }>();
+    const observedArtifactAuthHeaders: Array<string | undefined> = [];
+    bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
+
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const urlStr = String(url);
+      const auth = config?.headers?.Authorization as string | undefined;
+      if (urlStr.endsWith('/v1/account/profile')) {
+        return { status: 200, data: { id: auth === `Bearer ${guestToken}` ? 'guest' : 'custodian' } };
+      }
+      if (urlStr.endsWith('/v1/account/encryption/currentness')) {
+        return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      }
+      if (urlStr.endsWith('/v1/account/encryption')) {
+        return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      }
+      if (urlStr.endsWith('/v2/account/settings')) {
+        return { status: 200, data: { content: { t: 'plain', v: AccountSettingsSchema.parse({}) }, version: 1 } };
+      }
+      const match = /\/v1\/artifacts\/([^/?]+)$/u.exec(urlStr);
+      if (match) {
+        observedArtifactAuthHeaders.push(auth);
+        if (auth !== `Bearer ${guestToken}`) return { status: 403, data: { error: 'forbidden' } };
+        const id = decodeURIComponent(match[1]!);
+        const stored = artifacts.get(id);
+        return stored ? { status: 200, data: stored } : { status: 404, data: { error: 'not_found' } };
+      }
+      throw new Error(`Unexpected GET ${urlStr}`);
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const urlStr = String(url);
+      const auth = config?.headers?.Authorization as string | undefined;
+      const record = body as Record<string, unknown>;
+      if (urlStr.endsWith('/v1/artifacts')) {
+        observedArtifactAuthHeaders.push(auth);
+        if (auth !== `Bearer ${guestToken}`) return { status: 403, data: { error: 'forbidden' } };
+        const id = String(record.id);
+        const stored = {
+          id,
+          ownerAccountId: 'guest',
+          access: 'owner' as const,
+          encryptionMode: 'plain' as const,
+          publicAudience: 'none' as const,
+          header: String(record.header),
+          headerVersion: 1,
+          body: String(record.body ?? ''),
+          bodyVersion: 1,
+          dataEncryptionKey: String(record.dataEncryptionKey ?? ''),
+          seq: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        };
+        artifacts.set(id, stored);
+        return { status: 200, data: stored };
+      }
+      const match = /\/v1\/artifacts\/([^/?]+)$/u.exec(urlStr);
+      if (match) {
+        observedArtifactAuthHeaders.push(auth);
+        if (auth !== `Bearer ${guestToken}`) return { status: 403, data: { error: 'forbidden' } };
+        const id = decodeURIComponent(match[1]!);
+        const existing = artifacts.get(id);
+        if (!existing) return { status: 404, data: { error: 'not_found' } };
+        const updated = {
+          ...existing,
+          header: typeof record.header === 'string' ? record.header : existing.header,
+          headerVersion: typeof record.header === 'string' ? existing.headerVersion + 1 : existing.headerVersion,
+          body: typeof record.body === 'string' ? record.body : existing.body,
+          bodyVersion: typeof record.body === 'string' ? existing.bodyVersion + 1 : existing.bodyVersion,
+          seq: existing.seq + 1,
+          updatedAt: existing.updatedAt + 1,
+        };
+        artifacts.set(id, updated);
+        return { status: 200, data: { success: true, headerVersion: updated.headerVersion, bodyVersion: updated.bodyVersion } };
+      }
+      throw new Error(`Unexpected POST ${urlStr}`);
+    });
+
+    const guestCredentials = { token: guestToken, encryption: null };
+    const guestExecutor = createCliActionExecutor({
+      token: guestToken, credentials: guestCredentials,
+      sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: serverApiUrl,
+      pluginActionExecutionOwner: 'current_process',
+      actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+    });
+    const custodianExecutor = createCliActionExecutor({
+      token: custodianToken, credentials: { token: custodianToken, encryption: null },
+      sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: serverApiUrl,
+      pluginActionExecutionOwner: 'current_process',
+      actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+    });
+
+    // Seed the guest's admitted Review record (as created by review.start for guest).
+    const seededServices = await guestExecutor.resolveReviewServices!({ surface: 'cli', authority: 'present_user' });
+    expect(seededServices.records).toBeDefined();
+    const { reviewRound } = await seededServices.records!.start({
+      reviewId, title: 'Guest review',
+      sourceKind: 'workflow', subjectKind: 'repository',
+      reviewerIds: ['codex'],
+      startedAt: 1,
+    });
+
+    const transport = createWorkflowRunMachineTransport({
+      runId, credentials: guestCredentials, requesterWorkAttributionV1: attribution,
+      machineAdmission,
+      isCurrent: async () => admissionCurrent,
+      boundary: { serverId: 'home', serverHttpBaseUrl: serverApiUrl, happyHomeDir: homeDir, getObservedServerIdentityId: () => 'srv_home' },
+      transport: { machineId: 'machine', invoke: async () => { throw new Error('Unexpected Machine RPC'); } },
+      runActionOperation: async operation => operation.execute(operation.context),
+    });
+    onTestFinished(() => transport.dispose());
+    const savedSecretOperationContext = await transport.resolveSavedSecretOperationContext();
+    expect(savedSecretOperationContext).not.toBeNull();
+    const unavailable = async (): Promise<never> => { throw new Error('Unexpected Workflow materialization transport'); };
+    const resolveContext = createWorkflowActionContextResolver(
+      createCredentialedWorkflowMaterializationHostV1({
+        credentials: guestCredentials, accountId: 'guest', serverId: 'home', serverHttpBaseUrl: serverApiUrl,
+        savedSecretOperationContext: savedSecretOperationContext!,
+        callMachineAction: unavailable, readWorkflowDefinition: unavailable,
+      }),
+      attribution,
+      transport.resolveActionRequesterContext,
+    );
+    const guestWorkflowContext = await resolveContext({
+      runId,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
+      workspace: { machineId: 'machine', directory: homeDir },
+      workDepth: 0,
+    });
+
+    observedArtifactAuthHeaders.length = 0;
+    const prepareInput = {
+      reviewRound,
+      reviewInput: { instructions: 'Review the repository.', scope: 'repository', reviewerIds: ['codex'], engineIds: ['codex'] },
+      previousRoundContext: null,
+    };
+    const prepared = await guestExecutor.execute('review.prepare_round', prepareInput, guestWorkflowContext);
+    expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true, result: { reviewRound } });
+    expect(observedArtifactAuthHeaders.every(header => header === `Bearer ${guestToken}`)).toBe(true);
+
+    observedArtifactAuthHeaders.length = 0;
+    const settleInput = {
+      reviewRound,
+      reviewerResults: [{
+        reviewRound,
+        reviewedFingerprint: null,
+        commentIds: [],
+        perEngineOutcome: [{ key: 'codex', outcome: 'completed', materialization: { kind: 'complete' } }],
+      }],
+    };
+    const settled = await guestExecutor.execute('review.settle_round', settleInput, guestWorkflowContext);
+    expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: reviewRound });
+    expect(observedArtifactAuthHeaders.length).toBeGreaterThan(0);
+    expect(observedArtifactAuthHeaders.every(header => header === `Bearer ${guestToken}`)).toBe(true);
+
+    // Cross-person and custodian-borrowing refusals must fail closed with zero Home HTTP calls.
+    observedArtifactAuthHeaders.length = 0;
+    get.mockClear();
+    post.mockClear();
+    await expect(custodianExecutor.execute('review.prepare_round', prepareInput, guestWorkflowContext))
+      .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+    await expect(guestExecutor.execute('review.prepare_round', prepareInput, {
+      ...guestWorkflowContext,
+      machineAdmission: { ...machineAdmission, actorAccountId: 'third-party' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+    await expect(guestExecutor.execute('review.settle_round', settleInput, {
+      ...guestWorkflowContext,
+      machineAdmission: { ...machineAdmission, actorAccountId: 'custodian' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+    admissionCurrent = false;
+    await expect(guestExecutor.execute('review.prepare_round', prepareInput, guestWorkflowContext))
+      .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+    expect(observedArtifactAuthHeaders).toEqual([]);
+    expect(get).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  }));
