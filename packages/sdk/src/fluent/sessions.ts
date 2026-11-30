@@ -46,8 +46,8 @@ export type HappierSessionSpawnOptions = ActionExecutionOptions;
 
 /** Exact folder membership and tag membership each use ANY; the two filters combine with AND. */
 export type HappierSessionListInput = Readonly<Partial<Pick<SessionListQueryV1,
-  'folderIds' | 'tagIds' | 'storage' | 'includeInactive' | 'cursor' | 'limit'
->>>;
+  'folderIds' | 'storage' | 'includeInactive' | 'cursor' | 'limit'
+>> & { tagIds?: SessionListQueryV1['tagIds']['include'] }>;
 
 type HappierMachineSessionOptions = Readonly<Omit<ActionExecutionOptions, 'target'>>;
 
@@ -262,10 +262,9 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
           includeInactive: includeInactive === undefined ? true : includeInactive,
           scope: 'all_accessible',
           attention: 'any',
-          audiences: [],
+          audiences: { include: [], exclude: [] },
           ...query,
-          // The fluent query accepts immutable inputs; the public Action request owns its array.
-          tagIds: [...(tagIds ?? [])],
+          tagIds: { include: [...(tagIds ?? [])], exclude: [] },
           ...(folderIds === undefined ? {} : { folderIds: [...folderIds] }),
           ...(cursor === undefined ? {} : { cursor }),
           ...(limit === undefined ? {} : { limit }),

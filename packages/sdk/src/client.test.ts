@@ -375,7 +375,8 @@ describe('Happier SDK client', () => {
       const request = JSON.parse(String(init?.body)) as { input: unknown };
       expect(request.input).toEqual({ query: {
         v: 1, storage: 'archived', includeInactive: false, scope: 'all_accessible', attention: 'any',
-        audiences: [], folderIds: ['folder-a', 'folder-b'], tagIds: ['tag-a', 'tag-b'], limit: 17,
+        audiences: { include: [], exclude: [] }, folderIds: ['folder-a', 'folder-b'],
+        tagIds: { include: ['tag-a', 'tag-b'], exclude: [] }, limit: 17,
       } });
       return responseForRequest(init, { v: 1, actionId: 'session.list', execution: { ok: true, result } });
     });
@@ -409,8 +410,8 @@ describe('Happier SDK client', () => {
         scope: 'assigned_to_me' as const,
         attention: 'needs_my_attention' as const,
         includeAttention: true,
-        audiences: [{ kind: 'team' as const, teamId: 'private-team-sentinel' }],
-        tagIds: ['private-tag-sentinel'],
+        audiences: { include: [{ kind: 'team' as const, teamId: 'private-team-sentinel' }], exclude: [] },
+        tagIds: { include: ['private-tag-sentinel'], exclude: ['excluded-tag-sentinel'] },
         attentionCursor: 'cursor_v1_private-later-page-sentinel',
         limit: 17,
       },
@@ -472,7 +473,7 @@ describe('Happier SDK client', () => {
         attentionNextCursor: null, attentionHasNext: false };
       expectedResult = fluentResult;
       const defaultQuery = { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible',
-        attention: 'any', audiences: [], tagIds: [] };
+        attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } };
       expectedInput = { query: defaultQuery };
       await expect(client.machine('machine-1').sessions.list()).resolves.toEqual(fluentResult);
       await expect(client.sessions.list({ folderIds: undefined, tagIds: undefined, cursor: undefined,
@@ -509,7 +510,7 @@ describe('Happier SDK client', () => {
       await expect(client.actions.session.list({
         query: {
           v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-          audiences: [], tagIds: [],
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         },
       })).rejects.toMatchObject({ code: 'session_list_query_update_required' });
     } finally {
@@ -556,7 +557,7 @@ describe('Happier SDK client', () => {
     const input: PublicActionInputById['session.list'] = {
       query: {
         v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-        audiences: [], tagIds: [],
+        audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
       },
     };
     try {
@@ -590,7 +591,7 @@ describe('Happier SDK client', () => {
       await expect(client.actions.session.list({
         query: {
           v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-          audiences: [], tagIds: [],
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         },
       })).rejects.toMatchObject({ code: 'session_list_query_update_required' });
     } finally {
@@ -620,7 +621,7 @@ describe('Happier SDK client', () => {
       await expect(client.actions.session.list({
         query: {
           v: 1, storage: 'active', includeInactive: false, scope: 'following', attention: 'any',
-          audiences: [], tagIds: [],
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         },
       })).rejects.toMatchObject({
         code: 'filtered_session_listing_unavailable',
@@ -655,7 +656,7 @@ describe('Happier SDK client', () => {
       await expect(client.actions.session.list({
         query: {
           v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-          audiences: [], tagIds: [],
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         },
       })).resolves.toMatchObject({
         view: 'awareness',
@@ -687,7 +688,7 @@ describe('Happier SDK client', () => {
       await expect(client.actions.session.list({
         query: {
           v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-          audiences: [], tagIds: [],
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
         },
       })).rejects.toMatchObject({ code: 'session_list_query_update_required' });
     } finally {

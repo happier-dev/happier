@@ -131,9 +131,9 @@ describe('SDK embed helpers', () => {
     const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
     try {
       await expect(client.embed.listSessions()).resolves.toMatchObject({ sessions: [] });
-      expect(queries[0]).toMatchObject({ folderIds: ['leads'], tagIds: ['hot', 'inbound'] });
+      expect(queries[0]).toMatchObject({ folderIds: ['leads'], tagIds: { include: ['hot', 'inbound'], exclude: [] } });
       await client.embed.listSessions({ folderId: null, tagIds: ['other'], includeInactive: false });
-      expect(queries[1]).toMatchObject({ folderIds: [], tagIds: ['other'], includeInactive: false });
+      expect(queries[1]).toMatchObject({ folderIds: [], tagIds: { include: ['other'], exclude: [] }, includeInactive: false });
       await expect(client.embed.listSessions({ folderId: null, tagIds: [] })).rejects.toMatchObject({ code: 'listing_filter_required' });
       expect(queries).toHaveLength(2);
     } finally { await client.close(); }
@@ -187,7 +187,7 @@ describe('SDK embed helpers', () => {
         target: { kind: 'machine', machineId: grant.create.machineId },
       })).resolves.toEqual(listResult);
       expect(sessionList).toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({
-        folderIds: ['leads'], tagIds: ['hot', 'inbound'],
+        folderIds: ['leads'], tagIds: { include: ['hot', 'inbound'], exclude: [] },
       }) }));
       expect(requests.join('')).not.toContain('leads');
       expect(requests.join('')).not.toContain('inbound');
