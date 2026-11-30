@@ -1,4 +1,4 @@
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as React from 'react';
 import { buildWorkspaceFileRestoreOperation, computeFileReplacement } from '@happier-dev/protocol/machines/workspaceFilesReplace';
 import type {
@@ -89,7 +89,9 @@ export type WorkspaceReplaceErrorCode =
   /** The approval was declined or withdrawn; nothing ran. */
   | 'declined'
   /** The apply request left but its answer never came back: what was written is unknown. */
-  | 'outcome_unknown';
+  | 'outcome_unknown'
+  /** Definite pre-dispatch Action refusal code preserved from the Action envelope. */
+  | (string & {});
 
 export function replaceMatchKey(
   match: Readonly<{ line: number; column16: number }>,
@@ -388,10 +390,40 @@ export type WorkspaceReplaceModel = Readonly<{
 const NO_EXCLUSIONS: WorkspaceReplaceExclusions = new Map();
 const NO_FILES: readonly WorkspaceReplacePreviewFile[] = [];
 
-function replaceWriteActionError(errorCode: string): WorkspaceReplaceErrorCode {
-  // This family's native target refusal precedes operation acceptance and all
-  // filesystem effects. Other failures do not establish that nothing was written.
-  return errorCode === 'target_unavailable' ? 'unavailable' : 'outcome_unknown';
+const DEFINITE_PRE_DISPATCH_ACTION_REFUSALS: ReadonlySet<string> = new Set([
+  'admission_unavailable',
+  'action_forbidden',
+  'action_disabled',
+  'action_not_admitted',
+  'action_home_not_found',
+  'action_interception_rejected',
+  'action_account_scope_changed',
+  'update_required',
+  'invalid_input',
+  'invalid_parameters',
+  'server_scope_mismatch',
+  'content_unavailable',
+  'requester_account_material_unavailable',
+  'credential_scope_denied',
+  'approval_stale',
+  'not_authenticated',
+  'forbidden',
+]);
+
+function replaceWriteActionError(
+  response: Readonly<{ errorCode: string; effectAttempted?: boolean }>,
+): WorkspaceReplaceErrorCode {
+  if (response.errorCode === 'target_unavailable') return 'unavailable';
+  if (isActionApprovalDeclinedErrorCode(response.errorCode)) return 'declined';
+  if (isActionOutcomeUnknownErrorCodeV1(response.errorCode) || response.effectAttempted === true) {
+    return 'outcome_unknown';
+  }
+  // Definite pre-dispatch refusals precede operation acceptance and all filesystem
+  // effects; preserve their typed code instead of collapsing into outcome_unknown.
+  if (response.effectAttempted === false || DEFINITE_PRE_DISPATCH_ACTION_REFUSALS.has(response.errorCode)) {
+    return response.errorCode;
+  }
+  return 'outcome_unknown';
 }
 
 function createdApproval(registration: ActionApprovalContinuation, actionId: string): ActionApprovalRequestCreatedResult {
@@ -810,7 +842,7 @@ export function useWorkspaceReplace(
         }
         // A known native refusal differs from an unconfirmed Machine outcome; never replay either.
         const code: WorkspaceReplaceErrorCode = 'errorCode' in response
-            ? replaceWriteActionError(response.errorCode)
+            ? replaceWriteActionError(response)
             : response.code === 'invalid_pattern'
               ? 'invalid_pattern'
               : response.code === 'root_not_allowed'
@@ -920,7 +952,7 @@ export function useWorkspaceReplace(
             if (response.errorCode === 'action_account_scope_changed')
               return { restored: 0, changed: 0, error: 'approval_required', approval: settled.request };
           }
-          const error = 'errorCode' in response ? replaceWriteActionError(response.errorCode) : 'failed';
+          const error = 'errorCode' in response ? replaceWriteActionError(response) : 'failed';
           setApplyFailure({ key: resultState.key, code: error });
           return { restored: 0, changed: 0, error };
         }

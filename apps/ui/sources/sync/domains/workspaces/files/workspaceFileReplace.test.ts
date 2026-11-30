@@ -243,6 +243,10 @@ describe('useWorkspaceReplace', () => {
                 return rpc.call({ method: 'workspace.files.replace', machineId, payload, serverId: scope.serverId,
                     accountId: 'acct', signal: context.signal });
             },
+            failure: result => (result && typeof result === 'object' && 'ok' in result && result.ok === false
+                && 'errorCode' in result && typeof result.errorCode === 'string')
+                ? { errorCode: result.errorCode, error: 'error' in result && typeof result.error === 'string' ? result.error : result.errorCode }
+                : null,
         });
         homes.answer(scope.serverId, '/v1/machines', { body: [boundary.machine] });
         for (const path of ['/v1/machines/read-batch', '/v1/actions/workspace.files.replace/execution-authorization', '/v1/actions/workspace.files.replace']) {
@@ -868,5 +872,38 @@ describe('useWorkspaceReplace', () => {
         await act(async () => { await hook.getCurrent().undo(doc.path); });
         expect(hook.getCurrent().results?.find((entry) => entry.path === doc.path)?.status).toBe('undoChanged');
         expect(acknowledged).toEqual([]);
+    });
+
+    it.each([
+        { operation: 'replace', errorCode: 'admission_unavailable', expectedError: 'admission_unavailable' },
+        { operation: 'restore', errorCode: 'admission_unavailable', expectedError: 'admission_unavailable' },
+        { operation: 'replace', errorCode: 'action_forbidden', expectedError: 'action_forbidden' },
+        { operation: 'restore', errorCode: 'action_forbidden', expectedError: 'action_forbidden' },
+        { operation: 'replace', errorCode: 'target_unavailable', expectedError: 'unavailable' },
+        { operation: 'restore', errorCode: 'target_unavailable', expectedError: 'unavailable' },
+        { operation: 'replace', errorCode: 'action_outcome_unknown', expectedError: 'outcome_unknown' },
+        { operation: 'restore', errorCode: 'action_outcome_unknown', expectedError: 'outcome_unknown' },
+        { operation: 'replace', errorCode: 'transport_failed', expectedError: 'outcome_unknown' },
+        { operation: 'restore', errorCode: 'invalid_action_output', expectedError: 'outcome_unknown' },
+    ] as const)('preserves typed $operation refusal $errorCode as $expectedError without collapsing pre-dispatch refusals into outcome_unknown', async ({ operation, errorCode, expectedError }) => {
+        const edits = [{ startUtf16: 4, deleteLength: 19, insertText: 'useSettingsModalKey', originalText: 'useSettingsRouteKey' }];
+        rpc.call.mockResolvedValueOnce(previewOk);
+        if (operation === 'restore') {
+            rpc.call.mockResolvedValueOnce({ ok: true, results: [{ path: doc.path, status: 'replaced', hash: hash('e'), matchCount: 1, edits }] });
+        }
+        rpc.call.mockResolvedValueOnce({ ok: false, errorCode, error: errorCode });
+        const unsavedPaths: string[] = [];
+        const hook = await renderHook(() => useWorkspaceReplace({ scope, accountLifetime: account, matcher, unsavedPaths }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
+        if (operation === 'restore') {
+            await act(async () => { await hook.getCurrent().apply(); });
+            expect(hook.getCurrent().canUndo).toBe(true);
+            let undoOutcome: Awaited<ReturnType<ReturnType<typeof useWorkspaceReplace>['undo']>> = null;
+            await act(async () => { undoOutcome = await hook.getCurrent().undo(); });
+            expect(undoOutcome).toMatchObject({ restored: 0, changed: 0, error: expectedError });
+        } else {
+            await act(async () => { await hook.getCurrent().apply(); });
+        }
+        expect(hook.getCurrent().applyError).toBe(expectedError);
     });
 });
