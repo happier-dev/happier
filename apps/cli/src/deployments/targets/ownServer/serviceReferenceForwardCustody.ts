@@ -20,7 +20,7 @@ export function retainServiceReferenceForwardCleanup(consumers: readonly AbortSi
     const closeIfUnused: CloseUnusedForward = removed => {
         const proved = removed && projects.length > 0 && projects.every(project => removed.keys.some(key => key.kind === 'composeProject'
             && key.dockerEndpoint === project.dockerEndpoint && key.projectName === project.projectName)) ? removed.consumers : undefined;
-        if (consumers.every(consumer => consumer.aborted || proved?.has(consumer))) return close();
+        return consumers.every(consumer => consumer.aborted || proved?.has(consumer)) ? close() : undefined;
     };
     for (const consumer of consumers) {
         let closes = closesByConsumer.get(consumer);

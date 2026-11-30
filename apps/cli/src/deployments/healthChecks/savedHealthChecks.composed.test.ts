@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HealthCheckSourceConfigV1, JsonValue } from '@happier-dev/plugin-sdk';
@@ -923,7 +924,7 @@ describe('saved source finite native producer binding', () => {
                 nativeInstance: { adapter: { pluginId: 'happier.machine.services', localId: 'systemd' }, nativeResourceId: 'example.service' },
                 capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false },
             } });
-            const execute = vi.fn(async () => detail);
+            const execute = vi.fn<() => Promise<typeof detail | ActionApprovalRequestCreatedResult>>(async () => detail);
             const actions = { execute } as unknown as ActionsService;
             const http = createPluginHttpService({ adapter: createGlobalFetchRuntime() });
             const receipts = vi.fn(async () => ({ kind: 'ready' as const, lastAcceptedAt: 1000 }));
@@ -952,6 +953,9 @@ describe('saved source finite native producer binding', () => {
             execute.mockResolvedValueOnce(MachineServicesDetailResultV1Schema.parse({ kind: 'unavailable', reason: 'unsupported' }));
             await expect(service!.read({ sourceInstanceId: 'health:subject', checkIds: ['tcp'] }))
                 .rejects.toMatchObject({ code: 'unsupported' });
+            execute.mockResolvedValueOnce({ kind: 'approval_request_created', artifactId: 'approval', actionId: 'machines.services.detail' });
+            await expect(service!.read({ sourceInstanceId: 'health:subject', checkIds: ['tcp'] }))
+                .rejects.toMatchObject({ code: 'service_unavailable' });
             const remote = await adopted(sourceConfig, 'outside-observer');
             const remoteHost = createSavedHealthChecksHost({ serverId: 'server', homeServerIdentityId: 'server', resolveAdoptedDefinitionSet: () => remote.owner,
                 readObserver: () => remote.observer, now: () => 2200, readHeartbeatReceipt: receipts,

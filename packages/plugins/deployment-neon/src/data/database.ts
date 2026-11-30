@@ -90,10 +90,12 @@ export const neonDatabaseRuntime: DeploymentTargetDatabaseRuntimeV1 = {
         throw error;
       });
       if (signal === context.signal) return facts;
-      const cancelled = Promise.withResolvers<never>();
-      const subscription = addAbortListener(signal, () => cancelled.reject(signal.reason));
-      try { return await Promise.race([facts, cancelled.promise]); }
-      finally { subscription[Symbol.dispose](); }
+      let subscription: ReturnType<typeof addAbortListener> | undefined;
+      const cancelled = new Promise<never>((_resolve, reject) => {
+        subscription = addAbortListener(signal, () => reject(signal.reason));
+      });
+      try { return await Promise.race([facts, cancelled]); }
+      finally { subscription?.[Symbol.dispose](); }
     };
     return { descriptor: description, connection: {
       engine: 'postgresql',

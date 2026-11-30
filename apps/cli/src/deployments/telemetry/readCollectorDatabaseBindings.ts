@@ -20,7 +20,8 @@ export async function readCollectorDatabaseBindings(host: DeploymentTargetRoleAd
     const context = { signal };
     const { content, targetLinks, savedSecretRevisions } = await host.readEnvironment({ environmentId, context });
     const admitted = new Map(savedSecretRevisions?.map(({ resourceId, revision }) => [formatSharedSavedSecretRefV1(resourceId), revision]));
-    const candidates = content.bindings.flatMap(binding => {
+    type DataRoleBinding = Extract<(typeof content.bindings)[number], { purpose: 'dataRole' }>;
+    const candidates = content.bindings.flatMap<DataRoleBinding>(binding => {
         if (binding.purpose !== 'dataRole' || binding.role !== 'write') return [];
         const revision = admitted.get(binding.source.ref);
         if (revision === undefined || revision !== binding.source.resourceRevision) return [];

@@ -13,12 +13,13 @@ export function createLiveApprovalDecision<Request extends BlockingApprovalReque
   const coordinator = getSharedBlockingApprovalCoordinator();
   const creationLifetime = new AbortController();
   const signal = deps.signal ? AbortSignal.any([deps.signal, creationLifetime.signal]) : creationLifetime.signal;
-  const publication = Promise.withResolvers<void>();
+  let published!: () => void;
+  const publication = new Promise<void>(resolve => { published = resolve; });
   let pending: Promise<BlockingApprovalWaitDecision> | undefined;
   const register = (ready: Readonly<{ artifactId: string; request: Request }>) => {
     if (pending) return pending;
     pending = coordinator.waitForDecision({ ...ready, signal, readRequest: () => deps.read(ready.artifactId),
-      observeAfter: publication.promise,
+      observeAfter: publication,
       ...(deps.subscribeChanges ? { subscribeChanges: (onChange, onError) => deps.subscribeChanges!(ready.artifactId, onChange, onError) } : {}),
     });
     // Creation can reject before the caller can await the decision. Retain
@@ -29,7 +30,7 @@ export function createLiveApprovalDecision<Request extends BlockingApprovalReque
   return {
     register,
     waitForDecision(ready: Readonly<{ artifactId: string; request: Request }>) {
-      publication.resolve();
+      published();
       return register(ready);
     },
     async cancelCreation() {

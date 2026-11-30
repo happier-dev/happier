@@ -468,7 +468,9 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     signal.throwIfAborted();
                     if (!('kind' in detail)) return unavailable('service_unavailable');
                     if (detail.kind === 'unavailable') return unavailable(detail.reason);
-                    if (detail.service.serviceId !== subject.serviceId) return unavailable('service_unavailable');
+                    if (detail.kind !== 'service' || detail.service.serviceId !== subject.serviceId) {
+                        return unavailable('service_unavailable');
+                    }
                     if (detail.service.unavailableReason !== undefined) {
                         throw new PluginError({ code: detail.service.unavailableReason, message: 'The saved health check is unavailable',
                             retryable: false, ...(detail.service.failureCause ? { failureCause: detail.service.failureCause } : {}) });
