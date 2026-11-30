@@ -625,16 +625,18 @@ describe('AppShell projection source publication', () => {
         expect(originFactReads).toBeGreaterThan(0);
         originFactReads = 0;
         let committedPublications = 0;
+        const loading = Object.freeze({ kind: 'loading' as const });
+        const transportFailure = Object.freeze({ kind: 'error' as const, reason: 'transport' as const });
         const stop = owner.subscribe(() => { committedPublications++; }, 'committed');
         try {
             for (let report = 0; report < 20; report++) {
-                const connectedAccountProjection = Object.freeze({ kind: 'loading' as const });
+                const connectedAccountProjection = report % 2 === 0 ? loading : transportFailure;
                 owner.publishMachineCurrentness('machine', null, {
                     ...currentness(model), connectedAccountProjection,
                 });
                 expect(owner.getSnapshot().pluginUiProjection).toBe(initial);
                 expect(owner.getSnapshot().currentnessForActiveAccountByMachineId.get('machine')?.connectedAccountProjection)
-                    .toBe(connectedAccountProjection);
+                    .toEqual(connectedAccountProjection);
             }
             // Count reads of the real immutable source fact, not calls to an
             // internal comparator. Unrelated reports cannot change its grouping.
