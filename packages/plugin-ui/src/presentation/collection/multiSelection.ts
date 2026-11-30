@@ -334,7 +334,9 @@ export function reduceHappierListMultiSelection(
       const pruned = pruneState(state, visibleOrderedKeys, eligibleKeys, action.entityKeysByOccurrenceKey);
       return commit(state, {
         ...state,
-        isSelectionMode: pruned.selectedKeys.size > 0,
+        // An explicitly entered, still-empty selection survives inventory refreshes.
+        // Pruning the last selected entity continues to leave selection mode.
+        isSelectionMode: pruned.selectedKeys.size > 0 || (state.isSelectionMode && state.selectedKeys.size === 0),
         visibleOrderedKeys,
         entityKeysByOccurrenceKey: action.entityKeysByOccurrenceKey,
         eligibleKeys,

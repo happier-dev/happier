@@ -291,6 +291,10 @@ describe('List multi-selection capability', () => {
     expect(opened).toEqual([]);
     expect(mounted.container.querySelector('[data-testid="bulk-bar"]')).toBeNull();
 
+    // A focus/data refresh may publish the same inventory between Select and the first row press.
+    await mounted.rerender(<Harness withActionBar
+      onSelectedKeyChange={(key) => opened.push(key)} onItemPress={(key) => itemActions.push(key)}
+      items={[...entries]} />);
     await pressRow(mounted.container, 'Bravo');
     await pressRow(mounted.container, 'Delta');
 
