@@ -57,7 +57,7 @@ import {
   DeployOutcomeBanner,
   type DeploymentReviewHandle,
 } from './DeploymentEnvironmentDetail';
-import { useDeploymentTargetDeclarations, useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
+import { useDeploymentTargetDeclarations } from './DeploymentPlatformTargetSheet';
 import { StoreRegistryItemPicker } from '@/components/store/StoreKindPage';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
@@ -85,7 +85,7 @@ import { deploymentDataTargetOperands, selectDeploymentTargetRemovalChoicesV1 } 
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import { showDeploymentDispositionSheet } from './DeploymentDispositionSheet';
 import { managedDataTargets } from './managedData';
-import { readPlatformResourceName } from './platformTargetLink';
+import { readDeploymentPlatformTargets, readPlatformResourceName } from './platformTargetLink';
 import {
   showDeploymentRestoreSheet,
   type DeploymentRestoreChoice,
@@ -197,7 +197,6 @@ export function DeploymentDatabasePage(
   const machineName = (machineId: string) =>
     machineNames[machineId] ?? t('projects.deployments.aMachine');
   const dataLink = database && database.kind !== 'selfHosted' ? database.link : null;
-  const platformTitle = useDeploymentPlatformTargetTitles(lifetime, dataLink !== null);
   const targetDeclarations = useDeploymentTargetDeclarations(dataLink ? lifetime : null);
   // Unlink or delete a managed project through the same removal review and action owner as a runtime target.
   const disposition = useDeploymentEnvironmentDeletion({ environmentId: props.environmentId, lifetime,
@@ -280,7 +279,13 @@ export function DeploymentDatabasePage(
   // A managed database names its platform by the target's title (a runtime platform's, else its data target's);
   // its target kind is an identifier, never a name.
   const managedPlatform = dataLink?.targetLink.source.kind === 'plugin'
-    ? platformTitle(dataLink.targetLink.source) ?? managedTarget?.title ?? null : null;
+    && targetDeclarations.state.status === 'ready'
+    ? managedTarget?.title
+      ?? readDeploymentPlatformTargets(targetDeclarations.state.declarations)
+        .find(target => target.pluginId === dataLink.targetLink.source.contribution.pluginId
+          && target.targetId === dataLink.targetLink.source.contribution.localId)?.title
+      ?? null
+    : null;
   const managedResource = dataLink ? readPlatformResourceName(dataLink.content) : null;
   const title =
     database.kind === 'selfHosted'

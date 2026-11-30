@@ -81,6 +81,8 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
     });
     // Database facts and the Restore sheet share the same read while it is pending.
     const pendingBackupInventory = new Map<string, Promise<DeploymentBackupActionResultV1<'deployments.backups.inventory'>>>();
+    // Backup facts and the Schedule row share the same trigger read while it is pending.
+    const pendingBackupScheduleSets = new Map<string, Promise<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets']>>();
     function assertCurrent() {
         if (!lifetime.isCurrent()) throw Object.assign(new Error('action_account_scope_changed'), {
             code: 'action_account_scope_changed' as const,
@@ -110,12 +112,18 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             contentBodyVersion: environment.contentBodyVersion, patch, ...(previewWatcher === undefined ? {} : { previewWatcher }),
         }, operation));
     }
-    async function readBackupScheduleSets(environmentId: string) {
+    function readBackupScheduleSets(environmentId: string) {
         assertCurrent();
-        const result = WorkflowTriggerListResultV1Schema.parse(await execute('workflow.trigger.list', {
+        const pending = pendingBackupScheduleSets.get(environmentId);
+        if (pending) return pending;
+        const read = execute('workflow.trigger.list', {
             deploymentBackupEnvironment: { environmentId, serverId: lifetime.scope.serverId },
-        }));
-        return result.sets;
+        }).then(result => {
+            assertCurrent();
+            return WorkflowTriggerListResultV1Schema.parse(result).sets;
+        }).finally(() => pendingBackupScheduleSets.delete(environmentId));
+        pendingBackupScheduleSets.set(environmentId, read);
+        return read;
     }
     async function verifyDomainDraft(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation) {
         assertCurrent();

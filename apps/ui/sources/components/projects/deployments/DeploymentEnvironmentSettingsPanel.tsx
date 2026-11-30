@@ -719,9 +719,10 @@ function BackupRows(props: SectionProps) {
   const configured = backup && !('notNeeded' in backup) ? backup : null;
   const databases = props.onOpenDatabase
     ? props.detail.content.template?.data?.filter(data => props.deployedServices?.includes(data.service) !== false) ?? [] : [];
+  const presented = props.demand.mounted && props.demand.visible && props.demand.focused;
   const operationsHere = databases.length === 0;
   const factsInput = operationsHere && configured ? deploymentBackupTargetOperands(props.detail, configured) : null;
-  const backupFacts = useDeploymentBackupFacts(actions, factsInput, true);
+  const backupFacts = useDeploymentBackupFacts(actions, factsInput, presented);
   // Without a Database page these operations have no other home; one controller serves the action and the list.
   const backupOperations = useDeploymentBackupOperations({ detail: props.detail, configuration: configured,
     actions: manager && props.review ? actions : null, review: props.review ?? null, onSettled: backupFacts.reload });
@@ -800,7 +801,7 @@ function BackupRows(props: SectionProps) {
         machineName={props.machineName} testID={props.testID}
       />
       <DeploymentBackupScheduleRow detail={props.detail} configuration={backup} actions={actions} testID={props.testID}
-        drill={operationsHere} />
+        drill={operationsHere} presented={presented} />
       <DeploymentBackupRetentionRows
         key={`${backup.configRevision}:${props.detail.environment.revision}`}
         detail={props.detail} configuration={backup} label={retentionLabel(backup.retention)}

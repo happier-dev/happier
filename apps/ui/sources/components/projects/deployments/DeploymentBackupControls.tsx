@@ -932,9 +932,11 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
   actions: ActionsFactory | null;
   /** False where a Database page owns the restore drill (owner 2026-11-17). */
   drill: boolean;
+  presented?: boolean;
   testID: string;
 }>) {
   const { actions } = props;
+  const presented = props.presented ?? true;
   const [sets, setSets] = React.useState<Awaited<ReturnType<ActionsFactory['backupScheduleSets']>> | null>(null);
   const [failure, setFailure] = React.useState<Readonly<{ reason: string; code: string | null; detail: string | null }> | null>(null);
   const [adding, setAdding] = React.useState(false);
@@ -952,7 +954,7 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
   };
   const environmentId = props.detail.environment.id;
   React.useEffect(() => {
-    if (!actions) return;
+    if (!actions || !presented) return;
     let live = true;
     actions.backupScheduleSets({ environmentId }).then((next) => {
       if (live) { setSets(next); setFailure(null); }
@@ -960,7 +962,7 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
       if (live) { setSets(null); showFailure(error, 'read'); }
     });
     return () => { live = false; };
-  }, [actions, environmentId, reads]);
+  }, [actions, environmentId, presented, reads]);
   const turnOn = async () => {
     if (!actions || adding) return;
     setAdding(true);

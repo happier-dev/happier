@@ -3,11 +3,15 @@ import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storag
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { fetchMachineStoragePathCapacityViaAction } from '@/sync/domains/machines/storage/machineRpc';
+import { createAdvancedDebounce } from '@/utils/timing/debounce';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { Item } from '@/components/ui/lists/Item';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+
+/** Same pause as other typed Machine-backed reads (e.g. useProjectSourceAddress, 300 ms). */
+const TYPED_PATH_PAUSE_MS = 300;
 
 /** Observe the selected destination filesystem through the existing capacity Action. */
 export function useBackupPathCapacity(serverId: string, machineId: string | undefined, path: unknown,
@@ -20,17 +24,42 @@ export function useBackupPathCapacity(serverId: string, machineId: string | unde
   const [observation, setObservation] = React.useState<Readonly<{
     serverId: string; machineId: string; path: string; accountId: string; capacity: StoragePathCapacityV1;
   }> | null>(null);
-  React.useEffect(() => {
-    if (!enabled || !selectedPath || !machineId || !accountId || !lifetime?.isCurrent()) return;
+  const requestRef = React.useRef<AbortController | null>(null);
+  const readCapacity = React.useCallback((nextPath: string) => {
+    requestRef.current?.abort();
+    if (!enabled || !nextPath || !machineId || !accountId || !lifetime?.isCurrent()) {
+      requestRef.current = null;
+      return;
+    }
     const controller = new AbortController();
-    void fetchMachineStoragePathCapacityViaAction({ serverId, machineId, path: selectedPath,
+    requestRef.current = controller;
+    void fetchMachineStoragePathCapacityViaAction({ serverId, machineId, path: nextPath,
       expectedAccountId: accountId, signal: controller.signal }).then(result => {
-      if (controller.signal.aborted || !lifetime.isCurrent()) return;
-      setObservation({ serverId, machineId, path: selectedPath, accountId,
-        capacity: result.ok ? result.value : { status: 'unknown', path: selectedPath, reason: result.errorCode ?? result.reason } });
+      if (controller.signal.aborted || requestRef.current !== controller || !lifetime.isCurrent()) return;
+      requestRef.current = null;
+      setObservation({ serverId, machineId, path: nextPath, accountId,
+        capacity: result.ok ? result.value : { status: 'unknown', path: nextPath, reason: result.errorCode ?? result.reason } });
     });
-    return () => controller.abort();
-  }, [enabled, selectedPath, machineId, serverId, accountId, lifetime]);
+  }, [enabled, machineId, serverId, accountId, lifetime]);
+  // Keep initial mount and Machine/scope switches immediate (immediateCount: 1); debounce subsequent path edits.
+  const scheduledRead = React.useMemo(
+    () => createAdvancedDebounce<string>(readCapacity, { delay: TYPED_PATH_PAUSE_MS, immediateCount: 1 }),
+    [readCapacity],
+  );
+  React.useEffect(() => () => {
+    scheduledRead.cancel();
+    requestRef.current?.abort();
+    requestRef.current = null;
+  }, [scheduledRead]);
+  React.useEffect(() => {
+    if (!enabled || !selectedPath || !machineId || !accountId || !lifetime?.isCurrent()) {
+      scheduledRead.cancel();
+      requestRef.current?.abort();
+      requestRef.current = null;
+      return;
+    }
+    scheduledRead.debounced(selectedPath);
+  }, [enabled, selectedPath, machineId, accountId, lifetime, scheduledRead]);
   const capacity = enabled && observation?.serverId === serverId && observation.machineId === machineId
     && observation.path === selectedPath && observation.accountId === accountId ? observation.capacity : undefined;
   return { capacity, machineName };

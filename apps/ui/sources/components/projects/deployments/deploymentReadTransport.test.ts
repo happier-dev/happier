@@ -936,7 +936,7 @@ describe('deployment scoped read transport', () => {
             const requests = homes.requests.slice(start);
             expect(requests.filter(request => request.path.split('?')[0] === path)).toHaveLength(1);
             expect(requests.filter(request => request.path === '/v1/artifacts/read').map(request => request.input))
-                .toEqual([{ artifactIds: [environment.contentArtifactId] }, { artifactIds: [detached.contentArtifactId] }]);
+                .toEqual([{ artifactIds: [environment.contentArtifactId, detached.contentArtifactId] }]);
             expect(requests.some(request => /\/v1\/actions\/(action.invoke|deployments.data.size)/.test(request.path))).toBe(false);
 
             const missing = await transport.listDataServicePage(account.accountLifetime.scope,
@@ -1461,5 +1461,82 @@ describe('deployment scoped read transport', () => {
         expect(await transport.readEnvironment({ ...lifetime.scope, projectSourceId: 'source' }, 'environment',
             { signal: new AbortController().signal })).toMatchObject({ ok: false, failure: { code: 'action_account_scope_changed' } });
         expect(homes.requests.filter(request => request.path.startsWith('/v1/deployments'))).toHaveLength(0);
+    });
+
+    it('discovers Activity environments header-only without fetching or decrypting environment artifacts', async () => {
+        const serverId = await homes.addHome({ name: 'Activity header-only', serverUrl: 'https://activity-headers.test',
+            serverIdentityId: 'srv_activity_headers', accountId: 'account-owner', accountEncryptionMode: 'plain' });
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: 'srv_activity_headers' });
+        homes.answer(serverId, '/v1/deployments/environments', { body: {
+            ok: true, items: [environment], nextCursor: null, coverage: 'complete',
+        } });
+        homes.answer(serverId, `/v1/deployments/environments/${environment.id}/deployments`, { body: {
+            ok: true, items: [], nextCursor: null, coverage: 'complete',
+        } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { readDeploymentActivityPage } = await import('./deploymentActivityRead');
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const before = homes.requests.length;
+            const page = await readDeploymentActivityPage(account.accountLifetime, { limit: 10 }, [], {});
+            expect(page.items).toEqual([]);
+            const artifactReads = homes.requests.slice(before).filter(request => request.path.startsWith('/v1/artifacts'));
+            expect(artifactReads).toEqual([]);
+        } finally { account.dispose(); }
+    });
+
+    it('coalesces admitted collector Domain reads into one account.readArtifactContents call', async () => {
+        const serverId = await homes.addHome({ name: 'Coalesced collector Domains', serverUrl: 'https://coalesced-collector.test',
+            accountId: 'account-owner', accountEncryptionMode: 'plain' });
+        const app = { environmentId: 'environment', targetLinkId: 'link', deploymentId: 'collector-deployment',
+            controller: { machineId: 'controller', installationId: 'installed' } };
+        const machineId = 'collector-child';
+        const makeDomain = (id: string, installationId: string) => {
+            const content = { contentArtifactId: `private-${id}`, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            const placement = { serverId, accountId: 'account-owner', environmentId: app.environmentId,
+                targetLinkId: app.targetLinkId, domainId: id, machineId: app.controller.machineId,
+                installationId, actionOperationId: 'operation', requestId: 'request', nativeServer: 'private' };
+            return DeploymentDomainHeaderV1Schema.parse({ v: 1, id, environmentId: app.environmentId,
+                targetLinkId: app.targetLinkId, revision: 1, state: 'active', ...content, contentArtifactId: `summary-${id}`,
+                createdByAccountId: 'account-owner', createdAtMs: 1, updatedAtMs: 1, placements: [
+                    { placement, desired: true, listener: 'privateOrigin', content,
+                        telemetryCollector: { machineId, deploymentId: app.deploymentId } },
+                    { placement: { ...placement, nativeServer: 'https' }, desired: true, listener: 'public', content },
+                ] });
+        };
+        const domains = [makeDomain('first', 'installed'), makeDomain('other', 'replaced'), makeDomain('second', 'installed')];
+        const actionAccountContext = await import('@/sync/ops/actions/actionAccountContext');
+        const writer = await actionAccountContext.captureLazyActionAccountContext(serverId);
+        try {
+            for (const domain of domains) await writer.createArtifactDocument({ artifactId: `private-${domain.id}`,
+                header: { kind: 'deployment-domain.v1', title: domain.id },
+                body: JSON.stringify({ hostname: `${domain.id}.test`, target: { kind: 'telemetry' } }) });
+        } finally { writer.dispose(); }
+        homes.answer(serverId, `/v1/deployments/environments/${app.environmentId}/domains`, { body: {
+            ok: true, environmentId: app.environmentId, revision: 1, domains, nextCursor: null,
+        } });
+        const readBatchCalls: string[][] = [];
+        const originalCapture = actionAccountContext.captureLazyActionAccountContext;
+        const captureSpy = vi.spyOn(actionAccountContext, 'captureLazyActionAccountContext').mockImplementation(async (...args) => {
+            const ctx = await originalCapture(...args);
+            const originalRead = ctx.readArtifactContents;
+            return {
+                ...ctx,
+                readArtifactContents: (ids, opts) => {
+                    readBatchCalls.push([...ids]);
+                    return originalRead(ids, opts);
+                },
+            };
+        });
+        try {
+            const scope = { serverId, accountId: 'account-owner' };
+            const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+            const result = await createDeploymentReadTransport(lifetime).listPublicCollectorDomains(scope,
+                { serverId, machineId, app }, { signal: new AbortController().signal });
+            expect(result).toMatchObject({ ok: true, value: { items: [
+                { domainId: 'first', endpoint: 'https://first.test/' }, { domainId: 'second', endpoint: 'https://second.test/' },
+            ] } });
+            expect(readBatchCalls).toEqual([['private-first', 'private-second']]);
+        } finally { captureSpy.mockRestore(); }
     });
 });

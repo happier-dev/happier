@@ -2329,3 +2329,46 @@ it.each([true, false])('opens a header-only managed database through the Artifac
     }
   } finally { await screen.unmount(); controller.retire(); account.dispose(); }
 });
+
+it('subscribes to deployment target declarations once for a managed database page', async () => {
+  const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+  const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+  const pluginAvailability = await import('@/sync/domains/plugins/availability/projection');
+  const serverId = await homes.addHome({ name: 'Single declarations sub', serverUrl: 'https://single-decl-sub.test',
+    serverIdentityId: 'srv_single_decl_sub', accountId: 'owner', currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
+  const targetLink = createDeploymentTargetLinkHeaderV1({ id: 'managed-single-sub', role: 'data', targetKind: 'example-provider',
+    machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: 'com.example.database', localId: 'database' } } });
+  const detail = createDeploymentEnvironmentDetailV1({
+    environment: (({ runtimeTargetLinkId: _runtime, ...header }) => header)(createDeploymentEnvironmentHeaderV1({ serverId })),
+    targetLinks: [{ targetLink, content: { data: { engine: 'postgres', version: '17' } } }],
+  });
+  await account.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
+    header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });
+  await account.createArtifactDocument({ artifactId: targetLink.contentArtifactId,
+    header: { kind: 'deployment-target-link.v1', title: 'Customer database' }, body: JSON.stringify(detail.targetLinks[0]!.content) });
+  homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
+    body: { ok: true, environment: detail.environment, targetLinks: [targetLink] },
+  });
+  const originalReadAvailability = pluginAvailability.readPluginAccountAvailability;
+  const deploymentTargetCalls: unknown[] = [];
+  const readAvailabilitySpy = vi.spyOn(pluginAvailability, 'readPluginAccountAvailability').mockImplementation(scope => {
+    const reader = originalReadAvailability(scope);
+    return {
+      ...reader,
+      ensureCurrentAccountExecutionDeclarations: opts => {
+        if (opts?.family === 'deploymentTargets') deploymentTargetCalls.push(opts);
+        return reader.ensureCurrentAccountExecutionDeclarations(opts);
+      },
+    };
+  });
+  const controller = createDeploymentReadControllerV1({ scope: { serverId, accountId: 'owner', projectSourceId: detail.environment.projectSourceId },
+    transport: createDeploymentReadTransport(account.accountLifetime) });
+  const screen = await renderScreen(<DeploymentDatabasePage controller={controller} environmentId={detail.environment.id} database={targetLink.id}
+    demand={shown} phone={false} lifetime={account.accountLifetime} review={noReview} restore={null} setBindings={null} onBack={() => {}} onNavigate={() => {}} />);
+  try {
+    await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findAllByType(PageHeader).some(header => header.props.title === 'PostgreSQL 17')).toBe(true); });
+    expect(deploymentTargetCalls).toHaveLength(1);
+  } finally { readAvailabilitySpy.mockRestore(); await screen.unmount(); controller.retire(); account.dispose(); }
+});

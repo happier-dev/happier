@@ -123,4 +123,33 @@ describe('deployment Activity history read', () => {
         expect(source.listReceipts).toHaveBeenCalledTimes(kind === 'operation' ? 1 : 2);
         expect(page.nextCursor).toBeNull();
     });
+    it('starts machine operation reads in parallel with environment discovery and applies receipt and environment filters after both settle', async () => {
+        const source = owners();
+        let releaseEnvironments!: (page: { items: typeof environment[]; nextCursor: null }) => void;
+        const pendingEnvironments = new Promise<{ items: typeof environment[]; nextCursor: null }>(resolve => {
+            releaseEnvironments = resolve;
+        });
+        source.listEnvironments.mockImplementation(() => pendingEnvironments);
+        source.listOperations.mockResolvedValue({
+            items: [
+                { ...operation('operation-new', 40), actionId: 'deployments.deploy',
+                    domainRef: { kind: 'deployment', serverId: 'home', environmentId: environment.id, deploymentId: 'new' } },
+                { ...operation('other-env-op', 35), actionId: 'deployments.backups.run',
+                    domainRef: { kind: 'deployment', serverId: 'home', environmentId: 'other-env', deploymentId: 'x' } },
+                { ...operation('backup', 25), actionId: 'deployments.backups.run',
+                    domainRef: { kind: 'deployment', serverId: 'home', environmentId: environment.id, deploymentId: 'new' } },
+            ],
+            nextCursor: null,
+        });
+        const pending = readDeploymentActivityPageV1({
+            scope, owners: source, machineIds: ['machine-a'],
+            query: { limit: 10, environmentId: environment.id },
+        });
+        await Promise.resolve();
+        expect(source.listEnvironments).toHaveBeenCalledTimes(1);
+        expect(source.listOperations).toHaveBeenCalledTimes(1);
+        releaseEnvironments({ items: [environment], nextCursor: null });
+        const page = await pending;
+        expect(page.items.map(item => item.id)).toEqual(['receipt:new', 'operation:machine-a:backup', 'receipt:old']);
+    });
 });

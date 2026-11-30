@@ -1398,4 +1398,33 @@ describe('deployment UI Action callbacks', () => {
         expect(outcome).toMatchObject({ kind: 'refused', code: 'deployment_conflict', failure: { effectAttempted: attempted } });
         if (attempted) expect(outcome).toMatchObject({ failure: { details: { providerVariables } } });
     });
+
+    it('deduplicates concurrent backupScheduleSets and missedBackupSchedules reads into one workflow.trigger.list request', async () => {
+        const serverId = await homes.addHome({ name: 'Backup schedule dedupe', serverUrl: 'https://backup-schedule-dedupe.test',
+            serverIdentityId: `srv_${'b'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: `srv_${'b'.repeat(32)}` });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(serverId);
+        let queryCount = 0;
+        let releaseQuery!: () => void;
+        const held = new Promise<void>(resolve => { releaseQuery = resolve; });
+        homes.answer(serverId, 'POST /v3/automations/query', {
+            select: async () => {
+                queryCount++;
+                await held;
+                return { body: { automations: [], nextCursor: null } };
+            },
+        });
+        try {
+            const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
+            const first = actions.backupScheduleSets({ environmentId: environment.id });
+            const second = actions.missedBackupSchedules({ environmentId: environment.id });
+            await vi.waitFor(() => expect(queryCount).toBe(1));
+            releaseQuery();
+            const [sets, missed] = await Promise.all([first, second]);
+            expect(sets).toEqual([]);
+            expect(missed).toEqual([]);
+            expect(queryCount).toBe(1);
+        } finally { account.dispose(); }
+    });
 });

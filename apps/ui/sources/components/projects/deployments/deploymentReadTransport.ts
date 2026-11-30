@@ -93,14 +93,35 @@ async function openTargetLinks(account: LazyActionAccountContext,
     return { ok: true, value: rows };
 }
 
+type ReadArtifactContentResult = Awaited<ReturnType<LazyActionAccountContext['readArtifactContents']>>[number];
+
+function findSelectedDataTargetLink(
+    key: string,
+    links: readonly DeploymentTargetLinkChoiceV1['targetLink'][],
+): Readonly<{ target: DeploymentTargetLinkChoiceV1['targetLink']; detached: boolean }> | null {
+    const target = links.find(link => link.id === key && link.role === 'data' && link.source.kind === 'plugin');
+    if (!target) return null;
+    const detached = target.state === 'detached' || target.detachedAtMs !== undefined;
+    if (target.deletedAtMs !== undefined && !detached) return null;
+    return { target, detached };
+}
+
 async function readSelectedDatabase(account: LazyActionAccountContext, signal: AbortSignal, key: string,
     data: Extract<DeploymentSelectedDatabaseV1, { kind: 'selfHosted' }>['data'] | undefined,
-    links: readonly DeploymentTargetLinkChoiceV1['targetLink'][]): Promise<DeploymentReadResultV1<DeploymentSelectedDatabaseV1 | null>> {
+    links: readonly DeploymentTargetLinkChoiceV1['targetLink'][],
+    batchedTargetLink?: Readonly<{ targetLinkId: string; artifact: ReadArtifactContentResult | undefined }>):
+    Promise<DeploymentReadResultV1<DeploymentSelectedDatabaseV1 | null>> {
     if (data) return { ok: true, value: { kind: 'selfHosted', data } };
-    const target = links.find(link => link.id === key && link.role === 'data' && link.source.kind === 'plugin');
-    if (!target) return { ok: true, value: null };
-    const detached = target.state === 'detached' || target.detachedAtMs !== undefined;
-    if (target.deletedAtMs !== undefined && !detached) return { ok: true, value: null };
+    const matched = findSelectedDataTargetLink(key, links);
+    if (!matched) return { ok: true, value: null };
+    const { target, detached } = matched;
+    if (batchedTargetLink && batchedTargetLink.targetLinkId === target.id) {
+        const opened = readDeploymentTargetLinkArtifactV1(target,
+            batchedTargetLink.artifact?.status === 'fulfilled' ? batchedTargetLink.artifact.value : null);
+        if (!opened.ok) return failure(opened.error);
+        return { ok: true, value: { kind: detached ? 'detached' : 'managed',
+            link: { targetLink: target, title: opened.title, content: opened.content } } };
+    }
     const opened = await openTargetLinks(account, [target], signal);
     if (!opened.ok) return opened;
     const link = opened.value[0];
@@ -134,7 +155,12 @@ export type PublicCollectorDomainPage = Readonly<{
     nextCursor: string | null;
 }>;
 
+export type DeploymentEnvironmentHeaderPage = Readonly<Pick<EnvironmentPage, 'items' | 'nextCursor' | 'coverage'>>;
+
 type UiDeploymentReadTransport = Omit<DeploymentReadTransportV1, 'readEnvironment'> & Readonly<{
+    listEnvironmentHeaders: (scope: DeploymentReadScopeV1,
+        query: Omit<Parameters<DeploymentReadTransportV1['listEnvironments']>[1], 'includeDatabaseMoveCandidates'>,
+        options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<DeploymentEnvironmentHeaderPage>>;
     listPublicCollectorDomains: (scope: DeploymentReadScopeV1, input: Readonly<{
         serverId: string;
         machineId: string;
@@ -341,13 +367,22 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             let byId: Map<string, Awaited<ReturnType<LazyActionAccountContext['readArtifactContents']>>[number] | undefined>;
             let selectedMetadata: Extract<Awaited<ReturnType<typeof readEnvironmentMetadata>>, { ok: true }>['value'] | undefined;
             let selectedContent: Extract<ReturnType<typeof readDeploymentEnvironmentArtifactV1>, { ok: true }> | undefined;
+            let selectedDataTargetBatch: Readonly<{ targetLinkId: string; artifact: ReadArtifactContentResult | undefined }> | undefined;
             const { operationalFacts, ...pageQuery } = query;
             if (query.environmentId !== undefined) {
                 const metadata = await readEnvironmentMetadata(scope, query.environmentId, options);
                 if (!metadata.ok) return metadata;
                 selectedMetadata = metadata.value;
                 const environment = selectedMetadata.environment;
-                const [artifact] = await account.readArtifactContents([environment.contentArtifactId], { signal: options.signal });
+                const matchedDataTarget = query.database !== undefined
+                    ? findSelectedDataTargetLink(query.database, selectedMetadata.targetLinks) : null;
+                const artifactIds = matchedDataTarget
+                    ? [environment.contentArtifactId, matchedDataTarget.target.contentArtifactId]
+                    : [environment.contentArtifactId];
+                const [artifact, targetLinkArtifact] = await account.readArtifactContents(artifactIds, { signal: options.signal });
+                if (matchedDataTarget) {
+                    selectedDataTargetBatch = { targetLinkId: matchedDataTarget.target.id, artifact: targetLinkArtifact };
+                }
                 if (query.database !== undefined) {
                     const opened = readDeploymentEnvironmentArtifactV1(environment, artifact?.status === 'fulfilled' ? artifact.value : null);
                     if (!opened.ok) return failure(opened.error);
@@ -405,7 +440,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         const history = await readReceiptHeaders(environment.id, { limit: 1 }, options);
                         if (history.ok && history.value.items.length === 0 && history.value.nextCursor === null) declared = undefined;
                     }
-                    const result = await readSelectedDatabase(account, options.signal, query.database, declared, selectedMetadata.targetLinks);
+                    const result = await readSelectedDatabase(account, options.signal, query.database, declared,
+                        selectedMetadata.targetLinks, selectedDataTargetBatch);
                     if (!result.ok) return result;
                     const address = result.value;
                     const selectedLink = address && address.kind !== 'selfHosted' ? address.link : null;
@@ -551,16 +587,39 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const { environmentId, targetLinkId, deploymentId, controller } = app;
             const page = await readDomainHeaders(environmentId, cursor ? { cursor } : {}, options);
             if (!page.ok) return page;
-            // The selector admits each private-origin pointer before the Account reader batches it.
+            // The selector admits each private-origin pointer; coalesce admitted opens in one microtask
+            // so the canonical Account reader fetches them in a single batch.
+            type OpenedArtifactValue = Awaited<ReturnType<LazyActionAccountContext['readArtifactContent']>>;
+            let queued: Array<{ artifactId: string; resolve: (value: OpenedArtifactValue) => void; reject: (reason: unknown) => void }> = [];
+            let flushScheduled = false;
+            const openAdmittedArtifact = (artifactId: string, signal?: AbortSignal) => {
+                signal?.throwIfAborted();
+                return new Promise<OpenedArtifactValue>((resolve, reject) => {
+                    queued.push({ artifactId, resolve, reject });
+                    if (flushScheduled) return;
+                    flushScheduled = true;
+                    queueMicrotask(() => {
+                        flushScheduled = false;
+                        const batch = queued;
+                        queued = [];
+                        void readArtifactsByRow(batch.map(entry => entry.artifactId),
+                            ids => account.readArtifactContents(ids, { signal: options.signal })).then(results => {
+                            for (const [index, entry] of batch.entries()) {
+                                const result = results[index];
+                                if (result?.status === 'rejected') entry.reject(result.reason);
+                                else entry.resolve(result?.value ?? null);
+                            }
+                        }, error => {
+                            for (const entry of batch) entry.reject(error);
+                        });
+                    });
+                });
+            };
             const routes = await Promise.allSettled(page.value.domains.map(async domain => {
                 const route = await selectPublicTelemetryCollectorDomainV1({
                     serverId, environmentId, targetLinkId, domainId: domain.id, domain,
                     collector: { machineId, deploymentId, controller },
-                    open: async (artifactId, signal) => {
-                        const [result] = await account.readArtifactContents([artifactId], { signal });
-                        if (result?.status === 'rejected') throw result.reason;
-                        return result?.value ?? null;
-                    },
+                    open: openAdmittedArtifact,
                     signal: options.signal,
                 });
                 return route.kind === 'ready' ? { domainId: domain.id, endpoint: route.endpoint } : null;
@@ -801,6 +860,15 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         readReceipt,
     } satisfies DeploymentReadTransportV1;
     return { ...transport,
+        listEnvironmentHeaders: (scope, query, options) => query.environmentIds?.length === 0 || query.previewPullRequestIds?.length === 0
+            ? Promise.resolve({ ok: true, value: { items: [], nextCursor: null } })
+            : scoped(scope, options, async () => {
+                const metadata = await readEnvironmentPageMetadata(scope, query, options);
+                if (!metadata.ok) return metadata;
+                const page = metadata.value;
+                return { ok: true, value: { items: page.items, nextCursor: page.nextCursor,
+                    ...(page.coverage === undefined ? {} : { coverage: page.coverage }) } };
+            }),
         readEnvironmentTargetIdentity: (scope, environmentId, targetLinkId, options) => scoped(scope, options, async account => {
             const metadata = await readEnvironmentMetadata(scope, environmentId, options);
             if (!metadata.ok) return metadata;

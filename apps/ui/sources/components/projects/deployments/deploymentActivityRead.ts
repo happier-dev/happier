@@ -1,5 +1,5 @@
 import { readDeploymentActivityPageV1 } from '@happier-dev/deployments';
-import { DeploymentEnvironmentCollectionV1Schema, DeploymentReceiptHistoryV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentReceiptHistoryV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentActivityQueryV1 } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { listActionOperations } from '@/sync/ops/actionOperations';
@@ -26,9 +26,8 @@ export async function readDeploymentActivityPage(lifetime: ServerAccountScopeLif
         if (!lifetime.isCurrent()) throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
         const page = await readDeploymentActivityPageV1({ scope, query, machineIds, signal: controller.signal, owners: {
             async listEnvironments(cursor) {
-                const page = DeploymentEnvironmentCollectionV1Schema.parse(unwrap(await transport.listEnvironments(scope,
-                    { cursor, ...(query.environmentId ? { environmentIds: [query.environmentId] } : {}) }, readOptions)));
-                return { ...page, items: page.items.map(item => item.environment) };
+                return unwrap(await transport.listEnvironmentHeaders(scope,
+                    { cursor, ...(query.environmentId ? { environmentIds: [query.environmentId] } : {}) }, readOptions));
             },
             async listReceipts(environmentId, cursor, filters) {
                 return DeploymentReceiptHistoryV1Schema.parse(unwrap(await transport.listHistory(scope, environmentId,
