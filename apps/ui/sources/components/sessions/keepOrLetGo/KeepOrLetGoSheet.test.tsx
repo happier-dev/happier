@@ -1,0 +1,346 @@
+import 'fake-indexeddb/auto';
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
+import { loadLocalSettings } from '@/sync/domains/state/persistence';
+import { storage } from '@/sync/domains/state/storage';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+
+import { KeepOrLetGoSheet } from './KeepOrLetGoSheet';
+
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
+
+// The native recycler is the physical layout boundary; the list view's rows render through the real
+// renderItem, memoized by extraData like the real list.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
+});
+
+const DAY_MS = 86_400_000;
+let homeNumber = 0;
+const NOW = Date.now();
+const RULE = { retentionDays: 60, noticeDays: 7, floorAt: NOW - DAY_MS };
+
+type Request = Readonly<{ method: string; url: string }>;
+
+function sessionIds(count: number): string[] {
+    return Array.from({ length: count }, (_, index) => `leaving-${String(index).padStart(2, '0')}`);
+}
+
+function seedSessions(ids: readonly string[], metadataFor: (id: string) => Record<string, unknown> = () => ({})) {
+    const activity = NOW - (RULE.retentionDays - 3) * DAY_MS;
+    storage.getState().applySessions(ids.map((id) => createSessionFixture({
+        id,
+        serverId: getActiveServerSnapshot().serverId,
+        updatedAt: activity,
+        activeAt: activity,
+        metadata: {
+            ...createSessionFixture().metadata!,
+            summary: { text: `What ${id} last said`, updatedAt: activity },
+            ...metadataFor(id),
+        } as ReturnType<typeof createSessionFixture>['metadata'],
+    })));
+    return {
+        rule: RULE,
+        count: ids.length,
+        newestLeavesAt: activity + RULE.retentionDays * DAY_MS,
+        sessions: ids.map((id) => ({ id, leavesAt: activity + RULE.retentionDays * DAY_MS })),
+        nextCursor: null,
+    };
+}
+
+const flush = () => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
+/** The sheet sits under the app's auth provider, as every modal does; Open reads it to navigate. */
+function renderSheet(element: React.ReactElement) {
+    return renderScreen(element, {
+        wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>,
+    });
+}
+
+/** The sheet opens on the list; the card walk is one tab away. */
+async function showCards(screen: Awaited<ReturnType<typeof renderSheet>>) {
+    await act(async () => {
+        screen.pressByTestId('keep-stack-view:stack');
+    });
+    await flush();
+}
+
+describe('KeepOrLetGoSheet', () => {
+    let requests: Request[];
+    let leavingPayload: unknown;
+    let plansEnabled: boolean;
+    let pinResponse: (id: string) => Response;
+    let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+    let restoreActionLoader: (() => void) | undefined;
+
+    beforeEach(async () => {
+        resetLeavingSessionsResourceForTests();
+        resetServerFeaturesClientForTests();
+        storage.getState().applyLocalSettings({ leavingFootDismissals: {} });
+        requests = [];
+        plansEnabled = false;
+        pinResponse = (sessionId) => Response.json({ pin: { sessionId, sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } });
+        restoreActionLoader = await installRealActionExecutorModuleLoader();
+        connection = await restoreServerAccountForTest({
+            serverUrl: `https://keep-${++homeNumber}.example.test`, accountId: 'account-a',
+            request: async (input, init) => {
+                const url = String(input);
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+                if (!['/v1/features', '/v2/sessions/leaving'].includes(path) && !path.startsWith('/v2/session-organization/pins/')) return null;
+                const method = String(init?.method ?? 'GET').toUpperCase();
+                requests.push({ method, url });
+                if (url.includes('/v1/features')) {
+                    return new Response(JSON.stringify(createRootLayoutFeaturesResponse({
+                        features: { plans: { enabled: plansEnabled } },
+                    })), { status: 200, headers: { 'content-type': 'application/json' } });
+                }
+                if (url.includes('/v2/sessions/leaving')) return new Response(JSON.stringify(leavingPayload), { status: 200 });
+                if (url.includes('/v2/session-organization/pins/')) return pinResponse(decodeURIComponent(path.split('/').at(-1)!));
+                return null;
+            },
+        });
+        requests.length = 0;
+        storage.getState().clearSessionOrganizationForServer(getActiveServerSnapshot().serverId);
+    });
+
+    afterEach(async () => {
+        await standardCleanup();
+        await connection?.dispose();
+        restoreActionLoader?.();
+        resetLeavingSessionsResourceForTests();
+    });
+
+    const leavingReads = () => requests.filter((request) => request.url.includes('/v2/sessions/leaving')).length;
+    const serverWrites = () => requests.filter((request) => request.method !== 'GET' && request.method !== 'HEAD');
+
+    it('walks a developer preview batch from its own cards, reading and writing nothing on the server', async () => {
+        const onClose = vi.fn();
+        const preview = {
+            retentionDays: 60,
+            sessions: [
+                { id: 'preview-a', title: 'Fix the relay reconnect', subtitle: 'studio-mac · Last active Sep 2', leavesAt: NOW + 3 * DAY_MS },
+                { id: 'preview-b', title: 'Draft the 0.2 release notes', subtitle: null, leavesAt: NOW + 5 * DAY_MS },
+            ],
+        };
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={onClose} preview={preview} />);
+        await flush();
+        await showCards(screen);
+
+        expect(screen.getTextContent()).toContain('Fix the relay reconnect');
+        await act(async () => {
+            screen.pressByTestId('keep-stack-keep');
+        });
+        await flush();
+        await act(async () => {
+            screen.pressByTestId('keep-stack-let-go');
+        });
+        await flush();
+        expect(screen.findAll((node) => node.props.testID === 'keep-or-let-go-all-set').length).toBeGreaterThan(0);
+        expect(requests.filter((request) => !request.url.includes('/v1/features'))).toEqual([]);
+        expect(storage.getState().localSettings.leavingFootDismissals).toEqual({});
+    });
+
+    it('opens 40 leaving sessions with one list read and builds only the top two previews', async () => {
+        const ids = sessionIds(40);
+        leavingPayload = seedSessions(ids);
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+        await flush();
+        await showCards(screen);
+
+        expect(leavingReads()).toBe(1);
+        expect(screen.getTextContent()).toContain('Moving off Happier Cloud');
+        expect(screen.getTextContent()).not.toContain('Your local copies stay');
+        const previews = new Set(screen.findAll((node) => (
+            typeof node.props.testID === 'string' && node.props.testID.startsWith('keep-or-let-go-preview-')
+        )).map((node) => node.props.testID));
+        expect([...previews].sort()).toEqual([`keep-or-let-go-preview-${ids[0]}`, `keep-or-let-go-preview-${ids[1]}`]);
+        const cards = new Set(screen.findAll((node) => (
+            typeof node.props.testID === 'string' && node.props.testID.startsWith('keep-stack-card-')
+        )).map((node) => node.props.testID));
+        expect(cards.size).toBe(3);
+    });
+
+    it('lets go with no server write, keeps with one pin, and sums up without a machine claim', async () => {
+        const ids = sessionIds(2);
+        leavingPayload = seedSessions(ids);
+        const onClose = vi.fn();
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={onClose} />);
+        await flush();
+        await showCards(screen);
+        // The decision sits on the card it decides.
+        const front = screen.findByTestId(`keep-stack-card-${ids[0]}`)!;
+        expect(front.findAll((node) => node.props.testID === 'keep-stack-keep').length).toBeGreaterThan(0);
+        expect(front.findAll((node) => node.props.testID === 'keep-stack-let-go').length).toBeGreaterThan(0);
+
+        await act(async () => {
+            screen.pressByTestId('keep-stack-let-go');
+        });
+        await flush();
+        expect(serverWrites()).toEqual([]);
+        expect(storage.getState().sessions[ids[0]!]).toBeDefined();
+
+        await act(async () => {
+            screen.pressByTestId('keep-stack-keep');
+        });
+        await flush();
+        expect(serverWrites().map((request) => request.method)).toEqual(['PUT']);
+        expect(serverWrites()[0]!.url).toContain(`/pins/${ids[1]}`);
+
+        const summary = screen.getTextContent();
+        expect(summary).toContain('All set.');
+        expect(summary).toContain('1 kept in Cloud');
+        expect(summary).toContain('1 stays in your list under External');
+        expect(summary).not.toContain('Direct');
+        expect(summary).not.toMatch(/machine/i);
+
+        await act(async () => {
+            screen.pressByTestId('keep-or-let-go-done-primary');
+        });
+        expect(loadLocalSettings().leavingFootDismissals[getActiveServerSnapshot().serverId]?.leavingThrough)
+            .toBe((leavingPayload as { newestLeavesAt: number }).newestLeavesAt);
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(serverWrites()).toHaveLength(1);
+    });
+
+    it('returns the card with the limit when the pin is refused, offering Plus only where plans show', async () => {
+        const ids = sessionIds(3);
+        leavingPayload = seedSessions(ids);
+        pinResponse = () => new Response(JSON.stringify({ error: 'session-pin-limit-exceeded', limit: 37 }), { status: 409 });
+
+        for (const plans of [false, true]) {
+            plansEnabled = plans;
+            resetServerFeaturesClientForTests();
+            resetLeavingSessionsResourceForTests();
+            const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+            await flush();
+            await showCards(screen);
+            await act(async () => {
+                screen.pressByTestId('keep-stack-keep');
+            });
+            await flush();
+
+            expect(screen.findByTestId(`keep-stack-card-${ids[0]}`)).not.toBeNull();
+            expect(screen.findByTestId('keep-stack-refusal')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('37');
+            expect(screen.findByTestId('keep-stack-refusal-action') !== null).toBe(plans);
+            expect(storage.getState().sessionOrganizationPinsBySessionKey[
+                buildSessionOrganizationSessionKey(resolveServerProfileScopeIdForIdentifier(getActiveServerSnapshot().serverId), ids[0]!)
+            ]).toBeUndefined();
+            await screen.unmount();
+        }
+    });
+
+    it('names an inactive leaving session the list holds only as a row, without fetching it', async () => {
+        const ids = sessionIds(1);
+        leavingPayload = seedSessions(ids);
+        // An inactive session from the list page: the store keeps its row projection, not the full session.
+        const full = storage.getState().sessions[ids[0]!]!;
+        storage.getState().mergeSessionListRowsForServerScope(getActiveServerSnapshot().serverId, [buildSessionListRenderableFromSession(full)]);
+        storage.setState((state) => {
+            const sessions = { ...state.sessions };
+            delete sessions[ids[0]!];
+            return { sessions };
+        });
+
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+        await flush();
+
+        expect(screen.getTextContent()).toContain(`What ${ids[0]} last said`);
+        expect(screen.getTextContent()).not.toMatch(/\bunknown\b/i);
+    });
+
+    it("says where each leaving session's own copy stays, by whether its agent keeps one on the machine", async () => {
+        const ids = sessionIds(2);
+        leavingPayload = seedSessions(ids, (id) => (id === ids[0]
+            ? { flavor: 'claude', claudeSessionId: 'claude-session-1', host: 'studio-mac', machineId: 'machine-studio' }
+            : { flavor: 'gemini', host: 'studio-mac', machineId: 'machine-studio' }));
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+        await flush();
+
+        const row = (id: string) => screen.findByTestId(`keep-stack-row-${id}`)!.findAll((node) => typeof node.type === 'string')
+            .flatMap((node) => node.children.filter((child): child is string => typeof child === 'string')).join(' ');
+        expect(row(ids[0]!)).toContain('If the Agent log is still on studio-mac');
+        expect(row(ids[1]!)).toContain('no local copy');
+        expect(screen.getTextContent()).not.toContain('Direct');
+    });
+
+    it('opens a leaving session from its row and closes the sheet without writing anything', async () => {
+        const ids = sessionIds(2);
+        leavingPayload = seedSessions(ids);
+        const onClose = vi.fn();
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={onClose} />);
+        await flush();
+
+        await act(async () => {
+            screen.pressByTestId(`keep-stack-open-${ids[0]}`);
+        });
+        await flush();
+
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(serverWrites()).toEqual([]);
+    });
+
+    it('lists every leaving session at once, keeps any row with one pin, and lets the rest go on finish', async () => {
+        const ids = sessionIds(4);
+        leavingPayload = seedSessions(ids);
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+        await flush();
+
+        // The list is the first view: every leaving session at once.
+        for (const id of ids) expect(screen.findByTestId(`keep-stack-row-${id}`)).not.toBeNull();
+
+        await act(async () => {
+            screen.pressByTestId(`keep-stack-row-keep-${ids[2]}`);
+        });
+        await flush();
+        expect(serverWrites().map((request) => request.url)).toEqual([expect.stringContaining(`/pins/${ids[2]}`)]);
+
+        await act(async () => {
+            screen.pressByTestId('keep-stack-finish');
+        });
+        await flush();
+        const summary = screen.getTextContent();
+        expect(summary).toContain('1 kept in Cloud');
+        expect(summary).toContain('3 stay in your list under External');
+        expect(serverWrites()).toHaveLength(1);
+    });
+
+    it('explains the Open action in a preview instead of leaving for a session that does not exist', async () => {
+        const onClose = vi.fn();
+        const preview = {
+            retentionDays: 60,
+            sessions: [{ id: 'preview-a', title: 'Fix the relay reconnect', subtitle: null, leavesAt: NOW + 3 * DAY_MS }],
+        };
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={onClose} preview={preview} />);
+        await flush();
+
+        expect(screen.findByTestId('keep-stack-open-note-preview-a')).toBeNull();
+        await act(async () => {
+            screen.pressByTestId('keep-stack-open-preview-a');
+        });
+        await flush();
+
+        expect(screen.findByTestId('keep-stack-open-note-preview-a')).not.toBeNull();
+        expect(onClose).not.toHaveBeenCalled();
+    });
+});

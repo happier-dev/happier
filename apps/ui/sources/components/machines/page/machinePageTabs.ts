@@ -84,13 +84,13 @@ function parseGuardParams(raw: Readonly<Record<string, string | undefined>>): Ma
     return raw.page === 'activity' ? { id: 'guard', page: 'activity' } : GUARD_PARAMS;
 }
 
-const STORAGE_PAGES = new Set(['worktrees', 'suggestions', 'protected'] as const);
+const STORAGE_PAGES = ['worktrees', 'suggestions', 'protected', 'agentSessions'] as const;
 
 /** Storage's own params (plan 40 §4.11); anything unknown reads as the Happier view. */
 export function parseStorageParams(raw: Readonly<Record<string, string | undefined>>): MachinePageTabParams {
     const categoryId = HappierStorageCategoryIdV1Schema.safeParse(raw.categoryId);
     if (raw.page === 'category' && categoryId.success) return { id: 'storage', page: 'category', categoryId: categoryId.data };
-    const page = STORAGE_PAGES.has(raw.page as 'worktrees') ? raw.page as 'worktrees' | 'suggestions' | 'protected' : undefined;
+    const page = STORAGE_PAGES.find(page => page === raw.page);
     if (page) return { id: 'storage', page };
     if (raw.view === 'disk') {
         return { id: 'storage', view: 'disk', ...(raw.nodeId ? { nodeId: raw.nodeId } : {}),

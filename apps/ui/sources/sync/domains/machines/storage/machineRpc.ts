@@ -16,7 +16,7 @@ import {
     MachineStorageDockerPruneResultV1Schema, type MachineStorageDockerPruneInputV1,
 } from '@happier-dev/protocol/storage/storageV1';
 import { MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
-import type { MachineStorageActionId } from '@happier-dev/protocol/actions/specs/storage';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createRpcCallError, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -30,7 +30,7 @@ export type MachineStorageReadInput = MachineStorageKey & Readonly<{
 }>;
 export type MachineStorageCategoryInput = MachineStorageReadInput & Readonly<{ categoryId: HappierStorageCategoryIdV1; cursor?: string }>;
 export type MachineStorageRefreshInput = MachineStorageReadInput & Readonly<{ categoryId?: HappierStorageCategoryIdV1 }>;
-export type MachineStorageWatchInput = MachineStorageReadInput & Readonly<{ sinceRevision?: number }>;
+export type MachineStorageWatchInput = MachineStorageReadInput & Readonly<{ sinceRevision?: number; agentSessions?: true }>;
 type ScopedInput<T> = MachineStorageReadInput & Omit<T, 'machineId' | 'serverId'>;
 export type MachineStoragePileSetInput = ScopedInput<MachineStoragePileSetInputV1>;
 export type MachineStorageScanInput = ScopedInput<MachineStorageScanGetInputV1>;
@@ -120,7 +120,7 @@ async function result<T>(input: MachineStorageReadInput, request: () => Promise<
 }
 
 const actionExecute = createFrontDoorActionExecute();
-async function execute(input: MachineStorageReadInput & Readonly<{ reviewedByPerson?: boolean }>, actionId: MachineStorageActionId, extra: Readonly<Record<string, unknown>> = {}): Promise<unknown> {
+async function execute(input: MachineStorageReadInput & Readonly<{ reviewedByPerson?: boolean }>, actionId: ActionId, extra: Readonly<Record<string, unknown>> = {}): Promise<unknown> {
     const outcome = await (input.reviewedByPerson ? actionExecute.confirmed : actionExecute)(actionId, {
         machineId: input.machineId, ...(input.serverId ? { serverId: input.serverId } : {}), ...extra,
     }, { surface: 'ui', ...(input.serverId ? { serverId: input.serverId } : {}),
@@ -128,6 +128,15 @@ async function execute(input: MachineStorageReadInput & Readonly<{ reviewedByPer
     if (!outcome.ok) throw createRpcCallError({ error: outcome.error, errorCode: outcome.errorCode,
         failureCause: outcome.failureCause, details: outcome.details });
     return outcome.result;
+}
+
+export function requestMachineStorageAction<T>(
+    input: MachineStorageReadInput & Readonly<{ reviewedByPerson?: boolean }>,
+    actionId: ActionId,
+    extra: Readonly<Record<string, unknown>>,
+    schema: { safeParse: (raw: unknown) => { success: true; data: T } | { success: false } },
+): Promise<MachineStorageResult<T>> {
+    return result(input, () => execute(input, actionId, extra), raw => schema.safeParse(raw));
 }
 
 export function fetchMachineStorageSummaryViaAction(input: MachineStorageReadInput): Promise<MachineStorageResult<HappierStorageSummaryV1>> {
@@ -206,7 +215,8 @@ export function removeMachineStorageProtectedFolderViaAction(input: ScopedInput<
 }
 export function watchMachineStorageViaMachineRpc(input: MachineStorageWatchInput): Promise<MachineStorageResult<MachineStorageWatchResultV1>> {
     const payload = MachineStorageWatchInputV1Schema.parse({ machineId: input.machineId,
-        ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.sinceRevision === undefined ? {} : { sinceRevision: input.sinceRevision }) });
+        ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.sinceRevision === undefined ? {} : { sinceRevision: input.sinceRevision }),
+        ...(input.agentSessions ? { agentSessions: true } : {}) });
     return result(input, () => machineRpcWithServerScope({ machineId: input.machineId, serverId: input.serverId,
         ...(input.expectedAccountId ? { accountId: input.expectedAccountId } : {}), method: RPC_METHODS.DAEMON_STORAGE_WATCH,
         payload, ...(input.signal ? { signal: input.signal } : {}) }), raw => MachineStorageWatchResultV1Schema.safeParse(raw));

@@ -1437,6 +1437,47 @@ function plural({
 
 
 export const zhHans: TranslationStructure = {
+    keepOrLetGo: {
+        footLeavingTitle: ({ count }: { count: number }) => `${count} 个会话即将离开`,
+        footLeavingDetail: ({ date }: { date: string }) => `${date} 起离开云端`,
+        review: '查看',
+        dismiss: '隐藏',
+        learnMore: '了解更多',
+        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `从 ${date} 起，${serverName} 会在会话最后一次活动后保留 ${days} 天。更早的会话会离开云端，并保留在你的列表中。`,
+        rowLeaves: ({ date }: { date: string }) => `${date} 离开`,
+        rowLeavingNow: '即将离开',
+        sheetTitle: "即将离开 Happier Cloud",
+        sheetSubtitle: "这些会话即将离开 Happier Cloud，并保留在列表的「外部」中。固定你想继续同步的会话。",
+        cardLastActive: ({ date }: { date: string }) => `最后活动于 ${date}`,
+        keep: '保留',
+        letGo: '放手',
+        keepHint: '置顶此会话，让它留在 Happier Cloud。',
+        letGoHint: "现在不会有任何变化。它会在到期日离开 Happier Cloud，并保留在你的列表中。",
+        swipeHint: '向右滑动保留，向左滑动放手。',
+        getPlus: '获取 Plus',
+        loadFailed: '无法加载即将离开的会话。',
+        allSetTitle: '完成。',
+        allSetSummary: ({ kept, letGo, date }: { kept: number; letGo: number; date: string; sameDay: boolean }) => {
+            const keptPart = `${kept} 个保留在云端`;
+            if (letGo === 0) return keptPart;
+            const letGoPart = `${letGo} 个会话将在 ${date} 前离开 Happier Cloud，并留在「外部」列表中。`;
+            return kept === 0 ? letGoPart : `${keptPart} · ${letGoPart}`;
+        },
+        open: '打开',
+        openA11y: ({ title }: { title: string }) => `打开 ${title}`,
+        openPreviewNote: '打开真实的会话',
+        viewCards: '卡片',
+        viewList: '列表',
+        kept: '已保留',
+        letRestGo: ({ count }: { count: number }) => `放手其余 ${count} 个`,
+        leavesStaysOnMachine: ({ date, machine }: { date: string; machine: string }) => `${date} 离开云端 · 如果代理日志仍在 ${machine} 上，你可以在那里阅读。`,
+        leavesStaysOnYourMachine: ({ date }: { date: string }) => `${date} 离开云端 · 如果代理日志仍在你的设备上，你可以在那里阅读。`,
+        leavesNoLocalCopy: ({ date }: { date: string }) => `${date} 离开云端 · 没有本地副本，置顶即可保留`,
+        leavesStaysInList: ({ date }: { date: string }) => `${date} 离开云端 · 仍在你的列表中`,
+        keepInCloud: "保留在云端",
+        keptInCloud: "已在云端",
+        leavingSessionsCount: ({ count }: { count: number }) => `${count} 个会话即将离开 Happier Cloud`,
+    },
   collectionColumns: {
     title: "列",
     alwaysFirst: "始终第一",

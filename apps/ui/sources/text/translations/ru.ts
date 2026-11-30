@@ -1451,6 +1451,47 @@ function plural({
  * Must match the exact structure of the English translations
  */
 export const ru: TranslationStructure = {
+    keepOrLetGo: {
+        footLeavingTitle: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'сессия уходит', few: 'сессии уходят', many: 'сессий уходят' })}`,
+        footLeavingDetail: ({ date }: { date: string }) => `из облака с ${date}`,
+        review: 'Просмотреть',
+        dismiss: 'Скрыть',
+        learnMore: 'Подробнее',
+        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `С ${date} ${serverName} хранит сессии ${days} ${plural({ count: days, one: 'день', few: 'дня', many: 'дней' })} после последней активности. Более старые покидают облако и остаются в вашем списке.`,
+        rowLeaves: ({ date }: { date: string }) => `Уходит ${date}`,
+        rowLeavingNow: 'Уходит сейчас',
+        sheetTitle: "Переезд из Happier Cloud",
+        sheetSubtitle: "Эти сеансы скоро покинут Happier Cloud и останутся в разделе «Внешние». Закрепите те, которые хотите продолжать синхронизировать.",
+        cardLastActive: ({ date }: { date: string }) => `последняя активность ${date}`,
+        keep: 'Оставить',
+        letGo: 'Отпустить',
+        keepHint: 'Закрепляет сессию, чтобы она осталась в Happier Cloud.',
+        letGoHint: "Сейчас ничего не меняется. В свой срок сессия покинет Happier Cloud и останется в вашем списке.",
+        swipeHint: 'Смахните вправо, чтобы оставить, влево — чтобы отпустить.',
+        getPlus: 'Перейти на Plus',
+        loadFailed: 'Не удалось загрузить уходящие сессии.',
+        allSetTitle: 'Готово.',
+        allSetSummary: ({ kept, letGo, date }: { kept: number; letGo: number; date: string; sameDay: boolean }) => {
+            const keptPart = `В облаке: ${kept}`;
+            if (letGo === 0) return keptPart;
+            const letGoPart = `${letGo} останутся в разделе «Внешние» и покинут Happier Cloud не позднее ${date}.`;
+            return kept === 0 ? letGoPart : `${keptPart} · ${letGoPart}`;
+        },
+        open: 'Открыть',
+        openA11y: ({ title }: { title: string }) => `Открыть ${title}`,
+        openPreviewNote: 'Открывает настоящий сеанс',
+        viewCards: 'Карточки',
+        viewList: 'Список',
+        kept: 'Оставлен',
+        letRestGo: ({ count }: { count: number }) => `Отпустить остальные (${count})`,
+        leavesStaysOnMachine: ({ date, machine }: { date: string; machine: string }) => `Покидает Happier Cloud ${date} · Если журнал агента ещё есть на ${machine}, его можно прочитать там.`,
+        leavesStaysOnYourMachine: ({ date }: { date: string }) => `Покидает Happier Cloud ${date} · Если журнал агента ещё есть на вашем компьютере, его можно прочитать там.`,
+        leavesNoLocalCopy: ({ date }: { date: string }) => `Покинет облако ${date} · нет локальной копии — закрепите, чтобы сохранить`,
+        leavesStaysInList: ({ date }: { date: string }) => `Покинет облако ${date} · останется в вашем списке`,
+        keepInCloud: "Оставить в облаке",
+        keptInCloud: "В облаке",
+        leavingSessionsCount: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'сессия покидает', few: 'сессии покидают', many: 'сессий покидают' })} Happier Cloud`,
+    },
   collectionColumns: {
     title: "Столбцы",
     alwaysFirst: "Всегда первый",

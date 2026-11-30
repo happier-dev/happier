@@ -1386,6 +1386,47 @@ function plural({
  * Must match the exact structure of the English translations
  */
 export const fr: TranslationStructure = {
+    keepOrLetGo: {
+        footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 session sur le départ' : `${count} sessions sur le départ`),
+        footLeavingDetail: ({ date }: { date: string }) => `du cloud à partir du ${date}`,
+        review: 'Examiner',
+        dismiss: 'Masquer',
+        learnMore: 'En savoir plus',
+        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `À partir du ${date}, ${serverName} conserve les sessions ${days} jours après leur dernière activité. Les plus anciennes quittent le cloud et restent dans ta liste.`,
+        rowLeaves: ({ date }: { date: string }) => `Part le ${date}`,
+        rowLeavingNow: 'Départ imminent',
+        sheetTitle: "Départ de Happier Cloud",
+        sheetSubtitle: "Ces sessions quitteront bientôt Happier Cloud et resteront dans votre liste sous Externes. Épinglez celles que vous voulez garder synchronisées.",
+        cardLastActive: ({ date }: { date: string }) => `dernière activité le ${date}`,
+        keep: 'Garder',
+        letGo: 'Laisser partir',
+        keepHint: "Épingle cette session pour qu'elle reste sur Happier Cloud.",
+        letGoHint: "Rien ne change maintenant. Elle quittera Happier Cloud à sa date et restera dans ta liste.",
+        swipeHint: 'Glisse à droite pour garder, à gauche pour laisser partir.',
+        getPlus: 'Passer à Plus',
+        loadFailed: 'Impossible de charger les sessions sur le départ.',
+        allSetTitle: "C'est fait.",
+        allSetSummary: ({ kept, letGo, date }: { kept: number; letGo: number; date: string; sameDay: boolean }) => {
+            const keptPart = `${kept} ${kept === 1 ? 'gardée' : 'gardées'} dans le Cloud`;
+            if (letGo === 0) return keptPart;
+            const letGoPart = `${letGo} restent sous Externes et quittent Happier Cloud au plus tard le ${date}.`;
+            return kept === 0 ? letGoPart : `${keptPart} · ${letGoPart}`;
+        },
+        open: 'Ouvrir',
+        openA11y: ({ title }: { title: string }) => `Ouvrir ${title}`,
+        openPreviewNote: 'Ouvre la vraie session',
+        viewCards: 'Cartes',
+        viewList: 'Liste',
+        kept: 'Gardée',
+        letRestGo: ({ count }: { count: number }) => `Laisser partir les ${count} autres`,
+        leavesStaysOnMachine: ({ date, machine }: { date: string; machine: string }) => `Quitte Happier Cloud le ${date} · Si le journal de l’agent est encore sur ${machine}, vous pouvez le lire là-bas.`,
+        leavesStaysOnYourMachine: ({ date }: { date: string }) => `Quitte Happier Cloud le ${date} · Si le journal de l’agent est encore sur votre machine, vous pouvez le lire là-bas.`,
+        leavesNoLocalCopy: ({ date }: { date: string }) => `Quitte le Cloud le ${date} · aucune copie locale — épingle-la pour la garder`,
+        leavesStaysInList: ({ date }: { date: string }) => `Quitte le Cloud le ${date} · reste dans ta liste`,
+        keepInCloud: "Garder dans le Cloud",
+        keptInCloud: "Dans le Cloud",
+        leavingSessionsCount: ({ count }: { count: number }) => (count === 1 ? '1 session quitte Happier Cloud' : `${count} sessions quittent Happier Cloud`),
+    },
   collectionColumns: {
     title: "Colonnes",
     alwaysFirst: "Toujours en premier",

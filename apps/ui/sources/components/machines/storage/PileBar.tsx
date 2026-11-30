@@ -19,6 +19,7 @@ import { describeStoragePileReceiptNote, type StoragePileBar } from './storagePi
 
 export type PileBarActions = Readonly<{
   onClear?: () => void;
+  keepAction?: Readonly<{ label: string; onPress: () => void }>;
   onReview?: () => void;
   onUndo?: () => unknown;
   onEmptyNow?: () => unknown;
@@ -118,6 +119,10 @@ export const PileBar = React.memo(function PileBar(
             : '';
   const actions = (
     <View style={styles.actions}>
+      {bar.kind === 'ready' && props.keepAction ? (
+        <RoundButton testID="machine-storage-pile-keep" size="small" display="inverted"
+          title={props.keepAction.label} onPress={props.keepAction.onPress} />
+      ) : null}
       {bar.kind === 'ready' && props.onClear && !props.compact ? (
         <RoundButton
           testID="machine-storage-pile-clear"

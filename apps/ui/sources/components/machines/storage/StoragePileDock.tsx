@@ -30,6 +30,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
     /** The view's own words for a holding pile ("The pile stays with you while you look around."). */
     readyNote?: string;
     readOnly?: boolean;
+    keepAction?: Readonly<{ label: string; onPress: () => void }>;
     /** `card`: the last row of a widget or card instead of floating over the page. */
     placement?: 'page' | 'card';
     /** On the Trash page the page itself says what is in the Trash: the dock keeps only the pile. */
@@ -115,6 +116,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
       note={note}
       compact={props.compact}
       placement={props.placement}
+      keepAction={props.keepAction}
       onClear={() => {
         void set({ clear: true }).then(showStoragePileWriteFailure);
       }}

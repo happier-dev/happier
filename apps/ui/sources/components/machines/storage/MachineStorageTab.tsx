@@ -26,17 +26,21 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
 import { useMachineStorageItems } from '@/sync/domains/machines/storage/useMachineStorageItems';
 import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachineStorageScan';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
-import { useMachineField } from '@/sync/store/hooks';
+import { useAgentSessionsStorageDemand } from '@/sync/domains/machines/storage/useMachineStorage';
+import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getVersionSupportState } from '@/utils/system/versionUtils';
 
 import { StorageBreakdown } from './StorageBreakdown';
+import { StorageAgentSessionsBlock } from './StorageAgentSessionsBlock';
+import { StorageAgentSessionsPage } from './StorageAgentSessionsPage';
 import { StorageCategoryPage } from './StorageCategoryPage';
 import { StorageDockerCleanup } from './StorageDockerCleanup';
 import { useStorageCollect } from './StorageCollectToggle';
@@ -94,9 +98,11 @@ export const MachineStorageTab = React.memo(function MachineStorageTab(
   const openCategory = React.useCallback(
     (categoryId: HappierStorageCategoryIdV1) => {
       setParams(
-        categoryId === 'worktrees'
-          ? { id: 'storage', page: 'worktrees' }
-          : { id: 'storage', page: 'category', categoryId },
+        categoryId === 'agentSessions'
+          ? { id: 'storage', page: 'agentSessions' }
+          : categoryId === 'worktrees'
+            ? { id: 'storage', page: 'worktrees' }
+            : { id: 'storage', page: 'category', categoryId },
       );
     },
     [setParams],
@@ -107,6 +113,7 @@ export const MachineStorageTab = React.memo(function MachineStorageTab(
   );
   // A read the owner could not finish names its remedy: admin access, set in the Security tab by whoever manages the Machine.
   const { recipient } = useMachineTabFacts(props.serverId, props.machineId);
+  const managesLocalHistory = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
   const openAdminAccess = React.useCallback(
     () => setParams({ id: 'security' }),
     [setParams],
@@ -118,7 +125,11 @@ export const MachineStorageTab = React.memo(function MachineStorageTab(
     onBack: back,
     onOpenAdminAccess: recipient ? undefined : openAdminAccess,
   };
-  if (params.page === 'category' && params.categoryId)
+  const agentSessions = params.page === 'agentSessions' || (params.page === 'category' && params.categoryId === 'agentSessions');
+  const localHistoryShown = agentSessions || (!params.page && !params.prepare && params.view !== 'disk');
+  useAgentSessionsStorageDemand({ machineId: props.machineId, serverId: props.serverId, enabled: managesLocalHistory && localHistoryShown });
+  if (agentSessions && managesLocalHistory) return <StorageAgentSessionsPage {...page} />;
+  if (!agentSessions && params.page === 'category' && params.categoryId)
     return <StorageCategoryPage {...page} categoryId={params.categoryId} />;
   if (params.page === 'worktrees') return <StorageWorktreesPage {...page} />;
   if (params.page === 'suggestions')
@@ -495,6 +506,11 @@ function StorageHappierView(
             cleanupHidden={props.policyUnavailable}
             onOpenCategory={props.onOpenCategory}
           />
+          {!lowDisk && props.summary.agentSessionsAvailable ? (
+            <StorageAgentSessionsBlock serverId={props.serverId} machineId={props.machineId}
+              revision={props.summary.itemsRevision ?? props.summary.revision}
+              onOpen={() => props.onOpenCategory('agentSessions')} />
+          ) : null}
           {props.summary.docker && !props.policyUnavailable ? (
             <StorageDockerCleanup
               serverId={props.serverId}

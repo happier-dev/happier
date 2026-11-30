@@ -161,7 +161,7 @@ function applyPatch(policy: MachineResourcesPolicyV1, patch: MachineResourcesPol
     };
 }
 
-function SwitchRuleRow(props: Readonly<{
+export function SwitchRuleRow(props: Readonly<{
     testID: string;
     title: string;
     subtitle: string;

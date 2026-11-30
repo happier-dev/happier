@@ -25380,7 +25380,50 @@ const enOrganizationPolicy = {
     guide: "Policy guide",
   };
 
+const enKeepOrLetGo = {
+        footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 session leaving' : `${count} sessions leaving`),
+        footLeavingDetail: ({ date }: { date: string }) => `the cloud from ${date}`,
+        review: 'Review',
+        dismiss: 'Dismiss',
+        learnMore: 'Learn more',
+        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `From ${date}, ${serverName} keeps sessions for ${days} days after their last activity. Older ones move off the cloud and stay in your list.`,
+        rowLeaves: ({ date }: { date: string }) => `Leaves ${date}`,
+        rowLeavingNow: 'Leaving now',
+        sheetTitle: "Moving off Happier Cloud",
+        sheetSubtitle: "These sessions leave Happier Cloud soon and stay in your list under External. Pin any you want to keep synced across devices.",
+        cardLastActive: ({ date }: { date: string }) => `last active ${date}`,
+        keep: 'Keep',
+        letGo: 'Let go',
+        keepHint: 'Pins this session so it stays on Happier Cloud.',
+        letGoHint: "Nothing changes now. On its date it leaves Happier Cloud and stays in your list.",
+        swipeHint: 'Swipe right to keep, left to let go.',
+        getPlus: 'Get Plus',
+        loadFailed: "Couldn't load the sessions that are leaving.",
+        allSetTitle: 'All set.',
+        allSetSummary: ({ kept, letGo, date, sameDay }: { kept: number; letGo: number; date: string; sameDay: boolean }) => {
+            const keptPart = `${kept} kept in Cloud`;
+            if (letGo === 0) return keptPart;
+            const letGoPart = `${letGo} ${letGo === 1 ? 'stays' : 'stay'} in your list under External, leaving Happier Cloud ${sameDay ? 'on' : 'by'} ${date}.`;
+            return kept === 0 ? letGoPart : `${keptPart} · ${letGoPart}`;
+        },
+        open: 'Open',
+        openA11y: ({ title }: { title: string }) => `Open ${title}`,
+        openPreviewNote: 'Opens the real session',
+        viewCards: 'Cards',
+        viewList: 'List',
+        kept: 'Kept',
+        letRestGo: ({ count }: { count: number }) => `Let the other ${count} go`,
+        leavesStaysOnMachine: ({ date, machine }: { date: string; machine: string }) => `Leaves Cloud on ${date} · If the Agent log is still on ${machine}, you can read it there.`,
+        leavesStaysOnYourMachine: ({ date }: { date: string }) => `Leaves Cloud on ${date} · If the Agent log is still on your machine, you can read it there.`,
+        leavesNoLocalCopy: ({ date }: { date: string }) => `Leaves Cloud on ${date} · no local copy — pin to keep`,
+        leavesStaysInList: ({ date }: { date: string }) => `Leaves Cloud on ${date} · stays in your list`,
+        keepInCloud: "Keep in Cloud",
+        keptInCloud: "Kept in Cloud",
+        leavingSessionsCount: ({ count }: { count: number }) => (count === 1 ? '1 session is leaving Happier Cloud' : `${count} sessions are leaving Happier Cloud`),
+    };
+
 export const en: TranslationStructure = {
+    keepOrLetGo: enKeepOrLetGo,
   collectionColumns: {
     title: "Columns",
     alwaysFirst: "Always first",
@@ -26593,7 +26636,7 @@ type EnglishNamespaces32 = TranslationOverlay<
   typeof sideQuestion
 >;
 
-export type TranslationsEn = EnglishNamespaces32 & Readonly<{ botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }>;
+export type TranslationsEn = EnglishNamespaces32 & Readonly<{ botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }> & Readonly<{ keepOrLetGo: typeof enKeepOrLetGo }>;
 
 // Shape contract for all locales: enforce identical key structure without requiring English literal
 // string values. Keep function parameters and widen string results for localization.

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { PileApplyResultV1 } from '@happier-dev/protocol/storage/storageV1';
 import { machineStorageStore, type MachineStorageReceipt } from './machineStorageStore';
 import { useMachineStorageTarget, type MachineStorageHookInput } from './useMachineStorage';
 import type { MachineStorageApplyItem, MachineStorageCheckInput, MachineStorageReadInput, MachineStorageTrashEmptyInput, MachineStorageTrashRestoreInput } from './machineRpc';
@@ -25,6 +26,7 @@ export function useMachineStorageCleanup(input: MachineStorageHookInput) {
         putBackBeside: (entryId: string) => machineStorageStore.restoreTrashBeside({ ...key, entryId }),
         check: (refs: Without<MachineStorageCheckInput>['refs']) => machineStorageStore.checkPile({ ...key, refs }),
         apply: (mode: 'trash' | 'delete', items: readonly MachineStorageApplyItem[]) => machineStorageStore.applyPile({ ...key, mode, items }),
+        acceptTrashMove: (result: PileApplyResultV1) => machineStorageStore.acceptTrashMove(key, result),
         undo: () => machineStorageStore.undoReceipt(key),
         emptyNow: () => machineStorageStore.emptyReceipt(key),
         dismiss: () => machineStorageStore.dismissReceipt(key),

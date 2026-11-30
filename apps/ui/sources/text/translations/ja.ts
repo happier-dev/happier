@@ -1421,6 +1421,47 @@ const settingsSessionHandoffTranslationExtensions = {
 
 
 export const ja: TranslationStructure = {
+    keepOrLetGo: {
+        footLeavingTitle: ({ count }: { count: number }) => `${count} 件のセッションがクラウドを離れます`,
+        footLeavingDetail: ({ date }: { date: string }) => `${date} から`,
+        review: '確認',
+        dismiss: '閉じる',
+        learnMore: '詳細',
+        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `${date} から、${serverName} はセッションを最後のアクティビティから ${days} 日間保持します。それより古いセッションはクラウドを離れ、リストに残ります。`,
+        rowLeaves: ({ date }: { date: string }) => `${date} に離れます`,
+        rowLeavingNow: 'まもなく離れます',
+        sheetTitle: "Happier Cloud からの移動",
+        sheetSubtitle: "これらのセッションはまもなく Happier Cloud から離れ、一覧の「外部」に残ります。同期を続けたいセッションはピン留めしてください。",
+        cardLastActive: ({ date }: { date: string }) => `最終アクティビティ ${date}`,
+        keep: '保持',
+        letGo: '手放す',
+        keepHint: 'このセッションをピン留めして Happier Cloud に残します。',
+        letGoHint: "今は何も変わりません。期日に Happier Cloud を離れ、リストに残ります。",
+        swipeHint: '右にスワイプで保持、左にスワイプで手放します。',
+        getPlus: 'Plus にする',
+        loadFailed: 'クラウドを離れるセッションを読み込めませんでした。',
+        allSetTitle: '完了しました。',
+        allSetSummary: ({ kept, letGo, date }: { kept: number; letGo: number; date: string; sameDay: boolean }) => {
+            const keptPart = `${kept} 件をクラウドに保持`;
+            if (letGo === 0) return keptPart;
+            const letGoPart = `${letGo} 件は ${date} までに Happier Cloud から離れ、一覧の「外部」に残ります。`;
+            return kept === 0 ? letGoPart : `${keptPart} · ${letGoPart}`;
+        },
+        open: '開く',
+        openA11y: ({ title }: { title: string }) => `${title} を開く`,
+        openPreviewNote: '実際のセッションを開きます',
+        viewCards: 'カード',
+        viewList: 'リスト',
+        kept: '保持済み',
+        letRestGo: ({ count }: { count: number }) => `残りの ${count} 件を手放す`,
+        leavesStaysOnMachine: ({ date, machine }: { date: string; machine: string }) => `${date} にクラウドから移動 · エージェントのログが ${machine} に残っていれば、そこで読めます。`,
+        leavesStaysOnYourMachine: ({ date }: { date: string }) => `${date} にクラウドから移動 · エージェントのログが端末に残っていれば、そこで読めます。`,
+        leavesNoLocalCopy: ({ date }: { date: string }) => `${date} にクラウドを離れます · ローカルコピーなし。残すにはピン留め`,
+        leavesStaysInList: ({ date }: { date: string }) => `${date} にクラウドを離れます · リストに残ります`,
+        keepInCloud: "クラウドに保持",
+        keptInCloud: "クラウドに保持済み",
+        leavingSessionsCount: ({ count }: { count: number }) => `${count} 件のセッションが Happier Cloud を離れます`,
+    },
   collectionColumns: {
     title: "列",
     alwaysFirst: "常に先頭",

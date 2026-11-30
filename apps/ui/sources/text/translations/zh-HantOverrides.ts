@@ -1424,6 +1424,47 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 
 
 const zhHantOverrides: DeepPartial<TranslationStructure> = {
+    keepOrLetGo: {
+        footLeavingTitle: ({ count }: { count: number }) => `${count} 個工作階段即將離開`,
+        footLeavingDetail: ({ date }: { date: string }) => `${date} 起離開雲端`,
+        review: '查看',
+        dismiss: '隱藏',
+        learnMore: '了解更多',
+        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `從 ${date} 起，${serverName} 會在工作階段最後一次活動後保留 ${days} 天。更早的工作階段會離開雲端，並保留在你的清單中。`,
+        rowLeaves: ({ date }: { date: string }) => `${date} 離開`,
+        rowLeavingNow: '即將離開',
+        sheetTitle: "即將離開 Happier Cloud",
+        sheetSubtitle: "這些工作階段即將離開 Happier Cloud，並保留在清單的「外部」中。釘選你想繼續同步的工作階段。",
+        cardLastActive: ({ date }: { date: string }) => `最後活動於 ${date}`,
+        keep: '保留',
+        letGo: '放手',
+        keepHint: '釘選此工作階段，讓它留在 Happier Cloud。',
+        letGoHint: "現在不會有任何變化。它會在到期日離開 Happier Cloud，並保留在你的清單中。",
+        swipeHint: '向右滑動保留，向左滑動放手。',
+        getPlus: '取得 Plus',
+        loadFailed: '無法載入即將離開的工作階段。',
+        allSetTitle: '完成。',
+        allSetSummary: ({ kept, letGo, date }: { kept: number; letGo: number; date: string; sameDay: boolean }) => {
+            const keptPart = `${kept} 個保留在雲端`;
+            if (letGo === 0) return keptPart;
+            const letGoPart = `${letGo} 個工作階段將在 ${date} 前離開 Happier Cloud，並留在「外部」清單中。`;
+            return kept === 0 ? letGoPart : `${keptPart} · ${letGoPart}`;
+        },
+        open: '打開',
+        openA11y: ({ title }: { title: string }) => `打開 ${title}`,
+        openPreviewNote: '打開真實的工作階段',
+        viewCards: '卡片',
+        viewList: '列表',
+        kept: '已保留',
+        letRestGo: ({ count }: { count: number }) => `放手其餘 ${count} 個`,
+        leavesStaysOnMachine: ({ date, machine }: { date: string; machine: string }) => `${date} 離開雲端 · 如果代理日誌仍在 ${machine} 上，你可以在那裡閱讀。`,
+        leavesStaysOnYourMachine: ({ date }: { date: string }) => `${date} 離開雲端 · 如果代理日誌仍在你的裝置上，你可以在那裡閱讀。`,
+        leavesNoLocalCopy: ({ date }: { date: string }) => `${date} 離開雲端 · 沒有本機副本，釘選即可保留`,
+        leavesStaysInList: ({ date }: { date: string }) => `${date} 離開雲端 · 仍在你的清單中`,
+        keepInCloud: "保留在雲端",
+        keptInCloud: "已在雲端",
+        leavingSessionsCount: ({ count }: { count: number }) => `${count} 個工作階段即將離開 Happier Cloud`,
+    },
     organizationPolicy: {
         managedBy: ({ organization }: { organization: string }) => `管理方：${organization}`,
         lockedExplanation: '此選項由您的組織設定。請聯絡管理員進行變更。',

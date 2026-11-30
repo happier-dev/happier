@@ -1,3 +1,4 @@
+import { retireLeavingSessions } from './domains/session/retention/leavingSessionsResource';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { dispatchKvFeedChanges, hasPushedSelfContainedKvCursor } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
@@ -1726,6 +1727,7 @@ class Sync {
         if (!isEmbedWindowContext()) subscribeHomeCredentialChange((event, { accountLeft }) => {
             if (!accountLeft) return;
             const serverId = resolveServerProfileScopeIdForIdentifier(event.serverId);
+            retireLeavingSessions(serverId);
             const state = storage.getState();
             state.clearSessionOrganizationForServer(serverId);
             for (const key of Object.keys(state.sessionOrganizationSnapshotVersionByServerId)) {
@@ -3644,6 +3646,7 @@ class Sync {
         clearPluginAccountAvailabilityProjection();
         retireActiveServerAccountScopeLifetime();
         this.artifactBodyRetention.reset();
+        retireLeavingSessions(targetToReset?.serverId ?? this.getAppliedTransportTarget()?.serverId);
         // Retire only the Home being reset: a finite operation captured for another
         // explicit Home must not be torn down by a focus switch.
         invalidateAccountEncryptionModeCache({

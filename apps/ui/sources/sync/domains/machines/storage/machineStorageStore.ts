@@ -141,6 +141,7 @@ function failureUpdate(failure: MachineStorageFailure) {
 }
 
 export function createMachineStorageStore(clients: MachineStorageClients) {
+    const agentSessionDemands = new Map<string, number>();
     const categoryDemands = new Map<string, { input: CategoryReadInput; count: number }>();
     const daemonVersions = new Map<string, number | null | undefined>();
     const pileDemands = new Map<string, { input: MachineStorageKey; count: number }>();
@@ -236,7 +237,8 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             if (update.kind === 'summary') refreshChangedDetails(input, previous, update.summary);
         },
         watch: async ({ input, state, watchClient, signal }) => {
-            const result = await watchClient({ ...input, sinceRevision: state.summary?.revision, signal });
+            const agentSessions = state.summary?.agentSessionsAvailable === true && agentSessionDemands.has(machineKey(input));
+            const result = await watchClient({ ...input, sinceRevision: state.summary?.revision, signal, ...(agentSessions ? { agentSessions: true } : {}) });
             if (signal?.aborted) return { status: 'unavailable' };
             if (!result.ok) {
                 summaries.publish(input, failureUpdate(result));
@@ -363,6 +365,10 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         applySnapshot: (state, page) => retainDeep(state, { status: 'ready', page: retainDeep(state.page, page) }),
     });
     const setReceipt = (input: MachineStorageKey, receipt: MachineStorageReceipt | null) => receipts.set(machineKey(input), receipt);
+    const acceptApplyReceipt = (input: MachineStorageKey, result: PileApplyResultV1, paths: Readonly<Record<string, string>>) => {
+        setReceipt(input, { kind: 'applied', result, at: Date.now(), paths,
+            ...(result.mode === 'trash' ? { trash: createStorageTrashReceipt(result) } : {}) });
+    };
     /** Explicit cleanup still refreshes retained pages if the summary read is unavailable. */
     const afterEffect = (input: MachineStorageKey) => {
         retirePreparedQuickest(machineKey(input));
@@ -471,6 +477,21 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
     return {
         getState: (input: MachineStorageKey) => summaries.getState(input), observe: summaries.observe, getCategory: categories.getState, observeCategory: categories.observe,
         demand(input: MachineStorageKey, listener: () => void = () => {}) { return summaries.subscribe(input, listener); },
+        demandAgentSessions(input: MachineStorageKey) {
+            const key = machineKey(input);
+            const previous = agentSessionDemands.get(key) ?? 0;
+            agentSessionDemands.set(key, previous + 1);
+            const release = summaries.subscribe(input, () => {});
+            if (previous === 0 && summaries.getState(input).summary?.agentSessionsAvailable) summaries.renewWatch(input);
+            return () => {
+                release();
+                const current = agentSessionDemands.get(key);
+                if (current === undefined) return;
+                if (current > 1) { agentSessionDemands.set(key, current - 1); return; }
+                agentSessionDemands.delete(key);
+                if (summaries.getState(input).summary?.agentSessionsAvailable) summaries.renewWatch(input);
+            };
+        },
         demandCategory(input: MachineStorageCategoryInput, listener: () => void = () => {}) {
             const releaseSummary = summaries.subscribe(input, () => {});
             const releaseCategory = demandCategoryRead(input, listener);
@@ -550,10 +571,13 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             const response = mode === 'trash'
                 ? await moveToTrash({ ...rest, items: items.map(item => ({ ...item, claimedVerdict: item.claimedVerdict ?? 'safe' })) })
                 : await (clients.deleteNowClient ?? (async value => (await rpc()).deleteMachineStorageNowViaAction(value)))({ ...rest, reviewedByPerson: true, items: items.map(item => ({ ref: item.ref, expect: item.expect })) });
-            if (response.ok) { setReceipt(input, { kind: 'applied', result: response.value, at: Date.now(), paths: Object.fromEntries(items.map(item => [item.ref.itemId, item.ref.path])),
-                ...(response.value.mode === 'trash' ? { trash: createStorageTrashReceipt(response.value) } : {}) }); if (mode === 'delete') afterEffect(input); }
+            if (response.ok) { acceptApplyReceipt(input, response.value, Object.fromEntries(items.map(item => [item.ref.itemId, item.ref.path]))); if (mode === 'delete') afterEffect(input); }
             else reportPolicyFailure(input, response);
             return response;
+        },
+        acceptTrashMove(input: MachineStorageKey, result: PileApplyResultV1) {
+            acceptApplyReceipt(input, result, {});
+            afterEffect(input);
         },
         /**
          * The low-disk moment's preparation (STO-23), run from the person's tap on "Free up space": the
@@ -639,7 +663,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             for (const entry of categoryDemands.values()) if (machineKey(entry.input) === key && categories.getState(entry.input).status !== 'ready') categories.invalidate(entry.input);
             for (const entry of scanDemands.values()) if (machineKey(entry.input) === key && scans.getState(entry.input).status !== 'ready') scans.invalidate(entry.input);
         },
-        reset() { for (const key of preparedQuickest.keys()) retirePreparedQuickest(key); summaries.reset(); categories.reset(); piles.reset(); scans.reset(); itemLists.reset(); categoryDemands.clear(); pileDemands.clear(); scanDemands.clear(); itemDemands.clear(); pileWrites.clear(); daemonVersions.clear(); receipts.clear(); restoreOutcomes.clear(); scanStartFailures.clear(); },
+        reset() { for (const key of preparedQuickest.keys()) retirePreparedQuickest(key); summaries.reset(); categories.reset(); piles.reset(); scans.reset(); itemLists.reset(); agentSessionDemands.clear(); categoryDemands.clear(); pileDemands.clear(); scanDemands.clear(); itemDemands.clear(); pileWrites.clear(); daemonVersions.clear(); receipts.clear(); restoreOutcomes.clear(); scanStartFailures.clear(); },
     };
 }
 

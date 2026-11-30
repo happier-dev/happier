@@ -28,7 +28,7 @@ export type MachinePageTabParams =
      * a pushed page (a kind, Worktrees, Suggestions, Protected folders), or the low-disk moment
      * (`prepare=lowDisk&volumeId=…`, plan 20's `free_up_space` step).
      */
-    | Readonly<{ id: 'storage'; view?: 'happier' | 'disk'; page?: 'category' | 'worktrees' | 'suggestions' | 'protected';
+    | Readonly<{ id: 'storage'; view?: 'happier' | 'disk'; page?: 'category' | 'worktrees' | 'suggestions' | 'protected' | 'agentSessions';
         categoryId?: HappierStorageCategoryIdV1; nodeId?: string; files?: 'large' | 'old'; prepare?: 'lowDisk'; volumeId?: string }>
     /** Plan 50 §5.4: the rules, or the full Activity page (`page=activity`). */
     | Readonly<{ id: 'guard'; page?: 'activity' }>

@@ -21,6 +21,15 @@ import { MachineStorageViewMapSchema } from './machineStorageViewSetting';
 import { TRANSCRIPT_DENSITY_PREFERENCES } from '../../transcriptDensity';
 
 const localSettingInputs = {
+    leavingFootDismissals: {
+        schema: z.catch(z.record(z.string(), z.object({
+            leavingThrough: z.optional(z.int()),
+            policyStartsAt: z.optional(z.int()),
+        })), {}),
+        default: {},
+        description: 'Dismissed session leaving notices on this device, by Home',
+        storageScope: 'local',
+    },
     chatLinkOpenLocation: {
         schema: z.catch(z.enum(['browser', 'embedded', 'managed']), 'browser'),
         default: 'browser',

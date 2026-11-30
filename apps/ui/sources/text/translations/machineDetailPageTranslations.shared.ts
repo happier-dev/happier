@@ -6,12 +6,10 @@ export type MachineDetailPageTranslations = typeof english;
 
 type StorageTranslations = MachineDetailPageTranslations['machineStorage'];
 type MachineDetailPageLocale = Omit<MachineDetailPageTranslations, 'machineStorage'> & {
-    machineStorage: Omit<StorageTranslations, 'localHistory'> & Partial<Pick<StorageTranslations, 'localHistory'>>;
-};
-
-const localHistory = {
-    databaseDeleteInUse: 'Stop the active session or its active child sessions, then try deleting it again.',
-    databaseDeleteActivityUnavailable: 'Happier couldn’t verify whether this session or its child sessions are active. Try again.',
+    machineStorage: Omit<StorageTranslations, 'localHistory' | 'categories'> & {
+        localHistory?: StorageTranslations['localHistory'];
+        categories: Omit<StorageTranslations['categories'], 'agentSessions'> & Pick<Partial<StorageTranslations['categories']>, 'agentSessions'>;
+    };
 };
 
 export function translated(value: MachineDetailPageLocale): MachineDetailPageTranslations {
@@ -20,11 +18,81 @@ export function translated(value: MachineDetailPageLocale): MachineDetailPageTra
         machineStorage: {
             ...value.machineStorage,
             localHistory: value.machineStorage.localHistory ?? localHistory,
+            categories: { agentSessions: english.machineStorage.categories.agentSessions, ...value.machineStorage.categories },
         },
     };
 }
 
-
+export const localHistory = {
+    title: 'Agent sessions',
+    openTable: 'Browse sessions',
+    entryDescription: 'See local session logs and how long each agent keeps them.',
+    retentionTitle: 'How long each agent keeps them',
+    sessionsTitle: 'Sessions',
+    count: ({ count }: { count: number }) => `${count.toLocaleString()} ${count === 1 ? 'session' : 'sessions'}`,
+    subagents: ({ count }: { count: number }) => `${count} ${count === 1 ? 'subagent' : 'subagents'}`,
+    leavingSoonCount: ({ count }: { count: number }) => `${count.toLocaleString()} leaving soon`,
+    dueCount: ({ count }: { count: number }) => `${count.toLocaleString()} kept ${count === 1 ? 'session leaves' : 'sessions leave'} soon`,
+    keptUntil: ({ date }: { date: string }) => `Kept until ${date}`,
+    leavesOn: ({ date }: { date: string }) => `Leaves ${date}`,
+    stays: 'Stays',
+    inUse: 'In use',
+    linked: 'Linked',
+    offline: ({ machine }: { machine: string }) => `These logs are on ${machine}. Reconnect to see them.`,
+    failed: 'Couldn’t read agent sessions',
+    updateRequired: 'Update Happier on this machine to browse its local session logs.',
+    loading: 'Finding agent sessions…',
+    empty: 'No agent sessions on this machine',
+    noMatches: 'No sessions match these filters',
+    search: 'Find by title or ID',
+    project: 'Filter by project',
+    sortLabel: 'Sort sessions',
+    sort: { newest: 'Newest first', oldest: 'Oldest first', largest: 'Largest first', leaving: 'Leaving first' },
+    all: 'All',
+    leavingSoon: 'Leaving soon',
+    allAgents: 'All agents',
+    selectPage: 'Collect sessions on this page',
+    cleanupActivity: ({ count }: { count: number }) => `Moved ${count.toLocaleString()} older agent ${count === 1 ? 'session' : 'sessions'} to Trash`,
+    showMore: 'Show more',
+    shown: ({ shown, total }: { shown: number; total: number }) => `${shown.toLocaleString()} of ${total.toLocaleString()}`,
+    columns: { session: 'Session', activity: 'Last activity', size: 'Size', subagents: 'Subagents', linked: 'Linked', leaves: 'Leaves' },
+    days: ({ days }: { days: number }) => `${days.toLocaleString()} ${days === 1 ? 'day' : 'days'}`,
+    years: ({ years }: { years: number }) => `${years.toLocaleString()} ${years === 1 ? 'year' : 'years'}`,
+    never: 'Never',
+    retentionLabel: 'Retention period',
+    retentionDays: ({ label, days }: { label: string; days: string }) => `${label} removes logs after ${days}.`,
+    neverDescription: ({ label, period }: { label: string; period: string }) => `${label} has no off switch. Never sets its retention to ${period}.`,
+    managed: 'Managed by a retention policy.',
+    unreadable: 'The agent’s retention settings couldn’t be read.',
+    shortenTitle: 'Shorten retention?',
+    shorten: ({ label, days, count }: { label: string; days: string; count: number }) => `${label} would remove ${count.toLocaleString()} ${count === 1 ? 'session' : 'sessions'} with a retention period of ${days}. The agent removes these logs permanently.`,
+    shortenConfirm: 'Shorten retention',
+    changeFailed: 'Couldn’t save this change',
+    approvalRequested: 'This change is waiting for approval.',
+    changed: 'This setting changed. Check the current value and try again.',
+    cleanupOff: 'Happier can move older sessions to Trash.',
+    cleanupDatabase: 'This agent stores sessions in its database. You can delete them through the agent.',
+    cleanupOn: ({ days }: { days: string }) => `When Happier starts, it moves sessions older than ${days} to Trash.`,
+    cleanupEdit: 'Change period',
+    cleanupBrowse: 'See sessions leaving soon',
+    cleanupTitle: ({ label }: { label: string }) => `Clean up old ${label} sessions?`,
+    cleanupPeriod: 'Move sessions to Trash after this many days',
+    cleanupPreview: 'Preview cleanup',
+    cleanupPreviewMessage: ({ count, size }: { count: number; size: string }) => `Today this would move ${count.toLocaleString()} ${count === 1 ? 'session' : 'sessions'} (${size}) to Happier’s Trash. Later cleanups run when Happier starts on this machine.`,
+    cleanupPreviewIncomplete: 'Happier couldn’t check all session links. Try again before turning on cleanup.',
+    cleanupConfirm: 'Turn on and move',
+    cleanupConfirmEdit: 'Save and move',
+    databaseDelete: 'Delete from agent',
+    databaseDeleteTitle: 'Delete this session?',
+    databaseDeleteMessage: ({ title, label }: { title: string; label: string }) => `${label} will permanently delete “${title}” from its database and may also remove its child sessions. There’s no Trash for these sessions.`,
+    databaseDeleteInUse: 'Stop the active session or its active child sessions, then try deleting it again.',
+    databaseDeleteActivityUnavailable: 'Happier couldn’t verify whether this session or its child sessions are active. Try again.',
+    keep: 'Keep longer',
+    keepHint: 'Keep the log for another retention period.',
+    letGoHint: 'Let the current removal date stand.',
+    keepFinished: 'Your choices are saved.',
+    keepCard: ({ days }: { days: string }) => `Keep for another ${days}`,
+};
 
 export const english = {
     machineDetailPage: {
@@ -1217,6 +1285,7 @@ export const english = {
             sessionFolders: { title: 'Session folders', short: 'Sessions' },
             logs: { title: 'Logs and tool traces', short: 'Logs' },
             agentHomes: { title: 'Agent homes', short: 'Agent homes' },
+            agentSessions: { title: localHistory.title, short: localHistory.title },
             temporary: { title: 'Temporary files', short: 'Temporary' },
             recordings: { title: 'Recordings', short: 'Recordings' },
             trash: { title: 'Happier’s Trash', short: 'Trash' },

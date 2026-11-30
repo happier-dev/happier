@@ -1450,6 +1450,47 @@ function plural({
  * Must match the exact structure of the English translations
  */
 export const pl: TranslationStructure = {
+    keepOrLetGo: {
+        footLeavingTitle: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'sesja opuszcza', few: 'sesje opuszczają', many: 'sesji opuszcza' })}`,
+        footLeavingDetail: ({ date }: { date: string }) => `chmurę od ${date}`,
+        review: 'Przejrzyj',
+        dismiss: 'Ukryj',
+        learnMore: 'Dowiedz się więcej',
+        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `Od ${date} ${serverName} przechowuje sesje przez ${days} ${plural({ count: days, one: 'dzień', few: 'dni', many: 'dni' })} od ostatniej aktywności. Starsze opuszczają chmurę i zostają na Twojej liście.`,
+        rowLeaves: ({ date }: { date: string }) => `Opuszcza ${date}`,
+        rowLeavingNow: 'Opuszcza teraz',
+        sheetTitle: "Przenosiny z Happier Cloud",
+        sheetSubtitle: "Te sesje wkrótce opuszczą Happier Cloud i pozostaną na liście w sekcji Zewnętrzne. Przypnij te, które chcesz nadal synchronizować.",
+        cardLastActive: ({ date }: { date: string }) => `ostatnia aktywność ${date}`,
+        keep: 'Zachowaj',
+        letGo: 'Odpuść',
+        keepHint: 'Przypina tę sesję, żeby została w Happier Cloud.',
+        letGoHint: "Teraz nic się nie zmienia. W swoim terminie opuści Happier Cloud i zostanie na Twojej liście.",
+        swipeHint: 'Przesuń w prawo, aby zachować, w lewo, aby odpuścić.',
+        getPlus: 'Przejdź na Plus',
+        loadFailed: 'Nie udało się wczytać sesji, które opuszczają chmurę.',
+        allSetTitle: 'Gotowe.',
+        allSetSummary: ({ kept, letGo, date }: { kept: number; letGo: number; date: string; sameDay: boolean }) => {
+            const keptPart = `W chmurze: ${kept}`;
+            if (letGo === 0) return keptPart;
+            const letGoPart = `${letGo} pozostanie w sekcji Zewnętrzne i opuści Happier Cloud najpóźniej ${date}.`;
+            return kept === 0 ? letGoPart : `${keptPart} · ${letGoPart}`;
+        },
+        open: 'Otwórz',
+        openA11y: ({ title }: { title: string }) => `Otwórz ${title}`,
+        openPreviewNote: 'Otwiera prawdziwą sesję',
+        viewCards: 'Karty',
+        viewList: 'Lista',
+        kept: 'Zachowana',
+        letRestGo: ({ count }: { count: number }) => `Odpuść pozostałe (${count})`,
+        leavesStaysOnMachine: ({ date, machine }: { date: string; machine: string }) => `Opuszcza Happier Cloud ${date} · Jeśli dziennik agenta nadal jest na ${machine}, możesz go tam odczytać.`,
+        leavesStaysOnYourMachine: ({ date }: { date: string }) => `Opuszcza Happier Cloud ${date} · Jeśli dziennik agenta nadal jest na twoim komputerze, możesz go tam odczytać.`,
+        leavesNoLocalCopy: ({ date }: { date: string }) => `Opuszcza chmurę ${date} · brak kopii lokalnej — przypnij, aby zachować`,
+        leavesStaysInList: ({ date }: { date: string }) => `Opuszcza chmurę ${date} · zostaje na Twojej liście`,
+        keepInCloud: "Zachowaj w chmurze",
+        keptInCloud: "W chmurze",
+        leavingSessionsCount: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'sesja opuszcza', few: 'sesje opuszczają', many: 'sesji opuszcza' })} Happier Cloud`,
+    },
   collectionColumns: {
     title: "Kolumny",
     alwaysFirst: "Zawsze pierwsza",

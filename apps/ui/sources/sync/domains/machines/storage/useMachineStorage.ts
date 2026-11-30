@@ -34,5 +34,13 @@ export function useMachineStorageDemand(key: MachineStorageKey, enabled: boolean
     }, [enabled, key]);
 }
 
+export function useAgentSessionsStorageDemand(input: MachineStorageHookInput): void {
+    const { key, enabled } = useMachineStorageTarget(input);
+    React.useLayoutEffect(() => {
+        if (!enabled) return;
+        return machineStorageStore.demandAgentSessions(key);
+    }, [enabled, key]);
+}
+
 export type MachineStorageSummary = HappierStorageSummaryV1;
 export type MachineStorageCategoryHookInput = MachineStorageHookInput & Readonly<{ categoryId: HappierStorageCategoryIdV1; cursor?: string }>;

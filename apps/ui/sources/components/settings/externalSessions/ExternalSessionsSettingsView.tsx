@@ -5,6 +5,8 @@ import { readExternalSessionFollowStatusV1 } from '@happier-dev/protocol/session
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
@@ -26,6 +28,7 @@ import {
     useMachineAdministrationTargetSelection,
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { isMachineAdministrationExecutionTargetCurrent } from '@/sync/domains/machines/administration/operationCurrentness';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useActiveServerAccountScope, useAllSessions, useSetting, useActiveMachineFacts } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -243,6 +246,14 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,
     );
     const executionTarget = administrationTargetSelection.resolveExecutionTarget();
+    const router = useRouter();
+    const localHistoryHref = executionTarget && canManageMachine(executionTarget.machine)
+        ? machinePageHref({
+            door: 'rail',
+            target: { machineId: executionTarget.machine.id, serverId: executionTarget.serverId },
+            tab: { id: 'storage', page: 'agentSessions' },
+        })
+        : null;
     const isExecutionTargetCurrent = React.useCallback(() => {
         if (!executionTarget) return false;
         return isMachineAdministrationExecutionTargetCurrent({
@@ -469,10 +480,23 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                 </ItemGroup>
             ),
         });
+        if (localHistoryHref) result.push({
+            key: 'local-history',
+            render: () => (
+                <ItemGroup>
+                    <Item testID="settings-external-sessions-local-history"
+                        title={t('machineStorage.localHistory.title')}
+                        subtitle={t('machineStorage.localHistory.entryDescription')}
+                        onPress={() => router.push(localHistoryHref)} />
+                </ItemGroup>
+            ),
+        });
         return result;
     }, [
         hasActiveFollowPolicy,
+        localHistoryHref,
         mutationStatusBySessionId,
+        router,
         rows,
         setRestartFollowEnabled,
         setSessionFollowEnabled,

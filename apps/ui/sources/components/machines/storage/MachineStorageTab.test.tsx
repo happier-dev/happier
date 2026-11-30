@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiskScanStateV1, HappierStorageSummaryV1, MachineStorageCategoryListResultV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
+import type { LocalHistorySessionRowV1, LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -227,6 +229,127 @@ beforeEach(async () => { viewport.start = 0; viewport.listeners.clear(); await h
 afterEach(async () => { standardCleanup(); setPreferredLanguageFromSettings('en'); machineStorageStore.reset(); storage.setState(before); await home.reset(); });
 
 describe('MachineStorageTab', () => {
+    it('opens Agent sessions from the Storage overview and keeps the Storage back link', async () => {
+        const source = { agentId: 'codex', sourceKey: 'default' };
+        const status: LocalHistoryStatusResultV1 = {
+            sources: [{ source, label: 'Codex', storage: 'files', canKeep: false, retention: null,
+                olderThanDays: null, count: 2, sizeBytes: 2 * GB }],
+            keptDueAtMs: null,
+        };
+        const row: LocalHistorySessionRowV1 = {
+            source, remoteSessionId: 'first', title: 'Bring session logs home', project: 'happier',
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 2, linkedSessionId: null,
+            leavesAtMs: null, kept: false, ref: null, item: null,
+        };
+        const { screen } = await mount({ id: 'storage' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) {
+                return rpc.payload?.cursor === 'second'
+                    ? { rows: [{ ...row, remoteSessionId: 'second', title: 'Follow-up changes' }], nextCursor: null, totalCount: 2 }
+                    : { rows: [row], nextCursor: 'second', totalCount: 2 };
+            }
+        }, true);
+        const historyWatches = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH
+            && rpc.payload?.agentSessions === true);
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-agent-sessions-entry')).not.toBeNull());
+        await vi.waitFor(() => expect(historyWatches()).toHaveLength(1));
+        expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list)).toBe(false);
+        await screen.pressByTestIdAsync('machine-storage-agent-sessions-entry');
+        expect(screen.findByTestId('machine-storage-agent-sessions')).not.toBeNull();
+        expect(screen.findByTestId('machine-storage-page-back')).not.toBeNull();
+        await act(async () => {
+            screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width: 390 } } });
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Bring session logs home'));
+        expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.subagents', { count: 2 }));
+        await screen.pressByTestIdAsync('local-history-next');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Follow-up changes'));
+        expect(screen.getTextContent()).not.toContain('Bring session logs home');
+        expect(historyWatches()).toHaveLength(1);
+    });
+
+    it('requires a complete preview before turning automatic cleanup on', async () => {
+        const status: LocalHistoryStatusResultV1 = {
+            sources: [{ source: { agentId: 'codex', sourceKey: 'default' }, label: 'Codex', storage: 'files',
+                canKeep: false, retention: null, olderThanDays: null, count: 3, sizeBytes: GB }],
+            keptDueAtMs: null,
+        };
+        let complete = false;
+        const writes: Rpc[] = [];
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [], nextCursor: null, totalCount: 0 };
+            if (rpc.method === LOCAL_HISTORY_ACTION.preview) return { count: 3, bytes: GB, annotationsIncomplete: !complete };
+            if (rpc.method === LOCAL_HISTORY_ACTION.setCleanup) {
+                writes.push(rpc);
+                return { olderThanDays: 90, applied: null };
+            }
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex'));
+        expect(screen.findByTestId('local-history-retention-codex-default-switch')).not.toBeNull();
+        modal.current!.spies.show.mockClear();
+        await act(async () => screen.findByTestId('local-history-retention-codex-default-switch')!.props.onValueChange(true));
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+        const Sheet = shown.component;
+        const close = vi.fn();
+        const sheet = await renderScreen(<Sheet {...shown.props} onClose={close} />);
+        await act(async () => sheet.findByTestId('local-history-cleanup-days')!.props.onChangeText('90'));
+        await act(async () => sheet.pressByTestId('local-history-cleanup-preview'));
+        await vi.waitFor(() => expect(sheet.getTextContent()).toContain(t('machineStorage.localHistory.cleanupPreviewIncomplete')));
+        expect(sheet.findByTestId('local-history-cleanup-confirm')).toBeNull();
+        expect(writes).toHaveLength(0);
+        complete = true;
+        await act(async () => sheet.pressByTestId('local-history-cleanup-preview'));
+        await vi.waitFor(() => expect(sheet.getTextContent()).toContain(t('machineStorage.localHistory.cleanupPreviewMessage', { count: 3, size: formatMachineBytes(GB, 'storage') })));
+        await act(async () => sheet.pressByTestId('local-history-cleanup-confirm'));
+        await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+        expect(writes.map(({ payload }) => payload)).toEqual([expect.objectContaining({ agentId: 'codex', olderThanDays: 90, expectedCurrentDays: null })]);
+    });
+
+    it('reads the native transcript only in a visible Keep card and snoozes its log', async () => {
+        const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
+        const row: LocalHistorySessionRowV1 = {
+            source, remoteSessionId: 'kept-local', title: 'Kept on this machine', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null,
+            externalSource: { kind: 'claudeConfig' },
+        };
+        const status: LocalHistoryStatusResultV1 = {
+            sources: [{ source, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: 1, sizeBytes: GB,
+                retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true } }],
+            keptDueAtMs: Date.now() - 1,
+        };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {
+            daemonState: { ...machine().daemonState, keptDueAtMs: status.keptDueAtMs },
+        }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [row], nextCursor: null, totalCount: 1 };
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows: [row] };
+            if (rpc.method === LOCAL_HISTORY_ACTION.keep) return { changed: 1 };
+            if (rpc.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE) return { ok: true, hasMore: false, items: [
+                { id: 'reply', createdAtMs: 1000, messageRole: 'agent', raw: { role: 'agent', content: { type: 'acp', agentId: 'claude',
+                    data: { type: 'message', message: 'The last native reply' } } } },
+            ] };
+        });
+        const transcriptReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE);
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).not.toBeNull());
+        expect(transcriptReads()).toHaveLength(0);
+        await screen.pressByTestIdAsync('local-history-due-review');
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+        const Sheet = shown.component;
+        const sheet = await renderScreen(<Sheet {...shown.props} onClose={() => {}} />);
+        await vi.waitFor(() => expect(sheet.getTextContent()).toContain('The last native reply'));
+        expect(transcriptReads()).toHaveLength(1);
+        await sheet.pressByTestIdAsync('keep-stack-keep');
+        await vi.waitFor(() => expect(sheet.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
+        expect(transcriptReads()).toHaveLength(1);
+        expect(transport.rpc.mock.calls.find(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.keep)?.[0].payload?.items)
+            .toEqual([{ source, remoteSessionId: row.remoteSessionId }]);
+    });
+
     it('starts the storage summary when a pending Machine receives its online census answer', async () => {
         const { screen, serverId } = await mount({ id: 'storage' }, {}, undefined, false, null, undefined, 'pending');
         const summaryReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET);

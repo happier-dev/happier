@@ -66,7 +66,9 @@ function title(entry: MachineGuardActivityRowV1, machineName?: string): string {
         case 'closed_terminal':
             return t('machineGuard.activity.kinds.closedTerminal', { label: subjectTitle(entry, machineName),
                 duration: formatGuardDuration(subject?.kind === 'terminal' ? subject.idleMs : 0) });
-        case 'housekeeping': return t('machineGuard.activity.kinds.housekeeping');
+        case 'housekeeping': return subject?.kind === 'housekeeping' && subject.agentSessions
+            ? t('machineStorage.localHistory.cleanupActivity', { count: subject.agentSessions })
+            : t('machineGuard.activity.kinds.housekeeping');
         case 'start_failed': return t('machineGuard.activity.kinds.startFailed', { label: subjectTitle(entry, machineName) });
         case 'undone': return t('machineGuard.activity.kinds.undone');
     }
