@@ -499,7 +499,8 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                         const decision = decideDatabaseAccessV1({ requester, operation: 'write', agentAccess: signedAccess.agentLevel,
                             person: { mayWrite: true, editingOff: false } });
                         if (!decision.ok) return refuse(decision.refusal);
-                        await host.assertCurrent(context);
+                        input.seed.signal.throwIfAborted();
+                        signal.throwIfAborted();
                         const mounted = await acquireOwnServerMountedDataServiceForHost({ ...host, ensureServiceObservations: input.ensureEnvironmentServices },
                             { ...target.environment, expectedRevision: detail.environment.revision, targetLinkId: target.targetLinkId,
                                 deploymentId: target.deploymentId, service: target.serviceId, machineId: host.machineId,

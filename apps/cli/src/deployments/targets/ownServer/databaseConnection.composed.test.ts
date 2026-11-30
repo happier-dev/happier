@@ -223,6 +223,7 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                         await mountService();
                     },
                 };
+                let deploymentAuthorityChecks = 0;
                 const createService = (signal: AbortSignal, recover = false, correlationId = 'native-real-pg', invocation = { action, id: DATABASE_STATEMENT_RUN_ACTION_ID_V1 as string, authorization, envelope }) => createDeploymentDatabasesServiceForHost({
                     ...(recover ? recovery : {}), seed: { plugin: { id: invocation.action.pluginId, version: '0.0.0' },
                     contribution: { id: invocation.action.localId, qualifiedId: invocation.id }, occurrenceId: 'native',
@@ -232,7 +233,9 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                     contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [], createServices: owners.createServices,
                     resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy, readHost: async () => ({ serverId: 'home', machineId: 'machine-a',
                         installationId: installation.installationId, credentialOwnerAccountId: accountId, credentials, serverHttpBaseUrl: 'https://home.test',
-                        async assertCurrent() {}, async readEnvironment() { return detail; }, async readReceipt() { return receipt; } }) });
+                        async assertCurrent() { deploymentAuthorityChecks++; },
+                        async readEnvironment() { deploymentAuthorityChecks++; return detail; },
+                        async readReceipt() { return receipt; } }) });
                 const createWriter = async (requestId: string, signal: AbortSignal, write: DatabaseWriteStatementInputV1) => {
                     const writeEnvelope = { ...envelope, requestId, input: { action, input: write } };
                     const writeRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, token: 'native-write-root',
@@ -299,7 +302,9 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                         await expectExtension(0);
                         const wanted = { ok: true, operation: 'stats.enable', status: shape === 'stats-preloaded' ? 'enabled' : 'restart_required' };
                         const count = shape === 'stats-preloaded' ? 1 : 0;
+                        const authorityChecksBefore = deploymentAuthorityChecks;
                         await expect.soft(statsAction.invokeAction(setupAction.localId, setup)).resolves.toEqual(wanted);
+                        expect.soft(deploymentAuthorityChecks - authorityChecksBefore).toBe(1);
                         await expectExtension(count);
                         await expect.soft(statsAction.invokeAction(setupAction.localId, setup)).resolves.toEqual(wanted);
                         await expectExtension(count);
