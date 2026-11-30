@@ -346,6 +346,19 @@ function actionGenerationRetired(): RegistryConnectedAccountActionFormRevalidati
   });
 }
 
+export type AdmittedRegistryConnectedAccountActionBinding = Readonly<{
+  binding: QualifiedConnectedAccountPurposeBindingV1;
+  selection?: Awaited<ReturnType<ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection']>>;
+}>;
+
+function qualifiedActionPurposeKey(purpose: QualifiedConnectedAccountPurposeV1): string {
+  return JSON.stringify([
+    purpose.consumer.pluginId,
+    purpose.consumer.localId,
+    purpose.purpose,
+  ]);
+}
+
 /**
  * Revalidates only a submitted dynamic Action-form ref. Declaration scope is
  * resolved here, while Account truth remains with the purpose-binding owner.
@@ -359,6 +372,7 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
   admittedTeamPrincipal?: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }>;
   resolveOptionalAccess?: ResolveRegistryConnectedAccountOptionalAccess;
   actionFormConnectedAccounts?: ActionFormConnectedAccountBindings;
+  admittedBindings?: Map<string, AdmittedRegistryConnectedAccountActionBinding>;
   signal: AbortSignal;
   isCurrent(): boolean;
 }>): Promise<RegistryConnectedAccountActionFormRevalidationResult | null> {
@@ -391,6 +405,7 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
     if (selected.kind === 'native' || selected.kind === 'team_resource') continue;
     try {
       if (mapping.path === 'credentialRef' && input.admittedTeamPrincipal) continue;
+      const purposeKey = qualifiedActionPurposeKey(authorization.purpose);
       if (mapping.path === 'credentialRef' && input.admittedPurposeTarget?.kind === 'group') {
         const resolve = input.actionFormConnectedAccounts.resolveBindingIntentSelection;
         if (!resolve) return actionFormUnavailable();
@@ -398,17 +413,30 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
           serviceRefs: authorization.serviceRefs, signal: input.signal });
         if (!sameQualifiedConnectedAccountRef(selection.resolved.account, selected.account)
           || !await selection.isCurrent(input.signal)) return actionFormUnavailable();
+        input.admittedBindings?.set(purposeKey, Object.freeze({ binding: selection.binding, selection }));
         continue;
       }
-      await input.actionFormConnectedAccounts.resolveBindingIntent({
-        purpose: authorization.purpose,
-        target: Object.freeze({
-          kind: 'account' as const,
-          account: selected.account,
-        }),
-        serviceRefs: authorization.serviceRefs,
-        signal: input.signal,
+      const target = Object.freeze({
+        kind: 'account' as const,
+        account: selected.account,
       });
+      if (input.admittedBindings && input.actionFormConnectedAccounts.resolveBindingIntentSelection) {
+        const selection = await input.actionFormConnectedAccounts.resolveBindingIntentSelection({
+          purpose: authorization.purpose,
+          target,
+          serviceRefs: authorization.serviceRefs,
+          signal: input.signal,
+        });
+        input.admittedBindings.set(purposeKey, Object.freeze({ binding: selection.binding, selection }));
+      } else {
+        const binding = await input.actionFormConnectedAccounts.resolveBindingIntent({
+          purpose: authorization.purpose,
+          target,
+          serviceRefs: authorization.serviceRefs,
+          signal: input.signal,
+        });
+        input.admittedBindings?.set(purposeKey, Object.freeze({ binding }));
+      }
     } catch (error) {
       if (input.signal.aborted) throw error;
       preserveActionFormFailure(error);
@@ -435,6 +463,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
   admittedTeamPrincipal?: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }>;
   resolveOptionalAccess?: ResolveRegistryConnectedAccountOptionalAccess;
   actionFormConnectedAccounts?: ActionFormConnectedAccountBindings;
+  admittedBindings?: ReadonlyMap<string, AdmittedRegistryConnectedAccountActionBinding>;
   resolveAutomationEventHistoryGapSource?: ResolveRegistryCurrentAutomationEventHistoryGapSource;
   signal: AbortSignal;
   isCurrent(): boolean;
@@ -511,7 +540,16 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
         directMaterialOrigins.push(projected.origin);
         continue;
       }
+      const admitted = input.admittedBindings?.get(purposeKey);
       if (mapping.path === 'credentialRef' && input.admittedPurposeTarget?.kind === 'group') {
+        if (admitted?.binding.target.kind === 'group'
+          && admitted.binding.target.groupId === input.admittedPurposeTarget.groupId
+          && admitted.selection
+          && sameQualifiedConnectedAccountRef(admitted.selection.resolved.account, selected.account)) {
+          bindings.push(admitted.binding);
+          bindingSelections.push(admitted.selection);
+          continue;
+        }
         const resolve = actionFormConnectedAccounts.resolveBindingIntentSelection;
         if (!resolve) return actionFormUnavailable();
         const selection = await resolve({ purpose: authorization.purpose, target: input.admittedPurposeTarget,
@@ -522,15 +560,33 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
         bindingSelections.push(selection);
         continue;
       }
-      bindings.push(await actionFormConnectedAccounts.resolveBindingIntent({
-        purpose: authorization.purpose,
-        target: Object.freeze({
-          kind: 'account' as const,
-          account: selected.account,
-        }),
-        serviceRefs: authorization.serviceRefs,
-        signal: input.signal,
-      }));
+      if (admitted?.binding.target.kind === 'account'
+        && sameQualifiedConnectedAccountRef(admitted.binding.target.account, selected.account)) {
+        bindings.push(admitted.binding);
+        if (admitted.selection) bindingSelections.push(admitted.selection);
+        continue;
+      }
+      const target = Object.freeze({
+        kind: 'account' as const,
+        account: selected.account,
+      });
+      if (actionFormConnectedAccounts.resolveBindingIntentSelection) {
+        const selection = await actionFormConnectedAccounts.resolveBindingIntentSelection({
+          purpose: authorization.purpose,
+          target,
+          serviceRefs: authorization.serviceRefs,
+          signal: input.signal,
+        });
+        bindings.push(selection.binding);
+        bindingSelections.push(selection);
+      } else {
+        bindings.push(await actionFormConnectedAccounts.resolveBindingIntent({
+          purpose: authorization.purpose,
+          target,
+          serviceRefs: authorization.serviceRefs,
+          signal: input.signal,
+        }));
+      }
     } catch (error) {
       if (input.signal.aborted) throw error;
       preserveActionFormFailure(error);

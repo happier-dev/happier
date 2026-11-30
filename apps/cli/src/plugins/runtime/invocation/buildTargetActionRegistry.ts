@@ -530,6 +530,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 input.signal.throwIfAborted();
                 if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
             }
+            const admittedPurposeBindings = new Map<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding>();
             const revalidation = await revalidateRegistryConnectedAccountActionFormInput({
                 registry: params.contributes,
                 qualifiedActionId: buildQualifiedPluginContributionKey(
@@ -547,15 +548,17 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 ...((admittedPurposeRuntime ?? params.actionFormConnectedAccounts)
                     ? { actionFormConnectedAccounts: admittedPurposeRuntime ?? params.actionFormConnectedAccounts }
                     : {}),
+                admittedBindings: admittedPurposeBindings,
                 signal: input.signal,
                 isCurrent: input.isCurrent,
             });
             if (revalidation) return revalidation;
-            return admittedPurposeTarget || admittedTeamPrincipal || managedWorkloads
+            return admittedPurposeTarget || admittedTeamPrincipal || managedWorkloads || admittedPurposeBindings.size > 0
                 ? { status: 'admitted' as const,
                     ...(admittedPurposeTarget ? { connectedAccountPurposeTarget: admittedPurposeTarget } : {}),
                     ...(admittedTeamPrincipal ? { connectedAccountTeamPrincipal: admittedTeamPrincipal } : {}),
                     ...(admittedPurposeRuntime ? { connectedAccountPurposeRuntime: admittedPurposeRuntime } : {}),
+                    ...(admittedPurposeBindings.size > 0 ? { connectedAccountPurposeBindings: admittedPurposeBindings } : {}),
                     ...(admittedPlatformOperation ? { connectedAccountPlatformOperation: admittedPlatformOperation } : {}),
                     ...(deploymentSource ? { deploymentSource } : {}),
                     ...(managedWorkloads ? { managedWorkloads } : {}) } : null;
@@ -586,6 +589,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     ? { resolveOptionalAccess: params.resolveOptionalAccess }
                     : {}),
                 ...(actionFormConnectedAccounts ? { actionFormConnectedAccounts } : {}),
+                ...(input.admittedPurposeBindings ? { admittedBindings: input.admittedPurposeBindings } : {}),
                 ...(params.resolveAutomationEventHistoryGapSource
                     ? {
                         resolveAutomationEventHistoryGapSource:

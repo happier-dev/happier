@@ -407,8 +407,17 @@ export const AccountDetailFactsSections = React.memo(function AccountDetailFacts
         ...(snapshot ? { usageState: snapshot.state === 'not_loaded' ? 'not_loaded' as const : 'observed' as const } : {}),
         creditsOnly: snapshot ? isConnectedAccountQuotaCreditsOnly(snapshot.meters, now) : false,
     };
+    const accountKey = `${buildQualifiedPluginContributionKey(props.account.service)}\0${props.account.accountId}`;
+    const retainedResetsAccountKeyRef = React.useRef<string | null>(null);
+    if (facts.recoveryCredits !== null) {
+        retainedResetsAccountKeyRef.current = accountKey;
+    } else if (retainedResetsAccountKeyRef.current !== accountKey) {
+        retainedResetsAccountKeyRef.current = null;
+    }
+    const shouldMountResetsSection = !props.signedOut
+        && (facts.recoveryCredits !== null || retainedResetsAccountKeyRef.current === accountKey);
     return (
-        <AccountDetailFactsSectionsView facts={facts} accessMode={props.accessMode} serviceLabel={props.serviceLabel} signedOut={props.signedOut} now={now} pins={pins} resetsSection={!props.signedOut ? (
+        <AccountDetailFactsSectionsView facts={facts} accessMode={props.accessMode} serviceLabel={props.serviceLabel} signedOut={props.signedOut} now={now} pins={pins} resetsSection={shouldMountResetsSection ? (
                 <LiveResetsSection
                     serviceId={buildQualifiedPluginContributionKey(props.account.service)}
                     accountId={props.account.accountId}

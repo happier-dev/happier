@@ -1,15 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { quotaTestProviderUsageResponse } from './qualifiedConnectedAccountQuotaTestHarness';
 
 const {
     getQuotaMock,
+    getAddressedRecordMock,
+    fetchEncryptionModeMock,
 } = vi.hoisted(() => ({
     getQuotaMock: vi.fn(),
+    getAddressedRecordMock: vi.fn(),
+    fetchEncryptionModeMock: vi.fn(),
 }));
 
 vi.mock('@/sync/api/account/apiQualifiedConnectedAccountsV4', () => ({
     getQualifiedConnectedAccountQuotaV4: getQuotaMock,
 }));
+
+vi.mock('@/sync/api/account/apiProviderAccountUsage', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/api/account/apiProviderAccountUsage')>();
+    return {
+        ...actual,
+        getAddressedProviderAccountUsageRecord: getAddressedRecordMock,
+    };
+});
+
+vi.mock('@/sync/api/account/apiAccountEncryptionMode', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/api/account/apiAccountEncryptionMode')>();
+    return {
+        ...actual,
+        fetchAccountEncryptionMode: fetchEncryptionModeMock,
+    };
+});
 
 const credentials = {
     token: 'token',
@@ -115,5 +136,30 @@ describe('qualifiedConnectedAccountQuotaTransport', () => {
         await expect(readQualifiedConnectedAccountQuota({
             credentials, ref, serverBasis,
         })).rejects.toMatchObject({ code: 'qualified_connected_account_quota_invalid' });
+    });
+
+    it('starts account encryption mode resolution concurrently with addressed usage record reads', async () => {
+        let resolveRecord!: (value: unknown) => void;
+        getAddressedRecordMock.mockImplementation(() => new Promise((resolve) => {
+            resolveRecord = resolve;
+        }));
+        fetchEncryptionModeMock.mockResolvedValue({ mode: 'plain' });
+
+        const pending = readQualifiedConnectedAccountQuota({
+            credentials,
+            ref,
+            serverBasis,
+        }, 'paug_v1_testrecord');
+
+        await Promise.resolve();
+        expect(getAddressedRecordMock).toHaveBeenCalledTimes(1);
+        expect(fetchEncryptionModeMock).toHaveBeenCalledTimes(1);
+
+        resolveRecord(quotaTestProviderUsageResponse({ ref }));
+
+        await expect(pending).resolves.toMatchObject({
+            recordId: 'paug_v1_testrecord',
+            status: 'ok',
+        });
     });
 });

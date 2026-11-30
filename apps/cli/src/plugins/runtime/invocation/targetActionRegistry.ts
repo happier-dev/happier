@@ -168,6 +168,7 @@ type TargetActionFormAdmission = Readonly<{
     connectedAccountTeamPrincipal?: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }>;
     connectedAccountPlatformOperation?: Extract<import('@happier-dev/protocol/teams/credentials/directMaterialV1').TeamCredentialDirectMaterialConsumerV1, { kind: 'platform_operation' }>;
     connectedAccountPurposeRuntime?: ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime>;
+    connectedAccountPurposeBindings?: ReadonlyMap<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding>;
     deploymentSource?: PluginInvocationServicesSeed['deploymentSource'];
     managedWorkloads?: PluginInvocationServicesSeed['managedWorkloads'];
     /** Captured by target-role admission, never derived from handler input. */
@@ -429,6 +430,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         admittedTeamPrincipal?: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }>;
         admittedPlatformOperation?: Extract<import('@happier-dev/protocol/teams/credentials/directMaterialV1').TeamCredentialDirectMaterialConsumerV1, { kind: 'platform_operation' }>;
         admittedPurposeRuntime?: ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime>;
+        admittedPurposeBindings?: ReadonlyMap<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding>;
     }>): Promise<TargetActionConnectedAccountOperationBinding | TargetActionPreDispatchResult | null>;
 }>): Readonly<{
     expects(pluginId: string, localId: string): boolean;
@@ -600,6 +602,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         let admittedTeamPrincipal: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }> | undefined;
         let admittedPlatformOperation: Extract<import('@happier-dev/protocol/teams/credentials/directMaterialV1').TeamCredentialDirectMaterialConsumerV1, { kind: 'platform_operation' }> | undefined;
         let admittedPurposeRuntime: ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime> | undefined;
+        let admittedPurposeBindings: ReadonlyMap<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding> | undefined;
         let deploymentSource: PluginInvocationServicesSeed['deploymentSource'];
         let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
         let readDataRole: PluginInvocationServicesSeed['readDataRole'];
@@ -638,6 +641,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             admittedPurposeTarget = admission.connectedAccountPurposeTarget;
                             admittedTeamPrincipal = admission.connectedAccountTeamPrincipal;
                             admittedPurposeRuntime = admission.connectedAccountPurposeRuntime;
+                            admittedPurposeBindings = admission.connectedAccountPurposeBindings;
                             admittedPlatformOperation = admission.connectedAccountPlatformOperation;
                             deploymentSource = admission.deploymentSource;
                             managedWorkloads = admission.managedWorkloads;
@@ -821,6 +825,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ...(admittedPurposeTarget ? { admittedPurposeTarget } : {}),
                         ...(admittedTeamPrincipal ? { admittedTeamPrincipal } : {}),
                         ...(admittedPurposeRuntime ? { admittedPurposeRuntime } : {}),
+                        ...(admittedPurposeBindings ? { admittedPurposeBindings } : {}),
                         ...(admittedPlatformOperation ? { admittedPlatformOperation } : {}),
                         ...(seed.approvalContext?.recordOperationCredentialUse
                             ? { recordOperationCredentialUse: seed.approvalContext.recordOperationCredentialUse }

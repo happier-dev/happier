@@ -53,7 +53,9 @@ export async function mutateProviderConnectionsRowInTx(tx: Tx, input: ProviderCo
   // Own-only RC capture must exclude deletion's negative reference census until
   // this catalog publishes. Shared arms retain their caller's SSI transaction.
   const intent = options?.ownSecretReferencesOnly && input.referencedSavedSecretIds.length > 0 ? 'exclusive' : 'content';
-  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, intent);
+  const fence = input.expectedRevision === 'absent'
+    ? await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, intent, { includeSettingsVersion: true })
+    : await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, intent);
   if (fence.status === 'account_not_found') return { status: 'account-not-found' as const };
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: fence.reason };
   if (input.content !== null) {
@@ -62,16 +64,11 @@ export async function mutateProviderConnectionsRowInTx(tx: Tx, input: ProviderCo
   }
   if (input.expectedRevision === 'absent') {
     if (input.sourceSettingsVersion === undefined || input.content === null) throw new Error('Provider catalog initialization requires captured source currentness');
-    const source = await tx.account.findUniqueOrThrow({ where: { id: input.accountId }, select: { settingsVersion: true } });
-    if (source.settingsVersion !== input.sourceSettingsVersion) return { status: 'settings-conflict' as const, revision: source.settingsVersion };
+    const settingsVersion = 'settingsVersion' in fence.account ? fence.account.settingsVersion : undefined;
+    if (settingsVersion !== input.sourceSettingsVersion) return { status: 'settings-conflict' as const, revision: settingsVersion ?? 0 };
     validateAccountSettingsVersionAtPublicationInTx(tx, { accountId: input.accountId, expectedVersion: input.sourceSettingsVersion });
   } else if (input.sourceSettingsVersion !== undefined) throw new Error('Only catalog initialization admits a source Settings version');
 
-  const current = await readProviderConnectionsRowInTx(tx, { accountId: input.accountId });
-  if (current.status !== 'present' && current.status !== 'absent' && current.status !== 'deleted') return current;
-  if (current.status === 'present' && parseProviderConnectionsMigrationContentV1(current.content) === null) {
-    return { status: 'invalid-stored-content' as const };
-  }
   const declared = [...new Set(input.referencedSavedSecretIds)].sort();
   if (input.content?.t === 'plain') {
     const actual = [...new Set(listProviderConnectionsCatalogSavedSecretRefsV1(input.content.v).map(ref => ref.secretId))].sort();
@@ -83,5 +80,9 @@ export async function mutateProviderConnectionsRowInTx(tx: Tx, input: ProviderCo
 
   return mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId, physicalKey: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
     expectedRevision: input.expectedRevision, envelope: input.content, domain: providerConnectionsRowDomain,
+    admission: {
+      fence,
+      validateStoredEnvelope: (envelope) => envelope === null || parseProviderConnectionsMigrationContentV1(envelope) !== null,
+    },
     markChanged: ({ tx: changeTx, revision }) => markProviderConnectionsRowChangedInTx(changeTx, { accountId: input.accountId, revision }) });
 }

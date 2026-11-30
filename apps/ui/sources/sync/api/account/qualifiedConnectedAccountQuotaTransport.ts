@@ -64,15 +64,18 @@ export async function readQualifiedConnectedAccountQuota(
     refreshRequestedAt?: number;
 }> | null> {
     if (recordId) {
+        const modePromise = fetchAccountEncryptionMode(context.credentials, {
+            usage: 'identity', request: createServerFetchForActiveServer(context.serverBasis, { credentials: context.credentials }),
+        });
+        // Prevent an unhandled rejection if the addressed record falls through to the qualified route.
+        void modePromise.catch(() => undefined);
         const record = await getAddressedProviderAccountUsageRecord(context.credentials, recordId, {
             expectedActiveServer: context.serverBasis,
         });
         // Source withdrawal and storage recovery still require the original
         // qualified read, which carries the server's typed refusal.
         if (record?.sources.some(source => sameQualifiedConnectedAccountRef(source.ref, context.ref))) {
-            const { mode } = await fetchAccountEncryptionMode(context.credentials, {
-                usage: 'identity', request: createServerFetchForActiveServer(context.serverBasis, { credentials: context.credentials }),
-            });
+            const { mode } = await modePromise;
             const opened = openAddressedProviderAccountUsageRecord(context.credentials, recordId, mode, record);
             const snapshot = projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ snapshot: opened, ref: context.ref });
             return presentQualifiedQuota(snapshot, recordId, record.metadata);

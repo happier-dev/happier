@@ -5,7 +5,10 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { act } from '@/dev/testkit';
 import { ItemList } from '@/components/ui/lists/ItemList';
 
-import { AccountDetailFactsSectionsView, AccountDetailUsageSectionView, projectAccountDetailUsedByRows, AccountDetailSubscriptionSectionView, AccountDetailResetsSectionView, AccountDetailWorksOnSection, AccountDetailWorksOnSectionView, projectAccountDetailMachines, type AccountDetailUsageFacts } from './AccountDetailSections';
+import { AccountDetailFactsSections, AccountDetailFactsSectionsView, AccountDetailUsageSectionView, projectAccountDetailUsedByRows, AccountDetailSubscriptionSectionView, AccountDetailResetsSectionView, AccountDetailWorksOnSection, AccountDetailWorksOnSectionView, projectAccountDetailMachines, type AccountDetailUsageFacts } from './AccountDetailSections';
+import * as useAccountUsageResetActionModule from '../usage/useAccountUsageResetAction';
+import * as useQualifiedConnectedAccountQuotaModule from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
+import * as useConnectedAccountPinnedMetersModule from '../usage/useConnectedAccountPinnedMeters';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { buildMachineDisplayRenderableFromMachine } from '@/sync/domains/machines/machineDisplayRenderable';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -357,5 +360,90 @@ describe('projectAccountDetailUsedByRows', () => {
         const rows = projectAccountDetailUsedByRows({ ...base, defaultFor: ['Muse'] });
         expect(rows.map((row) => row.title)).toEqual(['Muse', 'Codex, oh-my-pi, OpenCode and Pi']);
         expect(rows[0]).toMatchObject({ agentId: 'muse', isDefault: true });
+    });
+});
+
+describe('AccountDetailFactsSections', () => {
+    it('does not mount reset-action subscriptions when recoveryCredits is null', async () => {
+        const resetSpy = vi.spyOn(useAccountUsageResetActionModule, 'useAccountUsageResetAction').mockReturnValue({
+            pending: false,
+            outcome: null,
+            cancelWait: null,
+            use: vi.fn(async () => {}),
+            check: vi.fn(async () => {}),
+        });
+        const quotaSpy = vi.spyOn(useQualifiedConnectedAccountQuotaModule, 'useQualifiedConnectedAccountQuota').mockReturnValue({
+            snapshot: {
+                v: 1,
+                ref: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' },
+                activeAccountId: 'provider-work',
+                fetchedAt: 1_000,
+                staleAfterMs: 60_000,
+                planLabel: null,
+                accountLabel: null,
+                meters: [],
+                recoveryCredits: null,
+                state: 'observed',
+            },
+            loading: false,
+            error: null,
+            refreshing: false,
+            supported: true,
+            refresh: vi.fn(async () => {}),
+        });
+        const pinsSpy = vi.spyOn(useConnectedAccountPinnedMetersModule, 'useConnectedAccountPinnedMeters').mockReturnValue({
+            pinnedMeterIds: [],
+            togglePin: vi.fn(),
+        });
+        try {
+            await renderScreen(
+                <ItemList>
+                    <AccountDetailFactsSections
+                        account={{ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' }}
+                        legacyServiceId={null}
+                        serviceLabel="Anthropic"
+                        signedOut={false}
+                        machineId="machine-1"
+                    />
+                </ItemList>,
+            );
+            expect(resetSpy).toHaveBeenCalledTimes(0);
+
+            quotaSpy.mockReturnValue({
+                snapshot: {
+                    v: 1,
+                    ref: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' },
+                    activeAccountId: 'provider-work',
+                    fetchedAt: 1_000,
+                    staleAfterMs: 60_000,
+                    planLabel: null,
+                    accountLabel: null,
+                    meters: [],
+                    recoveryCredits: { availableCount: 1, credits: [] },
+                    state: 'observed',
+                },
+                loading: false,
+                error: null,
+                refreshing: false,
+                supported: true,
+                refresh: vi.fn(async () => {}),
+            });
+            await renderScreen(
+                <ItemList>
+                    <AccountDetailFactsSections
+                        account={{ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' }}
+                        legacyServiceId={null}
+                        serviceLabel="Anthropic"
+                        signedOut={false}
+                        machineId="machine-1"
+                    />
+                </ItemList>,
+            );
+            expect(resetSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            resetSpy.mockRestore();
+            quotaSpy.mockRestore();
+            pinsSpy.mockRestore();
+        }
     });
 });

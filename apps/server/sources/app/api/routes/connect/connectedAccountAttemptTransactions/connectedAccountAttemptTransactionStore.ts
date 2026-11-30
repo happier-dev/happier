@@ -4,7 +4,7 @@ import { isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelo
 import { z } from "zod/mini";
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import {
     decodeAccountContentFromAtRestStorage,
@@ -371,7 +371,7 @@ export async function listPendingConnectedAccountAttemptTransactions(input: Read
     | Readonly<{ status: "ok"; attempts: readonly PendingConnectedAccountAttemptTransaction[] }>
     | Readonly<{ status: "unreadable" | "storage_mode_mismatch" }>
 > {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const admission = await readAccountMode(tx, input.accountId);
         if (admission.status !== "ok") return admission;
         const rows = await tx.repeatKey.findMany({
@@ -383,29 +383,19 @@ export async function listPendingConnectedAccountAttemptTransactions(input: Read
         });
         const attempts: PendingConnectedAccountAttemptTransaction[] = [];
         for (const row of rows) {
-            let outer: unknown;
-            try {
-                outer = JSON.parse(row.value);
-            } catch {
-                return Object.freeze({ status: "unreadable" as const });
-            }
-            const stored = StoredConnectedAccountAttemptTransactionSchema.safeParse(outer);
-            if (!stored.success) {
-                return Object.freeze({ status: "unreadable" as const });
-            }
-            const identity = stored.data;
-            if (row.key !== transactionKey({
-                accountId: input.accountId,
-                attemptId: identity.attemptId,
-            })) {
-                return Object.freeze({ status: "unreadable" as const });
-            }
             const parsed = parseRecord(
                 row.value,
                 row.expiresAt,
                 input.accountId,
             );
             if (parsed.status !== "ok") return parsed;
+            const identity = parsed.identity;
+            if (row.key !== transactionKey({
+                accountId: input.accountId,
+                attemptId: identity.attemptId,
+            })) {
+                return Object.freeze({ status: "unreadable" as const });
+            }
             if (!isStoredJsonContentEnvelopeModeCompatible(admission.accountMode, parsed.record.content)) {
                 return Object.freeze({ status: "storage_mode_mismatch" as const });
             }
