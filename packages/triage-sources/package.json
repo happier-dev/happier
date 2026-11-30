@@ -2,7 +2,7 @@
   "name": "@happier-dev/triage-sources",
   "version": "0.0.0",
   "description": "The shared source-runtime authorization, forge HTTP and PRs & Issues settings page every first-party Triage source consumes.",
-  "private": false,
+  "private": true,
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",

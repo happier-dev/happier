@@ -125,16 +125,19 @@
     "@happier-dev/plugin-sdk": "0.0.0"
   },
   "peerDependencies": {
-    "react": "19.2.0",
+    "react": "^19.2.0",
     "react-dom": ">=19.2.0",
     "react-native": ">=0.79.0",
-    "react-native-svg": "15.15.3"
+    "react-native-svg": "^15.15.3"
   },
   "peerDependenciesMeta": {
     "react-dom": {
       "optional": true
     },
     "react-native": {
+      "optional": true
+    },
+    "react-native-svg": {
       "optional": true
     }
   },

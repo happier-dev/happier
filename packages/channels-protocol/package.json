@@ -1,7 +1,7 @@
 {
   "name": "@happier-dev/channels-protocol",
   "version": "0.0.0",
-  "private": false,
+  "private": true,
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
