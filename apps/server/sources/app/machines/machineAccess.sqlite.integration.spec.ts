@@ -9,6 +9,7 @@ import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAc
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import * as access from './machineAccess';
@@ -862,7 +863,9 @@ describe('Machine current access (real SQLite)', () => {
             }, verifyViewerSocketOwnership: async ({ accountId, socketId }) => accountId === guest.id && socketId === 'guest-tab' }) });
         const invoke = async (changed: Partial<typeof body> = {}, userId = guest.id) =>
             (await route.invoke({ userId, authAuthority: 'present_user', body: { ...body, ...changed } })).response;
-        expect(await invoke()).toMatchObject({ ok: true, relayAuthorization: { payload: { v: 2, accountId: f.owner.id,
+        const { result, readSnapshots, writeTransactions } = await captureSqliteTransactionModes('Machine', () => invoke());
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        expect(result).toMatchObject({ ok: true, relayAuthorization: { payload: { v: 2, accountId: f.owner.id,
             viewerAccountId: guest.id, sourceMachineInstallationId: 'install', personalSourceAdmission: payload.liveStreamSourceAdmission } } });
         for (const sourceId of ['owner-source', 'other-person-source']) {
             expect(await invoke({ scope: { ...body.scope, sourceId } })).toMatchObject({ ok: false, reasonCode: 'capture_source_denied' });

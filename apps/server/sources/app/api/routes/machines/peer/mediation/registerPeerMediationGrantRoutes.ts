@@ -30,7 +30,7 @@ import {
     resolveMachineAdmissionsInTx,
     resolveMachineAdmissionsWithIrohEndpointsInTx,
 } from '@/app/machines/machineAccess';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
     createServerFeatureGatePreHandler,
@@ -586,7 +586,7 @@ export function registerPeerMediationGrantRoutes(
                     || binding.streamFamily !== parsed.data.scope.streamFamily
                     || binding.sourceId !== parsed.data.scope.sourceId
                     || binding.homeServerIdentityId !== await getOrCreateServerIdentityId()) return sourceDenied;
-                const admitted = await inTx(async tx => {
+                const admitted = await inReadSnapshot(async tx => {
                     const machine = await tx.machine.findUnique({ where: { id: sourceAdmission.payload.machineId }, select: {
                         accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
                     } });
