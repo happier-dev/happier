@@ -161,9 +161,11 @@ describe('native shell Docked composer', () => {
         await vi.waitFor(async () => { await act(async () => {}); expect(input()).toBeDefined(); });
         await act(async () => input()!.props.onFocus());
         expect(screen.findAllHostsByTestId('new-session-docked-dismiss-keyboard')).toHaveLength(1);
-        // Folded with the keyboard up: the native field unmounts without a blur event.
+        // The native field stays mounted on fold even if it sends no blur event.
+        const firstInput = input();
         await screen.pressByTestIdAsync('collapse-dock');
-        await vi.waitFor(async () => { await act(async () => {}); expect(input()).toBeUndefined(); });
+        expect(input() === firstInput).toBe(true);
+        expect(screen.findAllHostsByTestId('new-session-docked-retained')[0]?.props.pointerEvents).toBe('none');
         expect(screen.findAllHostsByTestId('new-session-docked-dismiss-keyboard')).toHaveLength(0);
         await act(async () => screen.unmount());
     });
