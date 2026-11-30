@@ -19,7 +19,9 @@ import { captureDeploymentBindingSavedSecretRevisionsV1, matchesDeploymentBindin
 import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { type DeploymentBindingsSetStorageInputV1, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { environmentSecretBindingInstallationsV1, projectEnvironmentSecretBindingRequiredUsesV1,
+    readDeploymentEnvironmentArtifactV1,
     selectEnvironmentSecretCapturePurposesV1, type EnvironmentSecretRequiredUsesProjectionV1 } from '@happier-dev/deployments';
+import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSavedSecretResourcesForAccountInTx, validateSavedSecretResourceReferenceCapturesV1,
     readSavedSecretResourcesForPrincipalInTx, publishSavedSecretUsageChangesInTx,
@@ -34,7 +36,7 @@ import type { Prisma } from '@prisma/client';
 import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { deploymentContentReference, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx } from './deploymentStoredContent';
+import { deploymentContentReference, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
@@ -563,13 +565,17 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
             ? [{ machineId: input.patch.buildMachineId, role: 'build' as const }] : []),
         ...(ingress?.kind === 'edgeCaddy' ? [{ machineId: ingress.edgeMachineId, role: 'target' as const }] : []),
     ];
-    const content = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, loaded.admission.owner, input);
+    const [content, previous] = await readPlainDeploymentContentsInTx(tx, actorAccountId, [
+        { owner: loaded.admission.owner, reference: input, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            open: readDeploymentEnvironmentArtifactV1 },
+        { owner: loaded.admission.owner, reference: loaded.row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            open: readDeploymentEnvironmentArtifactV1 },
+    ]);
     if (!content.ok) return content;
     let previousContent: Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>> | undefined;
     let definitionChanged = content.content === null
         && !isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input));
     if (content.content) {
-        const previous = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, loaded.admission.owner, loaded.row);
         if (!previous.ok) return previous;
         previousContent = previous;
         if (!isDeepStrictEqual(content.content.ingress, ingress === undefined ? previous.content?.ingress : ingress ?? undefined)) {
@@ -849,10 +855,32 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     }
     if (managedPlatformBindings && (telemetryChanged || telemetryCapabilitiesChanged || link.detachedAt !== null))
         return deploymentFailure('deployment_conflict');
+    const sameEnvRef = isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input));
+    const readLinkPair = Boolean(linkCandidate && link);
+    const readEnvCandidate = !preloaded?.candidateContent;
+    const readEnvPrevious = !sameEnvRef && !preloaded?.previousContent;
+    const batchReads: PlainDeploymentContentReadInput<unknown>[] = [];
+    const linkCandidateIndex = readLinkPair ? batchReads.push({
+        owner: loaded.admission.owner, reference: linkCandidate!, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+        open: readDeploymentTargetLinkArtifactV1,
+    }) - 1 : -1;
+    const linkPreviousIndex = readLinkPair ? batchReads.push({
+        owner: loaded.admission.owner, reference: link!, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+        open: readDeploymentTargetLinkArtifactV1,
+    }) - 1 : -1;
+    const envCandidateIndex = readEnvCandidate ? batchReads.push({
+        owner: loaded.admission.owner, reference: input, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+        open: readDeploymentEnvironmentArtifactV1,
+    }) - 1 : -1;
+    const envPreviousIndex = readEnvPrevious ? batchReads.push({
+        owner: loaded.admission.owner, reference: loaded.row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+        open: readDeploymentEnvironmentArtifactV1,
+    }) - 1 : -1;
+    const batchResults = batchReads.length > 0 ? await readPlainDeploymentContentsInTx(tx, actorAccountId, batchReads) : [];
     if (linkCandidate && link) {
-        const candidate = await readPlainDeploymentTargetLinkContentInTx(tx, actorAccountId, loaded.admission.owner, linkCandidate);
+        const candidate = batchResults[linkCandidateIndex] as Awaited<ReturnType<typeof readPlainDeploymentTargetLinkContentInTx>>;
         if (!candidate.ok) return candidate;
-        const previous = await readPlainDeploymentTargetLinkContentInTx(tx, actorAccountId, loaded.admission.owner, link);
+        const previous = batchResults[linkPreviousIndex] as Awaited<ReturnType<typeof readPlainDeploymentTargetLinkContentInTx>>;
         if (!previous.ok) return previous;
         if (candidate.content) {
             if (!previous.content) return deploymentFailure('deployment_content_unavailable');
@@ -865,7 +893,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const buildMachineId = placement?.buildMachineId ?? loaded.row.buildMachineId;
     const runtimeInstallations = link ? readDeploymentTargetRuntimeInstallations(link) : [];
     const preparedContent = preloaded?.candidateContent
-        ?? await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, loaded.admission.owner, input);
+        ?? (batchResults[envCandidateIndex] as Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>);
     if (!preparedContent.ok) return preparedContent;
     // Readable content names its data-role links; opaque content leaves the server the current link relation only.
     // A Link carries one binding per role (writer and limited reader), so the content names it once per role.
@@ -879,9 +907,9 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         select: { id: true, installationId: true } }) : null;
     const controllerInstallation = controller?.installationId ? { machineId: controller.id, installationId: controller.installationId } : null;
     if (controllerManagesData && !controllerInstallation) return deploymentFailure('deployment_conflict');
-    const previous = isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input)) ? preparedContent
+    const previous = sameEnvRef ? preparedContent
         : preloaded?.previousContent
-            ?? await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, loaded.admission.owner, loaded.row);
+            ?? (batchResults[envPreviousIndex] as Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>);
     if (!previous.ok) return previous;
     if (preparedContent.content && (!previous.content || (!placement
         && !isDeploymentEnvironmentBindingsOnlyUpdateV1(previous.content, preparedContent.content,

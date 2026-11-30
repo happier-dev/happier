@@ -272,4 +272,82 @@ describe('deployment content recipient delivery', () => {
         { ...context, signal: controller.signal })).resolves.toEqual({ ok: true, environmentId: 'env-a', revision: 4 });
     });
   });
+
+  it('[R6]: overlaps deployments.receipts.get with deployments.domains.list inside collectEnvironmentHeads', async () => {
+    const base = home();
+    let releaseReceipt!: () => void;
+    let receiptPending = false;
+    let domainsStartedWhileReceiptPending = false;
+    const receiptGate = new Promise<void>(resolve => { releaseReceipt = resolve; });
+    const ports: DeploymentContentRecipientPortsV1 = {
+      ...base.ports,
+      async deploymentAction(actionId, input, ctx) {
+        if (actionId === 'deployments.receipts.get') {
+          receiptPending = true;
+          await receiptGate;
+          receiptPending = false;
+          return base.ports.deploymentAction(actionId, input, ctx);
+        }
+        if (actionId === 'deployments.domains.list') {
+          domainsStartedWhileReceiptPending = receiptPending;
+          releaseReceipt();
+          return base.ports.deploymentAction(actionId, input, ctx);
+        }
+        return base.ports.deploymentAction(actionId, input, ctx);
+      },
+    };
+    const pending = prepareDeploymentEnvironmentRecipientsV1(
+      ports,
+      { serverId: 'home', environmentId: 'env-a' },
+      context,
+    );
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (!domainsStartedWhileReceiptPending) releaseReceipt();
+    await pending;
+    expect(domainsStartedWhileReceiptPending).toBe(true);
+    expect(base.prepared).toEqual([
+      [
+        'env-a-content',
+        'env-a-runtime-content',
+        'env-a-retained-content',
+        'env-a-deploy-receipt-content',
+        'env-a-domain-content',
+      ],
+    ]);
+  });
+
+  it('[R6]: overlaps ports.readDefaults with environments list+collect inside prepareProjectSourceDeploymentRecipientsV1', async () => {
+    const base = home();
+    let releaseEnvList!: () => void;
+    let envListPending = false;
+    let readDefaultsStartedWhileEnvListPending = false;
+    const envListGate = new Promise<void>(resolve => { releaseEnvList = resolve; });
+    const ports: DeploymentContentRecipientPortsV1 = {
+      ...base.ports,
+      async deploymentAction(actionId, input, ctx) {
+        if (actionId === 'deployments.environments.list') {
+          envListPending = true;
+          await envListGate;
+          envListPending = false;
+        }
+        return base.ports.deploymentAction(actionId, input, ctx);
+      },
+      async readDefaults(sourceId, ctx) {
+        readDefaultsStartedWhileEnvListPending = envListPending;
+        releaseEnvList();
+        return base.ports.readDefaults(sourceId, ctx);
+      },
+    };
+    const pending = prepareProjectSourceDeploymentRecipientsV1(
+      ports,
+      { serverId: 'home', projectSourceId: 'source' },
+      context,
+    );
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (!readDefaultsStartedWhileEnvListPending) releaseEnvList();
+    await pending;
+    expect(readDefaultsStartedWhileEnvListPending).toBe(true);
+    expect(base.prepared).toHaveLength(1);
+    expect(base.prepared[0]?.at(-1)).toBe('defaults-content');
+  });
 });

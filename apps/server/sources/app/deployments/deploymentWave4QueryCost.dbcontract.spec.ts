@@ -24,7 +24,7 @@ import {
     unlinkDeploymentTargetInTx,
 } from './deploymentDispositionService';
 import { createDeploymentDomainInTx } from './deploymentDomainService';
-import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { createDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx, updateDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { listDeploymentEnvironmentsInTx } from './deploymentReadService';
 import { createDeploymentInTx, settleDeploymentsOnControllerOffline } from './deploymentService';
 import { linkDeploymentTargetInTx, projectDeploymentTargetHeader } from './deploymentTargetLinkService';
@@ -926,6 +926,191 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
             // (1 Machine.findMany for resolveMachinePrincipalAccessForMachinesInTx only, not 2!)
             const machineFindManys = requests.filter(r => r.model === 'Machine' && r.action === 'findMany');
             expect(machineFindManys).toHaveLength(1);
+        });
+    });
+
+    it('[R1]: settleDeploymentsOnControllerOffline batches resolveProjectSourceAudiencesInTx across distinct ProjectSources', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { machine: controller } = await createMachine(owner.id);
+        const envArt = await createPlainArtifact(owner.id, 'deployment-environment.v1', makeEnvContent('R1 Env'));
+        const linkArt = await createPlainArtifact(owner.id, 'deployment-target-link.v1');
+        const receiptArt = await createPlainArtifact(owner.id, 'deployment-receipt.v1');
+
+        const receiptIds: string[] = [];
+        const startedAt = new Date('2026-11-30T12:00:00.000Z');
+        const wentOfflineAt = new Date('2026-11-30T12:05:00.000Z');
+
+        for (let i = 0; i < 3; i++) {
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId,
+                requestKey: randomUUID(),
+                name: `R1 Offline Source ${i}`,
+                audience: [],
+            }));
+            if (!source.ok) throw new Error(source.error);
+            const env = await db.deploymentEnvironment.create({
+                data: {
+                    projectSourceId: source.source.id,
+                    createdByAccountId: owner.id,
+                    controllerMachineId: controller.id,
+                    protection: 'nonProduction',
+                    purpose: 'standard',
+                    deployerMode: 'managers',
+                    contentArtifactId: envArt.id,
+                    contentHeaderVersion: 1,
+                    contentBodyVersion: 1,
+                },
+            });
+            const link = await db.deploymentTargetLink.create({
+                data: {
+                    environmentId: env.id,
+                    createdByAccountId: owner.id,
+                    role: 'runtime',
+                    sourceKind: 'host',
+                    hostTargetId: 'own-server',
+                    targetKind: 'ownServer',
+                    state: 'configured',
+                    contentArtifactId: linkArt.id,
+                    contentHeaderVersion: 1,
+                    contentBodyVersion: 1,
+                },
+            });
+            const dep = await db.deployment.create({
+                data: {
+                    environmentId: env.id,
+                    targetLinkId: link.id,
+                    requestedByAccountId: owner.id,
+                    requestKey: randomUUID(),
+                    actionOperationId: randomUUID(),
+                    operation: 'deploy',
+                    state: 'running',
+                    acceptedControllerMachineId: controller.id,
+                    acceptedControllerInstallationId: controller.installationId,
+                    requestedAt: startedAt,
+                    startedAt,
+                    contentArtifactId: receiptArt.id,
+                    contentHeaderVersion: 1,
+                    contentBodyVersion: 1,
+                },
+            });
+            receiptIds.push(dep.id);
+        }
+
+        const obs = createQueryObserver();
+        try {
+            await settleDeploymentsOnControllerOffline(controller.id, wentOfflineAt);
+        } finally {
+            obs.stop();
+        }
+
+        const settled = await db.deployment.findMany({ where: { id: { in: receiptIds } } });
+        expect(settled.every(r => r.state === 'outcome_unknown' && r.settledAt?.getTime() === wentOfflineAt.getTime())).toBe(true);
+        // 1 batched resolveProjectSourceAudiencesInTx Account.findMany across all 3 sources (not 3 per-source queries!)
+        expect(obs.countAction('Account', 'findMany')).toBe(1);
+        expect(obs.countReads('ProjectSource')).toBe(1);
+    });
+
+    it('[R2]: updateDeploymentEnvironmentInTx and setDeploymentEnvironmentBindingsInTx batch plain (candidate, previous) Artifact reads', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId,
+            requestKey: randomUUID(),
+            name: 'R2 Plain Batch Source',
+            audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+
+        const { machine: controller } = await createMachine(owner.id);
+        const envArt1 = await createPlainArtifact(owner.id, 'deployment-environment.v1', makeEnvContent('R2 Env v1'));
+        const envArt2 = await createPlainArtifact(owner.id, 'deployment-environment.v1', makeEnvContent('R2 Env v2'));
+        const envArt3 = await createPlainArtifact(owner.id, 'deployment-environment.v1', makeEnvContent('R2 Env v2'));
+        const linkContentBase = {
+            providerIdentity: { providerAccountId: 'team', providerResourceId: 'project', providerEnvironment: 'main' },
+            providerEnvironment: { kind: 'native', selection: { branchId: 'main' } },
+            credentialPrincipal: {
+                kind: 'account',
+                accountId: owner.id,
+                purpose: { consumer: { pluginId: 'com.example.railway', localId: 'projects-link' }, purpose: 'deploy' },
+                target: { kind: 'account', account: { service: { pluginId: 'com.example.railway', localId: 'railway' }, accountId: 'token' } },
+            },
+        };
+        const linkArt1 = await createPlainArtifact(owner.id, 'deployment-target-link.v1', {
+            ...linkContentBase,
+            ownedVariables: [{ key: 'MODE', providerId: 'env_mode', desiredRevision: 1 }],
+        });
+        const linkArt2 = await createPlainArtifact(owner.id, 'deployment-target-link.v1', {
+            ...linkContentBase,
+            ownedVariables: [{ key: 'MODE', providerId: 'env_mode', desiredRevision: 2 }],
+        });
+
+        const env = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: source.source.id,
+                createdByAccountId: owner.id,
+                controllerMachineId: controller.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                contentArtifactId: envArt1.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+        const link = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: env.id,
+                createdByAccountId: owner.id,
+                role: 'runtime',
+                sourceKind: 'plugin',
+                pluginId: 'com.example.railway',
+                contributionLocalId: 'railway',
+                targetKind: 'railway',
+                state: 'configured',
+                contentArtifactId: linkArt1.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            },
+        });
+        await db.deploymentEnvironment.update({ where: { id: env.id }, data: { runtimeTargetLinkId: link.id } });
+
+        // 2a: updateDeploymentEnvironmentInTx batches (candidate=envArt2, previous=envArt1) into 1 Artifact.findMany (0 Artifact.findFirst).
+        await withQueryCounter(async (tx, { countAction }) => {
+            const updated = await updateDeploymentEnvironmentInTx(tx, owner.id, {
+                serverId,
+                environmentId: env.id,
+                expectedRevision: 1,
+                contentArtifactId: envArt2.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+                patch: {},
+            });
+            expect(updated.ok).toBe(true);
+            expect(countAction('Artifact', 'findFirst')).toBe(0);
+            expect(countAction('Artifact', 'findMany')).toBe(1);
+        });
+
+        // 2b: setDeploymentEnvironmentBindingsInTx batches (linkCandidate=linkArt2, link=linkArt1, envCandidate=envArt3, envPrevious=envArt2) into 1 Artifact.findMany (0 Artifact.findFirst).
+        await withQueryCounter(async (tx, { countAction }) => {
+            const bound = await setDeploymentEnvironmentBindingsInTx(tx, owner.id, {
+                serverId,
+                environmentId: env.id,
+                expectedRevision: 2,
+                contentArtifactId: envArt3.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+                grants: [],
+                referencedSavedSecretRevisions: [],
+                targetLinkContent: {
+                    targetLinkId: link.id,
+                    expectedTargetLinkRevision: 1,
+                    contentArtifactId: linkArt2.id,
+                    contentHeaderVersion: 1,
+                    contentBodyVersion: 1,
+                },
+            });
+            expect(bound.ok).toBe(true);
+            expect(countAction('Artifact', 'findFirst')).toBe(0);
+            expect(countAction('Artifact', 'findMany')).toBe(1);
         });
     });
 });

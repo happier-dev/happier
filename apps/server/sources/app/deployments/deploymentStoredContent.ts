@@ -3,7 +3,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
 import * as privacyKit from 'privacy-kit';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { deploymentArtifactReadFailureV1, type DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { readArtifactForCallerInTx, readArtifactHeadersForCallerInTx, resolveArtifactAudienceInTx,
+import { readArtifactForCallerInTx, readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, resolveArtifactAudienceInTx,
     resolveArtifactPublicationAdmissionIntent, type ArtifactForCaller } from '@/app/artifacts/artifactAccessService';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
@@ -144,16 +144,50 @@ export function projectDeploymentStoredContentRevision(artifact: Readonly<{ head
         ? deploymentFailure('deployment_conflict') : null;
 }
 
+export type PlainDeploymentContentReadInput<T = unknown> = Readonly<{
+    owner: ProjectSourceOwnerV1;
+    reference: DeploymentContentReference;
+    expectedStoredKind: string;
+    access?: 'read' | 'write';
+    pendingDeploy?: DeploymentPendingDeployV1;
+    open: (reference: DeploymentContentReference, artifact: DeploymentArtifactDocumentV1) => DeploymentArtifactReadResultV1<T>;
+}>;
+
+export type PlainDeploymentContentReadResult<T> = Readonly<{ ok: true; content: T | null }> | DeploymentFailure;
+
+/** Batched plain content reads share the canonical Artifact batch reader, custody admission and projection. */
+export async function readPlainDeploymentContentsInTx<const TInputs extends readonly PlainDeploymentContentReadInput<any>[]>(
+    tx: Tx,
+    actorAccountId: string,
+    inputs: TInputs,
+): Promise<{ [K in keyof TInputs]: TInputs[K] extends PlainDeploymentContentReadInput<infer T> ? PlainDeploymentContentReadResult<T> : never }> {
+    if (inputs.length === 0) return [] as never;
+    const ids = [...new Set(inputs.map(input => input.reference.contentArtifactId))];
+    const reads = await readArtifactsForCallerInTx(tx, actorAccountId, ids);
+    const admissions = await admitDeploymentStoredContentReadsInTx(tx, reads, inputs.map(input => ({
+        reference: input.reference,
+        owner: input.owner,
+        expectedStoredKind: input.expectedStoredKind,
+        access: input.access ?? 'write',
+        ...(input.pendingDeploy === undefined ? {} : { pendingDeploy: input.pendingDeploy }),
+    })));
+    return inputs.map((input, index) => {
+        const failure = admissions[index];
+        if (failure) return failure;
+        const read = reads.get(input.reference.contentArtifactId);
+        if (!read?.ok) return deploymentFailure('deployment_content_unavailable');
+        return projectPlainDeploymentStoredContent(read.artifact, input.reference, input.open);
+    }) as never;
+}
+
 /** Plain content is inspectable through the incumbent Artifact envelopes; E2EE stays opaque. */
 async function readPlainDeploymentContentInTx<T>(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
     reference: DeploymentContentReference, expectedStoredKind: string,
     open: (reference: DeploymentContentReference, artifact: DeploymentArtifactDocumentV1) => DeploymentArtifactReadResultV1<T>,
 ): Promise<Readonly<{ ok: true; content: T | null }> | DeploymentFailure> {
-    const read = await readArtifactForCallerInTx(tx, { actorAccountId, artifactId: reference.contentArtifactId });
-    if (!read.ok) return deploymentFailure('deployment_content_unavailable');
-    const authorityFailure = await contentAuthorityFailure(tx, read.artifact, owner, expectedStoredKind, 'write');
-    if (authorityFailure) return authorityFailure;
-    return projectPlainDeploymentStoredContent(read.artifact, reference, open);
+    return (await readPlainDeploymentContentsInTx(tx, actorAccountId, [
+        { owner, reference, expectedStoredKind, access: 'write', open },
+    ]))[0]!;
 }
 
 function recordStoredContentFailure(failure: DeploymentArtifactReadFailureV1): DeploymentFailure {

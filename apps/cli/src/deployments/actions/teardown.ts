@@ -93,9 +93,17 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
         const boundary = host.boundary;
         const read = () => host.readReceipt({ environmentId: request.input.environmentId,
             deploymentId: request.receipt.deploymentId, context: request.context });
-        let receipt = await read();
-        const environment = openedEnvironment ?? await host.readEnvironment({ environmentId: request.input.environmentId,
-            targetLinkId: request.input.targetLinkId, context: request.context });
+        const [receiptResult, environmentResult] = await Promise.allSettled([
+            read(),
+            openedEnvironment !== undefined
+                ? Promise.resolve(openedEnvironment)
+                : host.readEnvironment({ environmentId: request.input.environmentId,
+                    targetLinkId: request.input.targetLinkId, context: request.context }),
+        ]);
+        if (receiptResult.status === 'rejected') throw receiptResult.reason;
+        if (environmentResult.status === 'rejected') throw environmentResult.reason;
+        let receipt = receiptResult.value;
+        const environment = environmentResult.value;
         const link = environment.targetLinks.find(item => item.targetLink.id === request.input.targetLinkId)?.targetLink;
         const selected = environment.targetLinks.find(item => item.targetLink.id === environment.environment.runtimeTargetLinkId)?.targetLink;
         const intent = receipt.content.teardown;

@@ -207,7 +207,16 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const candidateArtifact = !request.bindingContent && 'contentArtifactId' in input
                 ? input.contentArtifactId === loaded.environment.contentArtifactId ? currentArtifact : open(input.contentArtifactId)
                 : null;
-            const [currentDocument, candidateDocument] = await Promise.all([currentArtifact, candidateArtifact]);
+            const platformLinkArtifact = platformBindingWrite && !managedPlatformBindings && host.preparePlatformBindings
+                ? open(platformLink.contentArtifactId)
+                : null;
+            const [currentSettled, candidateSettled, platformLinkSettled] = await Promise.allSettled([
+                currentArtifact, candidateArtifact, platformLinkArtifact,
+            ]);
+            if (currentSettled.status === 'rejected') throw currentSettled.reason;
+            if (candidateSettled.status === 'rejected') throw candidateSettled.reason;
+            const currentDocument = currentSettled.value;
+            const candidateDocument = candidateSettled.value;
             const current = request.bindingContent ? { ok: true as const, content: request.bindingContent.currentContent }
                 : readDeploymentEnvironmentArtifactV1(loaded.environment, currentDocument);
             if (!current.ok) return refuseDeploymentArtifactRead(current);
@@ -275,7 +284,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 if (!host.preparePlatformBindings) return refuse('unsupported_action');
                 if (readRetainedOperationalEnvironmentBindingGrantsV1({ previousBindings: current.content.bindings,
                     bindings: candidate.content.bindings, existingGrants: [], writer: 'variables' }) === null) return refuse('deployment_invalid');
-                const opened = readDeploymentTargetLinkArtifactV1(platformLink, await open(platformLink.contentArtifactId));
+                if (platformLinkSettled.status === 'rejected') throw platformLinkSettled.reason;
+                const opened = readDeploymentTargetLinkArtifactV1(platformLink, platformLinkSettled.value);
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
                 const synchronized = await host.preparePlatformBindings({ input, environment: loaded, content: candidate.content,
                     previousContent: current.content, targetLink: platformLink, linkContent: opened.content, context,
@@ -298,16 +308,26 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 const artifactId = binding && (binding.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || telemetryChild)
                     ? createDeploymentLinkContentArtifactIdV1({ ...binding, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
                         deploymentLinkAdmission: { environmentId: input.environmentId } }) : undefined;
-                const created = await createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, assertCurrent,
+                const createTargetLinkArtifact = () => createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, assertCurrent,
                     ...(artifactId ? { publication: 'create' as const } : {}), content: { ...(artifactId ? { artifactId } : {}),
                         header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: candidate.content.name },
                         body: JSON.stringify(synchronized.linkContent), signal: context.signal, beforeWrite: assertCurrent, authorizationHeaders: headers } });
+                if (dataRoleTargetLinkIds.length === 0) {
+                    const [linkResult, completedResult] = await Promise.allSettled([createTargetLinkArtifact(), complete([])]);
+                    if (linkResult.status === 'rejected') throw linkResult.reason;
+                    if (completedResult.status === 'rejected') throw completedResult.reason;
+                    const created = linkResult.value;
+                    targetLinkContent = { targetLinkId: platformLink.id,
+                        expectedTargetLinkRevision: platformLink.revision, contentArtifactId: created.artifactId,
+                        contentHeaderVersion: created.revision.headerVersion, contentBodyVersion: created.revision.bodyVersion };
+                    return { ...completedResult.value, providerVariables, targetLinkContent,
+                        ...(completeProviderVariables ? { completeProviderVariables } : {}),
+                        ...(telemetrySyncAcknowledgement ? { telemetrySyncAcknowledgement } : {}) };
+                }
+                const created = await createTargetLinkArtifact();
                 targetLinkContent = { targetLinkId: platformLink.id,
                     expectedTargetLinkRevision: platformLink.revision, contentArtifactId: created.artifactId,
                     contentHeaderVersion: created.revision.headerVersion, contentBodyVersion: created.revision.bodyVersion };
-                if (dataRoleTargetLinkIds.length === 0) return { ...await complete([]), providerVariables, targetLinkContent,
-                    ...(completeProviderVariables ? { completeProviderVariables } : {}),
-                    ...(telemetrySyncAcknowledgement ? { telemetrySyncAcknowledgement } : {}) };
             }
             if (!request.buildMachineId && !request.environmentUpdate && !child
                 && 'set' in input && input.set.length === 0 && input.remove.length > 0

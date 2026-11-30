@@ -40,18 +40,31 @@ async function collectEnvironmentHeads(ports: DeploymentContentRecipientPortsV1,
     await ports.deploymentAction('deployments.environments.get', { serverId, environmentId }, context));
   if (!detail?.ok) return;
   heads.push(detail.environment.contentArtifactId, ...detail.targetLinks.map(link => link.contentArtifactId));
-  const receipts = await Promise.all(detail.targetLinks.flatMap(link => link.activeDeploymentId ? [link.activeDeploymentId] : [])
-    .map(async deploymentId => readResult(DeploymentReceiptGetResultV1Schema, await ports.deploymentAction('deployments.receipts.get',
-      { serverId, environmentId, deploymentId }, context))));
-  for (const receipt of receipts) if (receipt?.ok && receipt.deployment.contentArtifactId) heads.push(receipt.deployment.contentArtifactId);
-  let cursor: string | undefined;
-  do {
-    const page = readResult(DeploymentDomainListResultV1Schema, await ports.deploymentAction('deployments.domains.list',
-      { serverId, environmentId, ...(cursor ? { cursor } : {}) }, context));
-    if (!page?.ok) return;
-    heads.push(...page.domains.map(domain => domain.contentArtifactId));
-    cursor = page.nextCursor ?? undefined;
-  } while (cursor);
+  const [receiptsResult, domainsResult] = await Promise.allSettled([
+    Promise.all(detail.targetLinks.flatMap(link => link.activeDeploymentId ? [link.activeDeploymentId] : [])
+      .map(async deploymentId => readResult(DeploymentReceiptGetResultV1Schema, await ports.deploymentAction('deployments.receipts.get',
+        { serverId, environmentId, deploymentId }, context)))),
+    (async () => {
+      const domainHeads: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = readResult(DeploymentDomainListResultV1Schema, await ports.deploymentAction('deployments.domains.list',
+          { serverId, environmentId, ...(cursor ? { cursor } : {}) }, context));
+        if (!page?.ok) break;
+        domainHeads.push(...page.domains.map(domain => domain.contentArtifactId));
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      return domainHeads;
+    })(),
+  ]);
+  if (receiptsResult.status === 'fulfilled') {
+    for (const receipt of receiptsResult.value) if (receipt?.ok && receipt.deployment.contentArtifactId) heads.push(receipt.deployment.contentArtifactId);
+  }
+  if (domainsResult.status === 'fulfilled') {
+    heads.push(...domainsResult.value);
+  }
+  if (receiptsResult.status === 'rejected') throw receiptsResult.reason;
+  if (domainsResult.status === 'rejected') throw domainsResult.reason;
 }
 
 /** Best effort after a committed change: nothing here, an abort included, can fail that change. Whatever is not
@@ -86,17 +99,25 @@ export function prepareDeploymentEnvironmentRecipientsV1(ports: DeploymentConten
 export function prepareProjectSourceDeploymentRecipientsV1(ports: DeploymentContentRecipientPortsV1,
   input: Readonly<{ serverId: string; projectSourceId: string }>, context: ActionExecutorContext): Promise<void> {
   return deliver(ports, context, async heads => {
-    const environmentIds: string[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = readResult(DeploymentEnvironmentListResultV1Schema, await ports.deploymentAction('deployments.environments.list',
-        { serverId: input.serverId, projectSourceId: input.projectSourceId, ...(cursor ? { cursor } : {}) }, context));
-      if (!page?.ok) break;
-      environmentIds.push(...page.items.map(item => item.id));
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor);
-    await Promise.all(environmentIds.map(id => collectEnvironmentHeads(ports, input.serverId, id, context, heads)));
-    const defaults = await ports.readDefaults(input.projectSourceId, context);
+    const collectEnvironments = async () => {
+      const environmentIds: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = readResult(DeploymentEnvironmentListResultV1Schema, await ports.deploymentAction('deployments.environments.list',
+          { serverId: input.serverId, projectSourceId: input.projectSourceId, ...(cursor ? { cursor } : {}) }, context));
+        if (!page?.ok) break;
+        environmentIds.push(...page.items.map(item => item.id));
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      await Promise.all(environmentIds.map(id => collectEnvironmentHeads(ports, input.serverId, id, context, heads)));
+    };
+    const [environmentsResult, defaultsResult] = await Promise.allSettled([
+      collectEnvironments(),
+      ports.readDefaults(input.projectSourceId, context),
+    ]);
+    if (environmentsResult.status === 'rejected') throw environmentsResult.reason;
+    if (defaultsResult.status === 'rejected') throw defaultsResult.reason;
+    const defaults = defaultsResult.value;
     if (!('errorCode' in defaults) && defaults.ok && defaults.content) heads.push(defaults.content.contentArtifactId);
   });
 }

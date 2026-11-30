@@ -12,7 +12,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTI
 import { inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { readProjectSourcesCustodyInTx, resolveProjectSourceAudienceInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourcesCustodyInTx, resolveProjectSourceAudienceInTx, resolveProjectSourceAudiencesInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { getActivePrismaRuntime } from '@/storage/prisma';
@@ -162,10 +162,11 @@ export async function settleDeploymentsOnControllerOffline(machineId: string, we
             currentReceipts.map(receipt => receipt.environment.projectSourceId),
             { includeDeleted: true },
         );
-        const audiencesBySourceId = new Map<string, string[]>();
-        for (const [sourceId, custody] of custodies) {
-            audiencesBySourceId.set(sourceId, await resolveProjectSourceAudienceInTx(tx, [custody.source]));
-        }
+        const custodyEntries = [...custodies];
+        const resolvedAudiences = await resolveProjectSourceAudiencesInTx(tx, custodyEntries.map(([, custody]) => custody.source));
+        const audiencesBySourceId = new Map<string, string[]>(
+            custodyEntries.map(([sourceId], index) => [sourceId, resolvedAudiences[index]!]),
+        );
         for (const current of currentReceipts) {
             const changed = await tx.deployment.updateMany({ where: { id: current.id, revision: current.revision },
                 data: { state: 'outcome_unknown', revision: { increment: 1 }, settledAt: wentOfflineAt } });

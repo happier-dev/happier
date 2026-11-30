@@ -11,7 +11,7 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { EnvironmentSecretAdmissionRequestV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -24,6 +24,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
+import { createPrepareDeploymentBindingsForHost } from './prepareDeploymentBindingsForHost';
 import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActionDeps';
 import { createOwnServerDeploymentRuntimeForHost } from '../targets/ownServer/ownServerDeploymentHostRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -800,4 +801,131 @@ it.each([
         expect(build.env.BUILD_SECRET).toBe('private-runtime-value');
         build.dispose();
     });
+});
+
+it('[R3]: overlaps platform link artifact read with environment read and overlaps target link + environment artifact creation', async () => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    const service = { pluginId: 'com.example.railway', localId: 'railway' };
+    const platformLink = createDeploymentTargetLinkHeaderV1({
+        id: 'platform-runtime-link',
+        environmentId: detail.environment.id,
+        role: 'runtime',
+        targetKind: 'railway',
+        source: { kind: 'plugin', contribution: service },
+        machines: [],
+        members: [],
+        contentArtifactId: 'platform-link-artifact-id',
+        contentHeaderVersion: 1,
+        contentBodyVersion: 1,
+    });
+    const environment = { ...detail.environment, runtimeTargetLinkId: platformLink.id, capabilities: { ...detail.environment.capabilities, manageBindings: true } };
+    const linkContent = {
+        providerIdentity: { providerAccountId: 'team', providerResourceId: 'project', providerEnvironment: 'main' },
+        providerEnvironment: { kind: 'native' as const, selection: { branchId: 'main' } },
+        credentialPrincipal: {
+            kind: 'account' as const,
+            accountId: 'owner',
+            purpose: { consumer: { ...service, localId: 'projects-link' }, purpose: 'deploy' as const },
+            target: { kind: 'account' as const, account: { service, accountId: 'token' } },
+        },
+        ownedVariables: [] as Array<{ key: string; providerId: string; desiredRevision: number }>,
+    };
+
+    const axiosSpy = vi.spyOn(axios, 'request').mockResolvedValue({
+        status: 200,
+        data: { ok: true, environment, targetLinks: [platformLink] },
+    } as never);
+    onTestFinished(() => axiosSpy.mockRestore());
+
+    let releaseEnvRead!: () => void;
+    let envReadPending = false;
+    let linkReadStartedWhileEnvPending = false;
+    const envReadGate = new Promise<void>(resolve => { releaseEnvRead = resolve; });
+
+    let releaseFirstCreate!: () => void;
+    let firstCreatePending = false;
+    let secondCreateStartedWhileFirstPending = false;
+    const firstCreateGate = new Promise<void>(resolve => { releaseFirstCreate = resolve; });
+    let createSeq = 0;
+
+    const accountArtifacts = {
+        async read(id: string) {
+            if (id === environment.contentArtifactId) {
+                envReadPending = true;
+                await envReadGate;
+                envReadPending = false;
+                return {
+                    artifactId: id,
+                    revision: { headerVersion: 1, bodyVersion: 1 },
+                    header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+                    body: JSON.stringify(detail.content),
+                    storageMode: 'plain' as const,
+                };
+            }
+            if (id === platformLink.contentArtifactId) {
+                linkReadStartedWhileEnvPending = envReadPending;
+                releaseEnvRead();
+                return {
+                    artifactId: id,
+                    revision: { headerVersion: 1, bodyVersion: 1 },
+                    header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: detail.content.name },
+                    body: JSON.stringify(linkContent),
+                    storageMode: 'plain' as const,
+                };
+            }
+            throw new Error(`unexpected artifact read: ${id}`);
+        },
+        async create(req: { header: { kind: string } }) {
+            const seq = ++createSeq;
+            if (seq === 1) {
+                firstCreatePending = true;
+                await firstCreateGate;
+                firstCreatePending = false;
+            } else if (seq === 2) {
+                secondCreateStartedWhileFirstPending = firstCreatePending;
+                releaseFirstCreate();
+            }
+            return {
+                artifactId: `created-${seq}-${req.header.kind}`,
+                revision: { headerVersion: 1, bodyVersion: 1 },
+            };
+        },
+    };
+
+    const prepare = createPrepareDeploymentBindingsForHost({
+        credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } } as StoredCredentials,
+        accountArtifacts: accountArtifacts as never,
+        serverId: 'home',
+        serverHttpBaseUrl: 'http://127.0.0.1:1',
+        machineId: 'machine-1',
+        resolveRequestHeaders: () => ({ Authorization: 'Bearer test-token' }),
+        preparePlatformBindings: async () => ({
+            linkContent: { ...linkContent, ownedVariables: [{ key: 'APP_URL', providerId: 'env_app_url', desiredRevision: 2 }] },
+            providerVariables: { synchronized: ['APP_URL'], removed: [], retained: [], persisted: false } as never,
+        }),
+    });
+
+    const pending = prepare({
+        input: {
+            serverId: 'home',
+            environmentId: environment.id,
+            expectedRevision: environment.revision,
+            set: [{ purpose: 'variable', name: 'APP_URL', phase: 'runtime', source: { kind: 'value', value: 'https://example.com' } }],
+            remove: [],
+        },
+        context: {},
+    });
+
+    // Fallback releases so RED test fails cleanly on assertion instead of timing out.
+    setTimeout(() => {
+        if (!linkReadStartedWhileEnvPending) releaseEnvRead();
+    }, 30);
+    setTimeout(() => {
+        if (!secondCreateStartedWhileFirstPending) releaseFirstCreate();
+    }, 60);
+
+    const prepared = await pending;
+    expect(prepared, JSON.stringify(prepared)).not.toHaveProperty('errorCode');
+    expect(linkReadStartedWhileEnvPending).toBe(true);
+    expect(secondCreateStartedWhileFirstPending).toBe(true);
 });

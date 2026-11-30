@@ -326,4 +326,72 @@ describe('teardown operation custody', () => {
             .toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
         expect({ writes, nativeEffects }).toEqual({ writes: 0, nativeEffects: 0 });
     });
+
+    it('[R4]: overlaps readReceipt and readEnvironment concurrently and preserves receipt-first error precedence', async () => {
+        const environment = createDeploymentEnvironmentDetailV1();
+        const link = environment.targetLinks[0].targetLink;
+        const admittedRevision = link.revision;
+        link.revision++;
+        const sample = createDeploymentReceiptDetailV1();
+        const receipt = createDeploymentReceiptDetailV1({ deployment: { ...sample.deployment,
+            operation: 'teardown', state: 'succeeded', environmentId: environment.environment.id,
+            targetLinkId: link.id }, content: { ...sample.content,
+            teardown: { reason: 'manual', targetLinkRevision: admittedRevision,
+                machines: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })), resources: [], proofs: [] } } });
+        const request = { actionId: 'deployments.teardown' as const, input: { serverId: 'home',
+            environmentId: environment.environment.id, targetLinkId: link.id, expectedRevision: environment.environment.revision,
+            expectedTargetLinkRevision: admittedRevision, requestKey: receipt.deployment.requestKey, reason: 'manual' as const,
+            contentArtifactId: receipt.deployment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
+            receipt: { ok: true as const, environmentId: environment.environment.id, revision: environment.environment.revision,
+                deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'succeeded' as const },
+            context: { surface: 'cli' as const } };
+
+        // 1. Concurrency: readEnvironment starts before readReceipt resolves.
+        let releaseReceipt!: () => void;
+        let receiptPending = false;
+        let envStartedWhileReceiptPending = false;
+        const receiptGate = new Promise<void>(resolve => { releaseReceipt = resolve; });
+        const executeOverlap = createDeploymentTeardownExecutor({ serverId: 'home', machineId: link.machines[0],
+            readReceipt: async () => {
+                receiptPending = true;
+                await receiptGate;
+                receiptPending = false;
+                return receipt;
+            },
+            readEnvironment: async () => {
+                envStartedWhileReceiptPending = receiptPending;
+                releaseReceipt();
+                return environment;
+            },
+            writeTransition: async () => { throw new Error('unexpected write'); },
+            boundary: { observe: async () => ({ kind: 'proved', resources: [] }), execute: async () => ({ kind: 'unknown', reason: 'unused' }) } });
+        const pending = executeOverlap(request);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        if (!envStartedWhileReceiptPending) releaseReceipt();
+        expect(await pending).toMatchObject({ ok: true, state: 'succeeded' });
+        expect(envStartedWhileReceiptPending).toBe(true);
+
+        // 2. Receipt-first error precedence when both fail (even if readEnvironment rejects first).
+        const receiptError = new Error('receipt_read_failed');
+        const envError = new Error('env_read_failed');
+        const executeBothFail = createDeploymentTeardownExecutor({ serverId: 'home', machineId: link.machines[0],
+            readReceipt: async () => {
+                await new Promise(resolve => setTimeout(resolve, 10));
+                throw receiptError;
+            },
+            readEnvironment: async () => { throw envError; },
+            writeTransition: async () => { throw new Error('unexpected write'); },
+            boundary: { observe: async () => ({ kind: 'proved', resources: [] }), execute: async () => ({ kind: 'unknown', reason: 'unused' }) } });
+        await expect(executeBothFail(request)).rejects.toBe(receiptError);
+
+        // 3. When openedEnvironment is supplied, readEnvironment is not called.
+        let envCalls = 0;
+        const executePreopened = createDeploymentTeardownExecutor({ serverId: 'home', machineId: link.machines[0],
+            readReceipt: async () => receipt,
+            readEnvironment: async () => { envCalls++; return environment; },
+            writeTransition: async () => { throw new Error('unexpected write'); },
+            boundary: { observe: async () => ({ kind: 'proved', resources: [] }), execute: async () => ({ kind: 'unknown', reason: 'unused' }) } });
+        expect(await executePreopened(request, environment)).toMatchObject({ ok: true, state: 'succeeded' });
+        expect(envCalls).toBe(0);
+    });
 });
