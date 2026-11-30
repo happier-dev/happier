@@ -2345,7 +2345,7 @@ export class ApiMachineClient {
                         ok: false, errorCode: 'filesystem_action_owner_unavailable',
                         error: 'The current filesystem Action owner is unavailable',
                     };
-                    if (context?.serverId && context.serverId !== owner.currentServerId) return {
+                    if (context?.serverId && !await this.isNativeWorkspaceHomeCurrent(owner.currentServerId, context)) return {
                         ok: false, errorCode: 'target_unavailable', error: 'Filesystem target is unavailable',
                     };
                     const requesterAccountId = context?.runtimeAccountId?.trim()
