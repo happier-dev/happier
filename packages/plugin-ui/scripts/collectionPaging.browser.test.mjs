@@ -132,7 +132,7 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
         import { TriageChangedFilesList } from '../triage-sources/src/ui/changedFilesList.tsx';
         import { TriageDetailPageScrollProvider, TriageDetailPanel } from '../triage-sources/src/ui/detailPanel.tsx';
         import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
-        import { TriageDetailPageLeadProvider, TriageDetailTabbedBody } from '../plugins/triage/src/ui/detail/body.tsx';
+        import { TRIAGE_DETAIL_PAGE_KIND_V1, TriageDetailPageLeadProvider, TriageDetailTabbedBody } from '../plugins/triage/src/ui/detail/body.tsx';
         import { planTriageDetailTabsV1 } from '../plugins/triage/src/ui/detail/tabs.ts';
         import { GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../plugins/scm-github/src/triage/contribution.ts';
         import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -149,6 +149,15 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
           watchContext: async () => ({ dispose() {} }),
           readResource: async () => { throw new Error('This fixture needs no Resources'); },
         };
+        const bottomNavigationApi = {
+          ...hostApi,
+          version: () => ({ methods: ['setPageNavigation'] }),
+          setPageNavigation: async () => {},
+        };
+        const bottomNavigationContext = { ...context, page: {
+          columnVisible: true,
+          navigation: { pageKind: TRIAGE_DETAIL_PAGE_KIND_V1, presentation: 'bottom', tabIds: [] },
+        } };
         const host = {
           renderIcon: () => null,
           createScrollActivityTracker: (ref, horizontal) =>
@@ -168,7 +177,7 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
                 focusPath={null} onFocusPath={() => {}} viewed={null} renderBody={() => null} />,
             }} /> };
 
-        function ResizableDetail() {
+        function ResizableDetail({ shellOwnsCompactTabs }) {
           const [pushed, setPushed] = useState(false);
           useLayoutEffect(() => {
             const media = matchMedia('(max-width: 480px)');
@@ -177,12 +186,16 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
             media.addEventListener('change', publish);
             return () => media.removeEventListener('change', publish);
           }, []);
-          return <PluginUiPresentationHostProviderInternal host={handoffHost}>
+          const bottomNavigation = pushed && shellOwnsCompactTabs;
+          return <PluginUiProviderInternal hostApi={bottomNavigation ? bottomNavigationApi : hostApi}
+            context={bottomNavigation ? bottomNavigationContext : context}>
+          <PluginUiPresentationHostProviderInternal host={handoffHost}>
             <TriageDetailPageLeadProvider lead={pushed ? <div style={{ height: 180 }}>Entry title and facts</div> : null}>
               <TriageDetailTabbedBody pushed={pushed} tabs={plan.tabs} entry={entry} fixPullRequest={null}
                 overviewTail={null} fallback={<div>Panel unavailable</div>} />
             </TriageDetailPageLeadProvider>
-          </PluginUiPresentationHostProviderInternal>;
+          </PluginUiPresentationHostProviderInternal>
+          </PluginUiProviderInternal>;
         }
 
         function Fixture() {
@@ -217,7 +230,9 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
         createRoot(document.getElementById('root')).render(
           <PluginUiProviderInternal hostApi={hostApi} context={context}>
             <PluginUiPresentationHostProviderInternal host={host}>
-              {document.getElementById('root').dataset.handoff ? <ResizableDetail /> : <Fixture />}
+              {document.getElementById('root').dataset.handoff
+                ? <ResizableDetail shellOwnsCompactTabs={document.getElementById('root').dataset.handoff === 'shell'} />
+                : <Fixture />}
             </PluginUiPresentationHostProviderInternal>
           </PluginUiProviderInternal>,
         );
@@ -326,12 +341,12 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
     assert.deepEqual(await readSettledAnchor(page), leaving);
   });
 
-  await t.test('the mounted Triage PR Files viewport keeps its first visible row and inset through pane and compact page handoff', async t => {
+  for (const handoff of ['local', 'shell']) await t.test(`Triage Files holds its reading position with ${handoff} compact tabs`, async t => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 970 } });
     t.after(() => page.close());
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(error.message));
-    await page.setContent('<div id="root" data-handoff="true" style="height:900px;display:flex;flex-direction:column"></div>');
+    await page.setContent(`<div id="root" data-handoff="${handoff}" style="height:900px;display:flex;flex-direction:column"></div>`);
     await page.addScriptTag({ content: outputFiles[0].text });
     await page.getByRole('tab', { name: 'Files', exact: true }).click().catch(error => {
       throw new Error(pageErrors.join('\n') || error.message, { cause: error });
@@ -371,7 +386,11 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
     for (const width of [390, 1440]) {
       await page.setViewportSize({ width, height: 970 });
       await page.getByText('Entry title and facts').waitFor({ state: width === 390 ? 'attached' : 'detached' });
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await page.evaluate(() => new Promise(resolve => {
+        let frames = 0;
+        const frame = () => ++frames === 10 ? resolve() : requestAnimationFrame(frame);
+        requestAnimationFrame(frame);
+      }));
       positions.push(await measure(false));
     }
     assert.equal(positions[0].offset, 140);

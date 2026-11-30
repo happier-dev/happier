@@ -125,6 +125,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   PageCollectionVirtualizerProps<Item> & Readonly<{ presented: boolean }>) {
   const scroller = useContext(HappierRetainedScrollContextInternal);
   const scroll = scroller?.tracker === tracker ? scroller : null;
+  useLayoutEffect(() => presented ? scroll?.claimPageScrollAnchor?.() : undefined, [presented, scroll]);
   const { root, span, measure, near } = usePageWindow(tracker, presented, scroll?.readPinnedHeaderHeight);
   const anchors = useContext(HappierRetainedScrollAnchorContextInternal);
   const [measurements, setMeasurements] = useState<Readonly<{ geometry: PageCollectionGeometry; heights: ReadonlyMap<string, number> }>>(
@@ -325,7 +326,8 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       role={semantics?.role}
       aria-rowcount={semantics?.rowCount} aria-multiselectable={semantics?.multiSelectable}
       accessibilityCollection={semantics?.nativeCollection} accessibilityLabel={semantics?.accessibilityLabel}
-      testID={request.testID} style={[request.style, request.contentContainerStyle, Platform.OS === 'web' ? webKeyedAnchorStyle : undefined]}>
+      testID={request.testID} style={[request.style, request.contentContainerStyle,
+        Platform.OS === 'web' && scroll?.claimPageScrollAnchor === undefined ? webKeyedAnchorStyle : undefined]}>
       {content}
       {totalHeight <= renderedEnd ? null : <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height: totalHeight - renderedEnd }} />}
       {request.endContent}

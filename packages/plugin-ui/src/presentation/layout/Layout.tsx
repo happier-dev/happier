@@ -205,7 +205,7 @@ const HappierScrollAreaNestedContext = createContext(false);
 const useNoPaneHeaderReporter = (): ((distancePx: number) => void) | null => null;
 // React Native's ViewStyle omits this CSS value. RNW passes it through to the browser.
 const webScrollContentClip = { overflow: 'clip' } as unknown as ViewStyle;
-const webPinnedScrollStyle: ViewStyle & { overflowAnchor: 'none' } = { overflowAnchor: 'none' };
+const webManagedAnchorStyle: ViewStyle & { overflowAnchor: 'none' } = { overflowAnchor: 'none' };
 const NO_STICKY_HEADERS: number[] = [];
 const PINNED_TAB_ROW: number[] = [1];
 
@@ -245,8 +245,11 @@ export function HappierScrollArea({
   useLayoutEffect(() => claimHead?.(), [claimHead]);
   // RNW maps children when given sticky indices. Keep that path stable when the tab row arrives or leaves.
   const stickyHeaderIndices = scrollProps.horizontal === true ? undefined : head === null ? NO_STICKY_HEADERS : PINNED_TAB_ROW;
-  // The page list keeps its keyed reading position when the pinned head changes the layout.
-  const pinnedScrollStyle = Platform.OS === 'web' && head !== null ? webPinnedScrollStyle : undefined;
+  const [pageScrollAnchorClaims, setPageScrollAnchorClaims] = useState(0);
+  // Browser anchoring can select the chrome or a wrapper outside the keyed rows.
+  // Suppress it on this viewport while its pinned head or presented page collection owns anchoring.
+  const managedAnchorStyle = Platform.OS === 'web' && (head !== null || pageScrollAnchorClaims > 0)
+    ? webManagedAnchorStyle : undefined;
   const theme = useOptionalHappierUiTheme();
   const palette = useOptionalHappierUiPalette(theme) ?? (theme === null ? null : resolveHappierUiPalette(theme));
   const offsetRef = useRef(0);
@@ -310,6 +313,12 @@ export function HappierScrollArea({
         return typeof HTMLElement !== 'undefined' && header instanceof HTMLElement
           ? header.getBoundingClientRect().height : pinnedHeaderHeight.current;
       },
+      ...(Platform.OS === 'web' ? {
+        claimPageScrollAnchor: () => {
+          setPageScrollAnchorClaims(count => count + 1);
+          return () => { setPageScrollAnchorClaims(count => count - 1); };
+        },
+      } : {}),
       scrollToOffset,
       restoreOffset: (offset, waitForLayout = false) => {
         const request = { offset, waitingForContent: false, waitForLayout };
@@ -396,7 +405,7 @@ export function HappierScrollArea({
         scrollEventThrottle={scrollProps.scrollEventThrottle ?? (reportTop ? 16 : undefined)}
         testID={testID}
         accessibilityLabel={accessibilityLabel}
-        style={[style, pinnedScrollStyle]}
+        style={[style, managedAnchorStyle]}
         contentContainerStyle={[
           insetStyle,
           contentContainerStyle,

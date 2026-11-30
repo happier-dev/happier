@@ -25,6 +25,8 @@ export type HappierRetainedScrollInternal = Readonly<{
   readOffset(beforeLayoutChange?: boolean): number;
   /** Height of the pinned row covering the viewport when its body is at the reading edge. */
   readPinnedHeaderHeight?(): number;
+  /** While a keyed page collection is presented, let it own anchoring on the physical web scroller. */
+  claimPageScrollAnchor?(): () => void;
   scrollToOffset?(offset: number): void;
   restoreOffset(offset: number, waitForLayout?: boolean): () => void;
 }>;

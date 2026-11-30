@@ -34,7 +34,10 @@ row estimate defaults to the shared page row minimum.
 When a mounted page list moves between a detail pane and a compact page, its
 virtualizer keeps the first visible row's key and its inset from the reading
 edge. The enclosing `ScrollArea` supplies the pinned tab row's height, so the
-reading edge on the compact page is below that row.
+reading edge on the compact page is below that row. On web, the `ScrollArea`
+disables browser scroll anchoring while a keyed page collection is presented.
+This prevents the browser and the virtualizer from both adjusting the offset
+when the shell moves the tab chrome.
 
 Peek expansion has one mount-lifetime owner in the headless model. The Collection
 reads its expanded set to place Peek cells; rows and Peek content use the model's
