@@ -99,7 +99,15 @@ async function read(context: Context, url: string, token: string, signal: AbortS
  */
 async function verify(token: string, grants: readonly string[], context: Context, signal: AbortSignal, config: OAuthConfiguration, discover = false): Promise<VerifiedIdentity | PendingSelection> {
   if (!CLOUDFLARE_IDENTITY_SCOPES.every(scope => grants.includes(scope))) throw new OAuthFailure(missingPermissions());
-  const catalog = await read(context, `${CLOUDFLARE_API_ORIGIN}/client/v4/oauth/scopes`, token, signal, true);
+  const readAccount = (accountId: string) => read(context, `${CLOUDFLARE_API_ORIGIN}/client/v4/accounts/${accountId}`, token, signal, true);
+  // These reads verify one grant independently. Interpret failures in the same order as the checks.
+  const [catalogRead, identityRead, accountRead] = await Promise.allSettled([
+    read(context, `${CLOUDFLARE_API_ORIGIN}/client/v4/oauth/scopes`, token, signal, true),
+    read(context, `${CLOUDFLARE_OAUTH_ORIGIN}/oauth2/userinfo`, token, signal, false),
+    config.accountId ? readAccount(config.accountId) : undefined,
+  ]);
+  if (catalogRead.status === 'rejected') throw catalogRead.reason;
+  const catalog = catalogRead.value;
   if (!Array.isArray(catalog)) throw new OAuthFailure(unavailable());
   for (const name of config.permissionNames) {
     const matching = catalog.filter(item => isObject(item) && item.name === name);
@@ -118,7 +126,8 @@ async function verify(token: string, grants: readonly string[], context: Context
   }
   const features = cloudflareEnabledFeatures(permissions);
   if (features.length === 0) throw new OAuthFailure(missingPermissions());
-  const identity = await read(context, `${CLOUDFLARE_OAUTH_ORIGIN}/oauth2/userinfo`, token, signal, false);
+  if (identityRead.status === 'rejected') throw identityRead.reason;
+  const identity = identityRead.value;
   if (!isObject(identity) || !validToken(identity.sub)) throw new OAuthFailure(unavailable());
   let accountId = config.accountId;
   if (!accountId && discover) {
@@ -128,7 +137,8 @@ async function verify(token: string, grants: readonly string[], context: Context
     accountId = accounts[0]!.id;
   }
   if (!accountId) throw new OAuthFailure(rejected('cloudflare_invalid_configuration', 'Select an authorized Cloudflare account.'));
-  const account = await read(context, `${CLOUDFLARE_API_ORIGIN}/client/v4/accounts/${accountId}`, token, signal, true);
+  if (accountRead.status === 'rejected') throw accountRead.reason;
+  const account = config.accountId ? accountRead.value : await readAccount(accountId);
   if (!isObject(account) || account.id !== accountId) throw new OAuthFailure(rejected('cloudflare_account_mismatch', 'Cloudflare returned a different account. Check the selected account and reconnect.'));
   if (typeof account.name !== 'string' || !account.name.trim()) throw new OAuthFailure(unavailable());
   return { status: 'connected', displayName: account.name, providerIdentity: { accountId: identity.sub, organizationId: accountId }, scopes: features };

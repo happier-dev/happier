@@ -55,9 +55,11 @@ type ResourceIdentity = Pick<VercelResource, 'teamId' | 'projectId' | 'name' | '
 type Http = Readonly<{ kind: 'ok'; value: unknown }> | Readonly<{ kind: 'absent'; nativeCause?: MachineProvisionerNativeCauseV1 }> | (Failure & Readonly<{ httpStatus?: number }>);
 type ReadNative = Readonly<{ kind: 'present'; value: Native }> | Exclude<Http, { kind: 'ok' }>;
 type Acquisition = MachineProvisionerAcquireResultV1<VercelResource, VercelOperation>;
+type NativeAcquisition = Exclude<Acquisition, { kind: 'bound' }>
+  | (Extract<Acquisition, { kind: 'bound' }> & Readonly<{ native: Native }>);
 type Destruction = MachineProvisionerDestroyResultV1<VercelOperation>;
 const invalid = (): Failure => ({ kind: 'unavailable', code: 'vercel_invalid_response' });
-const pending = (operation: VercelOperation, nativeCause?: MachineProvisionerNativeCauseV1): Acquisition => ({
+const pending = (operation: VercelOperation, nativeCause?: MachineProvisionerNativeCauseV1): Extract<Acquisition, { kind: 'pending' }> => ({
   kind: 'pending', nativeOperationRef: reference(operation), ...(nativeCause ? { nativeCause } : {}),
 });
 const accepted = (operation: VercelOperation): Destruction => ({ kind: 'accepted', nativeOperationRef: reference(operation) });
@@ -188,7 +190,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     return { ...project, nativeCredentialDelivery: qualification.kind === 'available'
       ? { status: 'supported' } : { status: 'unknown', code: qualification.code } };
   }
-  async function acquire(inputLaunch: VercelLaunch, managedId: string, options: { persistent?: boolean } = {}): Promise<Acquisition> {
+  async function acquireNative(inputLaunch: VercelLaunch, managedId: string, persistent: boolean): Promise<NativeAcquisition> {
     signal?.throwIfAborted();
     const launch = VercelLaunchSchema.safeParse(inputLaunch);
     const operation = VercelOperationSchema.safeParse({ kind: 'acquire', name: 'happier-' + managedId, managedId, ...scope });
@@ -205,7 +207,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     signal?.throwIfAborted();
     const created = await http('/v4/sandboxes', 'POST', { projectId: scope.projectId, name: operation.data.name,
       ...(launch.data.snapshotId ? { source: { type: 'snapshot', snapshotId: launch.data.snapshotId } } : { image: launch.data.image }),
-      region: launch.data.region, architecture: 'amd64', persistent: options.persistent ?? true,
+      region: launch.data.region, architecture: 'amd64', persistent,
       resources: { vcpus: launch.data.vcpus, memory: launch.data.vcpus * 2048 }, timeout: launch.data.timeoutMs,
       snapshotExpiration: launch.data.snapshotExpirationMs,
       keepLastSnapshots: { count: 1, deleteEvicted: true, expiration: launch.data.snapshotExpirationMs },
@@ -222,7 +224,12 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     if (decoded.kind !== 'present') return pending(identity ? { ...operation.data, createdAt: identity.createdAt } : operation.data,
       created.kind === 'ok' ? undefined : created.nativeCause);
     // Capture paid identity even after cancellation; no bootstrap effect follows here.
-    return { kind: 'bound', resource: { ...reference({ ...scope, name: operation.data.name, managedId, createdAt: decoded.value.sandbox.createdAt }), origin: 'created' as const } };
+    return { kind: 'bound', native: decoded.value,
+      resource: { ...reference({ ...scope, name: operation.data.name, managedId, createdAt: decoded.value.sandbox.createdAt }), origin: 'created' as const } };
+  }
+  async function acquire(inputLaunch: VercelLaunch, managedId: string, options: { persistent?: boolean } = {}): Promise<Acquisition> {
+    const result = await acquireNative(inputLaunch, managedId, options.persistent ?? true);
+    return result.kind === 'bound' ? { kind: 'bound', resource: result.resource } : result;
   }
   async function recover(input: VercelOperation): Promise<Acquisition> {
     const operation = VercelOperationSchema.parse(input);
@@ -417,7 +424,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
   async function readSnapshotSource(id: string) {
     const source = await http(sessionPath(id));
     if (source.kind !== 'ok') return source.kind === 'absent'
-      ? { kind: 'unknown', code: 'vercel_cleanup_unqualified', ...(source.nativeCause ? { nativeCause: source.nativeCause } : {}) } : source;
+      ? { kind: 'unknown' as const, code: 'vercel_cleanup_unqualified', ...(source.nativeCause ? { nativeCause: source.nativeCause } : {}) } : source;
     const decoded = sessionResponse.safeParse(source.value);
     return decoded.success && decoded.data.session.id === id
       ? { kind: 'present' as const, value: decoded.data.session } : { kind: 'unknown' as const, code: 'vercel_cleanup_unqualified' };
@@ -557,5 +564,5 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       ? accepted(operation) : nativeFailureResult(cleaned);
   }
   return { check, checkProject, limits, acquire, recover, inspect, bootstrap, exec, putFile, applyNativeCredentials, power, destroy, cleanup,
-    preparation: { read, readSnapshot, readOwnedSnapshot, capture, snapshots, execute, put, http } };
+    preparation: { acquire: acquireNative, read, readSnapshot, readOwnedSnapshot, capture, snapshots, execute, put, http } };
 }

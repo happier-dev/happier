@@ -38,6 +38,19 @@ describe('Railway documented network contracts', () => {
       v.badFile(true); expect(await client.putFile({ resource, guestPath: file, bytesBase64: 'AA==' })).toMatchObject({ kind: 'unknown' });
     } finally { v.cleanup(); }
   });
+  it('gives commands EOF without opening an empty stdin upload', async () => {
+    const v = railwayVendor();
+    try {
+      const client = createRailwayNativeClient(v.request);
+      const resource = await bound(client);
+      const before = { requests: v.calls.length, sockets: v.sockets.length };
+      expect(await client.exec({ resource, argv: ['sh', '-c', 'cat; printf output; printf error >&2'] }))
+        .toMatchObject({ termination: { observed: { kind: 'exit', exitCode: 0 } },
+          stdoutBase64: 'b3V0cHV0', stderrBase64: 'ZXJyb3I=' });
+      expect({ requests: v.calls.length - before.requests, sockets: v.sockets.length - before.sockets })
+        .toEqual({ requests: 4, sockets: 2 });
+    } finally { v.cleanup(); }
+  });
   it('retains the filesystem without idle deletion, starts the daemon from a private file and destroys exactly that identity', async () => {
     const v = railwayVendor();
     try { const client = createRailwayNativeClient(v.request); const resource = await bound(client);

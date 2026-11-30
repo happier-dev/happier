@@ -128,11 +128,21 @@ it.each([
 });
 
 it('retains only successful per-key provenance when the provider refuses another key', async () => {
+  const methods: string[] = [];
   const http = createPluginHttpFixture({ async request(request) {
-    const key = request.body ? JSON.parse(new TextDecoder().decode(request.body)).key : undefined;
+    methods.push(request.method);
+    const body = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
+    const key = body?.key;
+    const good = { ...recordedVercelEnvironment, id: 'good', key: 'GOOD', type: 'plain', target: ['production'], updatedAt: 1, value: 'plain' };
+    if (Array.isArray(body)) {
+      expect(body.map(row => row.key)).toEqual(['GOOD', 'FAIL']);
+      return { status: 201, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+        created: [good], failed: [{ error: { code: 'forbidden', envVarKey: 'FAIL', message: 'private-echo' } }],
+      })) };
+    }
     return { status: key === 'FAIL' ? 403 : 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(
       request.method === 'GET' ? { envs: [] } : key === 'FAIL' ? { error: { code: 'forbidden', message: 'private-echo' } }
-        : { created: { ...recordedVercelEnvironment, id: 'good', key, type: 'plain', target: ['production'], updatedAt: 1, value: 'plain' }, failed: [] })) };
+        : { created: good, failed: [] })) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
@@ -141,6 +151,7 @@ it('retains only successful per-key provenance when the provider refuses another
       remove: [], useOurs: [], keepTheirs: [] });
     expect(result).toMatchObject({ owned: [{ key: 'GOOD', providerId: 'good', desiredRevision: 2, providerRevision: '1' }],
       failures: [{ key: 'FAIL', code: 'provider_request_failed' }] });
+    expect(methods).toEqual(['GET', 'POST']);
     expect(JSON.stringify(result)).not.toContain('private-echo');
   } finally { await kit.dispose(); }
 });
@@ -154,14 +165,20 @@ it.each(['set', 'remove'] as const)('retains acknowledged ownership when a recei
     if (request.method === 'GET') return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ envs:
       operation === 'remove' ? [{ ...recordedVercelEnvironment, id: 'bad-id', key: 'BAD', type: 'plain',
         target: ['production'], updatedAt: 20 }] : [] })) };
-    const key = request.body ? JSON.parse(new TextDecoder().decode(request.body)).key : 'BAD';
+    const body = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
+    const good = { ...recordedVercelEnvironment, id: 'good-id', key: 'GOOD', type: 'plain', target: ['production'], updatedAt: 30 };
+    if (Array.isArray(body)) {
+      controller.abort();
+      return { status: 201, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+        created: [good], failed: [{ error: { code: 'forbidden', envVarKey: 'BAD' } }],
+      })) };
+    }
+    const key = body?.key ?? 'BAD';
     if (key === 'BAD') {
       controller.abort();
       return { status: 403, headers: {}, body: new TextEncoder().encode(JSON.stringify({ error: { code: 'forbidden' } })) };
     }
-    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ created: {
-      ...recordedVercelEnvironment, id: 'good-id', key, type: 'plain', target: ['production'], updatedAt: 30,
-    }, failed: [] })) };
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ created: good, failed: [] })) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
@@ -174,7 +191,7 @@ it.each(['set', 'remove'] as const)('retains acknowledged ownership when a recei
       owned: operation === 'remove' ? [existing, acknowledged] : [acknowledged],
       failures: [{ key: 'BAD', code: 'provider_request_failed' }],
     });
-    expect(requests.map(request => request.method)).toEqual(['GET', 'POST', operation === 'remove' ? 'DELETE' : 'POST']);
+    expect(requests.map(request => request.method)).toEqual(operation === 'remove' ? ['GET', 'POST', 'DELETE'] : ['GET', 'POST']);
   } finally { await kit.dispose(); }
 });
 

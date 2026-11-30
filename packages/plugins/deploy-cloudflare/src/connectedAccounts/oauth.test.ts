@@ -1,12 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { ConnectedAccountAuthenticationContext, ConnectedAccountCredentialStore, ConnectedAccountMutationContext, ConnectedAccountReadContext, PluginConnectedAccountDescriptorContributionV2 } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ConnectedAccountAuthenticationContext, ConnectedAccountCredentialStore, ConnectedAccountMutationContext, ConnectedAccountPortableRuntime, ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import * as entry from '../index.js';
-import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
-import { derivePluginAccountContributionRegistrationRights } from '../../../../protocol/src/plugins/contributions/catalog.js';
-import { createPluginRegistrationScope } from '../../../../plugin-sdk/src/registration/scope.js';
 import { invokeConnectedAccountAuthenticationRuntime } from '../../../../cli-common/src/connectedAccounts/authenticationRuntimeDispatcher.js';
+import { PluginConnectedAccountDescriptorContributionV2Schema } from '../../../../protocol/src/connect/pluginConnectedAccountAuthenticationV2.js';
 
 const accountId = 'a'.repeat(32);
 // The host supplies the Home's relay; the plugin declares none of its own.
@@ -101,17 +99,31 @@ describe('portable Cloudflare authentication through Account registration and th
   });
   async function portable() {
     const target = { artifactId: 'connected-account-authentication', exportName: 'activate' };
-    const descriptor = entry.manifest.contributes.connectedAccountDescriptors![0]!;
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(entry.manifest.contributes.connectedAccountDescriptors?.[0]);
     expect(descriptor.authentication.account).toEqual(target);
-    const artifactPath = './portableAuthentication.js';
-    const artifact = await import(artifactPath) as { activate(api: PluginAccountApi): void };
-    const scope = createPluginRegistrationScope({ pluginId: entry.manifest.id, target: { realm: 'account', ...target },
-      rights: derivePluginAccountContributionRegistrationRights(entry.manifest.contributes, target) });
-    artifact.activate(scope.api);
-    const [registration] = scope.commit();
-    if (registration?.family !== 'connectedAccountDescriptors') throw new Error('Cloudflare Account runtime was not registered');
-    expect(Object.keys(registration.value.authentication.modes).sort()).toEqual(descriptor.authentication.modes.map(mode => mode.id).sort());
-    return { runtime: registration.value, descriptor };
+    const artifact = await import('./portableAuthentication.js');
+    const portableRegistrations: ConnectedAccountPortableRuntime[] = [];
+    const kit = await createPluginTestkit({
+      manifest: entry.manifest,
+      module: {
+        activate: entry.activate,
+        activateAccount(api, selected) {
+          if (selected?.artifactId !== target.artifactId || selected.exportName !== target.exportName) {
+            return entry.activateAccount(api, selected);
+          }
+          // The daemon and Account registrations share an ID. Capture the portable one at activation.
+          artifact.activate({ ...api, connectedAccounts: { register(localId, runtime) {
+            api.connectedAccounts.register(localId, runtime);
+            portableRegistrations.push(runtime);
+          } } });
+        },
+      },
+    });
+    kits.push(kit);
+    const [runtime] = portableRegistrations;
+    if (!runtime) throw new Error('Cloudflare Account runtime was not registered');
+    expect(Object.keys(runtime.authentication.modes).sort()).toEqual(descriptor.authentication.modes.map(mode => mode.id).sort());
+    return { runtime, descriptor };
   }
 
   it.each(['workers', 'pages'] as const)('preserves registered %s callback/PKCE and stages a verified identity', async product => {
@@ -221,6 +233,30 @@ describe('Cloudflare OAuth through real plugin activation', () => {
       expect(new URLSearchParams(new TextDecoder().decode(input.body)).get('client_id')).toBe('happier-public-client');
     }
     expect(h.getPublicOAuthClient).toHaveBeenCalledTimes(1);
+  });
+
+  it('overlaps refresh verification reads before staging replacement credentials', async () => {
+    const h = await harness();
+    expect(await h.mode.complete(completion, h.context)).toMatchObject({ status: 'connected' });
+    for (const [key, value] of h.staged.values) await h.retained.store.set(key, value);
+    h.staged.values.clear();
+    const respond = h.request.getMockImplementation()!;
+    let active = 0;
+    let peak = 0;
+    h.request.mockImplementation(async request => {
+      if (request.url.endsWith('/oauth2/token')) return respond(request);
+      peak = Math.max(peak, ++active);
+      try {
+        await Promise.resolve();
+        return await respond(request);
+      } finally {
+        active--;
+      }
+    });
+
+    expect(await h.runtime.refresh(h.mutation)).toMatchObject({ status: 'connected' });
+    expect(peak).toBe(3);
+    expect(h.staged.values.has('token')).toBe(true);
   });
 
   it('leaves BYO and token recovery available when Home has no public OAuth client', async () => {

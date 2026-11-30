@@ -53,34 +53,32 @@ export function createVercelPreparationClient(scope: VercelScope, request: typeo
       // Preparation always starts from the selected clean image, never an
       // enrolled Session or a previously supplied restore snapshot.
       const { snapshotId: _snapshot, ...coldLaunch } = operation.launch;
-      const acquired = await native.acquire(coldLaunch, operation.acquisition.managedId, { persistent: false });
+      const acquired = await io.acquire(coldLaunch, operation.acquisition.managedId, false);
       if (acquired.kind === 'rejected') return { ...nativeFailureResult({ ...acquired, kind: 'refused' }), kind: 'refused' };
       if (acquired.kind !== 'bound') return unknown(operation, { ...acquired, kind: 'unknown', code: 'vercel_preparation_create_unconfirmed' });
       const base = acquired.resource.value;
       operation = { ...operation, acquisition: { ...operation.acquisition, createdAt: base.createdAt } };
-      const current = await io.read(base);
-      if (current.kind !== 'present') return unknown(operation, current.kind === 'absent'
-        ? { ...current, kind: 'unknown', code: 'vercel_resource_absent' } : current);
-      if (current.value.sandbox.persistent || current.value.sandbox.status !== 'running') return unknown(operation, 'vercel_preparation_base_unavailable');
+      const current = acquired.native;
+      if (current.sandbox.persistent || current.sandbox.status !== 'running') return unknown(operation, 'vercel_preparation_base_unavailable');
       const directory = '/tmp/happier-prepared-' + encodeURIComponent(input.operationId);
-      const mkdir = await io.execute(current.value, ['mkdir', '-p', directory,
+      const mkdir = await io.execute(current, ['mkdir', '-p', directory,
         ...definition.cli.files.map(file => directory + '/' + file.path.slice(0, Math.max(0, file.path.lastIndexOf('/')))).filter(path => !path.endsWith('/'))]);
       if (mkdir.exitCode !== 0) fail('vercel_preparation_stage_failed');
-      for (const file of definition.cli.files) await io.put(current.value, directory + '/' + file.path, decodeBase64(file.contentsBase64));
+      for (const file of definition.cli.files) await io.put(current, directory + '/' + file.path, decodeBase64(file.contentsBase64));
       const script = 'trap \'rm -rf -- "$1"\' EXIT\n'
         + buildMachineProvisionerPreparationInstallScript({ cli: definition.cli, stageDirectory: directory, readableRoot: VERCEL_PREPARATION_HOME });
-      const installed = await io.execute(current.value, ['sh', '-c', 'if [ "$(id -u)" = 0 ]; then exec "$@"; else exec sudo -n -- "$@"; fi',
+      const installed = await io.execute(current, ['sh', '-c', 'if [ "$(id -u)" = 0 ]; then exec "$@"; else exec sudo -n -- "$@"; fi',
         'happier-prepare', 'sh', '-c', script, 'happier-build', directory]);
       if (installed.exitCode !== 0) fail('vercel_preparation_cli_install_failed');
       // The composed Setup command runs the root-only typed effect interpreter.
       // Elevate this build effect without changing the restored image's user.
       if (definition.setupScript) {
-        const setup = await io.execute(current.value, ['sh', '-c', 'if [ "$(id -u)" = 0 ]; then exec "$@"; else exec sudo -n -- "$@"; fi',
+        const setup = await io.execute(current, ['sh', '-c', 'if [ "$(id -u)" = 0 ]; then exec "$@"; else exec sudo -n -- "$@"; fi',
           'happier-prepare', 'sh', '-c', definition.setupScript]);
         if (setup.exitCode !== 0) fail('vercel_preparation_setup_failed');
       }
       signal?.throwIfAborted();
-      const snapshot = await io.capture(current.value, operation.launch.snapshotExpirationMs);
+      const snapshot = await io.capture(current, operation.launch.snapshotExpirationMs);
       if (snapshot.kind !== 'present') return unknown(operation, snapshot.kind === 'absent'
         ? { ...snapshot, kind: 'unknown', code: 'vercel_snapshot_unconfirmed' } : snapshot);
       const result = classify(operation, snapshot.value);
@@ -136,13 +134,16 @@ export function createVercelPreparationClient(scope: VercelScope, request: typeo
       }
       const snapshots = await io.snapshots(owned);
       if (snapshots.kind !== 'present') return unknown(operation, snapshots);
-      const ids = [...new Set([...snapshots.ids, ...(operation.snapshotId ? [operation.snapshotId] : [])])];
+      const qualified = new Set(snapshots.ids);
+      const ids = [...new Set([...qualified, ...(operation.snapshotId ? [operation.snapshotId] : [])])];
       // These are operation-owned manual snapshots. Ordinary Machine deletion
       // retains its existing shared-source/orphan policy at native.destroy.
       for (const id of ids) {
-        const snapshot = await io.readOwnedSnapshot(owned, id);
-        if (snapshot.kind === 'absent' || snapshot.kind === 'present' && snapshot.value.status === 'deleted') continue;
-        if (snapshot.kind !== 'present') return unknown(operation, snapshot);
+        if (!qualified.has(id)) {
+          const snapshot = await io.readOwnedSnapshot(owned, id);
+          if (snapshot.kind === 'absent' || snapshot.kind === 'present' && snapshot.value.status === 'deleted') continue;
+          if (snapshot.kind !== 'present') return unknown(operation, snapshot);
+        }
         operation = { ...operation, snapshotId: id };
         const deleted = await io.http('/v2/sandboxes/snapshots/' + encodeURIComponent(id), 'DELETE');
         if (deleted.kind !== 'ok' && deleted.kind !== 'absent') return unknown(operation, deleted);

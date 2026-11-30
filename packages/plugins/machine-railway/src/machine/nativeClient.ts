@@ -120,9 +120,11 @@ export function createRailwayNativeClient(request: typeof fetch, signal?: AbortS
     timeoutSeconds(timeoutMs);
     const directory = await privateDirectory(resource);
     try {
-      await put(resource, directory + '/in', decodeBase64(inputBase64));
+      const input = decodeBase64(inputBase64);
+      const stdin = input.length ? directory + '/in' : '/dev/null';
+      if (input.length) await put(resource, stdin, input);
       // stdin and both output channels bypass GraphQL's text/output limits completely.
-      const output = await command(resource, argv.map(quote).join(' ') + ' <' + quote(directory + '/in') + ' >' + quote(directory + '/out') + ' 2>' + quote(directory + '/err'), timeoutMs);
+      const output = await command(resource, argv.map(quote).join(' ') + ' <' + quote(stdin) + ' >' + quote(directory + '/out') + ' 2>' + quote(directory + '/err'), timeoutMs);
       const token = await fileToken(resource);
       const stdout = await readRailwayFile(token, directory + '/out', signal);
       const stderr = await readRailwayFile(token, directory + '/err', signal);

@@ -121,6 +121,8 @@ describe('Vercel preparation through public Actions', () => {
     expect(result).toEqual({ kind: 'ready', artifact: reference(artifact) });
     const create = v.calls.find(call => call.url.pathname === '/v4/sandboxes')!;
     expect(create.body).toMatchObject({ image: launch.image, architecture: 'amd64', persistent: false, networkPolicy: { mode: 'allow-all' }, tags: { 'happier-managed-id': acquisition.managedId } });
+    expect(v.calls.filter(call => call.method === 'GET' && call.url.pathname === '/v2/sandboxes/' + acquisition.name))
+      .toHaveLength(1);
     const commands = [...v.commands.values()].flatMap(command => command.args).join('\n');
     expect(commands).toContain(buildInput.input.cli.installScript);
     expect(commands).toContain(buildInput.input.setupScript!);
@@ -153,7 +155,11 @@ describe('Vercel preparation through public Actions', () => {
     const ready = await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' });
     expect(ready).toEqual({ kind: 'ready', artifact: reference(artifact) });
     expect(v.calls.filter(call => call.url.pathname === '/v4/sandboxes')).toHaveLength(1);
+    const cleanupStart = v.calls.length;
     expect(await kit.invokeAction('prepare-destroy', { artifact: reference(artifact) }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+    const cleanupCalls = v.calls.slice(cleanupStart);
+    expect(cleanupCalls.filter(call => call.method === 'GET' && call.url.pathname === '/v2/sandboxes/snapshots/' + operation.snapshotId))
+      .toHaveLength(1);
     expect(v.state).toEqual({ base: false, captured: false });
   }));
 

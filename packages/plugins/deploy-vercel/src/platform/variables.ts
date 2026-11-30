@@ -69,34 +69,53 @@ async function read(input: Read, ctx: PluginAccountActionContext): Promise<Deplo
   return { v: 1, variables: projectDeploymentTargetVariablesV1(observed.variables, input.owned, { distinctRows: true }) };
 }
 
-/** Primary API: Vercel project env GET v10, upsert POST v10 and DELETE v9, checked 2026-11-10. */
+/** https://vercel.com/docs/rest-api/projects/create-one-or-more-environment-variables */
 async function sync(input: Sync, ctx: PluginAccountActionContext): Promise<DeploymentTargetVariablesSyncResultV1> {
   const observed = await readSnapshot(input, ctx);
   const planned = createDeploymentTargetVariableSyncV1(input, observed.variables);
+  const environment = scope(input);
+  const batch = [];
   for (const binding of planned.set) {
-    const key = binding.name;
     const materialized = await planned.materialize(binding, ctx);
     if (!materialized) continue;
+    batch.push({ key: binding.name, value: materialized.value, type: materialized.secret ? 'sensitive' : 'plain',
+      ...(environment.kind === 'custom' ? { customEnvironmentIds: [environment.id] } : { target: [environment.kind],
+        ...(environment.kind === 'preview' && environment.gitBranch !== undefined ? { gitBranch: environment.gitBranch } : {}) }) });
+  }
+  if (batch.length > 0) {
     try {
-      const environment = scope(input);
-      const content = { key, value: materialized.value, type: materialized.secret ? 'sensitive' : 'plain',
-        ...(environment.kind === 'custom' ? { customEnvironmentIds: [environment.id] } : { target: [environment.kind],
-          ...(environment.kind === 'preview' && environment.gitBranch !== undefined ? { gitBranch: environment.gitBranch } : {}) }) };
       const url = new URL(vercelEndpoint(`/v10/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env`, input.providerIdentity.providerAccountId));
       url.searchParams.set('upsert', 'true');
-      const response = await vercelRequest(io(ctx), url.href, ['write', 'POST'], { headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(content)) });
-      if (response.status < 200 || response.status >= 300) { planned.fail(key, 'provider_request_failed'); continue; }
-      const body = parsed(response);
-      const created = record(body) ? metadata(body.created, input) : null;
-      if (!created || created.key !== key) { planned.fail(key, 'outcome_unknown'); continue; }
-      planned.acknowledgeSet(created);
+      const response = await vercelRequest(io(ctx), url.href, ['write', 'POST'], { headers: { 'content-type': 'application/json' },
+        body: new TextEncoder().encode(JSON.stringify(batch.length === 1 ? batch[0] : batch)) });
+      if (response.status < 200 || response.status >= 300) {
+        for (const { key } of batch) planned.fail(key, 'provider_request_failed');
+      } else {
+        const body = parsed(response);
+        const created = record(body) ? body.created : undefined;
+        const acknowledged = new Map<string, DeploymentTargetObservedVariableV1 | null>();
+        for (const row of Array.isArray(created) ? created : [created]) {
+          const value = metadata(row, input);
+          if (value) acknowledged.set(value.key, acknowledged.has(value.key) ? null : value);
+        }
+        const refused = new Set<string>();
+        for (const row of record(body) && Array.isArray(body.failed) ? body.failed : []) {
+          if (!record(row) || !record(row.error)) continue;
+          const key = row.error.envVarKey ?? row.error.key;
+          if (typeof key === 'string') refused.add(key);
+        }
+        for (const { key } of batch) {
+          const value = acknowledged.get(key);
+          if (value && !refused.has(key)) planned.acknowledgeSet(value);
+          else planned.fail(key, refused.has(key) && !acknowledged.has(key) ? 'provider_request_failed' : 'outcome_unknown');
+        }
+      }
     } catch (error) {
-      planned.fail(key, writeFailureCode(error));
+      for (const { key } of batch) planned.fail(key, writeFailureCode(error));
     }
   }
   for (const { key, providerId } of planned.remove) {
     try {
-      const environment = scope(input);
       const url = new URL(vercelEndpoint(`/v9/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env/${encodeURIComponent(providerId)}`, input.providerIdentity.providerAccountId));
       const capturedScope = observed.scopes.get(providerId);
       if (!capturedScope) { planned.fail(key, 'provider_response_invalid'); continue; }
