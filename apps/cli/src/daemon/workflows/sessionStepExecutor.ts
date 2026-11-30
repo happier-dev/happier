@@ -20,7 +20,7 @@ import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSes
 import type { CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
-import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
+import { deriveWorkflowSessionCreationTag, type WorkflowRunSessionStartupScope } from './workflowSessionStartup';
 import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
@@ -173,6 +173,8 @@ export type WorkflowSessionStartup = (input: Readonly<{
     sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
     projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
   }>;
+  /** Run-claim-scoped reuse of startup harness and /v1/features; cleared on claim abort. */
+  runStartupScope?: WorkflowRunSessionStartupScope;
   onObservation?: (operation: ActionOperationSnapshotV1) => Promise<void>;
 }>) => Promise<Readonly<{ sessionId: string }>>;
 
@@ -200,6 +202,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   visibleTeamId?: string | null;
   machineAdmissionTransport: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>;
   sessionStartup?: WorkflowSessionStartup;
+  /** Run-claim-scoped reuse of startup harness and /v1/features; cleared on claim abort. */
+  runStartupScope?: WorkflowRunSessionStartupScope;
   /** The Run's canonical Action policy and approval/replay owner. */
   action?: WorkflowActionExecutor;
 }>): CreateFreshWorkflowSessionConversation {
@@ -617,6 +621,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       phase: 'session_spawn_start', timestamp: new Date().toISOString() });
     const created = await deps.sessionStartup!({ creationKey, request: creationRequest,
       authorization: startupAuthorization!, actionAdmission,
+      ...(deps.runStartupScope ? { runStartupScope: deps.runStartupScope } : {}),
       ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) })
       .catch((error: unknown) => rethrowWorkflowSessionStartupFailure(
         error, createSessionCreationSpawnNonce(correspondence.sessionCreationTag),

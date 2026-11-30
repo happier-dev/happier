@@ -110,6 +110,7 @@ import {
   WorkflowSessionCompositionError,
   workflowConversationUnavailable,
 } from './sessionStepExecutor';
+import { createWorkflowRunSessionStartupScope } from './workflowSessionStartup';
 import {
   createWorkflowDetachedExecutionRunStepExecutor,
   createWorkflowStepExecutorDispatcher,
@@ -2619,6 +2620,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             directory: record.workspace.descriptor.directory }
         : null;
     };
+    const runStartupScope = createWorkflowRunSessionStartupScope({
+      ...(claim.signal ? { signal: claim.signal } : {}),
+    });
+    try {
     const freshConversation = createProductionFreshWorkflowSessionConversation({
       credentials: params.execution.credentials,
       serverId: params.execution.serverId,
@@ -2631,6 +2636,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(accepted.origin?.discussion ? { discussionOrigin: accepted.origin.discussion } : {}),
       machineAdmissionTransport: params.execution.machineAdmissionTransport,
       visibleTeamId: initial.keyCensus.visibleTeamId,
+      runStartupScope,
       ...(params.execution.action ? { action: params.execution.action } : {}),
       ...(params.execution.sessionStartup ? { sessionStartup: params.execution.sessionStartup } : {}),
     });
@@ -2991,6 +2997,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
     }
     return await settleCoordinatorResult(result);
+    } finally {
+      runStartupScope.dispose();
+    }
 
     async function settleCoordinatorResult(result: WorkflowCoordinatorResult): Promise<WorkflowCoordinatorResult> {
       const cancelledResult: WorkflowCoordinatorResult = { state: 'cancelled',
