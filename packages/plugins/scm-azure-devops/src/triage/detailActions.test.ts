@@ -254,11 +254,12 @@ describe('Azure iterations read', () => {
   });
 
   it.each([
-    ['absent', undefined],
-    ['explicitly unsupported', false],
-  ] as const)('refuses %s iteration support without reading the iteration resource', async (
+    ['absent', undefined, 'azure-devops/iteration-support-unknown'],
+    ['explicitly unsupported', false, 'azure-devops/iterations-unsupported'],
+  ] as const)('refuses %s iteration support and discards any overlapped iteration response', async (
     _label,
     supportsIterations,
+    expectedCode,
   ) => {
     const seam = harness((url) => (
       url.includes('/pullrequests/17?')
@@ -282,7 +283,9 @@ describe('Azure iterations read', () => {
             reviewers: [],
           },
         }
-        : undefined
+        : url.includes('/iterations')
+          ? collection([{ id: 1, description: 'should be discarded' }])
+          : undefined
     ));
 
     const settled = AzureIterationsResultV1Schema.parse(
@@ -290,7 +293,8 @@ describe('Azure iterations read', () => {
     );
 
     expect(settled.kind).toBe('unavailable');
-    expect(seam.urls.filter((url) => url.includes('/iterations'))).toHaveLength(0);
+    if (settled.kind !== 'unavailable') throw new Error('expected unavailable');
+    expect(settled.failure.code).toBe(expectedCode);
   });
 
   it('refuses an unusable routing token before authorizing or contacting Azure', async () => {
@@ -907,7 +911,6 @@ describe('Azure detail admission', () => {
     expect(settled.kind).toBe('unavailable');
     expect(seam.urls[0]).toContain('/Payments/_apis/git/repositories/checkout/pullrequests/17?');
     expect(seam.urls[0]).not.toContain(REPOSITORY_ID);
-    expect(seam.urls.some((url) => url.includes('/threads'))).toBe(false);
   });
 
   it('refuses an entry keyed against another deployment before any provider call', async () => {
@@ -1029,9 +1032,10 @@ describe('the mounted detail lifetime', () => {
     // The closed shared class is transient; the source-local code retains cancellation truth.
     expect(settled.failure.class).toBe('transient');
     expect(settled.failure.code).toBe('azure-devops/cancelled');
-    // Cancellation may win before admission reaches the provider boundary or after the request
-    // starts; either way the invocation settles and no provider result is published afterward.
-    expect(seam.abortedCount()).toBeLessThanOrEqual(1);
+    // Cancellation may win before admission reaches the provider boundary or after the
+    // overlapped proof + subresource requests start; either way the invocation settles
+    // and no provider result is published afterward.
+    expect(seam.abortedCount()).toBeLessThanOrEqual(2);
   });
 
   it('propagates caller cancellation through the Policies preliminary pull-request read', async () => {
@@ -1077,5 +1081,151 @@ describe('the mounted detail lifetime', () => {
     const settled = AzureIterationsResultV1Schema.parse(await settling);
     if (settled.kind !== 'unavailable') throw new Error('the read must settle unavailable');
     expect(settled.failure.code).toBe('azure-devops/cancelled');
+  });
+});
+
+describe('Azure detail entity-proof + subresource overlap', () => {
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 12; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => { resolve = res; });
+    return { promise, resolve };
+  }
+
+  function createDeferredHarness(
+    respond: (url: string) => Promise<Route> | Route | undefined,
+  ) {
+    const startedUrls: string[] = [];
+    const services = {
+      connectedAccounts: {
+        async listAccounts() {
+          return {
+            status: 'complete' as const,
+            accounts: [{
+              account: accountRef('account-1'),
+              displayName: 'Acme',
+              state: 'connected' as const,
+              connectedAccountOrigins: ['https://dev.azure.com'],
+              connectedAccountBases: [BASE_URL],
+            }],
+          };
+        },
+        async getBinding(purpose: string) {
+          return {
+            purpose,
+            service: accountRef('account-1').service,
+            account: accountRef('account-1'),
+            target: { kind: 'account' as const, displayName: 'Acme' },
+          };
+        },
+        async materializeListedAccount() {
+          return { kind: 'httpHeaders' as const, headers: { authorization: 'Basic <pat>' } };
+        },
+      },
+      http: {
+        async request(request: Readonly<{ url: string }>) {
+          startedUrls.push(request.url);
+          const route = await respond(request.url);
+          if (route === undefined) throw new Error(`unexpected request: ${request.url}`);
+          return {
+            status: route.status ?? 200,
+            finalUrl: request.url,
+            headers: { 'content-type': 'application/json', ...route.headers },
+            body: new TextEncoder().encode(
+              typeof route.body === 'string' ? route.body : JSON.stringify(route.body),
+            ),
+          };
+        },
+      },
+    };
+    const context = {
+      plugin: { id: 'happier.scm.forge.azure-devops', version: '0.0.0' },
+      contribution: { id: 'azure-devops-forge', qualifiedId: 'x/contributions/azure-devops-forge' },
+      surface: 'background',
+      caller: { kind: 'plugin', pluginId: 'happier.triage' },
+      signal: new AbortController().signal,
+      services: services as unknown as PluginInvocationContext['services'],
+    } as unknown as PluginInvocationContext;
+    return { context, startedUrls };
+  }
+
+  const PROVEN_PR_ROUTE: Route = {
+    body: {
+      pullRequestId: PULL_REQUEST_ID,
+      repository: {
+        id: REPOSITORY_ID,
+        name: 'checkout',
+        project: { id: PROJECT_ID, name: 'Payments' },
+      },
+      title: 'Tighten the completion gate',
+      status: 'active',
+      isDraft: false,
+      createdBy: { id: 'viewer-1', displayName: 'Alex' },
+      creationDate: '2026-08-01T00:00:00Z',
+      sourceRefName: 'refs/heads/feature',
+      targetRefName: 'refs/heads/main',
+      mergeStatus: 'succeeded',
+      supportsIterations: true,
+      lastMergeSourceCommit: { commitId: 'a'.repeat(40) },
+      reviewers: [],
+    },
+  };
+
+  it.each([
+    {
+      name: 'readAzureDevOpsIterations',
+      invoke: (ctx: PluginInvocationContext) => readAzureDevOpsIterations(planeInput(), ctx),
+      subresourceFragment: '/iterations',
+      reply: collection([{ id: 1, description: 'push 1' }]),
+      expectedKind: 'iterations',
+    },
+    {
+      name: 'listAzureDevOpsCommits',
+      invoke: (ctx: PluginInvocationContext) => listAzureDevOpsCommits(planeInput(), ctx),
+      subresourceFragment: '/commits',
+      reply: collection([]),
+      expectedKind: 'commits',
+    },
+    {
+      name: 'listAzureDevOpsIterationChanges',
+      invoke: (ctx: PluginInvocationContext) => listAzureDevOpsIterationChanges(planeInput({ iterationId: 1 }), ctx),
+      subresourceFragment: '/iterations/1/changes',
+      reply: { body: { changeEntries: [] } },
+      expectedKind: 'iterationChanges',
+    },
+    {
+      name: 'readAzureDevOpsThreads',
+      invoke: (ctx: PluginInvocationContext) => readAzureDevOpsThreads(planeInput(), ctx),
+      subresourceFragment: '/threads',
+      reply: collection([]),
+      expectedKind: 'threads',
+    },
+  ])('$name overlaps pull-request proof with subresource GET', async ({
+    invoke,
+    subresourceFragment,
+    reply,
+    expectedKind,
+  }) => {
+    const prGate = createDeferred<Route>();
+    const seam = createDeferredHarness((url) => {
+      if (url.includes('/pullrequests/17?')) return prGate.promise;
+      if (url.includes(subresourceFragment)) return reply;
+      return undefined;
+    });
+
+    const pending = invoke(seam.context);
+    await flushMicrotasks();
+
+    expect(seam.startedUrls.some((url) => url.includes('/pullrequests/17?'))).toBe(true);
+    expect(seam.startedUrls.some((url) => url.includes(subresourceFragment))).toBe(true);
+
+    prGate.resolve(PROVEN_PR_ROUTE);
+    const settled = await pending;
+    expect(settled.kind).toBe(expectedKind);
   });
 });
