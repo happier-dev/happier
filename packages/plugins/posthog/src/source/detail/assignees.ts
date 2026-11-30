@@ -19,6 +19,37 @@ function parseChoice(value: unknown, kind: 'user' | 'role'): PosthogAssignmentCh
     return id === null || id <= 0 || !name ? null : { assignee: { type: 'user', id }, name };
 }
 
+async function readPosthogAssignmentKind(
+    client: PosthogApiClient,
+    organizationUuid: string,
+    kind: 'user' | 'role',
+    options: PosthogRequestOptions,
+): Promise<PosthogResult<readonly PosthogAssignmentChoiceV1[]>> {
+    const choices: PosthogAssignmentChoiceV1[] = [];
+    const path = `/api/organizations/${encodeURIComponent(organizationUuid)}/${kind === 'user' ? 'members' : 'roles'}/`;
+    let query: Record<string, string> | undefined;
+    let requestedUrl = path;
+    while (true) {
+        const page = await client.requestJson({ method: 'GET', path, ...(query === undefined ? {} : { query }) },
+            body => parsePosthogDirectoryPage(body, value => parseChoice(value, kind)), options);
+        if (!page.ok) return page;
+        if (page.value.nextUnreadable || page.value.skippedRowCount > 0) {
+            return { ok: false, failure: { kind: 'malformedResponse', at: 'assignmentDirectory' } };
+        }
+        choices.push(...page.value.rows);
+        if (page.value.next === null) break;
+        const admitted = client.admitProviderUrl(page.value.next);
+        if (admitted === null) return { ok: false, failure: { kind: 'malformedResponse', at: 'assignmentDirectoryNext' } };
+        const next = new URL(admitted);
+        if (!isForwardDirectoryContinuation(requestedUrl, admitted)) {
+            return { ok: false, failure: { kind: 'malformedResponse', at: 'assignmentDirectoryNext' } };
+        }
+        requestedUrl = admitted;
+        query = Object.fromEntries(next.searchParams);
+    }
+    return { ok: true, value: choices };
+}
+
 /**
  * PostHog's own assignee picker consumes organization members and roles. The public
  * members / roles references specify DRF limit/offset pages and their separate read
@@ -30,29 +61,11 @@ export async function readPosthogAssignmentChoices(
     organizationUuid: string,
     options: PosthogRequestOptions,
 ): Promise<PosthogResult<readonly PosthogAssignmentChoiceV1[]>> {
-    const choices: PosthogAssignmentChoiceV1[] = [];
-    for (const kind of ['user', 'role'] as const) {
-        const path = `/api/organizations/${encodeURIComponent(organizationUuid)}/${kind === 'user' ? 'members' : 'roles'}/`;
-        let query: Record<string, string> | undefined;
-        let requestedUrl = path;
-        while (true) {
-            const page = await client.requestJson({ method: 'GET', path, ...(query === undefined ? {} : { query }) },
-                body => parsePosthogDirectoryPage(body, value => parseChoice(value, kind)), options);
-            if (!page.ok) return page;
-            if (page.value.nextUnreadable || page.value.skippedRowCount > 0) {
-                return { ok: false, failure: { kind: 'malformedResponse', at: 'assignmentDirectory' } };
-            }
-            choices.push(...page.value.rows);
-            if (page.value.next === null) break;
-            const admitted = client.admitProviderUrl(page.value.next);
-            if (admitted === null) return { ok: false, failure: { kind: 'malformedResponse', at: 'assignmentDirectoryNext' } };
-            const next = new URL(admitted);
-            if (!isForwardDirectoryContinuation(requestedUrl, admitted)) {
-                return { ok: false, failure: { kind: 'malformedResponse', at: 'assignmentDirectoryNext' } };
-            }
-            requestedUrl = admitted;
-            query = Object.fromEntries(next.searchParams);
-        }
-    }
-    return { ok: true, value: choices };
+    const [users, roles] = await Promise.all([
+        readPosthogAssignmentKind(client, organizationUuid, 'user', options),
+        readPosthogAssignmentKind(client, organizationUuid, 'role', options),
+    ]);
+    if (!users.ok) return users;
+    if (!roles.ok) return roles;
+    return { ok: true, value: [...users.value, ...roles.value] };
 }

@@ -544,18 +544,28 @@ export async function listPosthogInstances(
     const accounts = [...listed.accounts]
         .sort((left, right) => compareAccounts(left.account, right.account));
 
-    for (const entry of accounts) {
+    const perAccount = await Promise.all(accounts.map(async (entry) => {
+        const accountCandidates: TriageSourceInstanceDraftV1[] = [];
+        const accountFailures: PosthogInstanceFailure[] = [];
+        let accountBounded = false;
+        let accountEnvironmentsBounded = false;
+
         const binding: PosthogAccountBinding = Object.freeze({
             purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
             account: entry.account,
         });
         const selected = selectPosthogApiOrigin(entry.connectedAccountOrigins);
         if (!selected.ok) {
-            failures.push(Object.freeze({
+            accountFailures.push(Object.freeze({
                 binding,
                 failure: sourceFailure('unsupportedContract', originFailureCode(selected.reason)),
             }));
-            continue;
+            return {
+                candidates: accountCandidates,
+                failures: accountFailures,
+                bounded: accountBounded,
+                environmentsBounded: accountEnvironmentsBounded,
+            };
         }
         const origin = selected.origin;
         const client = createPosthogInvocationClient(context, entry.account, origin);
@@ -566,107 +576,151 @@ export async function listPosthogInstances(
             { signal: context.signal },
         );
         if (!organizations.ok) {
-            failures.push(Object.freeze({
+            accountFailures.push(Object.freeze({
                 binding,
                 failure: toTriageSourceFailure(organizations.failure),
             }));
-            continue;
+            return {
+                candidates: accountCandidates,
+                failures: accountFailures,
+                bounded: accountBounded,
+                environmentsBounded: accountEnvironmentsBounded,
+            };
         }
         if (
             organizations.value.next !== null
             || organizations.value.nextUnreadable
             || organizations.value.skippedRowCount > 0
         ) {
-            bounded = true;
+            accountBounded = true;
         }
 
-        for (const organization of dedupePosthogOrganizations(organizations.value.rows)) {
-            const localInstanceKey = buildPosthogLocalInstanceKey(
-                origin,
-                organization.organizationUuid,
-            );
-            if (!localInstanceKey.ok) {
-                failures.push(Object.freeze({
-                    binding,
-                    failure: sourceFailure(
-                        'unsupportedContract',
-                        POSTHOG_FAILURE_CODES.responseUnreadable,
-                    ),
-                }));
-                continue;
-            }
+        const perOrg = await Promise.all(
+            dedupePosthogOrganizations(organizations.value.rows).map(async (organization) => {
+                const localInstanceKey = buildPosthogLocalInstanceKey(
+                    origin,
+                    organization.organizationUuid,
+                );
+                if (!localInstanceKey.ok) {
+                    return {
+                        candidate: null as TriageSourceInstanceDraftV1 | null,
+                        failure: Object.freeze({
+                            binding,
+                            failure: sourceFailure(
+                                'unsupportedContract',
+                                POSTHOG_FAILURE_CODES.responseUnreadable,
+                            ),
+                        }) as PosthogInstanceFailure,
+                        bounded: false,
+                        environmentsBounded: false,
+                    };
+                }
 
-            const projects = await client.requestJson(
-                { method: 'GET', path: organizationProjectsPath(organization.organizationUuid) },
-                (body) => parsePosthogDirectoryPage(body, parsePosthogEnvironmentRow),
-                { signal: context.signal },
-            );
-            if (!projects.ok) {
-                failures.push(Object.freeze({
-                    binding,
-                    localInstanceKey: localInstanceKey.value,
-                    failure: toTriageSourceFailure(projects.failure),
-                }));
-                continue;
-            }
-            if (
-                projects.value.next !== null
-                || projects.value.nextUnreadable
-                || projects.value.skippedRowCount > 0
-            ) {
-                bounded = true;
-            }
+                const projects = await client.requestJson(
+                    { method: 'GET', path: organizationProjectsPath(organization.organizationUuid) },
+                    (body) => parsePosthogDirectoryPage(body, parsePosthogEnvironmentRow),
+                    { signal: context.signal },
+                );
+                if (!projects.ok) {
+                    return {
+                        candidate: null as TriageSourceInstanceDraftV1 | null,
+                        failure: Object.freeze({
+                            binding,
+                            localInstanceKey: localInstanceKey.value,
+                            failure: toTriageSourceFailure(projects.failure),
+                        }) as PosthogInstanceFailure,
+                        bounded: false,
+                        environmentsBounded: false,
+                    };
+                }
+                const orgBounded = projects.value.next !== null
+                    || projects.value.nextUnreadable
+                    || projects.value.skippedRowCount > 0;
 
-            // A Team row is only selectable under the organization it declares; the
-            // source never re-parents a row it did not ask for.
-            const environments = projects.value.rows
-                .filter((row) => row.organizationUuid === organization.organizationUuid)
-                .map(toConfiguredEnvironment);
-            if (environments.length === 0) {
-                failures.push(Object.freeze({
-                    binding,
-                    localInstanceKey: localInstanceKey.value,
-                    failure: sourceFailure(
-                        'unsupportedContract',
-                        POSTHOG_FAILURE_CODES.noSelectableEnvironment,
-                    ),
-                }));
-                continue;
-            }
+                // A Team row is only selectable under the organization it declares; the
+                // source never re-parents a row it did not ask for.
+                const environments = projects.value.rows
+                    .filter((row) => row.organizationUuid === organization.organizationUuid)
+                    .map(toConfiguredEnvironment);
+                if (environments.length === 0) {
+                    return {
+                        candidate: null as TriageSourceInstanceDraftV1 | null,
+                        failure: Object.freeze({
+                            binding,
+                            localInstanceKey: localInstanceKey.value,
+                            failure: sourceFailure(
+                                'unsupportedContract',
+                                POSTHOG_FAILURE_CODES.noSelectableEnvironment,
+                            ),
+                        }) as PosthogInstanceFailure,
+                        bounded: orgBounded,
+                        environmentsBounded: false,
+                    };
+                }
 
-            // A discovered set larger than one configuration token still produces an
-            // editable draft. Dropping the organization instead would leave a first-time
-            // reader with no row, so no draft, so no way to open the native editor and
-            // choose the subset that does fit.
-            const fitted = fitPosthogDiscoveredEnvironments(environments, {
-                organizationUuid: organization.organizationUuid,
-                scanWindowPolicy: POSTHOG_DRAFT_WINDOW_POLICY,
-                detailWindowPolicy: POSTHOG_DRAFT_WINDOW_POLICY,
-            });
-            if (fitted === null) {
-                failures.push(Object.freeze({
-                    binding,
-                    localInstanceKey: localInstanceKey.value,
-                    failure: sourceFailure(
-                        'unsupportedContract',
-                        POSTHOG_FAILURE_CODES.configurationUndecodable,
-                    ),
-                }));
-                continue;
-            }
-            if (fitted.bounded) environmentsBounded = true;
+                // A discovered set larger than one configuration token still produces an
+                // editable draft. Dropping the organization instead would leave a first-time
+                // reader with no row, so no draft, so no way to open the native editor and
+                // choose the subset that does fit.
+                const fitted = fitPosthogDiscoveredEnvironments(environments, {
+                    organizationUuid: organization.organizationUuid,
+                    scanWindowPolicy: POSTHOG_DRAFT_WINDOW_POLICY,
+                    detailWindowPolicy: POSTHOG_DRAFT_WINDOW_POLICY,
+                });
+                if (fitted === null) {
+                    return {
+                        candidate: null as TriageSourceInstanceDraftV1 | null,
+                        failure: Object.freeze({
+                            binding,
+                            localInstanceKey: localInstanceKey.value,
+                            failure: sourceFailure(
+                                'unsupportedContract',
+                                POSTHOG_FAILURE_CODES.configurationUndecodable,
+                            ),
+                        }) as PosthogInstanceFailure,
+                        bounded: orgBounded,
+                        environmentsBounded: false,
+                    };
+                }
 
-            candidates.push(Object.freeze({
-                v: 1 as const,
-                binding,
-                localInstanceKey: localInstanceKey.value,
-                // An origin change is explicit reconfiguration and a new identity, so
-                // this key is locator-derived rather than immutable provider identity.
-                keyStability: 'locatorDerived' as const,
-                configuration: Object.freeze({ v: 1 as const, token: fitted.token }),
-                locator: Object.freeze({ v: 1 as const, displayLabel: organization.name }),
-            }) as TriageSourceInstanceDraftV1);
+                return {
+                    candidate: Object.freeze({
+                        v: 1 as const,
+                        binding,
+                        localInstanceKey: localInstanceKey.value,
+                        // An origin change is explicit reconfiguration and a new identity, so
+                        // this key is locator-derived rather than immutable provider identity.
+                        keyStability: 'locatorDerived' as const,
+                        configuration: Object.freeze({ v: 1 as const, token: fitted.token }),
+                        locator: Object.freeze({ v: 1 as const, displayLabel: organization.name }),
+                    }) as TriageSourceInstanceDraftV1,
+                    failure: null as PosthogInstanceFailure | null,
+                    bounded: orgBounded,
+                    environmentsBounded: fitted.bounded,
+                };
+            }),
+        );
+
+        for (const orgResult of perOrg) {
+            if (orgResult.bounded) accountBounded = true;
+            if (orgResult.environmentsBounded) accountEnvironmentsBounded = true;
+            if (orgResult.failure !== null) accountFailures.push(orgResult.failure);
+            if (orgResult.candidate !== null) accountCandidates.push(orgResult.candidate);
         }
+
+        return {
+            candidates: accountCandidates,
+            failures: accountFailures,
+            bounded: accountBounded,
+            environmentsBounded: accountEnvironmentsBounded,
+        };
+    }));
+
+    for (const accountResult of perAccount) {
+        if (accountResult.bounded) bounded = true;
+        if (accountResult.environmentsBounded) environmentsBounded = true;
+        candidates.push(...accountResult.candidates);
+        failures.push(...accountResult.failures);
     }
 
     const frozenFailures = Object.freeze([...failures]);
@@ -1140,15 +1194,20 @@ async function readPosthogSourceEntry(
 
     const client = createPosthogInvocationClient(context, parsed.instance.binding.account, origin);
     const detailWindow = resolvePosthogWindowPolicy(configuration.detailWindowPolicy, Date.now());
-    const outcome = await getPosthogIssue(
-        client,
-        {
-            teamRouteId: environment.teamPathId,
-            issueId: parsed.localRef.entryId,
-            detailWindow,
-        },
-        { signal },
-    );
+    const [outcome, assignment] = await Promise.all([
+        getPosthogIssue(
+            client,
+            {
+                teamRouteId: environment.teamPathId,
+                issueId: parsed.localRef.entryId,
+                detailWindow,
+            },
+            { signal },
+        ),
+        includeAssignees
+            ? readPosthogAssignmentChoices(client, configuration.organizationUuid, { signal })
+            : Promise.resolve(undefined),
+    ]);
 
     if (outcome.kind === 'unresolved') {
         // A plain CRUD 404 stays `unresolved`. V1 retains no fingerprint, so the
@@ -1163,9 +1222,6 @@ async function readPosthogSourceEntry(
     }
 
     const { snapshot, row } = projectPosthogReadSnapshot(outcome, parsed.localRef, environment);
-    const assignment = includeAssignees
-        ? await readPosthogAssignmentChoices(client, configuration.organizationUuid, { signal })
-        : undefined;
     const parsedAssignee = PosthogAssigneeV1Schema.safeParse(outcome.crud.assignee);
     const current = outcome.crud.assignee === null ? { current: null }
         : parsedAssignee.success ? { current: parsedAssignee.data } : {};

@@ -463,11 +463,11 @@ describe('PostHog Triage source operations', () => {
         const ordinary = context([crudIssueRead, queryIssueDetail]);
         await readPosthogNativeOverview(input, ordinary.value);
         expect(ordinary.request).toHaveBeenCalledTimes(2);
-        const forbidden = context([crudIssueRead, queryIssueDetail, {}], [200, 200, 403]);
+        const forbidden = context([crudIssueRead, queryIssueDetail, {}, { results: [], next: null }], [200, 200, 403, 200]);
         expect(await readPosthogNativeOverview({ ...input, includeAssignees: true }, forbidden.value)).toMatchObject({
             observation: { kind: 'present' }, assignment: { kind: 'unavailable', failure: { class: 'permission' } },
         });
-        expect(forbidden.request).toHaveBeenCalledTimes(3);
+        expect(forbidden.request).toHaveBeenCalledTimes(4);
     });
 
     it('follows the provider member pages and preserves an unreadable directory as a failure', async () => {
@@ -478,8 +478,8 @@ describe('PostHog Triage source operations', () => {
         const host = context([
             { ...crudIssueRead, assignee: null }, queryIssueDetail,
             { results: [{ user: { id: 41, email: 'first@example.com' } }], next: `https://eu.posthog.com${path}?limit=1&offset=1` },
-            { results: [{ user: { id: 42, first_name: 'Ada', last_name: 'Lovelace' } }], next: null },
             { results: [], next: null },
+            { results: [{ user: { id: 42, first_name: 'Ada', last_name: 'Lovelace' } }], next: null },
         ]);
         expect(await readPosthogNativeOverview(input, host.value)).toMatchObject({ assignment: {
             kind: 'ready', current: null, choices: [
@@ -487,10 +487,10 @@ describe('PostHog Triage source operations', () => {
                 { name: 'Ada Lovelace', assignee: { type: 'user', id: 42 } },
             ],
         } });
-        expect(new URL(host.request.mock.calls[3]![0].url).searchParams.get('offset')).toBe('1');
-        const malformed = context([crudIssueRead, queryIssueDetail, { results: [], next: 'https://eu.posthog.com/wrong-page/?offset=1' }]);
+        expect(new URL(host.request.mock.calls[4]![0].url).searchParams.get('offset')).toBe('1');
+        const malformed = context([crudIssueRead, queryIssueDetail, { results: [], next: 'https://eu.posthog.com/wrong-page/?offset=1' }, { results: [], next: null }]);
         expect(await readPosthogNativeOverview(input, malformed.value)).toMatchObject({ assignment: { kind: 'unavailable', failure: { code: POSTHOG_FAILURE_CODES.responseUnreadable } } });
-        expect(malformed.request).toHaveBeenCalledTimes(3);
+        expect(malformed.request).toHaveBeenCalledTimes(4);
     });
 
     it('does not confirm clearing from missing or unreadable assignee metadata', async () => {
@@ -2083,5 +2083,199 @@ describe('saved PostHog trends through the portable Actions', () => {
         } finally {
             await kit.dispose();
         }
+    });
+});
+
+describe('PostHog detail overview and discovery concurrency contracts', () => {
+    async function flushMicrotasks(): Promise<void> {
+        for (let i = 0; i < 16; i += 1) {
+            await Promise.resolve();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    function jsonResponse(url: string, body: unknown, status = 200) {
+        return {
+            status,
+            finalUrl: url,
+            headers: { 'content-type': 'application/json' },
+            body: new TextEncoder().encode(JSON.stringify(body)),
+        };
+    }
+
+    it('overlaps issue reads with members and roles assignee directories in one parallel wave', async () => {
+        const roleId = '00000000-0000-4000-8000-000000000042';
+        let releaseCrud!: () => void;
+        let releaseMembers!: () => void;
+        const crudGate = new Promise<void>((res) => { releaseCrud = res; });
+        const membersGate = new Promise<void>((res) => { releaseMembers = res; });
+        const startedPaths: string[] = [];
+
+        const host = context([], [], {
+            request: async (input) => {
+                const path = new URL(input.url).pathname;
+                startedPaths.push(path);
+                if (path.includes('/error_tracking/issues/')) {
+                    await crudGate;
+                    return jsonResponse(input.url, { ...crudIssueRead, assignee: { type: 'user', id: 42 } });
+                }
+                if (path.includes('/error_tracking/query/issue/')) {
+                    return jsonResponse(input.url, queryIssueDetail);
+                }
+                if (path.endsWith('/members/')) {
+                    await membersGate;
+                    return jsonResponse(input.url, {
+                        results: [{ user: { id: 42, first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com' } }],
+                        next: null,
+                    });
+                }
+                if (path.endsWith('/roles/')) {
+                    return jsonResponse(input.url, {
+                        results: [{ id: roleId, name: 'On call' }],
+                        next: null,
+                    });
+                }
+                throw new Error(`unexpected path: ${path}`);
+            },
+        });
+
+        const pending = readPosthogNativeOverview({
+            v: 1,
+            instance: configuredInstance(),
+            localRef: {
+                kindId: 'error-issue',
+                collisionScope: 'posthog:https://eu.posthog.com:00000000-0000-4000-8000-0000000000d1',
+                entryId: crudIssueRead.id,
+            },
+            includeAssignees: true,
+        }, host.value);
+
+        await flushMicrotasks();
+
+        // While both CRUD and members are still pending, all 4 requests (CRUD, query, members, roles)
+        // must already have started in one parallel wave.
+        expect(startedPaths).toContain(`/api/projects/4821/error_tracking/issues/${crudIssueRead.id}/`);
+        expect(startedPaths).toContain('/api/projects/4821/error_tracking/query/issue/');
+        expect(startedPaths).toContain('/api/organizations/00000000-0000-4000-8000-0000000000a1/members/');
+        expect(startedPaths).toContain('/api/organizations/00000000-0000-4000-8000-0000000000a1/roles/');
+
+        releaseMembers();
+        releaseCrud();
+        const result = PosthogNativeOverviewResultV1Schema.parse(await pending);
+        expect(result).toMatchObject({
+            assignment: {
+                kind: 'ready',
+                current: { type: 'user', id: 42 },
+                choices: [
+                    { assignee: { type: 'user', id: 42 }, name: 'Ada Lovelace' },
+                    { assignee: { type: 'role', id: roleId }, name: 'On call' },
+                ],
+            },
+        });
+    });
+
+    it('overlaps multi-account and multi-organization discovery in listPosthogInstances while preserving deterministic order', async () => {
+        const accountA = { ...ACCOUNT, accountId: 'account-a' } as const;
+        const accountB = { ...ACCOUNT, accountId: 'account-b' } as const;
+        const orgA1 = '00000000-0000-4000-8000-0000000000a1';
+        const orgA2 = '00000000-0000-4000-8000-0000000000a2';
+        const orgB1 = '00000000-0000-4000-8000-0000000000b1';
+
+        let releaseAccountAOrgs!: () => void;
+        let releaseOrgA1Projects!: () => void;
+        const accountAOrgsGate = new Promise<void>((res) => { releaseAccountAOrgs = res; });
+        const orgA1ProjectsGate = new Promise<void>((res) => { releaseOrgA1Projects = res; });
+
+        const startedRequests: string[] = [];
+        const host = context([], [], {
+            materialize: async (req) => {
+                const accountId = (req as { account: { accountId: string } }).account.accountId;
+                return { kind: 'httpHeaders' as const, headers: { authorization: `Bearer ${accountId}` } };
+            },
+            request: async (input) => {
+                const auth = ((input as { headers?: Record<string, string> }).headers?.['authorization']) ?? '';
+                const path = new URL(input.url).pathname;
+                startedRequests.push(`${auth}:${path}`);
+                if (path === '/api/organizations/' && auth.includes('account-a')) {
+                    await accountAOrgsGate;
+                    return jsonResponse(input.url, {
+                        next: null,
+                        results: [
+                            { ...organizationsPage.results[0], id: orgA1, name: 'Org A1' },
+                            { ...organizationsPage.results[0], id: orgA2, name: 'Org A2' },
+                        ],
+                    });
+                }
+                if (path === '/api/organizations/' && auth.includes('account-b')) {
+                    return jsonResponse(input.url, {
+                        next: null,
+                        results: [{ ...organizationsPage.results[0], id: orgB1, name: 'Org B1' }],
+                    });
+                }
+                if (path === `/api/organizations/${orgA1}/projects/`) {
+                    await orgA1ProjectsGate;
+                    return jsonResponse(input.url, {
+                        next: null,
+                        results: [{ ...projectsPage.results[0], organization: orgA1 }],
+                    });
+                }
+                if (path === `/api/organizations/${orgA2}/projects/`) {
+                    return jsonResponse(input.url, {
+                        next: null,
+                        results: [{ ...projectsPage.results[0], id: 4822, uuid: '00000000-0000-4000-8000-0000000000d2', organization: orgA2 }],
+                    });
+                }
+                if (path === `/api/organizations/${orgB1}/projects/`) {
+                    return jsonResponse(input.url, {
+                        next: null,
+                        results: [{ ...projectsPage.results[0], id: 4823, uuid: '00000000-0000-4000-8000-0000000000d3', organization: orgB1 }],
+                    });
+                }
+                throw new Error(`unexpected request: ${auth}:${path}`);
+            },
+        });
+        host.listAccounts.mockResolvedValue({
+            status: 'complete' as const,
+            accounts: [
+                {
+                    account: accountB,
+                    displayName: 'PostHog B',
+                    state: 'connected' as const,
+                    connectedAccountOrigins: ['https://eu.posthog.com'],
+                    connectedAccountBases: ['https://eu.posthog.com'],
+                },
+                {
+                    account: accountA,
+                    displayName: 'PostHog A',
+                    state: 'connected' as const,
+                    connectedAccountOrigins: ['https://eu.posthog.com'],
+                    connectedAccountBases: ['https://eu.posthog.com'],
+                },
+            ],
+        });
+
+        const pending = listPosthogInstances({ v: 1 }, host.value);
+        await flushMicrotasks();
+
+        // Account B must start while Account A's /api/organizations/ is still pending.
+        expect(startedRequests).toContain('Bearer account-a:/api/organizations/');
+        expect(startedRequests).toContain('Bearer account-b:/api/organizations/');
+
+        releaseAccountAOrgs();
+        await flushMicrotasks();
+
+        // Org A2's /projects/ must start while Org A1's /projects/ is still pending.
+        expect(startedRequests).toContain(`Bearer account-a:/api/organizations/${orgA1}/projects/`);
+        expect(startedRequests).toContain(`Bearer account-a:/api/organizations/${orgA2}/projects/`);
+
+        releaseOrgA1Projects();
+        const result = TriageListInstancesResultV1Schema.parse(await pending);
+        expect(result.kind).toBe('complete');
+        if (result.kind === 'failed') return;
+        expect(result.candidates.map((c) => [c.binding.account.accountId, c.locator.displayLabel])).toEqual([
+            ['account-a', 'Org A1'],
+            ['account-a', 'Org A2'],
+            ['account-b', 'Org B1'],
+        ]);
     });
 });
