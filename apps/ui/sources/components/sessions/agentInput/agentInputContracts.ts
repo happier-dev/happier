@@ -248,18 +248,21 @@ export type AgentInputCollapsedOptionsPopover =
         presentation?: 'picker';
         options: ReadonlyArray<AgentInputChipPickerOption>;
         rootStep?: undefined;
+        buildRootStep?: never;
     }>)
     | (AgentInputCollapsedOptionsPopoverBase & Readonly<{
         presentation: 'list';
-        rootStep: SelectionListStep;
         options?: undefined;
-    }>);
+    }> & (
+        | Readonly<{ rootStep: SelectionListStep; buildRootStep?: never }>
+        | Readonly<{ rootStep?: never; buildRootStep: () => SelectionListStep }>
+    ));
 
 export function hasAgentInputCollapsedOptionsPopoverContent(
     popover: AgentInputCollapsedOptionsPopover,
 ): boolean {
     if (popover.presentation === 'list') {
-        return popover.rootStep !== undefined;
+        return popover.rootStep !== undefined || typeof popover.buildRootStep === 'function';
     }
 
     return Array.isArray(popover.options) && popover.options.length > 0;

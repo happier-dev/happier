@@ -155,6 +155,29 @@ function buildChipWithListPresentation(rootStep: SelectionListStep): AgentInputE
 // Load the real subject after boundary installation, before behavior-test timing begins.
 const { AgentInputOverlayLayer } = await import('./AgentInputOverlayLayer');
 
+it('builds collapsed control detail only after the control is opened from the action menu', async () => {
+    resetCapture();
+    const buildRootStep = vi.fn(() => baseRootStep);
+    const chip = {
+        ...buildChipWithListPresentation(baseRootStep),
+        collapsedOptionsPopover: {
+            presentation: 'list',
+            title: 'Feature X',
+            label: 'X',
+            buildRootStep,
+            onSelect: () => {},
+        },
+    } satisfies AgentInputExtraActionChip;
+    const menuProps = { ...baseOverlayProps, showActionMenu: true, hasActionMenuPopoverSections: true };
+    const screen = await renderScreen(<AgentInputOverlayLayer {...menuProps} />);
+    expect(buildRootStep).toHaveBeenCalledTimes(0);
+    expect(capture.selectionListProps).toBeNull();
+
+    await screen.update(<AgentInputOverlayLayer {...menuProps} activeExtraCollapsedPopoverChip={chip} />);
+    expect(buildRootStep).toHaveBeenCalledOnce();
+    expect(capture.selectionListProps?.rootStep).toEqual(baseRootStep);
+});
+
 describe("AgentInputOverlayLayer presentation:'list' sole-close-ownership (FR4-W1-CHIP)", () => {
     it("wrapper-level onSelect does NOT call any close path (the wrapper owns close via onRequestClose)", async () => {
         resetCapture();

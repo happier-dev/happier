@@ -4587,12 +4587,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         getName: sessionNameStore.getPrompt,
         bridge: instructionsChipBridge,
     }) : null, [draftServerId, instructionsCreation, isBotDraft, sessionNameStore.getPrompt, instructionsChipBridge]);
-    // The approval profile is one chip of the row (UI refinements 21:36Z), offering the field's own choices.
     // "Machine default" names the profile the chosen Machine gives my Sessions there (OWNER Q4).
     const approvalProfileChip = React.useMemo(() => {
         const followsMachine = approvalProfileDecision.source === 'machine';
         return createApprovalProfileComposerChip({
-            value: followsMachine ? undefined : approvalProfileDecision.value, profiles: approvalProfiles.displayProfiles,
+            value: followsMachine ? undefined : approvalProfileDecision.value,
+            explicitlySelected: approvalProfileDecision.source === 'explicit', profiles: approvalProfiles.displayProfiles,
             machineDefault: approvalProfileMachineDefault,
             ready: approvalProfiles.ready, displayReady: approvalProfiles.ready || approvalProfiles.selectedDescriptor !== undefined,
             requestCatalog: approvalProfiles.requestCatalog, onChange: changeApprovalProfile,

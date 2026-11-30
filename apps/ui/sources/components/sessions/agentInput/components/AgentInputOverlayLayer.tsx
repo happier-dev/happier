@@ -462,6 +462,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
                     props.extraChipAnchorRefsByKey[props.activeExtraCollapsedPopoverChip.key], menuAnchors);
 
                 if (popover.presentation === 'list') {
+                    const rootStep = popover.buildRootStep?.() ?? popover.rootStep;
                     // R5's discriminated union enforces `rootStep` is present
                     // when `presentation === 'list'`, but R16d (Fix 4) adds a
                     // dev-only runtime guard so dynamic plugins / generic
@@ -469,7 +470,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
                     // crash the routing site by passing a structurally invalid
                     // descriptor. Returning null defensively (no UI) is better
                     // than rendering an empty/broken popover.
-                    if (!popover.rootStep) {
+                    if (!rootStep) {
                         if (typeof __DEV__ !== 'undefined' && __DEV__) {
                             // eslint-disable-next-line no-console
                             console.warn(
@@ -499,7 +500,7 @@ export function AgentInputOverlayLayer(props: Readonly<{
                         <AgentInputSelectionListPopover
                             open
                             anchorRef={anchorRef}
-                            rootStep={popover.rootStep}
+                            rootStep={rootStep}
                             selectedOptionId={popover.selectedOptionId ?? null}
                             {...(popover.selection ? { selection: popover.selection } : {})}
                             onSelect={() => {

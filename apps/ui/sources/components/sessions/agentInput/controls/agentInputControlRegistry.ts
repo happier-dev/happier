@@ -1,12 +1,12 @@
 import type { AgentInputControlDescriptor, AgentInputControlMenuMetadata, AgentInputControlPlacement, AgentInputHostControlId } from './agentInputControlTypes';
-import type { NavigationPlacement } from '@/sync/domains/settings/navigationPlacement';
+import type { NavigationDefaultPlacement, NavigationPlacement } from '@/sync/domains/settings/navigationPlacement';
 import { t, type TranslationKeyNoParams } from '@/text';
 import type { IconName } from '@/components/ui/icons/Icon';
 
 type AgentInputCatalogControlDescriptor = AgentInputControlDescriptor & Readonly<{
     titleKey?: TranslationKeyNoParams;
     icon?: IconName;
-    defaultPlacement?: NavigationPlacement;
+    defaultPlacement?: NavigationDefaultPlacement;
     phoneDefaultPlacement?: NavigationPlacement;
     allowedPlacements?: readonly NavigationPlacement[];
     menu?: AgentInputControlMenuMetadata;
@@ -43,8 +43,7 @@ export const AGENT_INPUT_CONTROL_REGISTRY = [
     { id: 'delivery', line: 'primary', defaultPlacement: 'overflow' },
     { id: 'reviewComments', line: 'primary', defaultPlacement: 'overflow' },
     { id: 'storage', line: 'primary', titleKey: 'settingsSession.defaultStorage.title', icon: 'floppy-disk', defaultPlacement: 'overflow' },
-    // A New Session's approval profile rides the chip row beside the permission it complements (UI refinements 21:36Z).
-    { id: 'approvalProfile', line: 'primary', titleKey: 'workflows.triggers.guided.profile.title', icon: 'list-checks', defaultPlacement: 'pinned' },
+    { id: 'approvalProfile', line: 'primary', titleKey: 'workflows.triggers.guided.profile.title', icon: 'list-checks', defaultPlacement: 'auto' },
     { id: 'windowsRemoteSessionMode', line: 'primary', titleKey: 'machine.windows.remoteSessionModeTitle', icon: 'windows-logo', defaultPlacement: 'overflow' },
     { id: 'providerOption', line: 'primary', defaultPlacement: 'overflow' },
     { id: 'shortcuts', line: 'primary', defaultPlacement: 'overflow' },

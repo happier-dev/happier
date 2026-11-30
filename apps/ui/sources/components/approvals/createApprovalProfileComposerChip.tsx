@@ -17,6 +17,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 type ChipParams = Readonly<{
     value: string | null | undefined;
+    explicitlySelected: boolean;
     profiles: readonly Pick<ApprovalProfileV1, 'id' | 'name'>[];
     /** The new Session's Machine and its default profile; null until a Machine is chosen. */
     machineDefault: ApprovalProfileMachineDefault;
@@ -52,7 +53,6 @@ function requestProfiles(params: ChipParams): void {
 const ApprovalProfileChip = React.memo(function ApprovalProfileChip(props: ChipParams & Readonly<{ ctx: AgentInputExtraActionChipRenderContext }>) {
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<React.ElementRef<typeof View> | null>(null);
-    const rootStep = React.useMemo(() => buildRootStep(props), [props.profiles, props.onChange, props.ready, props.value, props.machineDefault]); // eslint-disable-line react-hooks/exhaustive-deps
     const { label, chosen } = chipLabel(props);
     return <>
         <View ref={anchorRef} collapsable={false} style={{ alignSelf: 'flex-start' }}>
@@ -66,29 +66,25 @@ const ApprovalProfileChip = React.memo(function ApprovalProfileChip(props: ChipP
                 {props.ctx.showLabel ? <Text numberOfLines={1} style={props.ctx.textStyle}>{label}</Text> : null}
             </AgentInputRailChip>
         </View>
-        <AgentInputSelectionListPopover open={open} anchorRef={anchorRef} rootStep={rootStep}
+        {open ? <AgentInputSelectionListPopover open anchorRef={anchorRef} rootStep={buildRootStep(props)}
             selectedOptionId={approvalProfileChoiceId('draft', props.value)}
             // Each option's own onSelect applies the choice; the popover owns closing (see the storage chip).
-            onSelect={() => {}} onRequestClose={() => setOpen(false)} maxHeightCap={320} />
+            onSelect={() => {}} onRequestClose={() => setOpen(false)} maxHeightCap={320} /> : null}
     </>;
 });
 
-/**
- * The approval profile as one chip of the New Session chip row (UI refinements 21:36Z, lab composer P3): it names the
- * profile that applies (chosen, or the Machine's default) and opens the field's own choices; the chip row owns
- * placement and overflow.
- */
+/** The profile follows the composer’s automatic placement, using the same choices from either entry. */
 export function createApprovalProfileComposerChip(params: ChipParams): AgentInputExtraActionChip {
     const title = t('workflows.triggers.guided.profile.title');
     return {
         key: CHIP_KEY,
         controlId: 'approvalProfile',
         onIntent: () => requestProfiles(params),
-        placement: { id: 'approvalProfile', title, icon: 'list-checks', defaultPlacement: 'pinned' },
+        placement: { id: 'approvalProfile', title, icon: 'list-checks', hasContent: params.explicitlySelected },
         collapsedOptionsPopover: {
             presentation: 'list', title, label: chipLabel(params).label,
             icon: (tint) => normalizeNodeForView(<Icon name="list-checks" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={tint} />),
-            rootStep: buildRootStep(params),
+            buildRootStep: () => buildRootStep(params),
             selectedOptionId: approvalProfileChoiceId('draft', params.value),
             onSelect: () => {},
             maxHeightCap: 320,
