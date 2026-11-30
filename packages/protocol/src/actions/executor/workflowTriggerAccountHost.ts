@@ -124,7 +124,7 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   resolveRetainedSession?: (sessionId: string) => Promise<AutomationTemplateRetainedSessionV1 | null>;
   randomBytes: (length: number) => Uint8Array;
   newId: () => string;
-}> & Pick<WorkflowTriggerActionsDependencies, 'nativeAccount' | 'deploymentAction' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+}> & Pick<WorkflowTriggerActionsDependencies, 'nativeAccount' | 'deploymentAction' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type WorkflowCodecParams = Pick<WorkflowTriggerAccountHostParams, 'resolveEncryption' | 'randomBytes' | 'deploymentAction'>;
 
@@ -403,9 +403,10 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     return { target: { kind: 'inline' as const, definition }, context,
       ...(project.machineId === undefined ? {} : { project: { machineId: project.machineId, ...workspace } }) };
   };
-  const open = async (raw: unknown) => openWorkflowEnvelope(raw, await params.resolveEncryption());
+  const resolveReadEncryption = params.resolveReadEncryption ?? params.resolveEncryption;
+  const open = async (raw: unknown) => openWorkflowEnvelope(raw, await resolveReadEncryption());
   const openWorkflowDefinition = async (recipe: Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'workflow'>) => {
-    const current = await params.resolveEncryption();
+    const current = await resolveReadEncryption();
     return { current, context: openWorkflowEnvelope(recipe.workflow, current) };
   };
   const sameEncryption = (before: AvailableAutomationAccountEncryptionV1) => async () => {
@@ -424,7 +425,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   };
   const materializePrivateDetail = async (row: AutomationDefinitionDetail): Promise<AutomationDefinitionDetail> => {
     if (!hasPrivateAutomationDefinitionDisplayCarrierV1(row)) return row;
-    return materializePrivateDisplay(row, await params.resolveEncryption());
+    return materializePrivateDisplay(row, await resolveReadEncryption());
   };
   const sealPrivateDisplay = async (recipe: Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'workflow' | 'deploymentEnvironment'>,
     templateVersion: number, display: AutomationDefinitionDisplayV1) => {
@@ -434,7 +435,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     });
   };
   const openActionDefinition = async (recipe: AutomationStoredActionDefinitionRecipeV1) => {
-    const current = await params.resolveEncryption();
+    const current = await resolveReadEncryption();
     const opened = openAutomationStoredActionDefinitionTemplateV1({ template: recipe.template, encryption: current });
     if (opened.kind !== 'available') unavailable();
     return { current, template: opened.template };
@@ -1130,11 +1131,11 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.resolveManagedMachine ? { resolveManagedMachine: params.resolveManagedMachine } : {}),
     ...(params.resolveMaterializer ? { resolveMaterializer: params.resolveMaterializer } : {}),
     ...(params.pullRequests ? { pullRequests: params.pullRequests } : {}),
-    openPullRequestTrigger: async (row, trigger) => storedPullRequest(row, trigger.id, await params.resolveEncryption()).definition,
-    openPluginEventTrigger: async (row, trigger) => readAccountStoredPluginEventTriggerV1(row, trigger.id, await params.resolveEncryption()).definition,
-    openSessionLifecycleTrigger: async (row, trigger) => storedSessionLifecycle(row, trigger.id, await params.resolveEncryption()).definition,
+    openPullRequestTrigger: async (row, trigger) => storedPullRequest(row, trigger.id, await resolveReadEncryption()).definition,
+    openPluginEventTrigger: async (row, trigger) => readAccountStoredPluginEventTriggerV1(row, trigger.id, await resolveReadEncryption()).definition,
+    openSessionLifecycleTrigger: async (row, trigger) => storedSessionLifecycle(row, trigger.id, await resolveReadEncryption()).definition,
     prepareBirthTrigger: async (automationId, triggerId, trigger) => preparePrivateTrigger(automationId, triggerId, 0, trigger, await params.resolveEncryption()),
-    openActionTrigger: async (row, trigger) => (await storedAction(row, trigger.id, await params.resolveEncryption())).definition,
+    openActionTrigger: async (row, trigger) => (await storedAction(row, trigger.id, await resolveReadEncryption())).definition,
     openOwnActionTrigger,
     openSharedActionTrigger: async (reference) => {
       if (!reference.sharedDefinitionEnvelope) unavailable();
@@ -1143,6 +1144,7 @@ if (trigger.kind === 'sessionLifecycle') {
       return openWorkflowAction(reference.workflowId, binding, reference.sharedDefinitionEnvelope);
     },
     resolveWorkflow: params.resolveWorkflow,
+    ...(params.resolveWorkflows ? { resolveWorkflows: params.resolveWorkflows } : {}),
     ...(params.readWorkflowChildBodyVersions ? { readWorkflowChildBodyVersions: params.readWorkflowChildBodyVersions } : {}),
     ...(params.resolveWorkflowTeamIds ? { resolveWorkflowTeamIds: params.resolveWorkflowTeamIds } : {}),
     openContext: async (row) => {
@@ -1160,7 +1162,7 @@ if (trigger.kind === 'sessionLifecycle') {
       return sealed.recipe;
     },
     requiresLegacyReview: async (row) => {
-      const current = await params.resolveEncryption();
+      const current = await resolveReadEncryption();
       const stored = row.templateCiphertext ? readAutomationTemplateStoredEnvelopeV1(row.templateCiphertext) : null;
       return current.witness.mode === 'plain' && Boolean(stored?.legacyExistingSessionId)
         && stored?.envelope.kind !== 'happier_automation_template_plain_v1';
@@ -1235,8 +1237,10 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     let encryption: Promise<AvailableAutomationAccountEncryptionV1> | undefined;
     const workflowContents = new Map<string, ReturnType<NonNullable<WorkflowTriggerAccountHostParams['resolveWorkflowContent']>>>();
     const resolveWorkflowContent = params.resolveWorkflowContent;
+    const resolveMemoized = () => (encryption ??= resolve());
     const owner = createAccountWorkflowTriggerActionOwner({ ...params,
-      resolveEncryption: () => (encryption ??= resolve()),
+      resolveEncryption: resolveMemoized,
+      resolveReadEncryption: resolveMemoized,
       ...(resolveWorkflowContent ? { resolveWorkflowContent: (workflowId: string) => {
         let content = workflowContents.get(workflowId);
         if (!content) { content = resolveWorkflowContent(workflowId); workflowContents.set(workflowId, content); }

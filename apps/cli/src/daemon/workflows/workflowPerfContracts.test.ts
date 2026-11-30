@@ -990,4 +990,90 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       effects: 0,
     });
   });
+
+  it('W7-13: loadInvocationsBatch fallback loads pending IDs concurrently via Promise.all while preserving order and errors', async () => {
+    const runId = '00000000-0000-4000-8000-000000000713';
+    const { storage, rootId, checkpoint, definition } = await seedRunWithChildren({
+      runId,
+      childCount: 5,
+      childLifecycle: 'running',
+    });
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const deferreds: Array<() => void> = [];
+    const store = await DurableWorkflowCoordinatorStore.load({
+      accountId,
+      runId,
+      parentAttempt: 0,
+      rootRecordId: rootId,
+      checkpoint,
+      encryption,
+      revision: storage.run().revision,
+      authoredDefinition: definition,
+      definition,
+      storage: {
+        execute: async (op, options) => {
+          const res = await storage.execute(op, options);
+          if (op.operation === 'invocations.list' && res && typeof res === 'object' && 'progressEnvelopesByInvocationId' in res) {
+            return { ...(res as Record<string, unknown>), progressEnvelopesByInvocationId: {} };
+          }
+          if (op.operation === 'invocations.get' && typeof op.invocationId === 'string' && op.invocationId !== 'child-0' && op.invocationId.startsWith('child-')) {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            await new Promise<void>(resolve => {
+              deferreds.push(resolve);
+              if (deferreds.length === 4) {
+                for (const release of deferreds.splice(0)) release();
+              } else {
+                setTimeout(resolve, 25);
+              }
+            });
+            inFlight -= 1;
+          }
+          return res;
+        },
+      },
+    });
+
+    const child0 = (await store.readByLogicalInvocation('child-0'))!;
+    await store.commitFact({ key: child0.key, lifecycle: 'completed' });
+    const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+    const members = await store.listCurrentMembers(rootKey);
+    expect(members.map(member => member.id)).toEqual(['child-0', 'child-1', 'child-2', 'child-3', 'child-4']);
+    expect(maxInFlight).toBe(4);
+
+    // Error propagation: a failing invocations.get in the fallback rejects the batch load.
+    const failingRunId = '00000000-0000-4000-8000-00000000713e';
+    const failingSeed = await seedRunWithChildren({
+      runId: failingRunId,
+      childCount: 5,
+      childLifecycle: 'running',
+    });
+    const failingStore = await DurableWorkflowCoordinatorStore.load({
+      accountId,
+      runId: failingRunId,
+      parentAttempt: 0,
+      rootRecordId: failingSeed.rootId,
+      checkpoint: failingSeed.checkpoint,
+      encryption,
+      revision: failingSeed.storage.run().revision,
+      authoredDefinition: failingSeed.definition,
+      definition: failingSeed.definition,
+      storage: {
+        execute: async (op, options) => {
+          if (op.operation === 'invocations.get' && op.invocationId === 'child-2') {
+            throw new Error('forced_get_failure');
+          }
+          const res = await failingSeed.storage.execute(op, options);
+          if (op.operation === 'invocations.list' && res && typeof res === 'object' && 'progressEnvelopesByInvocationId' in res) {
+            return { ...(res as Record<string, unknown>), progressEnvelopesByInvocationId: {} };
+          }
+          return res;
+        },
+      },
+    });
+    const failingChild0 = (await failingStore.readByLogicalInvocation('child-0'))!;
+    await expect(failingStore.commitFact({ key: failingChild0.key, lifecycle: 'completed' })).rejects.toThrow('forced_get_failure');
+  });
 });

@@ -1765,7 +1765,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         if (strictMissing && !cursor && pending.size > 0) throw new Error('workflow_invocation_intent_missing');
       } while (cursor);
     }
-    for (const id of pending) await this.loadInvocation(id);
+    if (pending.size > 0) {
+      await Promise.all([...pending].map(id => this.loadInvocation(id)));
+    }
   }
 
   confirmReviewHolds: WorkflowCoordinatorStore['confirmReviewHolds'] = async ({ recordIds }) => {

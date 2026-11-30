@@ -170,6 +170,11 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
     definition: WorkflowDefinitionV1; revision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     savedBy?: WorkflowDefinitionSavedByV1; savedAt?: number;
   }>>;
+  /** Optional batched current-definition read; list() prefers this for unique saved workflow refs. */
+  resolveWorkflows?: (refs: readonly string[]) => Promise<ReadonlyMap<string, Readonly<{
+    definition: WorkflowDefinitionV1; revision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
+    savedBy?: WorkflowDefinitionSavedByV1; savedAt?: number;
+  }>>>;
   /** Authorized header projection, in request order. An unavailable revision cannot prove currentness. */
   readWorkflowChildBodyVersions?: (artifactIds: readonly string[], signal?: AbortSignal) => Promise<readonly (number | undefined)[]>;
   /** Authorized Artifact grant transport; visibility policy remains shared with Run admission. */
@@ -569,9 +574,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         : [{ event: trigger.eventRef, payloadSchema: trigger.payloadSchema ?? null }];
     }));
   };
-  const resolveTarget = async (target: TriggerTargetV1, validate = true, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[]) => {
+  const resolveTarget = async (target: TriggerTargetV1, validate = true, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[],
+    resolveWorkflow = deps.resolveWorkflow) => {
     const source: Awaited<ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>> = target.kind === 'inline'
-      ? { definition: target.definition } : await deps.resolveWorkflow(target.ref);
+      ? { definition: target.definition } : await resolveWorkflow(target.ref);
     if (validate) {
       const checked = validateWorkflowDefinition(source.definition, { triggerEvents });
       if (!checked.valid) refuse('invalid_input', { code: 'invalid_trigger_target', issues: checked.issues });
@@ -778,12 +784,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   }>;
   const prepareTriggerProjection = async (value: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1 }>,
     scopeSessionId: string | null | undefined,
-    source: Awaited<ReturnType<typeof resolveTarget>>): Promise<PreparedTriggerProjection> => {
+    source: Awaited<ReturnType<typeof resolveTarget>>,
+    resolveWorkflow = deps.resolveWorkflow): Promise<PreparedTriggerProjection> => {
     const definition = source.definition;
     const children = new Map<string, WorkflowDefinitionV1>();
     const destinations = await resolveWorkflowDestinationsV1({ definition, inputs: value.context.inputs,
       originSessionId: scopeSessionId ?? undefined }, async ref => {
-        const child = await resolveDefinition(ref);
+        const child = (await resolveWorkflow(ref)).definition;
         children.set(ref, child);
         return child;
       });
@@ -825,6 +832,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     project?: WorkflowProjectTargetV1 }>, prepared?: PreparedTriggerProjection, options?: Readonly<{
       sourceUnavailable?: boolean;
       missedSchedules?: WorkflowTriggerSetV1['missedSchedules'];
+      resolveWorkflow?: WorkflowTriggerActionsDependencies['resolveWorkflow'];
     }>): Promise<Readonly<{ set: WorkflowTriggerSetV1; definition?: WorkflowDefinitionV1;
       children?: ReadonlyMap<string, WorkflowDefinitionV1> }>> => {
     const triggers: WorkflowTriggerSetV1['triggers'] = [];
@@ -885,7 +893,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (options?.sourceUnavailable) refuse('source_unavailable');
       const targetProject = reviewed?.project ?? (row.assignments.length !== 1 ? undefined : project(row, value.context));
       // Retained templates are readable even when their settings cannot become a current Workflow.
-      const prepared = await prepareTriggerProjection(value, row.scopeSessionId, await resolveTarget(value.target, !base.legacy));
+      const resolveWorkflow = options?.resolveWorkflow ?? deps.resolveWorkflow;
+      const prepared = await prepareTriggerProjection(value, row.scopeSessionId, await resolveTarget(value.target, !base.legacy, undefined, resolveWorkflow), resolveWorkflow);
       const workspace = value.context.workspace;
       return { definition: prepared.definition, children: prepared.children, set: { ...base, ...prepared.fields,
         ...(targetProject ? { project: targetProject } : {}),
@@ -949,7 +958,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     return { environments: [...environments.values()], captures };
   };
   const projection = async (row: AutomationDefinitionDetail, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
-    project?: WorkflowProjectTargetV1 }>, prepared?: PreparedTriggerProjection) => (await projectedDefinition(row, reviewed, prepared)).set;
+    project?: WorkflowProjectTargetV1 }>, prepared?: PreparedTriggerProjection, options?: Parameters<typeof projectedDefinition>[3]) => (await projectedDefinition(row, reviewed, prepared, options)).set;
   const eventDefinition = async (row: AutomationDefinitionDetail, triggerId: string) => {
     const trigger = row.triggers.find(item => item.id === triggerId);
     if (!trigger || trigger.kind !== 'pluginEvent' || !deps.openPluginEventTrigger) refuse('source_unavailable');
@@ -1317,6 +1326,33 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const uniqueRows = [...new Map(selectedRows.map((row) => [row.id, row])).values()];
       const sessionAdmissions = new Map<string, ReturnType<typeof readSessionAdmission>>();
       const authorizeExactScopes = 'workflow' in input && isWorkflowTriggerAgentCallerV1(caller);
+      const workflowCache = new Map<string, ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>();
+      if (!authorizeExactScopes && deps.resolveWorkflows) {
+        const uniqueRefs = [...new Set(uniqueRows.flatMap(row => {
+          if (!row.workflowDefinitionId) return [];
+          if (deploymentBackupEnvironment && (!row.enabled || !row.triggers.some(trigger => trigger.enabled))) return [];
+          return [row.workflowDefinitionId];
+        }))];
+        if (uniqueRefs.length > 0) {
+          const batched = deps.resolveWorkflows(uniqueRefs);
+          for (const ref of uniqueRefs) {
+            workflowCache.set(ref, batched.then(resolved => {
+              const value = resolved.get(ref);
+              if (!value) refuse('source_unavailable');
+              return value;
+            }));
+          }
+        }
+      }
+      const resolveWorkflowForList: WorkflowTriggerActionsDependencies['resolveWorkflow'] = (ref) => {
+        let pending = workflowCache.get(ref);
+        if (!pending) {
+          pending = deps.resolveWorkflow(ref);
+          workflowCache.set(ref, pending);
+        }
+        return pending;
+      };
+      const listProjectionOptions = { resolveWorkflow: resolveWorkflowForList };
       const projected = await Promise.allSettled(uniqueRows.map(async (row) => {
         if (authorizeExactScopes && row.scopeSessionId) {
           let admission = sessionAdmissions.get(row.scopeSessionId);
@@ -1328,7 +1364,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
         if (deploymentBackup || deploymentBackupEnvironment) {
           if (deploymentBackupEnvironment && (!row.enabled || !row.triggers.some(trigger => trigger.enabled))) return null;
-          const { set, definition, children } = await projectedDefinition(row);
+          const { set, definition, children } = await projectedDefinition(row, undefined, undefined, listProjectionOptions);
           if (set.health !== 'available') refuse('source_unavailable');
           if (!definition || !set.context) return null;
           const targets = backupTargets({ set, definition, children });
@@ -1342,7 +1378,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           }
           return null;
         } else if (managedTarget) {
-          const set = await projection(row);
+          const set = await projection(row, undefined, undefined, listProjectionOptions);
           if (set.health !== 'available') refuse('source_unavailable');
           const managed = set.target && readManagedMachineTriggerAction(set.target);
           const matches = managed && managed.input.homeId === managedTarget.homeId && managed.input.managedId === managedTarget.managedId;
@@ -1352,9 +1388,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           return matches ? set : null;
         } else if ('scope' in input && (row.executionRecipe?.v === 2 || row.observationOnly)) {
           // Invalid inline context remains visible as unavailable, rather than disappearing from the Triggers section.
-          return await projection(row);
+          return await projection(row, undefined, undefined, listProjectionOptions);
         } else if ('workflow' in input || row.templateCiphertext !== undefined) {
-          return await projection(row);
+          return await projection(row, undefined, undefined, listProjectionOptions);
         }
         return null;
       }));

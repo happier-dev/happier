@@ -111,6 +111,9 @@ function createInMemoryHost(initialRows: AutomationDefinitionDetail[] = []) {
   };
 
   const resolveEncryption = vi.fn(async () => e2eeEncryption);
+  const resolveReadEncryption = vi.fn(async () => e2eeEncryption);
+  const resolveWorkflow = vi.fn(async (_ref: string) => ({ definition }));
+  const resolveWorkflows = vi.fn(async (refs: readonly string[]) => new Map(refs.map(ref => [ref, { definition }] as const)));
   const randomBytes = vi.fn((length: number) => new Uint8Array(length).fill(3));
   const list = vi.fn(async () => ({ automations: [...rows.values()].map(toSummary) as never, nextCursor: null }));
   const listDetails = vi.fn(async (input: Readonly<Record<string, unknown>>) => {
@@ -152,13 +155,17 @@ function createInMemoryHost(initialRows: AutomationDefinitionDetail[] = []) {
     resolveEncryption,
     randomBytes,
     newId: () => crypto.randomUUID(),
-    resolveWorkflow: async () => ({ definition }),
+    resolveWorkflow,
+    resolveWorkflowTeamIds: async () => [],
+    resolveSession: async () => ({ project: { machineId: 'machine-one', directory: '/workspace' }, nativeGoalOwner: null }),
     automations: { list, listDetails, get, create, reconcile, delete: del },
   };
 
   return {
     actions: createAccountWorkflowTriggerActions(params),
-    spies: { resolveEncryption, randomBytes, list, listDetails, get, create, reconcile },
+    createActionsWithOverrides: (overrides: Partial<WorkflowTriggerAccountHostParams>) =>
+      createAccountWorkflowTriggerActions({ ...params, ...overrides }),
+    spies: { resolveEncryption, resolveReadEncryption, resolveWorkflow, resolveWorkflows, randomBytes, list, listDetails, get, create, reconcile },
     rows,
   };
 }
@@ -237,5 +244,93 @@ describe('workflowTriggerAccountHost perf contracts (W2-06)', () => {
     expect(spies.resolveEncryption).toHaveBeenCalledTimes(1);
     expect(spies.get).toHaveBeenCalledTimes(0);
     expect(spies.listDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it('W7-03: read callbacks invoke resolveReadEncryption (0 resolveEncryption calls) while write callbacks still invoke resolveEncryption', async () => {
+    const { createActionsWithOverrides, spies } = createInMemoryHost();
+    const actions = createActionsWithOverrides({ resolveReadEncryption: spies.resolveReadEncryption });
+
+    const created = await actions.add({
+      lifetimeSession: { sessionId: 'session-w703' },
+      target: { kind: 'inline', definition },
+      trigger: {
+        kind: 'schedule',
+        enabled: true,
+        schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null },
+      },
+    });
+    expect(spies.resolveEncryption).toHaveBeenCalledTimes(1);
+    expect(spies.resolveReadEncryption).toHaveBeenCalledTimes(0);
+
+    vi.clearAllMocks();
+
+    const listed = await actions.sessionList({ sessionId: 'session-w703' });
+    expect(listed.sets).toHaveLength(1);
+    expect(listed.sets[0]?.health).toBe('available');
+    expect(spies.resolveReadEncryption.mock.calls.length).toBeGreaterThan(0);
+    expect(spies.resolveEncryption).toHaveBeenCalledTimes(0);
+
+    vi.clearAllMocks();
+
+    const updated = await actions.update({
+      automationId: created.set.automationId,
+      expectedRevision: created.set.revision,
+      triggerId: created.triggerId,
+      patch: { enabled: false },
+    });
+    expect(updated.set.triggers[0]?.enabled).toBe(false);
+    expect(spies.resolveEncryption).toHaveBeenCalledTimes(1);
+    expect(spies.resolveReadEncryption).toHaveBeenCalledTimes(0);
+  });
+
+  it('W7-05: list() batch-reads unique saved workflow refs once via resolveWorkflows and deduplicates fallback resolveWorkflow', async () => {
+    const { createActionsWithOverrides, spies } = createInMemoryHost();
+    const batchedActions = createActionsWithOverrides({
+      resolveWorkflows: spies.resolveWorkflows,
+    });
+
+    const scheduleTrigger = {
+      kind: 'schedule' as const,
+      enabled: true,
+      schedule: { kind: 'interval' as const, everyMs: 60_000, scheduleExpr: null, timezone: null },
+    };
+    const wf1 = '00000000-0000-4000-8000-000000000001';
+    const wf2 = '00000000-0000-4000-8000-000000000002';
+    const wf3 = '00000000-0000-4000-8000-000000000003';
+
+    for (const [ref, everyMs] of [
+      [wf1, 60_000],
+      [wf2, 120_000],
+      [wf3, 180_000],
+    ] as const) {
+      await batchedActions.add({
+        target: { kind: 'workflow', ref },
+        project: { machineId: 'machine-one', directory: '/workspace-a' },
+        trigger: { ...scheduleTrigger, schedule: { ...scheduleTrigger.schedule, everyMs } },
+      });
+    }
+    await batchedActions.add({
+      lifetimeSession: { sessionId: 'session-w705' },
+      target: { kind: 'workflow', ref: wf1 },
+      trigger: { ...scheduleTrigger, schedule: { ...scheduleTrigger.schedule, everyMs: 240_000 } },
+    });
+
+    vi.clearAllMocks();
+
+    const listed = await batchedActions.list({ scope: 'account_all' });
+    expect(listed.sets).toHaveLength(4);
+    expect(listed.sets.every(set => set.health === 'available')).toBe(true);
+    expect(spies.resolveWorkflows).toHaveBeenCalledTimes(1);
+    expect([...(spies.resolveWorkflows.mock.calls[0]?.[0] ?? [])].sort()).toEqual([wf1, wf2, wf3]);
+    expect(spies.resolveWorkflow).toHaveBeenCalledTimes(0);
+
+    // Without resolveWorkflows, list() still deduplicates repeated saved workflow refs across rows.
+    const unbatchedActions = createActionsWithOverrides({});
+    vi.clearAllMocks();
+
+    const listedFallback = await unbatchedActions.list({ scope: 'account_all' });
+    expect(listedFallback.sets).toHaveLength(4);
+    expect(listedFallback.sets.every(set => set.health === 'available')).toBe(true);
+    expect(spies.resolveWorkflow).toHaveBeenCalledTimes(3);
   });
 });
