@@ -201,6 +201,10 @@ function normalizeTarget(raw, index, version) {
   if (autoHostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(autoHostMemoryFloorKiB) || autoHostMemoryFloorKiB < 0)) {
     throw new Error(`[dev-targets] target ${name}: autoHostMemoryFloorKiB must be a non-negative integer`);
   }
+  const hostDiskFloorBytes = raw.hostDiskFloorBytes;
+  if (hostDiskFloorBytes !== undefined && (!Number.isSafeInteger(hostDiskFloorBytes) || hostDiskFloorBytes < 0)) {
+    throw new Error(`[dev-targets] target ${name}: hostDiskFloorBytes must be a non-negative integer`);
+  }
   const remoteServerPortRaw = raw.remoteServerPort;
   const remoteServerPort =
     remoteServerPortRaw == null || String(remoteServerPortRaw).trim() === ''
@@ -225,6 +229,7 @@ function normalizeTarget(raw, index, version) {
     ...(remotePath.length ? { remotePath } : {}),
     ...(autoResourceClasses !== undefined ? { autoResourceClasses } : {}),
     ...(autoHostMemoryFloorKiB !== undefined ? { autoHostMemoryFloorKiB } : {}),
+    ...(hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
     remoteServerPort,
   };
 }

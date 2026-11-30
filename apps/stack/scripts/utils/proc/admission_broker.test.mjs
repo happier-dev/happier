@@ -17,7 +17,7 @@ import { slotAddress } from './admission_socket.mjs';
 import { tryWorkspaceBuildResources } from './workspace_build_admission.mjs';
 import { createWorkspaceBundleLockPriorityScope } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
-import { admitWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
+import { admitWorkerDiskBudget, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
 import { HEAVYWEIGHT_COMMAND_RESOURCES, resolveAdmissionCpuCost, resolveColdAdmissionCpuCost } from '../dev_targets/command_resources.mjs';
 import { createLoadSentinel } from '../../perf/load-sentinel.mjs';
 import { postBoardEntry } from '../../../../../scripts/board/postBoardEntry.mjs';
@@ -1213,7 +1213,7 @@ async function acquire(root, floorKiB, t, extra = {}) {
     cpuCost: HEAVYWEIGHT_COMMAND_RESOURCES[extra.commandClass ?? extra.className ?? 'native-source-test']?.cpuCores ?? 'host', floorKiB,
     pid: process.pid, repoDir: root, cacheBaseDir: root, locks: [], env: {}, ...extra });
   t.after(() => client.socket.destroy());
-  return { ...client, admit: async beforeReady => {
+  return { ...client, admit: async (beforeReady, expectedKind = 'admitted') => {
     const reserved = await client.next();
     assert.equal(reserved.kind, 'reserved');
     await beforeReady?.();
@@ -1229,7 +1229,7 @@ async function acquire(root, floorKiB, t, extra = {}) {
     await once(server, 'listening');
     client.socket.write(JSON.stringify({ kind: 'ready' }) + '\n');
     const admitted = await client.next();
-    assert.equal(admitted.kind, 'admitted');
+    assert.equal(admitted.kind, expectedKind);
     // A slot line from the client (as runAdmittedTask writes working-set and completion metadata).
     const report = line => Promise.all([...peers].map(peer => new Promise(done => peer.write(JSON.stringify(line) + '\n', done))));
     return { admitted, reserved, release, report, slotAddress: reserved.slotAddress };
@@ -1272,7 +1272,7 @@ async function observedCpuRequests(root, workerCounts, history = {}) {
   return requests;
 }
 
-async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readProcesses = () => new Map(), admitDisk, cpuCores = 128, readCpuPressure, readSlotWorkingSetKiB = () => null, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
+async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readSlotWorkingSetKiB = () => null, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
   // Unix socket metadata needs a short pathname, independent of the command's
   // potentially deep workspace/custody TMPDIR. This remains a private root.
   const root = await mkdtemp(join(scratchParent, 'happier-broker-test-'));
@@ -1280,7 +1280,7 @@ async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, total
     readMemory, readProcesses });
   const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'), sampleResources,
     readCpuCapacity: () => cpuCores, readCpuPressure, readSlotWorkingSetKiB, readSlotCpuUsageUsec,
-    ...(admitDisk ? { admitDisk } : {}) });
+    ...(admitDisk ? { admitDisk } : {}), ...(checkDisk ? { checkDisk } : {}) });
   await broker.start();
   t.after(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
   return { root, broker, sampleResources };
@@ -3371,6 +3371,28 @@ test('temporary memory pressure without broker slots is busy, not impossible phy
   const fitting = await acquire(root, 10, t);
   const held = await fitting.admit();
   await held.release();
+});
+
+test('a queued worker request must still fit the disk at grant', linux, async t => {
+  const totalBytes = 2 * 1024 ** 3;
+  let availableBytes = totalBytes;
+  const diskOptions = request => ({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: 'fixture', totalBytes, availableBytes }) });
+  const { root } = await fixture(t, {
+    admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
+    checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)),
+  });
+  const holder = await (await acquire(root, 70, t)).admit();
+  const waiter = await acquire(root, 60, t);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  await holder.release();
+  const refused = await waiter.admit(() => { availableBytes = 0; }, 'refused');
+  assert.equal(refused.admitted.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.equal((await requestAdmissionSample(root)).activeCount, 0);
+
+  availableBytes = totalBytes;
+  const retry = await (await acquire(root, 60, t)).admit();
+  await retry.release();
 });
 
 test('arrival samples memory once after canonical disk reclamation settles', linux, async t => {

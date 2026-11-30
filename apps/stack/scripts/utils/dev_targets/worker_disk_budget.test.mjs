@@ -8,7 +8,21 @@ import { installNativeAdmissionFixture } from '../../testkit/core/native_admissi
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHappierTempDir, getHappierTempDirOwnerPath } from '@happier-dev/cli-common/tempDirs';
+import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { adoptDependencyInstallation } from '../proc/dependency_refresh.mjs';
+
+test('disk admission applies the configured host floor in addition to class demand', async () => {
+  const totalBytes = 100_000_000_000;
+  const minimumFreeBytes = 25_000_000_000;
+  let availableBytes = minimumFreeBytes - 1;
+  const options = { repoDir: '/fixture', commandClass: 'validation', minimumFreeBytes,
+    observeFilesystem: () => ({ device: 'fixture', totalBytes, availableBytes }) };
+  const below = await inspectWorkerDiskBudget(options);
+  assert.equal(below.admitted, false);
+  assert.match(below.reason, /25000000000/);
+  availableBytes = minimumFreeBytes;
+  assert.equal((await inspectWorkerDiskBudget(options)).admitted, true);
+});
 
 test('cold Yarn admission measures matching copies and warns without refusing an unmeasured identity', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-yarn-footprint-' });

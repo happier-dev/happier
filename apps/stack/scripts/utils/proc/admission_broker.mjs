@@ -8,7 +8,7 @@ import { COLD_ADMISSION_CPU_CORES, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_C
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
-import { admitWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
+import { admitWorkerDiskBudget, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
 import { readLinuxWorkerProcesses } from './service_memory.mjs';
 import { createWorkspaceBuildResourceObservation } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
@@ -255,7 +255,9 @@ export function createAdmissionBroker({ root,
   readCpuPressure = sampleResources === readAdmissionMemorySample ? readLinuxHostRunnable : () => 0,
   readSlotWorkingSetKiB = readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec = readProcessJobScopeCpuUsageUsec,
   admitDisk = request => request.cacheBaseDir
-    ? admitWorkerDiskBudget({ ...request, commandClass: request.className }) : { admitted: true } } = {}) {
+    ? admitWorkerDiskBudget({ ...request, commandClass: request.className }) : { admitted: true },
+  checkDisk = request => request.cacheBaseDir
+    ? inspectWorkerDiskBudget({ ...request, commandClass: request.className }) : { admitted: true } } = {}) {
   const slots = new Map();
   const waiting = [];
   const observedSince = Date.now();
@@ -1408,6 +1410,21 @@ export function createAdmissionBroker({ root,
         socket.end(); return;
       }
       if (request.kind === 'ready' && item?.slot && !item.settled) {
+        // Disk may have filled while this request waited on memory, CPU or
+        // workspace locks. Only observe here. Reclamation belongs to enqueue.
+        let disk;
+        try { disk = await checkDisk(item); }
+        catch (error) {
+          recordFailure(error);
+          refuse(item, 'HSTACK_ADMISSION_UNAVAILABLE', error.code ?? error.name);
+          await releaseDecision();
+          return;
+        }
+        if (!disk.admitted) {
+          refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
+          await releaseDecision();
+          return;
+        }
         try {
           await connectSlot(item.slot);
           item.slot.admitted = true;
@@ -1447,6 +1464,8 @@ export function createAdmissionBroker({ root,
         || (request.arrivedAt !== undefined && (!Number.isSafeInteger(request.arrivedAt) || request.arrivedAt < 0))
         || (request.autoHostMemoryFloorKiB !== undefined
           && (!Number.isSafeInteger(request.autoHostMemoryFloorKiB) || request.autoHostMemoryFloorKiB < 0))
+        || (request.minimumFreeBytes !== undefined
+          && (!Number.isSafeInteger(request.minimumFreeBytes) || request.minimumFreeBytes < 0))
         || !Number.isSafeInteger(request.pid) || request.pid <= 1 || typeof request.className !== 'string'
         || (request.resourceClass !== undefined && typeof request.resourceClass !== 'string')
         || (request.component !== undefined && typeof request.component !== 'string')
@@ -1510,7 +1529,7 @@ export function createAdmissionBroker({ root,
         refreshWatchers();
         return;
       }
-      if (!disk.admitted) { refuse(item, 'HSTACK_DISK_UNAVAILABLE'); refreshWatchers(); return; }
+      if (!disk.admitted) { refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason); refreshWatchers(); return; }
       // Existing memory demand already has an observation and the shared
       // recovery loop. Another waiter changes neither physical capacity nor
       // admitted floors, including when many clients reconnect after restart.

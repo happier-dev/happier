@@ -106,9 +106,12 @@ async function reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, owne
 
 // Refuse exhaustion and measured additional writes. Resident
 // dependencies, caches and other jobs' outputs are not additional demand.
-export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot = tmpdir(), requiredAdditionalBytes = 0, observeFilesystem = observeWorkerFilesystem }) {
+export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot = tmpdir(), requiredAdditionalBytes = 0, minimumFreeBytes = 0, observeFilesystem = observeWorkerFilesystem }) {
   if (!Number.isSafeInteger(requiredAdditionalBytes) || requiredAdditionalBytes < 0) {
     throw new Error('worker additional-write measurement must be a nonnegative safe integer');
+  }
+  if (!Number.isSafeInteger(minimumFreeBytes) || minimumFreeBytes < 0) {
+    throw new Error('worker host disk floor must be a nonnegative safe integer');
   }
   // The same catalog owns memory and disk demand.
   commandClass = resolveAdmissionDiskClass(commandClass);
@@ -122,14 +125,16 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
     observations.set(fs.device, { ...fs, path });
   }
   const filesystems = [...observations.values()];
-  const admitted = filesystems.every(fs => fs.availableBytes > requiredAdditionalBytes);
+  const belowFloor = filesystems.some(fs => fs.availableBytes < minimumFreeBytes);
+  const admitted = !belowFloor && filesystems.every(fs => fs.availableBytes > requiredAdditionalBytes);
   return { admitted, commandClass, filesystems, reason: admitted ? 'ready'
     : filesystems.some(fs => fs.availableBytes === 0) ? 'worker write filesystem exhausted'
+      : belowFloor ? `worker disk headroom below configured host floor (${minimumFreeBytes} bytes free required)`
       : `worker disk headroom below measured additional writes (requires>${requiredAdditionalBytes} bytes free)` };
 }
 
-export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot = tmpdir(), additionalScratchRoots = [], requiredAdditionalBytes = 0, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
-  const options = { repoDir, cacheBaseDir, commandClass, scratchRoot, requiredAdditionalBytes, observeFilesystem };
+export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot = tmpdir(), additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
+  const options = { repoDir, cacheBaseDir, commandClass, scratchRoot, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
   const initial = await inspectWorkerDiskBudget(options);
   const reclamation = [];
   let current = initial;
@@ -171,6 +176,7 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
     const options = { repoDir: value('repo') ?? process.cwd(), cacheBaseDir: value('cache') ?? process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR,
       commandClass: value('class') ?? 'runtime-build',
       requiredAdditionalBytes: Number(value('required-additional-bytes') ?? 0),
+      minimumFreeBytes: Number(value('minimum-free-bytes') ?? process.env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0),
       // Linux command scratch and historical source-runtime jobs use this
       // persistent system temp root under the same custody policy.
       additionalScratchRoots: process.platform === 'linux' ? ['/var/tmp'] : [],
@@ -193,7 +199,7 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
       // This is an additional pre-bootstrap check. The containing command
       // already owns ordinary disk admission: no measured demand must not add
       // another filesystem gate for pnpm, a warm tree or an unmatched identity.
-      if (options.requiredAdditionalBytes === 0) {
+      if (options.requiredAdditionalBytes === 0 && options.minimumFreeBytes === 0) {
         process.stdout.write(JSON.stringify({ admitted: true, commandClass: options.commandClass,
           filesystems: [], reason: 'no measured additional dependency writes', reclaimedBytes: 0,
           reclamation: [], warnings: footprint.warnings }) + '\n');

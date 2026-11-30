@@ -2282,20 +2282,30 @@ test('AUTO sends small suites to a free peer when the broker head reserves the o
 // refresh, achievable, queued, total/reserved/unreserved/queued CPU, broker
 // ceiling (its HSTACK_MEMORY_CAPACITY bound), projected start (ms) and the floor
 // the broker would reserve for this command's identity.
-const placementSample = ({ platform = 'linux', cores = 8, load = 0.1, availableKiB = 0, totalKiB = 33554432, unreservedKiB = 0,
+const placementSample = ({ platform = 'linux', cores = 8, load = 0.1, runQueue = 0, availableKiB = 0, totalKiB = 33554432, unreservedKiB = 0,
   achievableKiB = 'unknown', queuedKiB = 0, ceilingKiB = 'unknown', expectedStartMs = 'unknown', identityFloorKiB = 'unknown' }) =>
-  `${cores} ${load} ${availableKiB / totalKiB} 22000000 20 0 ${availableKiB} ${totalKiB} 0 0 0 0 0 0 0 ${platform} ${unreservedKiB} 0 ${achievableKiB} ${queuedKiB} ${cores} 0 ${cores} 0 ${ceilingKiB} ${expectedStartMs} ${identityFloorKiB}`;
+  `${cores} ${load} ${availableKiB / totalKiB} 22000000 20 ${runQueue} ${availableKiB} ${totalKiB} 0 0 0 0 0 0 0 ${platform} ${unreservedKiB} 0 ${achievableKiB} ${queuedKiB} ${cores} 0 ${cores} 0 ${ceilingKiB} ${expectedStartMs} ${identityFloorKiB}`;
 
-async function placementFleet(t, samples) {
+async function placementFleet(t, samples, { diskFloors = {}, belowDiskFloor = true, includeLocal = false } = {}) {
   const fixture = await memoryRoutingFixture(t);
   await executable(join(fixture.binDir, 'date'), '#!/bin/sh\ncase "$*" in +%s) printf "1700000000\\n" ;; *) exec /bin/date "$@" ;; esac\n');
   const names = Object.keys(samples);
-  fixture.config.targets = names.map(name => ({ ...fixture.config.targets[0], name, ssh: `${name}-host` }));
+  fixture.config.targets = names.map(name => ({
+    ...fixture.config.targets[0],
+    name,
+    ssh: `${name}-host`,
+    hostDiskFloorBytes: diskFloors[name],
+  }));
   fixture.config.commandExecution.targets = names;
+  fixture.config.commandExecution.includeLocal = includeLocal;
+  const lowDisk = join(fixture.root, 'below-disk-floor');
+  if (belowDiskFloor) await writeFile(lowDisk, '');
+  fixture.invocation.env.LOW_DISK = lowDisk;
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
   await executable(join(fixture.binDir, 'ssh'), `#!/bin/sh
 case "$*" in
+${Object.entries(diskFloors).map(([name, floor]) => `  *${name}-host*--minimum-free-bytes=${floor}*)\n    [ ! -e "$LOW_DISK" ] || exit 76\n    case "$*" in *getconf*) printf '%s\\n' '${samples[name]}' ;; esac ;;`).join('\n')}
   *getconf*) case "$*" in
 ${names.map(name => `    *${name}-host*) printf '%s\\n' '${samples[name]}' ;;`).join('\n')}
   esac ;;
@@ -2320,6 +2330,78 @@ test('AUTO excludes only workers whose broker ceiling cannot hold the floor; low
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote:nl1\n', 'a host that can hold the floor once its memory recovers waits; it is not refused');
   assert.match(result.stderr, /^HSTACK_PLACEMENT_EXCLUDED target=windows2-linux reason=memory-capacity class=compilation-ui\S*$/m);
+});
+
+test('unclassified AUTO placement records the executable family without command text', async t => {
+  const fixture = await placementFleet(t, {
+    nl1: placementSample({ availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16) }),
+  });
+  const commandText = 'console.log("private-caller-input")';
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '-e', commandText], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  const log = await readFile(join(fixture.stackDir, 'dev-target-command-load-native/provenance.jsonl'), 'utf8');
+  const row = log.trim().split('\n').map(line => JSON.parse(line)).find(entry => entry.phase === 'admitted');
+  assert.equal(row.commandClass, 'unclassified');
+  assert.equal(row.commandFamily, 'node');
+  assert.equal(log.includes('private-caller-input'), false);
+});
+
+test('AUTO routes away when the remote disk check refuses its configured host floor', { skip: process.platform !== 'linux' }, async t => {
+  const room = { availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16),
+    ceilingKiB: gibKiB(24) };
+  const fixture = await placementFleet(t, {
+    nl3: placementSample({ ...room, expectedStartMs: 0 }),
+    nl1: placementSample({ ...room, expectedStartMs: 20_000 }),
+  }, { diskFloors: { nl3: 25_000_000_000 } });
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:nl1\n');
+});
+
+test('an unclassified AUTO cache hit rechecks the disk floor before dispatch', async t => {
+  const fixture = await placementFleet(t, {
+    nl3: placementSample({ availableKiB: gibKiB(16) }),
+  }, { diskFloors: { nl3: 25_000_000_000 }, belowDiskFloor: false });
+  const run = () => spawnSync('/bin/sh', [launcher, '--', 'node', '-e', 'console.log("ready")'], fixture.invocation);
+  const warm = run();
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.equal(warm.stdout, 'remote:nl3\n');
+
+  await writeFile(fixture.invocation.env.LOW_DISK, '');
+  const refused = run();
+  assert.notEqual(refused.status, 0, refused.stderr);
+  assert.match(refused.stderr, /^HSTACK_PLACEMENT_EXCLUDED target=nl3 reason=disk class=unclassified$/m);
+  assert.equal(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), 'nl3\n');
+
+  await unlink(fixture.invocation.env.LOW_DISK);
+  const recovered = run();
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(recovered.stdout, 'remote:nl3\n');
+  assert.match(recovered.stderr, /selected nl3 .* cached\)/);
+});
+
+test('lightweight AUTO announces configured local selection after excluding every worker', async t => {
+  const fixture = await placementFleet(t, {
+    nl3: placementSample({ availableKiB: gibKiB(16) }),
+  }, { diskFloors: { nl3: 25_000_000_000 }, includeLocal: true });
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '-e', 'console.log("local")'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^HSTACK_LOCAL_FALLBACK class=unclassified exclusions=nl3=disk$/m);
+  assert.match(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), /^node:-e console\.log\("local"\)$/m);
+  await assert.rejects(access(fixture.invocation.env.DISPATCHES), { code: 'ENOENT' });
+});
+
+test('AUTO routes away from a CPU-saturated worker even when its broker cache still shows room', { skip: process.platform !== 'linux' }, async t => {
+  const room = { availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16),
+    ceilingKiB: gibKiB(24), expectedStartMs: 0 };
+  const fixture = await placementFleet(t, {
+    linux1: placementSample({ ...room, load: 0.1, runQueue: 12 }),
+    nl1: placementSample({ ...room, load: 70, cores: 48, runQueue: 5 }),
+  });
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:nl1\n');
+  assert.match(result.stderr, /HSTACK_PLACEMENT_EXCLUDED target=linux1 reason=cpu-saturation/);
 });
 
 test('AUTO ranks waiting workers by projected start, not by memory waves', { skip: process.platform !== 'linux' }, async t => {

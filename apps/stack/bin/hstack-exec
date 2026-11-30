@@ -1501,6 +1501,14 @@ flush_selected_sync() {
 
 remote_load_probe() {
   number=$1
+  disk_only=${2-}
+  disk_probe_floor=
+  if [ "$command_class" != host-observation ]; then
+    disk_probe_floor=$(value_for_target host_disk_floor_bytes "$number")
+  fi
+  if [ "$disk_only" = disk-only ] && [ "${disk_probe_floor:-0}" -eq 0 ]; then
+    return 0
+  fi
   ssh_target=$(value_for_target ssh "$number")
   ssh_config=$(execution_target_ssh_config "$number")
   remote_repo=$(value_for_target repo_dir "$number")
@@ -1520,6 +1528,22 @@ remote_load_probe() {
   path_setup="PATH=$(quote_remote "$remote_home/cache/pnpm-toolchain/bin"):\$PATH; export PATH; "
   if [ -n "$remote_path" ]; then
     path_setup="PATH=$(quote_remote "$remote_home/cache/pnpm-toolchain/bin:$remote_path"):\$PATH; export PATH; "
+  fi
+  # Readiness belongs to the disk owner, including the class's write roots.
+  # Inspect before synchronization or memory queueing; this probe never reaps.
+  disk_probe_class=${heavyweight_placement_class:-source-replica}
+  disk_probe_floor_argument=
+  if [ "${disk_probe_floor:-0}" -gt 0 ]; then
+    disk_probe_floor_argument=" $(quote_remote "--minimum-free-bytes=$disk_probe_floor")"
+  fi
+  disk_probe_command="node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs") --check $(quote_remote "--class=$disk_probe_class") $(quote_remote "--repo=$remote_repo") $(quote_remote "--cache=$remote_home/cache")$disk_probe_floor_argument >/dev/null"
+  set --
+  # Only AUTO candidate placement may abandon a slow connect and choose another
+  # worker. Exact observations and every authoritative channel inherit SSH config.
+  [ -n "$explicit_target_number" ] || set -- -o "ConnectTimeout=$(placement_probe_connect_timeout_seconds)"
+  if [ "$disk_only" = disk-only ]; then
+    run_remote_ssh_probe "$path_setup$disk_probe_command" "$@"
+    return $?
   fi
   if [ "$rust_toolchain_required" = 1 ]; then
     path_setup="$path_setup$(remote_rust_environment "$remote_executor_repo")"
@@ -1546,10 +1570,7 @@ remote_load_probe() {
     [ "$requested_command_name" != bun ] || bun_compiler=$requested_command
     availability="{ installed_bun_version=\$($(quote_remote "$bun_compiler") --version 2>/dev/null) || exit 78; [ \"\$installed_bun_version\" = $(quote_remote "$required_bun_version") ] || exit 78; $availability; }"
   fi
-  # Readiness belongs to the disk owner, including the class's write roots.
-  # Inspect before synchronization or memory queueing; this probe never reaps.
-  disk_probe_class=${heavyweight_placement_class:-source-replica}
-  availability="$availability && node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs") --check $(quote_remote "--class=$disk_probe_class") $(quote_remote "--repo=$remote_repo") $(quote_remote "--cache=$remote_home/cache") >/dev/null"
+  availability="$availability && $disk_probe_command"
   capability_setup='runtime_worker_target=-; '
   if [ "$go_toolchain_required" = 1 ]; then
     availability="{ $go_toolchain_probe
@@ -1606,14 +1627,21 @@ dependency_busy=\$(node --input-type=module -e $(quote_remote "$dependency_probe
   probe="$probe
 printf '%s %s %s %s %s %s %s %s %s %s %s\\n' \"\$unreserved_memory\" \"\$dependency_busy\" \"\$achievable_memory\" \"\$queued_memory\" \"\$total_cpu\" \"\$reserved_cpu\" \"\$unreserved_cpu\" \"\$queued_cpu\" \"\$ceiling_memory\" \"\$expected_start\" \"\$identity_floor\""
   remote_command="${path_setup}cd -- $(quote_remote "$remote_cwd") && $availability && { ${capability_setup}bash -lc $(quote_remote "$probe") && printf '%s\\n' \"\$runtime_worker_target\"; }"
-  set --
-  # Only AUTO candidate placement may abandon a slow connect and choose another
-  # worker. Exact observations and every authoritative channel inherit SSH config.
-  [ -n "$explicit_target_number" ] || set -- -o "ConnectTimeout=$(placement_probe_connect_timeout_seconds)"
   remote_sample=$(run_remote_ssh_probe "$remote_command" "$@")
   remote_sample_status=$?
   [ "$remote_sample_status" -eq 0 ] || return "$remote_sample_status"
   printf '%s\n' "$remote_sample" | awk 'NR == 1 {sample=$0} NR == 2 {sample=sample " " $0} NR == 3 {worker=$0} END {print sample; print (worker==""?"-":worker)}'
+}
+
+placement_probe_failure_reason() {
+  case "$1" in
+    255) printf unreachable ;;
+    76) printf disk ;;
+    77) printf capability ;;
+    78) printf bun-pin ;;
+    79) printf go-toolchain ;;
+    *) printf prerequisite ;;
+  esac
 }
 
 read_fresh_cache() {
@@ -1721,6 +1749,13 @@ probe_target() {
   if [ -n "$cached" ]; then
     cached_available=${cached%% *}
     if [ "$cached_available" = 1 ]; then
+      # Cached load can rank the worker, but only current disk can admit it.
+      remote_load_probe "$number" disk-only >/dev/null 2>&1
+      load_probe_status=$?
+      if [ "$load_probe_status" -ne 0 ]; then
+        printf '%s %s 0 - 1 %s\n' "$number" "$name" "$(placement_probe_failure_reason "$load_probe_status")"
+        return
+      fi
       IFS=' ' read -r _cached_available cached_score cached_capacity runtime_worker_target cached_identity_floor <<EOF
 $cached
 EOF
@@ -1757,15 +1792,8 @@ EOF
 $observation
 EOF
     fi
-    case "$load_probe_status" in
-      0) ;;
-      255) target_unavailable_reason=unreachable ;;
-      76) target_unavailable_reason=disk ;;
-      77) target_unavailable_reason=capability ;;
-      78) target_unavailable_reason=bun-pin ;;
-      79) target_unavailable_reason=go-toolchain ;;
-    esac
     if [ "$load_probe_status" -ne 0 ]; then
+      target_unavailable_reason=$(placement_probe_failure_reason "$load_probe_status")
       printf '[preferred-execution] %s command preflight failed (%s); check target tools, repository cwd and install scratch.\n' "$name" "$target_unavailable_reason" >&2
     fi
   else
@@ -2073,6 +2101,16 @@ EOF
       fi
     fi
   fi
+  # A broker sample can predate a burst of runnable work. Admit against
+  # actual cores, not Linux load average, which also counts I/O wait.
+  if { [ "$candidate_available" = 1 ] || [ "$candidate_available" = busy ]; } \
+    && [ "$command_mode" = auto ] && [ -z "$explicit_target_number" ] \
+    && [ "$candidate_name" != local ] && [ "$command_class" != host-observation ] \
+    && awk '$16 == "linux" && $1 > 0 && $6 > $1 {saturated = 1} END {exit !saturated}' \
+      "$cache_dir/$candidate_name.telemetry" 2>/dev/null; then
+    candidate_available=0
+    candidate_cache=cpu-saturation
+  fi
   if [ "$candidate_available" != 1 ] && [ "$candidate_available" != busy ]; then
     report_placement_exclusion "$candidate_name" "$candidate_cache"
   fi
@@ -2267,6 +2305,17 @@ IFS=' ' read -r selected_number selected_name _selected_available selected_score
 $selected
 EOF
 if [ "$selected_number" = 0 ]; then
+  if [ "$heavyweight_placement_required" -eq 0 ]; then
+    local_exclusions=$(awk '
+      $1 == 0 { next }
+      $3 == 1 || $3 == "busy" { eligible = 1; next }
+      { excluded = excluded (excluded ? " " : "") $2 "=" $5 }
+      END { if (!eligible) print (excluded ? excluded : "no-eligible-worker") }
+    ' "$candidates")
+    if [ -n "$local_exclusions" ]; then
+      printf 'HSTACK_LOCAL_FALLBACK class=%s exclusions=%s\n' "$command_class" "$local_exclusions" >&2
+    fi
+  fi
   release_placement_decision
   run_selected_local "$@"
 fi
@@ -2430,13 +2479,25 @@ if [ -s "$provenance_path" ]; then
       || printf '[preferred-execution] audit log rotation failed: %s\n' "$provenance_path" >&2
   fi
 fi
-printf '{"schemaVersion":%s,"phase":"admitted","executionId":"%s","timestamp":%s,"target":"%s","commandClass":"%s","syncStatus":"%s","syncSuccessfulCycles":%s,"normalizedLoad":%s,"activeReservations":%s,"activeClassReservations":%s,"effectiveScore":%s,"capacity":%s,"platform":"%s","runQueue":%s,"memAvailableKiB":%s,"memTotalKiB":%s,"swapUsedKiB":%s,"swapTotalKiB":%s,"cpuPsiAvg10":%s,"memoryPsiAvg10":%s,"ioPsiAvg10":%s,"swapInPages":%s,"swapOutPages":%s,"diskFreeKiB":%s}\n' \
+# Keep unclassified command evidence useful without recording arbitrary
+# executable names, script paths or caller arguments.
+unclassified_family=
+if [ "$command_class" = unclassified ]; then
+  case "$requested_command_name" in
+    node|nodejs) unclassified_family=node ;;
+    bun|bunx|corepack|npm|npx|pnpm|pnpx|yarn) unclassified_family=package-manager ;;
+    ash|bash|dash|sh|zsh) unclassified_family=shell ;;
+    *) unclassified_family=other ;;
+  esac
+fi
+printf '{"schemaVersion":%s,"phase":"admitted","executionId":"%s","timestamp":%s,"target":"%s","commandClass":"%s","syncStatus":"%s","syncSuccessfulCycles":%s,"normalizedLoad":%s,"activeReservations":%s,"activeClassReservations":%s,"effectiveScore":%s,"capacity":%s,"platform":"%s","runQueue":%s,"memAvailableKiB":%s,"memTotalKiB":%s,"swapUsedKiB":%s,"swapTotalKiB":%s,"cpuPsiAvg10":%s,"memoryPsiAvg10":%s,"ioPsiAvg10":%s,"swapInPages":%s,"swapOutPages":%s,"diskFreeKiB":%s%s}\n' \
   "$execution_provenance_schema_version" "$execution_id" "$admitted_at" "$selected_name" "$command_class" "$sync_status" \
   "$sync_successful_cycles" "$selected_base_score" "$selected_active" "$selected_class_active" "$selected_score" \
   "$selected_capacity" "$telemetry_platform" "$telemetry_run_queue" "$telemetry_mem_available_kib" \
   "$telemetry_mem_total_kib" "$telemetry_swap_used_kib" "$telemetry_swap_total_kib" \
   "$telemetry_psi_cpu" "$telemetry_psi_memory" "$telemetry_psi_io" "$telemetry_swap_in_pages" \
-  "$telemetry_swap_out_pages" "$telemetry_disk_free_kib" >> "$provenance_path"
+  "$telemetry_swap_out_pages" "$telemetry_disk_free_kib" \
+  "${unclassified_family:+,\"commandFamily\":\"$unclassified_family\"}" >> "$provenance_path"
 printf '[preferred-execution] selected %s (load=%s, active=%s, effective=%s, %s)\n' \
   "$selected_name" "$selected_base_score" "$selected_active" "$selected_score" "$selected_cache" >&2
 
@@ -2453,6 +2514,10 @@ remote_cwd=$remote_repo
 pid_file="$remote_home/remote-exec/$execution_id.pid"
 remote_path_setup="export PATH=$(quote_remote "$remote_home/cache/pnpm-toolchain/bin${remote_path:+:$remote_path}"):\$PATH;"
 remote_script="set -euo pipefail; export HAPPIER_DEV_TARGET_EXECUTION=1; export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); export HAPPIER_WORKSPACE_BUILD_MODE=$(quote_remote "$remote_preparation_build_mode");"
+selected_disk_floor=$(value_for_target host_disk_floor_bytes "$selected_number")
+if [ "${selected_disk_floor:-0}" -gt 0 ] && [ "$command_class" != host-observation ]; then
+  remote_script="$remote_script export HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES=$(quote_remote "$selected_disk_floor");"
+fi
 selected_host_floor=$(execution_target_host_memory_floor_kib "$selected_number")
 if [ "${selected_host_floor:-0}" -gt 0 ] && [ "$telemetry_platform" = linux ] && [ "$command_class" != host-observation ]; then
   if [ "$command_mode" = auto ] && [ -z "$explicit_target_number" ]; then
