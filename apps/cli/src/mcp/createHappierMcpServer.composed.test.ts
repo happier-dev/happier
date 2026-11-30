@@ -18,6 +18,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { enableExternalActionHttpBody } from '../../../server/sources/app/api/utils/externalActionHttpBody';
 import { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
@@ -1110,6 +1111,47 @@ describe('createHappierMcpServer real host admission', () => {
         if (!validatorId) throw new Error('Start must identify its definition validator');
         const validator = ActionDiscoveryDefinitionV1Schema.parse(await readSpec(validatorId));
         expect(validator.id).toBe('workflow.validate');
+      });
+    } finally { await daemon.close(); }
+  });
+
+  it.each(['claude', 'codex', 'opencode'] as const)('enforces the Action ceiling for native Plan on %s with Default permission', async flavor => {
+    const sessionId = 'c666666666666666666668126';
+    const metadata = applyAcpSessionModeIntentSessionMetadata(createTestMetadata({
+      flavor,
+      ...(flavor === 'codex' ? { runtimeDescriptorV1: { v: 1, agentId: flavor, agent: { backendMode: 'appServer' } } } : {}),
+    }), {
+      v: 1, modeId: 'plan', updatedAt: 1,
+    });
+    const actionId = 'workflow.definition.create';
+    const toolName = getActionSpec(actionId).bindings?.mcpToolName;
+    if (!toolName) throw new Error('Workflow creation must declare a named MCP tool');
+    const daemon = await installAccountCatalogDaemonTransport({ sessionId, readMetadata: () => metadata,
+      features: { features: { workflows: { enabled: true } }, capabilities: {} } });
+    const runtime = createHappierMcpServer(hostClient(sessionId, {
+      getMetadataSnapshot: () => metadata,
+      getPermissionMode: () => 'default',
+      getServerFeaturesSnapshot: () => daemon.serverFeaturesSnapshot,
+    }), { credentials: daemon.credentials, accountSettings: accountSettingsParse({}), requiredDirectActionIds: [actionId] });
+    const input = {
+      definitionId: '912ae652-cab1-4ad9-a027-3aee5a679126',
+      metadata: { title: 'Workflow draft' },
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [{ id: 'wait', kind: 'wait',
+        document: { text: 'Continue', references: [], attachments: [] } }] },
+    };
+    try {
+      await withMcpClient(runtime, async client => {
+        for (const request of [
+          { name: 'action_execute', arguments: { actionId, input } },
+          { name: toolName, arguments: input },
+        ]) {
+          const reply = CallToolResultSchema.parse(await client.callTool(request));
+          const content = reply.content[0];
+          expect.soft(reply.isError, request.name).toBe(true);
+          expect.soft(content?.type === 'text' ? JSON.parse(content.text) : null, request.name).toMatchObject({
+            errorCode: 'permission_exceeds_ceiling',
+          });
+        }
       });
     } finally { await daemon.close(); }
   });

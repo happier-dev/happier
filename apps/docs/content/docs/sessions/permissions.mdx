@@ -22,7 +22,7 @@ In 0.3 development builds:
 
 - Happier applies the **Read-only** ceiling to Happier Actions for every agent. An agent can read through Happier tools; to write through them (such as saving a Workflow draft), choose a write-capable permission mode. Your Action approval settings still apply in that mode.
 - For Codex App Server, **Read-only** also disables network access for sandboxed commands and approval-based escalation. See [Codex permissions and modes](/agents/codex#permissions-and-modes).
-- A session in a supported agent's **Plan** mode can read through Happier Actions even with Default permission, and can switch its own mode or update its native goal subject to each Action's rules. Session MCP refuses other write-like Actions (such as saving a Workflow draft or changing another session's mode) as exceeding the session's permission ceiling. Read-only permission permits reads and refuses those session controls too.
+- A session in a supported agent's **Plan** mode can read through Happier Actions even with Default permission, and can switch its own mode, set its native goal, or clear that goal, subject to each Action's rules. Session MCP refuses other write-like Actions (such as saving a Workflow draft or changing another session's mode) with `permission_exceeds_ceiling`. Read-only permission permits reads and refuses those session controls too.
 
 **Legacy note:** Older sessions and compatibility paths may still carry `plan` in permission metadata. In current Happier builds, **Plan** is a **session mode** rather than a permission mode, and legacy `plan` permission metadata maps to **Mode = Plan** for compatible agents.
 

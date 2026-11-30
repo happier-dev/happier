@@ -103,6 +103,7 @@ export const AGENT_DEFINITION = defineAgentWithPublicModelConfig({
     source: 'provider-native',
     semantics: 'agent-modes',
     runtimeSwitch: 'provider-native',
+    planModeId: 'plan',
   },
   sessionModesKind: 'staticAgentModes',
   nativePermissionModes: CLAUDE_NATIVE_PERMISSION_MODES,

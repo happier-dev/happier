@@ -58,6 +58,7 @@ const OPENCODE_AGENT_SESSION_MODE_DESCRIPTOR = Object.freeze({
   source: 'acp',
   semantics: 'agent-modes',
   runtimeSwitch: 'acp-setSessionMode',
+  planModeId: 'plan',
 });
 
 const OPENCODE_AGENT_MODEL_CONFIG = Object.freeze({

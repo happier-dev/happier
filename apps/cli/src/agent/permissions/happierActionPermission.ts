@@ -78,30 +78,32 @@ type ActionPermissionWitness = Pick<AcpPermissionCallContext, 'causalPermissionA
 function resolveHappierActionIngressMode(
   currentMode: string | null,
   witness: ActionPermissionWitness | null,
+  sessionModeKind: 'plan' | null | undefined,
 ): PermissionMode {
   const currentPermissionMode = parseSessionPermissionModeAlias(currentMode ?? '')
     ?? parseSessionPermissionModeAlias(witness?.callerPermissionMode ?? '')
     ?? 'default';
-  if (!witness?.causalPermissionAuthority) return currentPermissionMode;
-  const effective = resolveCausalPermissionMode({
+  const effective = witness?.causalPermissionAuthority ? resolveCausalPermissionMode({
     currentPermissionMode,
     context: {
       causalPermissionAuthority: witness.causalPermissionAuthority,
       ...(witness.callerPermissionMode ? { callerPermissionMode: witness.callerPermissionMode } : {}),
     },
-  });
-  return effective.ok ? effective.effectiveMode : currentPermissionMode;
+  }) : null;
+  const permissionMode = effective?.ok ? effective.effectiveMode : currentPermissionMode;
+  if (sessionModeKind !== 'plan') return permissionMode;
+  return currentPermissionMode === 'read-only' || permissionMode === 'read-only' ? 'read-only' : 'plan';
 }
 
 export function createHappierActionIngressExecutor(params: Readonly<{
   executor: { execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult> };
-  readPermission(): Readonly<{ mode: string | null; witness: ActionPermissionWitness | null }>;
+  readPermission(): Readonly<{ mode: string | null; witness: ActionPermissionWitness | null; sessionModeKind?: 'plan' | null }>;
   callerSession?: ActionSessionAddressV1;
 }>) {
   return {
     async execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext, definition?: ActionDefinitionV1): Promise<ActionExecuteResult> {
-      const { mode, witness } = params.readPermission();
-      const permissionMode = resolveHappierActionIngressMode(mode, witness);
+      const { mode, witness, sessionModeKind } = params.readPermission();
+      const permissionMode = resolveHappierActionIngressMode(mode, witness, sessionModeKind);
       if (hasHappierActionEffectCeiling(permissionMode)) {
         let spec = definition ?? findActionSpec(actionId);
         if (!spec && parseQualifiedPluginActionId(actionId)) {

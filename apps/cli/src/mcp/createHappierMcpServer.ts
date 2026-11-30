@@ -76,7 +76,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
 import type { MemorySearchResultV1, MemoryWindowV1, SessionStateCapabilitiesV1 } from '@happier-dev/protocol';
-import { createSessionStateSyncEngine } from '@happier-dev/agents';
+import { createSessionStateSyncEngine, resolveSessionModeKind } from '@happier-dev/agents';
 import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
 import {
   createMcpActionEnablementWithServerFeatureAvailability,
@@ -405,9 +405,9 @@ function createHappierMcpToolRuntime(
   ) => await (options === undefined
     ? client.rpcHandlerManager.invokeLocal(method, params)
     : client.rpcHandlerManager.invokeLocal(method, params, options));
-  const resolveAgentCallerPermissionMode = () => resolveLiveClientPermissionMode(client)
+  const resolveAgentCallerPermissionMode = (metadata?: Metadata | null) => resolveLiveClientPermissionMode(client)
     ?? resolvePermissionIntentFromMetadataSnapshot({
-      metadata: client.getMetadataSnapshot?.() ?? null,
+      metadata: metadata === undefined ? client.getMetadataSnapshot?.() : metadata,
     })?.intent
     ?? null;
   const sessionLocation = resolveLiveClientLocation(client);
@@ -929,12 +929,19 @@ function createHappierMcpToolRuntime(
   const executor = toolSurface === 'agent' ? createHappierActionIngressExecutor({
     executor: turnExecutor,
     callerSession: { sessionId: boundCallerSessionId, serverId },
-    readPermission: () => ({
-      mode: resolveAgentCallerPermissionMode(),
-      witness: (client.getActiveTurnAdmissionWitness
-        ? client.getActiveTurnAdmissionWitness()
-        : client.getActiveTurnPermissionWitness?.()) ?? null,
-    }),
+    readPermission: () => {
+      const metadata = client.getMetadataSnapshot?.() ?? null;
+      return {
+        mode: resolveAgentCallerPermissionMode(metadata),
+        sessionModeKind: resolveSessionModeKind(metadata, agentId => {
+          const agent = scopedPluginRuntimeRegistryLease?.registry.contributes.agentDefinitionsById.get(agentId);
+          return agent ? agent.richDefinition?.definition.sessionModeDescriptor ?? null : undefined;
+        }),
+        witness: (client.getActiveTurnAdmissionWitness
+          ? client.getActiveTurnAdmissionWitness()
+          : client.getActiveTurnPermissionWitness?.()) ?? null,
+      };
+    },
   }) : turnExecutor;
 
   const initialSessionWorkspace = readSessionWorkspace();

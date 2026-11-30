@@ -149,7 +149,13 @@ export const AGENT_DEFINITION = Object.freeze({
     tools: { delivery: 'native_mcp', support: 'supported', noTools: true, nativeCodeMode: true,
       mcpToolControl: { off: 'hidden' as const, approval: 'host' as const }, mcpToolCallIdMetaKey: 'callId' },
   },
-  sessionModeDescriptor: { source: 'acp', semantics: 'policy-presets', runtimeSwitch: 'metadata-gating' } as const,
+  sessionModeDescriptor: {
+    source: 'acp',
+    semantics: 'policy-presets',
+    runtimeSwitch: 'metadata-gating',
+    // App Server uses the native collaboration mode value as its Session mode ID.
+    planModeId: 'plan',
+  } as const,
   sessionModesKind: 'acpPolicyPresets',
   modelConfig: {
     supportsSelection: true,

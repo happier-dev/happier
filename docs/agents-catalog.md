@@ -292,6 +292,12 @@ native IDs when the list is supplied. Antigravity declares `plan`; its approval
 levels continue through its permission mapping. A descriptor without the list
 keeps its native mode IDs.
 
+The optional `planModeId` identifies an exact native Session mode for the
+Happier Action ceiling. Session MCP uses that classification alongside the
+existing effective permission. A Read-only permission still applies its own
+ceiling when the Agent is in Plan. The catalog leaves unclassified mode IDs
+to the existing permission policy.
+
 In 0.3 development, an Agent's manifest `providerRequirements` also supports
 Account-only Provider model browsing. The existing bundled-plugin generator
 publishes those requirements alongside qualified Agent identity and admitted

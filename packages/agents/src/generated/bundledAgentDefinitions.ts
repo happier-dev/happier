@@ -1312,6 +1312,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     ]
   },
   "sessionModeDescriptor": {
+    "planModeId": "plan",
     "runtimeSwitch": "provider-native",
     "semantics": "agent-modes",
     "source": "provider-native"
@@ -1898,6 +1899,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "providerId": "codex"
   },
   "sessionModeDescriptor": {
+    "planModeId": "plan",
     "runtimeSwitch": "metadata-gating",
     "semantics": "policy-presets",
     "source": "acp"
@@ -4130,6 +4132,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "providerId": "opencode"
   },
   "sessionModeDescriptor": {
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"

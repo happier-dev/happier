@@ -2,6 +2,11 @@ import type { AgentId, BundledAgentId, CanonicalAgentId } from './types.js';
 import { AGENT_IDS } from './types.js';
 import { mergeAuthoredWithGeneratedAgentFacts, readBundledAgentFact } from './definitions/generatedFacts.js';
 import type { AgentSessionModeDescriptor } from '@happier-dev/protocol/plugins/contributions/v2';
+import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { areSameAgentRoutingIdentity } from './agentRoutingIdentity.js';
+import { normalizeBundledAgentRoutingId, resolveAgentIdFromSessionMetadata } from './resolveAgentIdFromSessionMetadata.js';
+import { readAcpSessionModeIntentFromMetadata } from './session/state/bindings/intent.js';
+import type { SessionMetadata } from '@happier-dev/protocol';
 export type { AgentSessionModeDescriptor } from '@happier-dev/protocol/plugins/contributions/v2';
 
 export type AgentSessionModesKind = 'none' | 'acpPolicyPresets' | 'acpAgentModes' | 'staticAgentModes';
@@ -78,4 +83,22 @@ export function resolveSessionAgentModeId(
   const id = typeof modeId === 'string' ? modeId.trim() : '';
   if (!id) return null;
   return !descriptor?.agentModeIds || descriptor.agentModeIds.includes(id) ? id : null;
+}
+
+export function resolveSessionModeKind(
+  metadata: SessionMetadata | null | undefined,
+  readDescriptor?: (agentId: string) => AgentSessionModeDescriptor | null | undefined,
+): 'plan' | null {
+  if (!metadata) return null;
+  const intent = readAcpSessionModeIntentFromMetadata(metadata);
+  const observed = intent === null ? readSessionModesMetadata(metadata) : null;
+  const modeId = intent === null ? observed?.currentModeId : intent.modeId;
+  if (!modeId) return null;
+
+  const agentId = resolveAgentIdFromSessionMetadata(metadata);
+  if (!agentId || (observed && !areSameAgentRoutingIdentity(observed.agentId, agentId))) return null;
+  const routingId = normalizeBundledAgentRoutingId(agentId);
+  const retained = readDescriptor?.(routingId);
+  const descriptor = retained === undefined ? getAgentSessionModeDescriptor(routingId) : retained;
+  return descriptor?.planModeId === modeId ? 'plan' : null;
 }
