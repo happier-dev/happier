@@ -10913,6 +10913,26 @@ sides and advertises the facet positively. Providers without it retain existing
 listing. Enrichment is a response projection and leaves the Agent’s private row
 checkpoints unchanged.
 
+In 0.3 development, Machine Storage uses an optional `localHistory` member on
+the same External Sessions contribution. Its `listCandidates` call requests
+`logFacts: true` and `includeTitles: false` for a metadata census. Providers
+return sizes and file identity from native file metadata or a database query;
+transcript content and title hydration stay out of that census. File stores can
+report multiple segments for an exact native id. An explicit scoped path lookup
+uses `findCandidates` to resolve provider-owned identities after a Storage view
+has closed. Both feed `describeLogs`, which verifies file ownership and
+returns the existing paths the Storage pile can move and restore. The optional
+`resolveRoots` operation supplies physical source roots for scoped Storage path
+classification without walking logs.
+
+Provider retention reads and writes own the provider setting and its native
+meaning of Never. The optional `keep` operation reports the original activity
+and the mtime observed after touching a log. It can return a provider-owned
+locator for subsequent metadata-only due reads. The host retains that locator
+in private Machine state and submits it to the provider for validation. Only
+database stores expose the optional native `remove` operation. File stores
+use the existing Storage review, Trash and restore path.
+
 The External Sessions surface inherits caller cancellation and any caller deadline;
 the host does not add a shorter auxiliary-operation cutoff. Serialized-result
 budgets are optional for source and identity resolution, and required for paged

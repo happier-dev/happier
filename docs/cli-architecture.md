@@ -5499,6 +5499,26 @@ age (30 days). Day values are positive whole numbers, not preset enums; `null` m
 Forever for logs, Never for Trash, or no schedule. The admitted custodian edits them
 through `machines.resources.policy.set` and the existing metadata-field CAS owner.
 
+In 0.3 development, Machines › Storage › Agent sessions uses the External
+Sessions contribution to list native logs by metadata and hydrate the displayed
+page. Local History Actions require Machine Manage. Removing file-backed
+sessions uses the Storage pile, Guard, Trash and Undo. Codex archives can also
+be read through External Sessions when the rollout is compressed. Codex cleanup
+leaves native activity timestamps alone.
+
+The resources policy also stores an automatic cleanup period per opted-in Agent
+on the selected Machine. Enabling cleanup or shortening its period uses the
+Local History preview and approval flow. The existing maintenance owner runs a
+pass at daemon start for eligible file-backed sources and moves eligible sessions
+to Trash. Running, kept, and linked sessions are excluded. Incomplete link
+annotations block the batch. Database-backed sources and native retention
+providers are outside automatic cleanup. Claude's built-in retention maps
+Never to 36500 days. Snooze touches the native log and keeps a private local
+record. Machine state publishes the next due date so clients can show a reminder.
+Manual OpenCode deletion uses the native endpoint and may remove child sessions.
+The managed endpoint's activity check refuses deletion when the session or a
+descendant is active or the active ancestry cannot be verified.
+
 The service's readiness-aware reader is the sole Storage policy source. Unavailable
 or locked policy never becomes default retention or an empty protected-folder list.
 Policy-dependent reads and effects return `policy_unavailable`; per-item failures
