@@ -65,4 +65,34 @@ describe('Action command loading', () => {
     expect(JSON.parse(envelope!)).toMatchObject({ ok: false, error: { code: 'not_authenticated' } });
     expect(JSON.parse(census!)).toEqual({ loaded: [] });
   }, 120_000);
+
+  it('does not load approval, Session MCP or workspace runtimes for signed-out session list', async () => {
+    const repo = resolve(import.meta.dirname, '../../../../..');
+    const registry = resolve(import.meta.dirname, '../commandRegistry.ts');
+    const runtime = resolve(import.meta.dirname, '../actions/executeCommand.ts');
+    const script = `
+      import { registerHooks } from 'node:module';
+      import { pathToFileURL } from 'node:url';
+      const names = ['approvalPrompt.ts', 'toolsSessionMcp.ts', 'projectAccountRows.ts', 'actionToolContext.ts'];
+      const loaded = [];
+      registerHooks({ load(url, context, next) {
+        if (names.some(name => url.endsWith('/' + name))) loaded.push(url);
+        return next(url, context);
+      }});
+      const { resolveAdmittedActionCliCommand } = await import(pathToFileURL(${JSON.stringify(registry)}).href);
+      const { runCompiledActionCliCommand } = await import(pathToFileURL(${JSON.stringify(runtime)}).href);
+      const argv = ['session', 'list', '--json'];
+      const command = await resolveAdmittedActionCliCommand(argv);
+      await runCompiledActionCliCommand({ command, argv,
+        deps: { readCredentialsFn: async () => null, hasSessionMcpContextFn: () => false } });
+      process.exitCode = 0;
+      console.log(JSON.stringify({ loaded }));
+    `;
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'), '--input-type=module', '-e', script,
+    ], { env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
+    const [envelope, census] = stdout.trim().split('\n');
+    expect(JSON.parse(envelope!)).toMatchObject({ ok: false, error: { code: 'not_authenticated' } });
+    expect(JSON.parse(census!)).toEqual({ loaded: [] });
+  }, 120_000);
 });

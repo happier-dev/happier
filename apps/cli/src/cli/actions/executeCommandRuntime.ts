@@ -18,14 +18,11 @@ import {
 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { z } from 'zod/mini';
 
-import {
-  bindContextualActionToolInput,
-  projectSessionBoundActionToolInputSchema,
-} from '@/agent/tools/happierTools/actionToolContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { executeSessionMcpAction, hasSessionMcpContext } from '@/cli/commands/toolsSessionMcp';
+import type { executeSessionMcpAction } from '@/cli/commands/toolsSessionMcp';
+import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 import {
   formatCliActionFailureText,
   normalizeActionExecuteResult,
@@ -42,16 +39,13 @@ import {
   type StoredCredentials,
 } from '@/persistence';
 import { getServerProfile, resolveServerProfileHomeIdentityId, type ServerProfile } from '@/server/serverProfiles';
-import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import {
   createServerUrlServerFeaturesSnapshotStore,
   type ServerFeaturesSnapshotStore,
 } from '@/features/serverFeaturesSnapshotStore';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { withSharedMachineRpcTransport } from '@/session/transport/rpc/machineRpc';
 
 import type { CompiledActionCliCommand } from './compileSingleCommand';
-import { createCliActionApprovalPresenter } from './approvalPrompt';
 import { finiteActionExitCode } from './finiteOutcome';
 import { isWorkflowActionCliCommand, readActionCliExecutionTarget } from './executionTarget';
 import { presentTerminalStreamOutput } from './outputPresentation';
@@ -154,6 +148,7 @@ export async function resolveDefaultCliWorkspaceForCwd(params: Readonly<{
   }
   const homeId = params.serverIdentityId ?? await resolveServerProfileHomeIdentityId(params.serverId) ?? params.serverId;
   const serverHttpBaseUrl = params.serverApiUrl ?? resolveServerHttpBaseUrl();
+  const { readProjectAccountRows } = await import('@/workspaces/projectAccountRows');
   const rows = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
     credentials: params.credentials,
     serverId: homeId,
@@ -194,7 +189,9 @@ const DEFAULT_DEPS: ActionCliExecutionDeps = {
     await import('@/session/actions/createCliActionExecutorFromCredentials')
   ).createCliActionExecutorFromCredentials(params),
   resolveWorkspaceForCwdFn: resolveDefaultCliWorkspaceForCwd,
-  executeSessionMcpActionFn: executeSessionMcpAction,
+  executeSessionMcpActionFn: async (...args) => (
+    await import('@/cli/commands/toolsSessionMcp')
+  ).executeSessionMcpAction(...args),
   hasSessionMcpContextFn: hasSessionMcpContext,
   getCwdFn: () => process.cwd(),
 };
@@ -270,10 +267,13 @@ export async function runParsedActionCliCommand(params: Readonly<{
   const effectiveParsed = shouldDefaultComputeExecCwd
     ? { ...parsed, callerOverlay: Object.freeze({ ...parsed.callerOverlay, cwd: deps.getCwdFn() }) }
     : parsed;
+  const workspaceBinding = needsContextualWorkspaceResolution
+    ? await import('@/agent/tools/happierTools/actionToolContext')
+    : null;
   const preTransportCanonicalSchema = prepareSavedInput && parsed.canonicalBase === null
     ? command.callerSchema
-    : needsContextualWorkspaceResolution
-      ? projectSessionBoundActionToolInputSchema({
+    : workspaceBinding
+      ? workspaceBinding.projectSessionBoundActionToolInputSchema({
           actionId: command.actionId,
           inputSchema: command.spec.inputSchema,
           contextualDefaults: command.spec.contextualDefaults,
@@ -432,6 +432,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
       serverFeaturesSnapshotPromise ??= serverFeaturesStore.refresh();
       return serverFeaturesSnapshotPromise;
     };
+    const { createCliActionApprovalPresenter } = await import('./approvalPrompt');
     const executorOptions = {
       credentials,
       shareAccountEncryptionModeCache: true,
@@ -457,7 +458,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         ? { externalActionClient: true as const }
         : {}),
     };
-    if (needsContextualWorkspaceResolution) {
+    if (workspaceBinding) {
       const resolvedWorkspace = await deps.resolveWorkspaceForCwdFn({
         cwd: deps.getCwdFn(),
         credentials,
@@ -479,7 +480,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         });
         return;
       }
-      let boundInput = bindContextualActionToolInput({
+      let boundInput = workspaceBinding.bindContextualActionToolInput({
         actionId: command.actionId,
         input,
         contextualDefaults: command.spec.contextualDefaults,
@@ -834,6 +835,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
 
       try {
         if (followUpUseSharedTransport) {
+          const { withSharedMachineRpcTransport } = await import('@/session/transport/rpc/machineRpc');
           await withSharedMachineRpcTransport(drainAndPropagate);
         } else {
           await drainAndPropagate();
