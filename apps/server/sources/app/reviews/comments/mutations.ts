@@ -1,7 +1,7 @@
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
 import { omit } from "zod/mini";
-import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentPrepareMutationResponseV1Schema, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentCommitMutationResponseV1Schema, deriveReviewCommentStructuralMutationV1, applyReviewCommentPreparedSensitiveMutationV1, type ReviewCommentPrepareMutationRequestV1, type ReviewCommentPrepareMutationResponseV1, type ReviewCommentCommitMutationRequestV1, type ReviewCommentStructuralMutationV1, type ReviewCommentStoredSourceV1 } from '@happier-dev/protocol/reviews/comments/mutation';
+import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentPrepareMutationResponseV1Schema, ReviewCommentCommitMutationResponseV1Schema, deriveReviewCommentStructuralMutationV1, applyReviewCommentPreparedSensitiveMutationV1, type ReviewCommentPrepareMutationRequestV1, type ReviewCommentPrepareMutationResponseV1, type ReviewCommentCommitMutationRequestV1, type ReviewCommentCommitMutationResponseV1, type ReviewCommentStructuralMutationV1, type ReviewCommentStoredSourceV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewCommentOperationErrorCodeV1Schema, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildReviewCommentEventRequestBindingV1, sealReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, reviewCommentMutationInputWithoutEventEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -129,25 +129,25 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
         return { v: 1 as const, request, records, replayed: false, failed: [...failed, ...derived.failed.filter((item) => !failed.some((denied) => denied.commentId === item.commentId))], ...(derived.bulkActionId ? { bulkActionId: derived.bulkActionId } : {}) };
     }
 
-    async function prepare(principal: ReviewCommentPrincipal, input: ReviewCommentPrepareMutationRequestV1) {
+    async function prepare(principal: ReviewCommentPrincipal, input: ReviewCommentPrepareMutationRequestV1): Promise<ReviewCommentPrepareMutationResponseV1> {
         if (principal.storageMode !== "e2ee" && principal.storageMode !== "plain") throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Prepared mutations require admitted content mode");
-        const request = ReviewCommentPrepareMutationRequestV1Schema.parse(input);
+        const request = input;
         if (request.mutation.actionId === "reviews.comments.create" && principal.actor.kind !== "user" && (request.mutation.input.authorIntent === "open" || principal.actor.kind === "agent" || principal.actor.kind === "workflow" || principal.actor.kind === "executionRun")) {
             assertReviewCommentCurrentIntent({ ...principal, input: request.mutation.input, contentCommitment: request.contentCommitment });
         }
         const now = runtime.now();
         const prepared = await prepareInternal(principal, request, { now: () => now, createId: (prefix) => runtime.createId(prefix) });
-        const receipt = ReceiptV1Schema.parse({ v: 1, accountId: principal.accountId, actor: principal.actor,
+        const receipt: ReviewCommentPreparationReceipt = { v: 1, accountId: principal.accountId, actor: principal.actor,
             mode: principal.storageMode, accountVersion: principal.accountVersion,
             ...(principal.reviewAccess ? { reviewAccess: principal.reviewAccess } : {}),
             contentPublicKeyFingerprint: principal.accountEncryptionCurrentness?.contentPublicKeyFingerprint ?? null,
-            request, prepared });
-        return ReviewCommentPrepareMutationResponseV1Schema.parse({ ...prepared,
-            receipt: privacyKit.encodeBase64(encryptString(["review-comment-mutation-preparation", "v1", principal.accountId], JSON.stringify(receipt))) });
+            request, prepared };
+        return { ...prepared,
+            receipt: privacyKit.encodeBase64(encryptString(["review-comment-mutation-preparation", "v1", principal.accountId], JSON.stringify(receipt))) };
     }
 
     function readCommit(currentPrincipal: ReviewCommentPrincipal, input: ReviewCommentCommitMutationRequestV1) {
-        const request = ReviewCommentCommitMutationRequestV1Schema.parse(input);
+        const request = input;
         const receipt = currentPrincipal.preparationReceipt?.receipt === request.receipt
             ? currentPrincipal.preparationReceipt.value
             : readReviewCommentPreparationReceipt(currentPrincipal.accountId, request.receipt);
@@ -176,8 +176,8 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
         return { receipt, principal, persists };
     }
 
-    function replayResponse(receipt: ReviewCommentPreparationReceipt) {
-        return ReviewCommentCommitMutationResponseV1Schema.parse({ v: 1, comments: receipt.prepared.records.map(record => record.previous), replayed: true, failed: [] });
+    function replayResponse(receipt: ReviewCommentPreparationReceipt): ReviewCommentCommitMutationResponseV1 {
+        return { v: 1, comments: receipt.prepared.records.map(record => record.previous!), replayed: true, failed: [] };
     }
 
     async function replayCommit(receipt: ReviewCommentPreparationReceipt) {
@@ -195,7 +195,7 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
             createRequestFingerprint };
     }
 
-    async function commit(currentPrincipal: ReviewCommentPrincipal, input: ReviewCommentCommitMutationRequestV1) {
+    async function commit(currentPrincipal: ReviewCommentPrincipal, input: ReviewCommentCommitMutationRequestV1): Promise<ReviewCommentCommitMutationResponseV1> {
         const { receipt, principal, persists } = readCommit(currentPrincipal, input);
         if (receipt.prepared.replayed) return replayCommit(receipt);
         const comments: ReviewCommentStoredSourceV1[] = [];
@@ -212,18 +212,18 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
                 assertReviewCommentOrdinarySourceAdmission(result.comment, principal.storageMode ?? "plain");
                 assertReviewCommentSessionScope(principal, result.comment.structural.sessionId);
                 comments.push(result.comment);
-                if (result.replayed) return ReviewCommentCommitMutationResponseV1Schema.parse({ v: 1, comments, replayed: true, failed });
+                if (result.replayed) return { v: 1, comments, replayed: true, failed };
             } else {
                 await store.commitCanonical(persist);
                 comments.push({ structural: persist.comment, source: { v: 1, layout: "canonical_v1", envelope: persist.sensitiveEnvelope } });
             }
         }
-        return ReviewCommentCommitMutationResponseV1Schema.parse({ v: 1, comments, replayed: false, failed, ...(receipt.prepared.bulkActionId ? { bulkActionId: receipt.prepared.bulkActionId } : {}) });
+        return { v: 1, comments, replayed: false, failed, ...(receipt.prepared.bulkActionId ? { bulkActionId: receipt.prepared.bulkActionId } : {}) };
     }
 
     /** Batch scheduling changes only persistence; every item consumes its existing admitted receipt. */
     async function commitCreateBatch(items: readonly Readonly<{ principal: ReviewCommentPrincipal; input: ReviewCommentCommitMutationRequestV1 }>[]) {
-        type Result = { ok: true; value: z.infer<typeof ReviewCommentCommitMutationResponseV1Schema> } | { ok: false; errorCode: string; error: string };
+        type Result = { ok: true; value: ReviewCommentCommitMutationResponseV1 } | { ok: false; errorCode: string; error: string };
         const results: Result[] = [];
         const pending: Array<{ index: number; principal: ReviewCommentPrincipal; persist: ReviewCommentCanonicalCreateParams }> = [];
         const replayAppearances: ReviewCommentAppearanceV1[] = [];
@@ -252,8 +252,8 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
             else {
                 assertReviewCommentOrdinarySourceAdmission(result.comment, item.principal.storageMode ?? "plain");
                 assertReviewCommentSessionScope(item.principal, result.comment.structural.sessionId);
-                results[item.index] = { ok: true, value: ReviewCommentCommitMutationResponseV1Schema.parse({ v: 1,
-                    comments: [result.comment], replayed: result.replayed, failed: [] }) };
+                results[item.index] = { ok: true, value: { v: 1,
+                    comments: [result.comment], replayed: result.replayed, failed: [] } };
             }
         });
         return results;

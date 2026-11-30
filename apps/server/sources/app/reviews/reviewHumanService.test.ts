@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Tx } from '@/storage/inTx';
-import { readAdmittedReviewNeedsYouInTx, submitAdmittedReviewVerdictInTx } from './reviewHumanService';
+import { readAdmittedReviewHumanStateInTx, readAdmittedReviewNeedsYouInTx, submitAdmittedReviewVerdictInTx } from './reviewHumanService';
 
 describe('admitted Review attention inventory', () => {
     it('starts independent verdict admission reads together and reuses the admitted round on replay', async () => {
@@ -87,5 +87,30 @@ describe('admitted Review attention inventory', () => {
             { reviewId: 'findings', requestedVerdict: false, pendingDecisions: true, needsYou: true },
         ]);
         expect(reads.sort()).toEqual(['counts', 'metadata', 'requests', 'verdicts']);
+    });
+
+    it('starts counts in parallel with human row reads and skips audience lookup when no reviewers are requested', async () => {
+        const started: string[] = [];
+        let audienceReads = 0;
+        let finishCounts!: () => void;
+        const countsReady = new Promise<void>(resolve => { finishCounts = resolve; });
+        const tx = {
+            artifact: { findMany: async () => { audienceReads++; return []; } },
+            reviewMetadata: { findMany: async () => { started.push('metadata'); return [{ artifactId: 'review', currentRoundOrdinal: 2 }]; } },
+            reviewRequestedReviewer: { findMany: async () => { started.push('requests'); return []; } },
+            reviewVerdict: { findMany: async () => { started.push('verdicts'); return []; } },
+            $queryRaw: async () => { started.push('counts'); await countsReady; return [{ reviewId: 'review', total: 3, needsDecision: 1 }]; },
+        } as unknown as Tx;
+        const pending = readAdmittedReviewHumanStateInTx(tx, {
+            actorAccountId: 'person',
+            access: { reviewId: 'review', ownerAccountId: 'owner', level: 'edit', encryptionMode: 'plain' },
+        });
+        await Promise.resolve();
+        const wave1 = [...started];
+        finishCounts();
+        const state = await pending;
+        expect(wave1.sort()).toEqual(['counts', 'metadata', 'requests', 'verdicts']);
+        expect(audienceReads).toBe(0);
+        expect(state.needsYou).toMatchObject({ reviewId: 'review', roundOrdinal: 2, pendingDecisions: true, needsYou: true });
     });
 });

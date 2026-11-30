@@ -6,8 +6,22 @@ import { executeReviewCommentTransportV1 } from "@happier-dev/protocol/reviews/c
 import * as serverEncryption from "@/modules/encrypt";
 
 import type { ReviewCommentActorRefV1 } from "@happier-dev/protocol";
+import { buildReviewCommentEventSensitivePayloadV1 } from "@happier-dev/protocol/reviews/comments/content";
 import {
+    ReviewCommentCommitMutationBatchResponseV1Schema,
+    ReviewCommentCommitMutationRequestV1Schema,
+    ReviewCommentCommitMutationResponseV1Schema,
     ReviewCommentCreateResponseV1Schema,
+    ReviewCommentEventV1Schema,
+    ReviewCommentPrepareMutationBatchResponseV1Schema,
+    ReviewCommentPrepareMutationRequestV1Schema,
+    ReviewCommentPrepareMutationResponseV1Schema,
+    ReviewCommentStructuralV1Schema,
+    buildReviewCommentEventRequestBindingV1,
+    projectReviewCommentStructuralMutationV1,
+    sealReviewCommentEventSensitiveEnvelopeV1,
+    sealReviewCommentSensitiveEnvelopeV1,
+    applyReviewCommentPreparedSensitiveMutationV1,
 } from "@happier-dev/protocol";
 
 import { createFakeRouteApp, createReplyStub, getRouteHandler } from "@/app/api/testkit/routeHarness";
@@ -273,5 +287,110 @@ describe("review comment routes", () => {
         const reply = createReplyStub();
         await getRouteHandler(app, "GET", "/v1/reviews/comments")({ userId: "user-1", query: { workspace: "[object Object]" } }, reply);
         expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({ error: "review_comment_invalid_filter" }));
+    });
+
+    it("parses each prepareBatch and commitBatch item once at ingress with zero internal or egress re-parses", async () => {
+        const { app } = createDefaultPrincipalHarness();
+        vi.stubEnv("HANDY_MASTER_SECRET", "review-comment-batch-parse-cost-test");
+        await serverEncryption.initEncrypt();
+        const batchSize = 5;
+        const prepareItems = Array.from({ length: batchSize }, (_, index) => {
+            const rawInput = {
+                reviewId: "review-1",
+                roundOrdinal: 1,
+                anchor: { kind: "file" as const, filePath: `src/f-${index}.ts` },
+                snapshot: { kind: "none" as const, capturedAt: 1 },
+                body: `Finding ${index}`,
+                authorIntent: "open" as const,
+                clientMutationId: `batch-cost-${index}`,
+            };
+            const mutation = projectReviewCommentStructuralMutationV1("reviews.comments.create", rawInput);
+            return {
+                rawInput,
+                input: {
+                    v: 1 as const,
+                    mutation,
+                    contentCommitment: createHash("sha256").update(JSON.stringify(rawInput)).digest("base64url"),
+                    createRequestFingerprint: createHash("sha256").update(`fp-${index}`).digest("base64url"),
+                },
+            };
+        });
+
+        const prepareReqSafeParse = vi.spyOn(ReviewCommentPrepareMutationRequestV1Schema, "safeParse");
+        const prepareReqParse = vi.spyOn(ReviewCommentPrepareMutationRequestV1Schema, "parse");
+        const prepareResParse = vi.spyOn(ReviewCommentPrepareMutationResponseV1Schema, "parse");
+        const prepareBatchResParse = vi.spyOn(ReviewCommentPrepareMutationBatchResponseV1Schema, "parse");
+        const commitReqSafeParse = vi.spyOn(ReviewCommentCommitMutationRequestV1Schema, "safeParse");
+        const commitReqParse = vi.spyOn(ReviewCommentCommitMutationRequestV1Schema, "parse");
+        const commitResParse = vi.spyOn(ReviewCommentCommitMutationResponseV1Schema, "parse");
+        const commitBatchResParse = vi.spyOn(ReviewCommentCommitMutationBatchResponseV1Schema, "parse");
+        const structuralParse = vi.spyOn(ReviewCommentStructuralV1Schema, "parse");
+        const eventParse = vi.spyOn(ReviewCommentEventV1Schema, "parse");
+
+        const preparedBatch = await getRouteHandler(app, "POST", "/v1/reviews/comments/mutations/prepareBatch")(
+            { userId: "user-1", body: { items: prepareItems.map(item => ({ input: item.input })) } },
+            createReplyStub(),
+        ) as { items: Array<{ ok: true; value: { receipt: string; records: Array<{ structural: any; event: any }> } }> };
+        expect(preparedBatch.items).toHaveLength(batchSize);
+        expect(preparedBatch.items.every(item => item.ok)).toBe(true);
+
+        const commitItems = preparedBatch.items.map((item, index) => {
+            const record = item.value.records[0]!;
+            const rawInput = prepareItems[index]!.rawInput;
+            const mutation = prepareItems[index]!.input.mutation;
+            const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: rawInput, prepared: record });
+            const sensitiveEnvelope = sealReviewCommentSensitiveEnvelopeV1({ structural: record.structural, sensitive, mode: "plain" });
+            const requestBinding = buildReviewCommentEventRequestBindingV1({
+                accountId: "user-1",
+                reviewId: record.structural.reviewId,
+                projectId: record.structural.projectId,
+                workspace: record.structural.workspace,
+                actor: { kind: "user", userId: "user-1" },
+                actionId: "reviews.comments.create",
+                input: mutation.input,
+            });
+            const eventEnvelope = sealReviewCommentEventSensitiveEnvelopeV1({
+                mode: "plain",
+                payload: buildReviewCommentEventSensitivePayloadV1({
+                    event: record.event,
+                    requestBinding,
+                    details: rawInput,
+                }),
+            });
+            return {
+                input: {
+                    v: 1 as const,
+                    receipt: item.value.receipt,
+                    records: [{
+                        commentId: record.structural.id,
+                        sensitiveEnvelope,
+                        eventEnvelope,
+                    }],
+                },
+            };
+        });
+
+        // Reset spies that client test setup may have touched before measuring server commitBatch.
+        structuralParse.mockClear();
+        eventParse.mockClear();
+
+        const committedBatch = await getRouteHandler(app, "POST", "/v1/reviews/comments/mutations/commitBatch")(
+            { userId: "user-1", body: { items: commitItems } },
+            createReplyStub(),
+        ) as { items: Array<{ ok: boolean }> };
+        expect(committedBatch.items).toHaveLength(batchSize);
+        expect(committedBatch.items.every(item => item.ok)).toBe(true);
+
+        // Strict ingress validation: exactly 1 safeParse per item, 0 internal/egress re-parses.
+        expect(prepareReqSafeParse).toHaveBeenCalledTimes(batchSize);
+        expect(prepareReqParse).toHaveBeenCalledTimes(0);
+        expect(prepareResParse).toHaveBeenCalledTimes(0);
+        expect(prepareBatchResParse).toHaveBeenCalledTimes(0);
+        expect(commitReqSafeParse).toHaveBeenCalledTimes(batchSize);
+        expect(commitReqParse).toHaveBeenCalledTimes(0);
+        expect(commitResParse).toHaveBeenCalledTimes(0);
+        expect(commitBatchResParse).toHaveBeenCalledTimes(0);
+        expect(structuralParse).toHaveBeenCalledTimes(0);
+        expect(eventParse).toHaveBeenCalledTimes(0);
     });
 });

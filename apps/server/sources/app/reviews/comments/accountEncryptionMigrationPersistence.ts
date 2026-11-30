@@ -419,8 +419,8 @@ export function buildReviewCommentAccountEncryptionMigrationInventoryResponse(
 export function buildReviewCommentCanonicalStorageValues(params: Readonly<{
     targetSensitiveEnvelope: StoredJsonContentEnvelope;
 }> & (Readonly<{ row: ReviewCommentMigrationStorageCommentRow }> | Readonly<{ structural: ReviewCommentStructuralV1 }>)): ReviewCommentCanonicalStorageValues {
-    const structural = "structural" in params ? ReviewCommentStructuralV1Schema.parse(params.structural) : buildReviewCommentStructuralFromStorageRow(params.row);
-    const target = StoredJsonContentEnvelopeSchema.parse(params.targetSensitiveEnvelope);
+    const structural = "structural" in params ? params.structural : buildReviewCommentStructuralFromStorageRow(params.row);
+    const target = params.targetSensitiveEnvelope;
     if (
         target.t === "plain"
         && openReviewCommentSensitiveEnvelopeV1({

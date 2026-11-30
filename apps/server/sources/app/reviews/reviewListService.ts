@@ -13,8 +13,7 @@ import { ReviewCommentOperationError } from './comments/errors';
 import type { ReviewDetailAdmission } from './reviewAccess';
 import { readAdmittedReviewNeedsYouInTx } from './reviewHumanService';
 import { REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
-import { ReviewListRequestV1Schema, ReviewListResponseV1Schema, ReviewListItemV1Schema, ReviewWorkflowHistoryResponseV1Schema,
-    type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
+import { type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
     type ReviewHistoryResponseV1, type ReviewWorkflowHistoryRequestV1, type ReviewWorkflowHistoryResponseV1,
     type ReviewSeenBeforeRequestV1, type ReviewSeenBeforeResponseV1, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
@@ -49,8 +48,7 @@ function filters(input: ReviewListRequestV1) { const { cursor: _cursor, limit: _
 
 /** One structural candidate page, then one grouped root-count read; no Artifact bodies or per-row grant discovery. */
 export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { actorAccountId: string }): Promise<ReviewListResponseV1> {
-    const { actorAccountId, ...request } = input;
-    const parsed = ReviewListRequestV1Schema.parse(request);
+    const { actorAccountId, ...parsed } = input;
     const { needsDecision: _needsDecision, sharedWithTeamId: _team, cursor: _cursor,
         limit: _limit, spaceId: _space, spaceMembershipMode: _mode, reviewIds, updated, ...metadata } = parsed;
     const smart: Prisma.ArtifactWhereInput = { reviewMetadata: { is: metadata },
@@ -104,17 +102,57 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
             pendingDecisionCount: byId.get(row.reviewId)?.needsDecision ?? 0 }])),
     });
     const last = page.at(-1);
-    return ReviewListResponseV1Schema.parse({ items: page.filter(row => needsYou.has(row.reviewId)).map(row => ({ ...row, startedAt: millis(row.startedAt), finishedAt: row.finishedAt === null ? null : millis(row.finishedAt),
-        createdAt: millis(row.createdAt), updatedAt: millis(row.updatedAt), counts: byId.get(row.reviewId) ?? { total: 0, needsDecision: 0 }, needsYou: needsYou.get(row.reviewId) })),
-        cursor: rows.length > parsed.limit && last ? Buffer.from(JSON.stringify({ filters: filters(parsed), id: last.reviewId, updatedAt: millis(last.updatedAt) })).toString('base64url') : null });
+    return { items: page.flatMap(row => {
+        const rowNeedsYou = needsYou.get(row.reviewId);
+        if (!rowNeedsYou) return [];
+        return [{
+            projectSourceId: row.projectSourceId,
+            workflowId: row.workflowId,
+            workflowRunId: row.workflowRunId,
+            sourceSessionId: row.sourceSessionId,
+            sourceSessionSeq: row.sourceSessionSeq,
+            subjectKind: row.subjectKind as ReviewListItemV1['subjectKind'],
+            sourceKind: row.sourceKind as ReviewListItemV1['sourceKind'],
+            state: row.state as ReviewListItemV1['state'],
+            currentRoundOrdinal: row.currentRoundOrdinal,
+            reviewId: row.reviewId,
+            startedAt: millis(row.startedAt),
+            finishedAt: row.finishedAt === null ? null : millis(row.finishedAt),
+            createdAt: millis(row.createdAt),
+            updatedAt: millis(row.updatedAt),
+            counts: byId.get(row.reviewId) ?? { total: 0, needsDecision: 0 },
+            needsYou: rowNeedsYou,
+        }];
+    }),
+        cursor: rows.length > parsed.limit && last ? Buffer.from(JSON.stringify({ filters: filters(parsed), id: last.reviewId, updatedAt: millis(last.updatedAt) })).toString('base64url') : null };
+}
+
+/** Project detail from this read snapshot's admitted Review and counts. */
+export function projectAdmittedReviewDetail({ reviewId, detail }: ReviewDetailAdmission, counts: { total: number; needsDecision: number }): ReviewListItemV1 {
+    const { artifactId: _artifactId, ...metadata } = detail.metadata;
+    return {
+        projectSourceId: metadata.projectSourceId,
+        workflowId: metadata.workflowId,
+        workflowRunId: metadata.workflowRunId,
+        sourceSessionId: metadata.sourceSessionId,
+        sourceSessionSeq: metadata.sourceSessionSeq,
+        subjectKind: metadata.subjectKind as ReviewListItemV1['subjectKind'],
+        sourceKind: metadata.sourceKind as ReviewListItemV1['sourceKind'],
+        state: metadata.state as ReviewListItemV1['state'],
+        currentRoundOrdinal: metadata.currentRoundOrdinal,
+        reviewId,
+        createdAt: millis(detail.createdAt),
+        updatedAt: millis(detail.updatedAt),
+        startedAt: millis(metadata.startedAt),
+        finishedAt: metadata.finishedAt === null ? null : millis(metadata.finishedAt),
+        counts,
+    };
 }
 
 /** Project detail from this read snapshot's admitted Review. */
-export async function readAdmittedReviewDetailInTx(tx: Tx, { reviewId, detail }: ReviewDetailAdmission): Promise<ReviewListItemV1> {
-    const { artifactId: _artifactId, ...metadata } = detail.metadata;
-    const counts = (await readAdmittedReviewCountsInTx(tx, [reviewId])).get(reviewId) ?? { total: 0, needsDecision: 0 };
-    return ReviewListItemV1Schema.parse({ ...metadata, reviewId, createdAt: millis(detail.createdAt), updatedAt: millis(detail.updatedAt),
-        startedAt: millis(metadata.startedAt), finishedAt: metadata.finishedAt === null ? null : millis(metadata.finishedAt), counts });
+export async function readAdmittedReviewDetailInTx(tx: Tx, admission: ReviewDetailAdmission): Promise<ReviewListItemV1> {
+    const counts = (await readAdmittedReviewCountsInTx(tx, [admission.reviewId])).get(admission.reviewId) ?? { total: 0, needsDecision: 0 };
+    return projectAdmittedReviewDetail(admission, counts);
 }
 
 /** Only call with ids selected through Artifact admission in this read snapshot. */
@@ -189,7 +227,7 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
                 ...(row.machineId === null ? {} : { machineId: row.machineId }), ...(row.sessionId === null ? {} : { sessionId: row.sessionId }) });
         }
     }
-    return ReviewWorkflowHistoryResponseV1Schema.parse({ previousReviewId, items: [...grouped.values()] });
+    return { previousReviewId, items: [...grouped.values()] };
 }
 
 /** Exact earlier links only: Artifact admission owns visibility and each Review owns its decisions. */

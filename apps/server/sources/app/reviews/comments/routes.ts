@@ -260,13 +260,20 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     };
 }
 
-async function resolveDefaultPrincipal(request: Parameters<ReviewCommentRoutePrincipalResolver>[0], reads = createReviewCommentPrincipalReads()): Promise<ReviewCommentPrincipal> {
+async function resolveDefaultPrincipal(
+    request: Parameters<ReviewCommentRoutePrincipalResolver>[0],
+    reads = createReviewCommentPrincipalReads(),
+    parsedBody?: Readonly<{
+        prepareInput?: z.infer<typeof ReviewCommentPrepareMutationRequestV1Schema>;
+        commitInput?: z.infer<typeof ReviewCommentCommitMutationRequestV1Schema>;
+    }>,
+): Promise<ReviewCommentPrincipal> {
     const headerPrincipal = readReviewCommentPrincipalHeader(request.headers);
-    const commitInput = request.path === "/v1/reviews/comments/mutations/commit"
-        ? parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, request.body, "review_comment_invalid_request") : null;
+    const commitInput = parsedBody?.commitInput ?? (request.path === "/v1/reviews/comments/mutations/commit"
+        ? parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, request.body, "review_comment_invalid_request") : null);
     const preparationReceipt = commitInput ? { receipt: commitInput.receipt,
         value: readReviewCommentPreparationReceipt(request.userId, commitInput.receipt) } : undefined;
-    const canonicalRequest = preparationReceipt?.value.request ?? (request.path === "/v1/reviews/comments/mutations/prepare"
+    const canonicalRequest = preparationReceipt?.value.request ?? parsedBody?.prepareInput ?? (request.path === "/v1/reviews/comments/mutations/prepare"
         ? parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, request.body, "review_comment_invalid_request") : null);
     // These reads share request identity, but none consumes another read's result.
     // All admission checks settle before any operation can use the principal.
@@ -497,16 +504,16 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
         try {
             const batch = parseReviewCommentRouteInput(ReviewCommentMutationBatchRequestV1Schema, request.body, "review_comment_invalid_request");
             const reads = createReviewCommentPrincipalReads();
-            const items = await Promise.all(batch.items.map(async item => {
+            const items: z.infer<typeof ReviewCommentPrepareMutationBatchResponseV1Schema>["items"] = await Promise.all(batch.items.map(async item => {
                 try {
                     const input = parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, item.input, "review_comment_invalid_request");
                     if (input.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1) throw new ReviewCommentOperationError("review_comment_invalid_request", "Create batches accept only creates");
                     const itemRequest = batchItemRequest(request, item, "/v1/reviews/comments/mutations/prepare");
-                    const principal = await (options.resolvePrincipal?.(itemRequest) ?? resolveDefaultPrincipal(itemRequest, reads));
+                    const principal = await (options.resolvePrincipal?.(itemRequest) ?? resolveDefaultPrincipal(itemRequest, reads, { prepareInput: input }));
                     return { ok: true as const, value: await operations.prepareMutation({ ...principal, input }) };
                 } catch (error) { return batchError(error); }
             }));
-            return ReviewCommentPrepareMutationBatchResponseV1Schema.parse({ items });
+            return { items };
         } catch (error) { return sendOperationError(reply, error); }
     });
     app.post("/v1/reviews/comments/mutations/commitBatch", { preHandler: app.authenticate }, async (request, reply) => {
@@ -518,7 +525,7 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
                 try {
                     const input = parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, item.input, "review_comment_invalid_request");
                     const itemRequest = batchItemRequest(request, item, "/v1/reviews/comments/mutations/commit");
-                    const principal = await (options.resolvePrincipal?.(itemRequest) ?? resolveDefaultPrincipal(itemRequest, reads));
+                    const principal = await (options.resolvePrincipal?.(itemRequest) ?? resolveDefaultPrincipal(itemRequest, reads, { commitInput: input }));
                     return { ok: true as const, index, principal, input };
                 } catch (error) { return { ...batchError(error), index }; }
             }));
@@ -528,20 +535,24 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
             }
             const results = await operations.commitCreateBatch(admitted);
             results.forEach((result, index) => { items[admitted[index]!.index] = result; });
-            return ReviewCommentCommitMutationBatchResponseV1Schema.parse({ items });
+            return { items };
         } catch (error) { return sendOperationError(reply, error); }
     });
 
     app.post("/v1/reviews/comments/mutations/prepare", { preHandler: app.authenticate }, async (request, reply) => {
         try {
-            const principal = await resolvePrincipal(withPrincipalRouteBinding(request, "POST", "/v1/reviews/comments/mutations/prepare"));
-            return await operations.prepareMutation({ ...principal, input: parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, request.body, "review_comment_invalid_request") });
+            const input = parseReviewCommentRouteInput(ReviewCommentPrepareMutationRequestV1Schema, request.body, "review_comment_invalid_request");
+            const boundRequest = withPrincipalRouteBinding(request, "POST", "/v1/reviews/comments/mutations/prepare");
+            const principal = await (options.resolvePrincipal?.(boundRequest) ?? resolveDefaultPrincipal(boundRequest, createReviewCommentPrincipalReads(), { prepareInput: input }));
+            return await operations.prepareMutation({ ...principal, input });
         } catch (error) { return sendOperationError(reply, error); }
     });
     app.post("/v1/reviews/comments/mutations/commit", { preHandler: app.authenticate }, async (request, reply) => {
         try {
-            const principal = await resolvePrincipal(withPrincipalRouteBinding(request, "POST", "/v1/reviews/comments/mutations/commit"));
-            return await operations.commitMutation({ ...principal, input: parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, request.body, "review_comment_invalid_request") });
+            const input = parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, request.body, "review_comment_invalid_request");
+            const boundRequest = withPrincipalRouteBinding(request, "POST", "/v1/reviews/comments/mutations/commit");
+            const principal = await (options.resolvePrincipal?.(boundRequest) ?? resolveDefaultPrincipal(boundRequest, createReviewCommentPrincipalReads(), { commitInput: input }));
+            return await operations.commitMutation({ ...principal, input });
         } catch (error) { return sendOperationError(reply, error); }
     });
 

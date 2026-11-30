@@ -9,9 +9,9 @@ import { ReviewHumanErrorCodeV1Schema, ReviewHumanErrorV1Schema } from '@happier
 import { TeamErrorCodeV1Schema, TeamErrorV1Schema, teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams/errors';
 import type { Fastify } from '@/app/api/types';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
-import { listReviewsInTx, readAdmittedReviewDetailInTx, readReviewHistoryInTx } from './reviewListService';
+import { listReviewsInTx, projectAdmittedReviewDetail, readAdmittedReviewCountsInTx, readReviewHistoryInTx } from './reviewListService';
 import { resolveReviewAccessInTx } from './reviewAccess';
 import { readAdmittedReviewHumanStateInTx } from './reviewHumanService';
 import { reviewHumanErrorHttpStatus } from './reviewHumanRoutes';
@@ -42,6 +42,29 @@ function sendReadError(reply: ReadErrorReply, error: unknown) {
     throw error;
 }
 
+/** Composed detail + human read: runs counts, reviewer requests, and verdicts in one parallel wave after admission. */
+export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    reviewId: string;
+    includeContentArtifact: boolean;
+}>) {
+    const access = await resolveReviewAccessInTx(tx, { actorAccountId: input.actorAccountId, reviewId: input.reviewId,
+        includeDetail: true, includeContentArtifact: input.includeContentArtifact });
+    if (!access) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+    const countsPromise = readAdmittedReviewCountsInTx(tx, [access.reviewId]);
+    const [countsById, human] = await Promise.all([
+        countsPromise,
+        readAdmittedReviewHumanStateInTx(tx, { actorAccountId: input.actorAccountId, access,
+            facts: {
+                currentRoundOrdinal: access.detail.metadata.currentRoundOrdinal,
+                pendingDecisionCount: countsPromise.then(map => map.get(access.reviewId)?.needsDecision ?? 0),
+            } }),
+    ]);
+    const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 });
+    const content = access.content;
+    return { review, human, ...(content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}) };
+}
+
 /** The Artifact query owner authorizes metadata; transport supplies only the authenticated Account. */
 export function registerReviewReadRoutes(app: Fastify) {
     app.post(homeDomainActionPathForMethod('reviews.list', 'POST'), {
@@ -68,16 +91,11 @@ export function registerReviewReadRoutes(app: Fastify) {
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'review_invalid_request' });
         try {
-            return reply.send(await inReadSnapshot(async tx => {
-                const access = await resolveReviewAccessInTx(tx, { actorAccountId: request.userId, reviewId: request.body.reviewId,
-                    includeDetail: true, includeContentArtifact: !!request.query[REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1] });
-                if (!access) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
-                const review = await readAdmittedReviewDetailInTx(tx, access);
-                const human = await readAdmittedReviewHumanStateInTx(tx, { actorAccountId: request.userId, access,
-                    facts: { currentRoundOrdinal: review.currentRoundOrdinal, pendingDecisionCount: review.counts.needsDecision } });
-                const content = access.content;
-                return { review, human, ...(content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}) };
-            }));
+            return reply.send(await inReadSnapshot(tx => readAdmittedReviewGetInTx(tx, {
+                actorAccountId: request.userId,
+                reviewId: request.body.reviewId,
+                includeContentArtifact: !!request.query[REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1],
+            })));
         } catch (error) { sendReadError(reply, error); return reply; }
     });
 

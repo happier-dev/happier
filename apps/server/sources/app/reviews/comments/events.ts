@@ -1,6 +1,6 @@
-import { buildReviewCommentEventSensitivePayloadV1, bindReviewCommentEventSensitiveEnvelopeV1, BoundReviewCommentEventSensitiveEnvelopeV1Schema, ReviewCommentEventRequestBindingV1Schema, openReviewCommentEventSensitiveEnvelopeV1, sealReviewCommentEventSensitiveEnvelopeV1, reviewCommentEventSensitiveBindingMatchesV1, type BoundReviewCommentEventSensitiveEnvelopeV1, type ReviewCommentEventRequestBindingV1 } from '@happier-dev/protocol/reviews/comments/content';
-import { ReviewCommentEventV1Schema, type ReviewCommentEventV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { StoredJsonContentEnvelopeSchema, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
+import { buildReviewCommentEventSensitivePayloadV1, bindReviewCommentEventSensitiveEnvelopeV1, openReviewCommentEventSensitiveEnvelopeV1, sealReviewCommentEventSensitiveEnvelopeV1, reviewCommentEventSensitiveBindingMatchesV1, type BoundReviewCommentEventSensitiveEnvelopeV1, type ReviewCommentEventRequestBindingV1 } from '@happier-dev/protocol/reviews/comments/content';
+import type { ReviewCommentEventV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 
 import { ReviewCommentOperationError } from "./errors";
 
@@ -10,10 +10,10 @@ export function bindReviewCommentEventSensitiveForStorage(params: Readonly<{
     storageMode: "plain" | "e2ee";
     eventEnvelope?: StoredJsonContentEnvelope;
 }>): BoundReviewCommentEventSensitiveEnvelopeV1 {
-    const event = ReviewCommentEventV1Schema.parse(params.event);
+    const event = params.event;
     let sensitive: StoredJsonContentEnvelope;
     if (params.eventEnvelope) {
-        sensitive = StoredJsonContentEnvelopeSchema.parse(params.eventEnvelope);
+        sensitive = params.eventEnvelope;
     } else if (params.storageMode === "plain") {
         sensitive = sealReviewCommentEventSensitiveEnvelopeV1({
             mode: "plain",
@@ -40,10 +40,10 @@ export function bindReviewCommentEventSensitiveForStorage(params: Readonly<{
     }
     const bound = bindReviewCommentEventSensitiveEnvelopeV1({
         event,
-        requestBinding: ReviewCommentEventRequestBindingV1Schema.parse(params.requestBinding),
+        requestBinding: params.requestBinding,
         sensitive,
     });
-    if (sensitive.t === "plain") {
+    if (params.eventEnvelope && sensitive.t === "plain") {
         const opened = openReviewCommentEventSensitiveEnvelopeV1({
             event,
             bound,
@@ -63,19 +63,19 @@ export function decodeReviewCommentEventSensitiveFromStorage(params: Readonly<{
     event: ReviewCommentEventV1;
     stored: BoundReviewCommentEventSensitiveEnvelopeV1;
 }>): ReviewCommentEventV1 {
-    const event = ReviewCommentEventV1Schema.parse(params.event);
-    const stored = BoundReviewCommentEventSensitiveEnvelopeV1Schema.parse(params.stored);
+    const event = params.event;
+    const stored = params.stored;
     if (!reviewCommentEventSensitiveBindingMatchesV1({ event, bound: stored })) {
         throw new Error("review_comment_event_binding_mismatch");
     }
     if (stored.sensitive.t === "encrypted") {
-        return ReviewCommentEventV1Schema.parse({
+        return {
             ...event,
             event: {
                 ...event.event,
                 sensitiveEnvelope: stored.sensitive,
             },
-        });
+        };
     }
     const opened = openReviewCommentEventSensitiveEnvelopeV1({
         event,

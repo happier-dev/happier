@@ -1139,8 +1139,8 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
     }
 
     function prepareCanonicalWrite(params: ReviewCommentCanonicalCommitParams) {
-        const comment = ReviewCommentStructuralV1Schema.parse(params.comment);
-        const event = ReviewCommentEventV1Schema.parse(params.event);
+        const comment = params.comment;
+        const event = params.event;
         const mode = storageMode(params);
         const values = canonicalCommentValues(comment, params.sensitiveEnvelope, mode);
         const eventEnvelopeJson = stringifyJson(bindReviewCommentEventSensitiveForStorage({

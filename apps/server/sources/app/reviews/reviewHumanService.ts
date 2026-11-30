@@ -1,6 +1,5 @@
 import {
     projectReviewNeedsYouV1,
-    ReviewHumanStateV1Schema,
     ReviewVerdictContentV1Schema,
     type ReviewHumanStateV1,
     type ReviewNeedsYouV1,
@@ -45,7 +44,7 @@ function groupByReview<T extends { reviewId: string }>(rows: readonly T[]): Read
     return result;
 }
 
-type AdmittedReviewAttentionFact = Readonly<{ currentRoundOrdinal: number; pendingDecisionCount: number }>;
+type AdmittedReviewAttentionFact = Readonly<{ currentRoundOrdinal: number; pendingDecisionCount: number | Promise<number> }>;
 type HumanReadInput = Readonly<{
     actorAccountId: string;
     reviews: readonly ReviewAccessCapability[];
@@ -56,10 +55,11 @@ type HumanReadInput = Readonly<{
 async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<ReadonlyMap<string, HumanRows>> {
     const result = new Map<string, HumanRows>();
     if (input.reviews.length === 0) return result;
-    const counts = input.facts === undefined ? await readAdmittedReviewCountsInTx(tx, input.reviews.map(row => row.reviewId)) : undefined;
+    const countsPromise = input.facts === undefined ? readAdmittedReviewCountsInTx(tx, input.reviews.map(row => row.reviewId)) : undefined;
+    let counts: ReadonlyMap<string, { total: number; needsDecision: number }> | undefined;
     for (const accesses of portableQueryChunks({ values: input.reviews, bindingsPerValue: 1 })) {
         const reviewIds = accesses.map(access => access.reviewId);
-        const [metadataRows, requestRows, verdictRows] = await Promise.all([
+        const [metadataRows, requestRows, verdictRows, resolvedCounts] = await Promise.all([
             input.facts === undefined
                 ? tx.reviewMetadata.findMany({ where: { artifactId: { in: reviewIds } }, select: { artifactId: true, currentRoundOrdinal: true } })
                 : Promise.resolve(accesses.map(access => ({ artifactId: access.reviewId, currentRoundOrdinal: input.facts!.get(access.reviewId)!.currentRoundOrdinal }))),
@@ -74,17 +74,22 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<Readonl
                 orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
                 select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true },
             }),
+            counts === undefined && countsPromise !== undefined ? countsPromise : Promise.resolve(counts),
         ]);
+        counts = resolvedCounts;
         const metadataById = new Map(metadataRows.map(row => [row.artifactId, row]));
         const requestsById = groupByReview(requestRows);
         const verdictsById = groupByReview(verdictRows);
-        const audiences = await resolveArtifactAudiencesInTx(tx, [...requestsById.keys()]);
+        const audiences = requestsById.size === 0
+            ? new Map<string, readonly string[]>()
+            : await resolveArtifactAudiencesInTx(tx, [...requestsById.keys()]);
         for (const access of accesses) {
             const metadata = metadataById.get(access.reviewId);
             if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+            const pendingDecisionCount = await (input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0);
             result.set(access.reviewId, projectHumanRows({ actorAccountId: input.actorAccountId, access,
                 currentRoundOrdinal: metadata.currentRoundOrdinal,
-                pendingDecisionCount: input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0,
+                pendingDecisionCount,
                 audience: new Set(audiences.get(access.reviewId) ?? []),
                 requestRows: requestsById.get(access.reviewId) ?? [], verdictRows: verdictsById.get(access.reviewId) ?? [] }));
         }
@@ -124,16 +129,17 @@ export async function readAdmittedReviewHumanStateInTx(tx: Tx, input: Readonly<{
 }>): Promise<ReviewHumanStateV1> {
     const rows = (await readHumanRowsInTx(tx, { actorAccountId: input.actorAccountId, reviews: [input.access],
         facts: input.facts === undefined ? undefined : new Map([[input.access.reviewId, input.facts]]) })).get(input.access.reviewId)!;
-    return ReviewHumanStateV1Schema.parse({ reviewId: input.access.reviewId,
-        roundOrdinal: rows.needsYou.roundOrdinal, requests: rows.requests, verdicts: rows.verdicts,
-        needsYou: rows.needsYou });
+    return { reviewId: input.access.reviewId,
+        roundOrdinal: rows.needsYou.roundOrdinal, requests: [...rows.requests], verdicts: [...rows.verdicts],
+        needsYou: rows.needsYou };
 }
 
 /** Batch projection used by list and Inbox consumers; it performs no per-review access lookup. */
 export async function readAdmittedReviewNeedsYouInTx(tx: Tx, input: HumanReadInput): Promise<ReadonlyMap<string, ReviewNeedsYouV1>> {
     const result = new Map<string, ReviewNeedsYouV1>();
     if (input.reviews.length === 0) return result;
-    const counts = input.facts === undefined ? await readAdmittedReviewCountsInTx(tx, input.reviews.map(row => row.reviewId)) : undefined;
+    const countsPromise = input.facts === undefined ? readAdmittedReviewCountsInTx(tx, input.reviews.map(row => row.reviewId)) : undefined;
+    let counts: ReadonlyMap<string, { total: number; needsDecision: number }> | undefined;
     // The caller Account plus Prisma's implicit LIMIT and OFFSET also consume bindings.
     for (const accesses of portableQueryChunks({ values: input.reviews, bindingsPerValue: 2, fixedBindings: 3 })) {
         const metadataRows = input.facts === undefined
@@ -141,24 +147,27 @@ export async function readAdmittedReviewNeedsYouInTx(tx: Tx, input: HumanReadInp
                 select: { artifactId: true, currentRoundOrdinal: true } })
             : accesses.map(access => ({ artifactId: access.reviewId, currentRoundOrdinal: input.facts!.get(access.reviewId)!.currentRoundOrdinal }));
         const currentRounds = metadataRows.map(row => ({ reviewId: row.artifactId, roundOrdinal: row.currentRoundOrdinal }));
-        const [requestRows, verdictRows] = currentRounds.length === 0 ? [[], []] : await Promise.all([
-            tx.reviewRequestedReviewer.findMany({
+        const [requestRows, verdictRows, resolvedCounts] = await Promise.all([
+            currentRounds.length === 0 ? Promise.resolve([]) : tx.reviewRequestedReviewer.findMany({
                 where: { OR: currentRounds, eligibleAccounts: { some: { accountId: input.actorAccountId } } },
                 select: { reviewId: true, roundOrdinal: true, eligibleAccounts: { select: { accountId: true } } },
             }),
-            tx.reviewVerdict.findMany({ where: { OR: currentRounds },
+            currentRounds.length === 0 ? Promise.resolve([]) : tx.reviewVerdict.findMany({ where: { OR: currentRounds },
                 select: { reviewId: true, accountId: true, roundOrdinal: true } }),
+            counts === undefined && countsPromise !== undefined ? countsPromise : Promise.resolve(counts),
         ]);
+        counts = resolvedCounts;
         const metadataById = new Map(metadataRows.map(row => [row.artifactId, row]));
         const requestsById = groupByReview(requestRows);
         const verdictsById = groupByReview(verdictRows);
         for (const access of accesses) {
             const metadata = metadataById.get(access.reviewId);
             if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+            const pendingDecisionCount = await (input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0);
             result.set(access.reviewId, projectReviewNeedsYouV1({ reviewId: access.reviewId,
                 roundOrdinal: metadata.currentRoundOrdinal, actorAccountId: input.actorAccountId,
                 canRead: true, canDecide: access.level !== 'view',
-                pendingDecisionCount: input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0,
+                pendingDecisionCount,
                 requests: (requestsById.get(access.reviewId) ?? []).map(row => ({ roundOrdinal: row.roundOrdinal,
                     eligibleAccountIds: row.eligibleAccounts.map(account => account.accountId) })),
                 verdicts: verdictsById.get(access.reviewId) ?? [],
