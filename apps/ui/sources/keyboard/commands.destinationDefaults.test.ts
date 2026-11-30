@@ -1,10 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
-import { defaultKeyboardCommands, resolveKeyboardCommands } from './commands';
+import { resolveKeyboardCommands } from './commands';
+import { readAppDestinationKeyboardCommand } from './appDestinationCommands';
 import { buildKeyboardShortcutLabels, createKeyboardShortcutDispatcher } from './runtime';
 import { buildKeyboardShortcutSettingsModel } from '@/components/settings/keyboard/keyboardShortcutsSettingsModel';
 
 const destinations = ['sessions', 'inbox', 'machines', 'projects'] as const;
 describe('top destination defaults', () => {
+    it('produces defaults at the destination command owner', () => {
+        for (const [index, destination] of destinations.entries()) {
+            expect(readAppDestinationKeyboardCommand(`app.destination:${destination}`)?.defaultBinding?.binding)
+                .toBe(`Mod+Alt+Shift+${index + 1}`);
+        }
+    });
     it('avoids GNOME workspace arrows in the Linux desktop host', () => {
         const labels = buildKeyboardShortcutLabels('linux', 'web', { webHost: 'desktop' });
         expect(labels['workspace.focusLeft']).toBe('Ctrl+Alt+Shift+H');
@@ -28,7 +35,7 @@ describe('top destination defaults', () => {
                 expect(dispatch({ key: `${index + 1}`, code: `Digit${index + 1}`, ctrlKey: platform !== 'macos', metaKey: platform === 'macos',
                     altKey: true, shiftKey: true, repeat: false, isComposing: false })).toBe(true);
                 expect(open).toHaveBeenCalledOnce();
-                expect(defaultKeyboardCommands.find(command => command.id === id)).toBeDefined();
+                expect(readAppDestinationKeyboardCommand(id)).toBeDefined();
                 expect(resolveKeyboardCommands({}, [{ id, settingsTitleKey: 'settingsKeyboard.groupApp', settingsTitle: destination, available: false }])
                     .find(command => command.id === id)?.defaultBinding?.binding).toBe(`Mod+Alt+Shift+${index + 1}`);
             }

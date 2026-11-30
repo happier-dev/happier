@@ -2,7 +2,7 @@ import type { KeyboardCommand, KeyboardCommandId, KeyboardCommandSettingsTitleKe
 import { DERIVED_KEYBOARD_COMMAND_METADATA, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { readAppDestinationKeyboardCommand } from './appDestinationCommands';
+import { defaultAppDestinationKeyboardCommands, readAppDestinationKeyboardCommand } from './appDestinationCommands';
 import { RIGHT_SIDEBAR_DESTINATION_METADATA } from '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata';
 
 /** Session panel commands share their destination and title across Settings, palette and tab controls. */
@@ -46,15 +46,6 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     })),
     { id: 'project.script.pick', settingsTitleKey: 'settingsKeyboard.runScript', allowInEditable: true, nativeConsumable: true },
     { id: 'project.script.runLast', settingsTitleKey: 'settingsKeyboard.runLastScript', allowInEditable: true, nativeConsumable: true },
-    // These four destinations share the existing catalog/activation path. Shift separates
-    // them from browser workspace tabs (Mod+Alt+digits), without OS workspace arrows.
-    ...([
-        ['sessions', 'tabs.sessions', 1], ['inbox', 'tabs.inbox', 2],
-        ['machines', 'settings.machines', 3], ['projects', 'tabs.projects', 4],
-    ] as const).map(([destination, settingsTitleKey, ordinal]): KeyboardCommand => ({
-        id: `app.destination:${destination}`, settingsTitleKey, available: false,
-        defaultBinding: { binding: `Mod+Alt+Shift+${ordinal}`, platforms: ['web'], nativeConsumable: true },
-    })),
     ...triageKeyboardCommands,
     ...DERIVED_KEYBOARD_COMMAND_METADATA.map((command): KeyboardCommand => ({
         id: command.id, settingsTitleKey: command.titleKey, nativeConsumable: true, allowInEditable: true,
@@ -1024,7 +1015,7 @@ export function resolveKeyboardCommands(
     overrides: Readonly<Record<string, readonly KeybindingRule[]>> = {},
     contributions: readonly KeyboardCommand[] = [],
 ): readonly KeyboardCommand[] {
-    const commands: Map<string, KeyboardCommand> = new Map(defaultKeyboardCommands.map(command => [command.id, command]));
+    const commands: Map<string, KeyboardCommand> = new Map([...defaultKeyboardCommands, ...defaultAppDestinationKeyboardCommands].map(command => [command.id, command]));
     for (const id of Object.keys(overrides)) {
         if (commands.has(id)) continue;
         const command = getKeyboardCommand(id);

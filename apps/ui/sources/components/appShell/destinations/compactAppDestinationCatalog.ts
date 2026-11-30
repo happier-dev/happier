@@ -55,7 +55,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import type { KeyboardCommand, KeyboardCommandId } from '@/keyboard/types';
-import { appDestinationKeyboardCommandId } from '@/keyboard/appDestinationCommands';
+import { appDestinationKeyboardCommandId, readAppDestinationKeyboardCommand } from '@/keyboard/appDestinationCommands';
 import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { getStorage, selectSessionDisplayNameSource, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { t, tLoose, type TranslationKeyNoParams } from '@/text';
@@ -613,6 +613,7 @@ export function readAppDestinationKeyboardCommands(catalog: readonly CompactAppD
     const byId = new Map(catalog.map(destination => [destination.id, destination]));
     return [
         ...readBuiltinDestinationRows().filter(row => row.shortcut === undefined).map((row): KeyboardCommand => ({
+            ...readAppDestinationKeyboardCommand(appDestinationKeyboardCommandId(row)),
             id: appDestinationKeyboardCommandId(row), settingsTitleKey: 'settingsKeyboard.groupApp',
             settingsTitle: t(row.titleKey), available: byId.get(row.id)?.availability === 'available', nativeConsumable: true,
         })),

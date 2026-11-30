@@ -492,7 +492,7 @@ describe('resolveCompactAppDestinations', () => {
     });
 
     it('retains default destination keys when catalog availability and titles are composed', () => {
-        const commands = resolveKeyboardCommands({}, readAppDestinationKeyboardCommands(resolveCompactAppDestinations({ builtins: ALL_BUILTINS, pages: [] })));
+        const commands = readAppDestinationKeyboardCommands(resolveCompactAppDestinations({ builtins: ALL_BUILTINS, pages: [] }));
         for (const [index, id] of ['sessions', 'inbox', 'machines', 'projects'].entries()) {
             expect(commands.find(command => command.id === `app.destination:${id}`)?.defaultBinding?.binding).toBe(`Mod+Alt+Shift+${index + 1}`);
         }
