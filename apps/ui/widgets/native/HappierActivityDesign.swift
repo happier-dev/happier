@@ -33,13 +33,6 @@ enum ActivityInk {
   )
   static let secondaryFill = Color.white.opacity(0.10)
   static let secondaryStroke = Color.white.opacity(0.18)
-  /// PLANET_LIGHT_RAMP (packages/brand/planet.mjs), the planet mark's atmosphere.
-  static let planetRamp: [Color] = [
-    Color(red: 0xFF / 255, green: 0xB1 / 255, blue: 0x4A / 255),
-    Color(red: 0xF5 / 255, green: 0x8B / 255, blue: 0xA8 / 255),
-    Color(red: 0xA9 / 255, green: 0x8C / 255, blue: 0xF5 / 255),
-    Color(red: 0x6D / 255, green: 0x94 / 255, blue: 0xFF / 255),
-  ]
 }
 
 /// The colours a surface draws text and glyphs with. The island, the banner, StandBy, the Watch and CarPlay
@@ -155,6 +148,9 @@ enum ActivityType {
   /// A widget's hero measure (small family) and StandBy's wait.
   static let heroMeasure = Font.system(size: 30, weight: .semibold, design: .rounded)
   static let standByMeasure = Font.system(size: 44, weight: .semibold, design: .rounded)
+  /// StandBy's ask and its whisper: read across a room, so the question grows toward the 44 pt measure.
+  static let standByAsk = Font.system(size: 34, weight: .semibold, design: .rounded)
+  static let standByWhisper = Font.system(.title3).weight(.medium)
 }
 
 // MARK: - Preview level
@@ -214,6 +210,25 @@ func activitySentence(_ parts: [String]) -> String {
   let line = parts.filter { !$0.isEmpty }.joined(separator: " · ")
   guard let first = line.first else { return "" }
   return first.uppercased() + line.dropFirst()
+}
+
+/// Where a decision cannot be read or made yet: one quiet line that opens the request. A locked surface (the Lock
+/// Screen banner) says "Unlock to answer"; one in use (the island, a Home Screen widget) says "Open to answer".
+struct ActivityAnswerLabel: View {
+  let locked: Bool
+  var palette: ActivityPalette = .ink
+
+  var text: String { liveActivityString(locked ? "liveActivity.unlockToAnswer" : "liveActivity.openToAnswer") }
+
+  var body: some View {
+    HStack(spacing: 4) {
+      Text(text)
+      Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+    }
+    .font(ActivityType.stateLine)
+    .foregroundStyle(palette.secondary)
+    .contentShape(Rectangle())
+  }
 }
 
 // MARK: - Shared snapshot facts
@@ -280,10 +295,12 @@ struct ActivityReviewFacts: Decodable, Hashable {
   let verdictOwed: Bool?
 }
 
-/// The Triage queue (`item.triage`); tail titles appear from title_only up.
+/// The Triage queue (`item.triage`): the viewer's open assigned tasks, read through the Triage owner's window.
+/// `partial` means the window is incomplete, so the count is a floor ("4+"). Triage has no blocking fact. Tail titles
+/// appear from title_only up.
 struct ActivityTriageFacts: Decodable, Hashable {
-  let outstandingCount: Int?
-  let blockingCount: Int?
+  let outstanding: Int?
+  let partial: Bool?
   let sourceLabel: String?
   let tailTitles: [String]?
 }
@@ -378,26 +395,29 @@ struct ActivitySeal: Hashable {
   }
 }
 
-/// A Triage queue: the head in full ink, the tail receding, the depth as a number.
+/// A Triage queue: the head in full ink, the tail receding, the depth as a number. The queue is the kind's form even
+/// before its owner sends a count: the receding bars then stand alone and no number is claimed. A partial window is a
+/// floor, never a total ("4+").
 struct ActivityQueue: Hashable {
-  let outstanding: Int
-  let blocking: Int
+  let outstanding: Int?
+  let partial: Bool
   let tail: [String]
   let source: String?
 
-  init?(facts: ActivityTriageFacts?) {
-    guard let outstanding = facts?.outstandingCount else { return nil }
-    self.outstanding = outstanding
-    blocking = facts?.blockingCount ?? 0
+  init(facts: ActivityTriageFacts?) {
+    outstanding = facts?.outstanding
+    partial = facts?.partial == true
     tail = Array((facts?.tailTitles ?? []).prefix(2))
     source = facts?.sourceLabel
   }
 
-  /// "4 in your queue, 1 blocking".
-  var words: String {
-    blocking > 0
-      ? String.localizedStringWithFormat(liveActivityString("liveActivity.queueBlocking"), Int64(outstanding), Int64(blocking))
-      : String.localizedStringWithFormat(liveActivityString("liveActivity.queue"), Int64(outstanding))
+  /// "4" or "4+"; nil without a count.
+  var countLabel: String? { outstanding.map { partial ? "\($0)+" : "\($0)" } }
+
+  /// "4 in your queue" or "4+ in your queue"; nil without a count.
+  var words: String? {
+    guard let outstanding else { return nil }
+    return String.localizedStringWithFormat(liveActivityString(partial ? "liveActivity.queuePartial" : "liveActivity.queue"), Int64(outstanding))
   }
 }
 
@@ -437,7 +457,7 @@ enum ActivityForm: Hashable {
   case orbit(ActivityOrbit)
 
   /// Resolves an item's form from its facts. A Workflow without step facts falls back to its progress total;
-  /// a Triage item without a count has no form yet and keeps its glyph alone.
+  /// a Triage item is always a queue, counted once its owner sends the count.
   static func resolve(
     kind: String?, glyph: ActivityItemGlyph?, phase: ActivityPhase,
     workflow: ActivityWorkflowFacts?, review: ActivityReviewFacts?, triage: ActivityTriageFacts?,
@@ -448,7 +468,7 @@ enum ActivityForm: Hashable {
     case .workflow:
       return ActivityRail(facts: workflow, completed: progress?.completed, total: progress?.total, phase: phase).map(ActivityForm.rail)
     case .review: return .seal(ActivitySeal(facts: review, phase: phase))
-    case .triage: return ActivityQueue(facts: triage).map(ActivityForm.queue)
+    case .triage: return .queue(ActivityQueue(facts: triage))
     case nil: return nil
     }
   }
@@ -562,7 +582,8 @@ struct ActivityNodeView: View {
       case .failed:
         Circle().fill(palette.dangerMark).frame(width: size * 0.7, height: size * 0.7)
       case .ahead:
-        Circle().strokeBorder(palette.tertiary, lineWidth: 1).frame(width: size * 0.6, height: size * 0.6)
+        // Faint and filled: hollow is kept for what waits on you.
+        Circle().fill(palette.tertiary).frame(width: size * 0.4, height: size * 0.4)
       }
     }
     .frame(width: size, height: size)
@@ -676,6 +697,30 @@ struct ActivityQueueBars: View {
   }
 }
 
+/// The Triage queue's token: the receding bars, then the depth ("4", "4+") where no words say it.
+struct ActivityQueueToken: View {
+  let queue: ActivityQueue
+  let font: Font
+  var barWidth: CGFloat = 11
+  var showsCount: Bool = true
+  var palette: ActivityPalette = .ink
+
+  var body: some View {
+    HStack(spacing: 5) {
+      ActivityQueueBars(width: barWidth, palette: palette)
+      if showsCount, let count = queue.countLabel {
+        Text(count)
+          .font(font)
+          .monospacedDigit()
+          .foregroundStyle(palette.primary)
+          .contentTransition(.numericText())
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(queue.words ?? liveActivityString("liveActivity.item.triage"))
+  }
+}
+
 /// The queue's tail under its head: up to two lines, each in a lighter ink with a shorter marker.
 struct ActivityQueueTail: View {
   let queue: ActivityQueue
@@ -724,14 +769,14 @@ struct ActivityBranchView: View {
 
 // MARK: - Identity mark
 
-/// Who: the agent mark (or the Happier planet), with the one amber needs-you dot anchored to the slot.
+/// Who: the agent mark (or the Happier mark), with the one amber needs-you dot anchored to the slot.
 struct ActivityMark: View {
   let identity: ActivityIdentity?
   let slot: CGFloat
   let showsDot: Bool
   let ring: Color
   var dimmed: Bool = false
-  /// False where the system tints or makes the surface vibrant: the planet loses its atmosphere and the
+  /// False where the system tints or makes the surface vibrant: every mark draws in the system's ink and the
   /// dot keeps its shape on its accent layer.
   var fullColor: Bool = true
   /// A Workflow, Review or Triage item: its kind's glyph stands in the slot in place of an agent mark.
@@ -750,35 +795,24 @@ struct ActivityMark: View {
     return UIImage(named: name) == nil ? nil : name
   }
 
-  /// The share of the slot the drawing fills: marks and item glyphs share one box, the planet a touch less; inside an
-  /// orbit the mark steps down so the ring keeps the slot.
+  /// The share of the slot the drawing fills: marks and item glyphs share one box, the solid Happier mark a touch less
+  /// so it weighs the same as the stroked ones; inside an orbit the mark steps down so the ring keeps the slot.
   private var inkScale: CGFloat {
-    let base: CGFloat = itemGlyph == nil && assetName == nil ? 0.68 : 0.72
+    let base: CGFloat = itemGlyph == nil && assetName == nil ? 0.66 : 0.72
     return orbit == nil ? base : base * 0.66
   }
 
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
       Group {
-        if let itemGlyph {
-          // The notch's own drawing, in the agent marks' box and ink, so the column reads as one set.
-          Image(itemGlyph.assetName)
-            .renderingMode(.template)
-            .resizable()
-            .scaledToFit()
-            .foregroundStyle(fullColor ? palette.primary : Color.primary)
-            .frame(width: slot * inkScale, height: slot * inkScale)
-        } else if let assetName {
-          Image(assetName)
-            .renderingMode(.template)
-            .resizable()
-            .scaledToFit()
-            .foregroundStyle(fullColor ? palette.primary : Color.primary)
-            .frame(width: slot * inkScale, height: slot * inkScale)
-        } else {
-          ActivityPlanetMark(fullColor: fullColor)
-            .frame(width: slot * inkScale, height: slot * inkScale)
-        }
+        // The notch's glyph for an item, the agent's mark, or the one-bit Happier mark (packages/brand/glyph-mark.mjs):
+        // all ink, in one box, so the column reads as one set and the dot is the only hue.
+        Image(itemGlyph?.assetName ?? assetName ?? ActivityMark.happierMarkAsset)
+          .renderingMode(.template)
+          .resizable()
+          .scaledToFit()
+          .foregroundStyle(fullColor ? palette.primary : Color.primary)
+          .frame(width: slot * inkScale, height: slot * inkScale)
       }
       .frame(width: slot, height: slot)
       .overlay {
@@ -804,31 +838,10 @@ struct ActivityMark: View {
     .frame(width: slot, height: slot)
     .offset(x: inkOnLeadingEdge ? -slot * (1 - inkScale) / 2 : 0)
   }
-}
 
-/// The Happier planet: a lit sphere in the brand atmosphere, or a plain disc where hue is dropped.
-struct ActivityPlanetMark: View {
-  var fullColor: Bool = true
-
-  var body: some View {
-    if fullColor {
-      Circle()
-        .fill(LinearGradient(colors: ActivityInk.planetRamp, startPoint: .topLeading, endPoint: .bottomTrailing))
-        .overlay(
-          Circle().fill(
-            RadialGradient(
-              colors: [Color.white.opacity(0.35), Color.clear, Color.black.opacity(0.45)],
-              center: UnitPoint(x: 0.32, y: 0.28),
-              startRadius: 0,
-              endRadius: 18
-            )
-          )
-        )
-    } else {
-      Circle().strokeBorder(Color.primary, lineWidth: 1.5)
-        .overlay(Circle().fill(Color.primary.opacity(0.35)).padding(4))
-    }
-  }
+  /// The template asset of the Happier mark (widgets/native/assets/happier-mark.svg). The planet stays an app-icon
+  /// drawing; on a system surface only the dot carries hue.
+  static let happierMarkAsset = "happier-mark"
 }
 
 // MARK: - Measure: the one sign in a trailing slot, shared by the island, the banner and the widgets
@@ -841,7 +854,8 @@ enum ActivityMeasure: Hashable {
   case ring(ActivityRail)
   case fraction(ActivityRail)
   case seal(ActivitySeal)
-  case queue(Int)
+  /// The receding bars, with the depth once the owner counts it.
+  case queue(ActivityQueue)
   case more(Int)
   case glyph(symbol: String, color: Color, label: String)
   case none
@@ -895,18 +909,9 @@ struct ActivityMeasureView: View {
     case let .seal(seal):
       ActivitySealView(seal: seal, size: formSize * 0.9, palette: palette)
         .widgetAccentable()
-    case let .queue(count):
-      HStack(spacing: 5) {
-        ActivityQueueBars(width: formSize * 0.6, palette: palette)
-        Text("\(count)")
-          .font(font)
-          .monospacedDigit()
-          .foregroundStyle(palette.primary)
-          .contentTransition(.numericText())
-      }
-      .widgetAccentable()
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(String.localizedStringWithFormat(liveActivityString("liveActivity.queue"), Int64(count)))
+    case let .queue(queue):
+      ActivityQueueToken(queue: queue, font: font, barWidth: formSize * 0.6, palette: palette)
+        .widgetAccentable()
     case let .more(count):
       Text("+\(count)")
         .font(font)

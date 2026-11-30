@@ -238,7 +238,7 @@ struct WidgetSurfaceModel {
       switch form {
       case let .rail(rail): return .ring(rail)
       case let .seal(seal): return .seal(seal)
-      case let .queue(queue): return .queue(queue.outstanding)
+      case let .queue(queue): return .queue(queue)
       case .orbit: break
       }
     }
@@ -351,17 +351,25 @@ struct HappierFocusWidgetBody: View {
       WidgetSessionMark(model: model, session: session, slot: 28, inkOnLeadingEdge: true)
       Spacer(minLength: 6)
       WidgetHeroMeasure(model: model, session: session)
-      Text(model.title(session))
-        .font(ActivityType.title)
-        .foregroundStyle(model.palette.primary)
-        .lineLimit(2)
-        .padding(.top, 4)
-      WidgetStateLine(model: model, session: session, showsContext: model.whisper(session) == nil, usesWhisper: true)
-        .padding(.top, 1)
+      // The ask keeps its words: when it needs a third line, the line under it gives way.
+      ViewThatFits(in: .vertical) {
+        VStack(alignment: .leading, spacing: 1) {
+          smallTitle(session).fixedSize(horizontal: false, vertical: true)
+          WidgetStateLine(model: model, session: session, showsContext: model.whisper(session) == nil, usesWhisper: true)
+        }
+        smallTitle(session).lineLimit(3)
+      }
+      .padding(.top, 4)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(model.accessibilitySummary(session))
+  }
+
+  private func smallTitle(_ session: WidgetSurfaceSession) -> some View {
+    Text(model.title(session))
+      .font(ActivityType.title)
+      .foregroundStyle(model.palette.primary)
   }
 
   /// Medium and large: the banner grid. Header, the ask or latest line (or the form's full drawing and the item's
@@ -370,9 +378,14 @@ struct HappierFocusWidgetBody: View {
     let isLarge = family == .systemLarge || family == .systemExtraLarge
     let reading = session.previewText.flatMap { $0.isEmpty ? nil : $0 }
     let action = model.itemTarget(session) != nil && session.phase == .needsYou ? session.item?.openLabel : nil
-    let hasForm = WidgetFormLine.hasContent(session)
-    // Medium has room under the header for two rows, or one beside a reading line, a form or an action.
-    let rowSlots = isLarge ? 4 : (reading != nil || action != nil || hasForm ? 1 : 2)
+    let hasForm = WidgetFormLine.hasContent(session, model: model)
+    // A Session's ask has no decision here yet (Allow needs an authenticated widget intent): one line opens it.
+    let answerURL = session.item == nil && session.phase == .needsYou && !model.isStale ? model.url(session) : nil
+    // Medium has room under the header for two rows, or one beside a reading line, a form or an action. Large fills its
+    // height: six rows, five under a reading line, a form, an action or the answer line.
+    let rowSlots = isLarge
+      ? (reading != nil || action != nil || hasForm || answerURL != nil ? 5 : 6)
+      : (reading != nil || action != nil || hasForm ? 1 : 2)
     var rows = Array(model.others.prefix(rowSlots))
     // Who else needs you and has no row: their marks, as the island's shelf. On medium the line takes the last
     // row's place.
@@ -396,6 +409,12 @@ struct HappierFocusWidgetBody: View {
           }
         }
       }
+      if isLarge, let answerURL {
+        // The Home Screen is in use, so the line says "Open to answer", as the island does.
+        Link(destination: answerURL) { ActivityAnswerLabel(locked: false, palette: model.palette) }
+          .padding(.leading, 40)
+          .padding(.top, 8)
+      }
       if let action, let target = model.itemTarget(session) {
         HStack(spacing: 14) {
           if hasForm { WidgetFormLine(model: model, session: session, showsNames: false) }
@@ -406,10 +425,10 @@ struct HappierFocusWidgetBody: View {
         .padding(.top, 8)
       }
       if !rows.isEmpty {
-        VStack(alignment: .leading, spacing: isLarge ? 12 : 10) {
+        VStack(alignment: .leading, spacing: 10) {
           ForEach(rows) { other in WidgetSessionRow(model: model, session: other) }
         }
-        .padding(.top, isLarge ? 20 : 14)
+        .padding(.top, isLarge ? 18 : 14)
       }
       if !rest.isEmpty {
         WidgetOverflowStack(model: model, sessions: rest)
@@ -520,13 +539,15 @@ struct WidgetHeroMeasure: View {
         ActivitySealView(seal: seal, size: 30, palette: model.palette).widgetAccentable()
         if !seal.tally.isEmpty { ActivityTallyView(seal: seal, height: 16, palette: model.palette) }
       }
-    case let .queue(count):
+    case let .queue(queue):
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text("\(count)")
-          .font(ActivityType.heroMeasure)
-          .monospacedDigit()
-          .foregroundStyle(model.palette.primary)
-        ActivityQueueBars(width: 18, palette: model.palette)
+        if let count = queue.countLabel {
+          Text(count)
+            .font(ActivityType.heroMeasure)
+            .monospacedDigit()
+            .foregroundStyle(model.palette.primary)
+        }
+        ActivityQueueBars(width: queue.countLabel == nil ? 26 : 18, palette: model.palette)
       }
       .widgetAccentable()
     case .none:
@@ -546,13 +567,10 @@ struct WidgetFormLine: View {
   var body: some View {
     switch session.item?.form {
     case let .rail(rail): ActivityRailView(rail: rail, showsNames: showsNames, palette: model.palette)
-    case let .seal(seal) where !seal.tally.isEmpty:
-      HStack(spacing: 6) {
-        ActivityTallyView(seal: seal, palette: model.palette)
-        // Under an ask the whisper already says the findings; the tally alone carries the weight here.
-        if let words = seal.words, model.whisper(session) == nil {
-          Text(words).font(ActivityType.stateLine).foregroundStyle(model.palette.secondary)
-        }
+    case let .seal(seal) where model.whisper(session) == nil:
+      // The seal stands in the measure column; its findings are said once, in words (an ask's whisper says them).
+      if let words = seal.words {
+        Text(words).font(ActivityType.stateLine).foregroundStyle(model.palette.secondary).lineLimit(1)
       }
     case let .queue(queue) where !queue.tail.isEmpty: ActivityQueueTail(queue: queue, palette: model.palette)
     case let .orbit(orbit): ActivityBranchView(orbit: orbit, palette: model.palette)
@@ -560,10 +578,10 @@ struct WidgetFormLine: View {
     }
   }
 
-  static func hasContent(_ session: WidgetSurfaceSession) -> Bool {
+  static func hasContent(_ session: WidgetSurfaceSession, model: WidgetSurfaceModel) -> Bool {
     switch session.item?.form {
     case .rail, .orbit: return true
-    case let .seal(seal): return !seal.tally.isEmpty
+    case let .seal(seal): return seal.words != nil && model.whisper(session) == nil
     case let .queue(queue): return !queue.tail.isEmpty
     case nil: return false
     }
@@ -615,6 +633,7 @@ struct WidgetHeaderRow: View {
             .font(ActivityType.title)
             .foregroundStyle(model.palette.primary)
             .lineLimit(model.whisper(session) == nil ? 1 : 2)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
           ActivityMeasureView(measure: model.measure(session), font: ActivityType.timer, slot: 56, minimumScale: 0.7, formSize: 18, palette: model.palette)
             .alignmentGuide(.firstTextBaseline) { model.measure(session).isTimer ? $0[.firstTextBaseline] : $0[VerticalAlignment.center] + 4 }
@@ -855,8 +874,8 @@ struct WidgetCircularView: View {
         ActivitySealView(seal: seal, size: 28, palette: model.palette)
       case let .queue(queue):
         VStack(spacing: 2) {
-          Text("\(queue.outstanding)").font(ActivityType.heroNumber).monospacedDigit()
-          ActivityQueueBars(width: 14, palette: model.palette)
+          if let count = queue.countLabel { Text(count).font(ActivityType.heroNumber).monospacedDigit() }
+          ActivityQueueBars(width: queue.countLabel == nil ? 20 : 14, palette: model.palette)
         }
       default:
         WidgetSessionMark(model: model, session: session, slot: 30)

@@ -32,13 +32,14 @@ function normalizeVariantOverride(raw) {
 }
 
 // Live Activity identity marks: one template asset per Agent plugin's canonical agent-mark.svg,
-// keyed by the plugin (Agent) id the snapshot's identity.assetKey carries, plus the notch's
-// glyph for each item kind (activityItemGlyphIcon.ts), keyed by the snapshot's item.glyph.
+// keyed by the plugin (Agent) id the snapshot's identity.assetKey carries, plus the native surfaces'
+// own templates in widgets/native/assets: the notch's glyph for each item kind (activityItemGlyphIcon.ts),
+// keyed by the snapshot's item.glyph, and the one-bit Happier mark (packages/brand/glyph-mark.mjs).
 function resolveLiveActivityAgentMarkAssets() {
     const pluginsDir = path.join(__dirname, '../../packages/plugins');
     const assets = {};
     for (const file of readdirSync(path.join(__dirname, 'widgets/native/assets'))) {
-        if (file.startsWith('item-glyph-') && file.endsWith('.svg')) {
+        if (file.endsWith('.svg')) {
             assets[file.slice(0, -'.svg'.length)] = `widgets/native/assets/${file}`;
         }
     }

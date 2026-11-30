@@ -759,6 +759,7 @@ describe('app.config.js', () => {
                         'item-glyph-workflow': 'widgets/native/assets/item-glyph-workflow.svg',
                         'item-glyph-review': 'widgets/native/assets/item-glyph-review.svg',
                         'item-glyph-triage': 'widgets/native/assets/item-glyph-triage.svg',
+                        'happier-mark': 'widgets/native/assets/happier-mark.svg',
                     }),
                 }),
             }),

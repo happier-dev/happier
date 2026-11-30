@@ -157,7 +157,8 @@ struct LiveActivityModel {
   }
 
   var orbit: ActivityOrbit? { if case let .orbit(orbit) = form { return orbit } else { return nil } }
-  private var isQueue: Bool { if case .queue = form { return true } else { return false } }
+  private var queue: ActivityQueue? { if case let .queue(queue) = form { return queue } else { return nil } }
+  private var isSeal: Bool { if case .seal = form { return true } else { return false } }
 
   var severalNeedYou: Bool { phase == .needsYou && snapshot.totalAttentionCount.map { $0 > 1 } == true }
   /// A frozen activity no longer knows whether the Session still waits, so it drops every amber sign.
@@ -237,9 +238,10 @@ struct LiveActivityModel {
   /// whisper line above it. At rest the work's name leads with its state beneath.
   var leadsWithWhisper: Bool { (phase == .needsYou || pendingPhase != nil) && !isStale }
 
-  /// At status_only the kind's headline grows into the title, so the level reads as deliberate, not withheld.
+  /// At status_only the kind's headline grows into the title, so the level reads as deliberate, not withheld. A counted
+  /// queue's headline is its depth ("4 in your queue"), one line with nothing to whisper above it.
   var heroLine: String {
-    if case let .queue(queue) = form { return queue.words }
+    if let words = queue?.words { return words }
     if orbit != nil { return liveActivityString("liveActivity.hero.executionRun") }
     switch itemGlyph {
     case .workflow: return liveActivityString("liveActivity.hero.workflow")
@@ -277,8 +279,9 @@ struct LiveActivityModel {
     if askTitle != nil {
       // An ask that already names the work ("Approve “Retry failed card charges”?") does not repeat it.
       if !workName.isEmpty, !title.localizedCaseInsensitiveContains(workName) { parts.append(workName) }
-    } else if previewLevel != .statusOnly, !isQueue {
-      // A queue's words already say whether it blocks.
+    } else if previewLevel != .statusOnly, !((isSeal || queue != nil) && formWords != nil) {
+      // A seal's or a queue's words say what waits ("3 findings, 1 blocking", "4 in your queue"); the owner's word
+      // would only repeat the hollow form and crowd the count off the line.
       parts.append(ownerWord)
     }
     if let formWords { parts.append(formWords) }
@@ -350,7 +353,7 @@ struct LiveActivityModel {
         if phase == .failed, compact == false { return .glyph(symbol: "exclamationmark.triangle.fill", color: ActivityInk.dangerMark, label: ownerWord) }
         return compact ? .ring(rail) : .fraction(rail)
       case let .seal(seal): return .seal(seal)
-      case let .queue(queue): return .queue(queue.outstanding)
+      case let .queue(queue): return .queue(queue)
       case let .orbit(orbit):
         let paused = orbit.stalled ? (orbit.lastProgressAt ?? Date()) : nil
         // Amber counts the wait on you, never the run's age.
@@ -450,7 +453,7 @@ struct HappierFocusLiveActivityWidget: Widget {
         LiveActivityMinimalView(model: model)
       }
       .widgetURL(getLiveActivityUrl(forName: context.state.name))
-      .keylineTint(model.showsDot ? ActivityInk.attention.opacity(0.6) : nil)
+      // No keyline tint: amber is only the dot and the wait.
     }
     .liveActivitySupplementalFamilies()
   }
@@ -508,11 +511,15 @@ struct LiveActivityMinimalView: View {
           dotted { ActivitySealView(seal: seal, size: 17) }
         case let .queue(queue):
           dotted {
-            Text("\(queue.outstanding)")
-              .font(ActivityType.compactNumber)
-              .monospacedDigit()
-              .foregroundStyle(ActivityInk.primary)
-              .contentTransition(.numericText())
+            if let count = queue.countLabel {
+              Text(count)
+                .font(ActivityType.compactNumber)
+                .monospacedDigit()
+                .foregroundStyle(ActivityInk.primary)
+                .contentTransition(.numericText())
+            } else {
+              ActivityQueueBars(width: 14)
+            }
           }
         default:
           LiveActivityLeadingMark(model: model, slot: 24, ring: ActivityInk.island, inkOnLeadingEdge: false)
@@ -543,25 +550,25 @@ struct LiveActivityLead<Accessory: View>: View {
   let model: LiveActivityModel
   var titleFont: Font = ActivityType.title
   var titleLines: Int = 2
+  var whisperFont: Font = ActivityType.whisper
   /// Rides the first line's baseline: the banner's measure shares the whisper's (or the title's) baseline.
   @ViewBuilder var accessory: () -> Accessory
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      if model.leadsWithWhisper {
+      if model.leadsWithWhisper, !model.whisper.isEmpty {
         firstLine {
-          // An empty whisper (status only) still holds its line, so the measure keeps its corner.
-          Text(model.whisper.isEmpty ? " " : model.whisper)
-            .font(ActivityType.whisper)
+          // The whisper never gives up its count to the shelf beside it.
+          Text(model.whisper)
+            .font(whisperFont)
             .foregroundStyle(ActivityInk.secondary)
             .lineLimit(1)
+            .layoutPriority(1)
         }
-        Text(model.title)
-          .font(titleFont)
-          .foregroundStyle(model.pendingPhase == "done" ? ActivityInk.secondary : ActivityInk.primary)
-          .lineLimit(titleLines)
-          .fixedSize(horizontal: false, vertical: true)
-          .contentTransition(.opacity)
+        askTitle
+      } else if model.leadsWithWhisper {
+        // Nothing to whisper (status only): the title takes the first line and the measure its baseline.
+        firstLine { askTitle }
       } else {
         firstLine {
           Text(model.title)
@@ -580,20 +587,20 @@ struct LiveActivityLead<Accessory: View>: View {
     }
   }
 
-  /// The first line: while something waits, a Review's seal and tally or a Triage queue's receding bars lead the
-  /// whisper (so the kind still reads with every word blurred), then the words, then who else waits, then the
-  /// accessory on the same baseline.
+  /// The ask (or the status-only hero) as the title.
+  private var askTitle: some View {
+    Text(model.title)
+      .font(titleFont)
+      .foregroundStyle(model.pendingPhase == "done" ? ActivityInk.secondary : ActivityInk.primary)
+      .lineLimit(titleLines)
+      .fixedSize(horizontal: false, vertical: true)
+      .contentTransition(.opacity)
+  }
+
+  /// The first line: the words, then who else waits, then the accessory on the same baseline. A kind's form sits
+  /// beside its action below (`LiveActivityFormAndActions`), never as a smudge on this line.
   private func firstLine<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
-      if model.leadsWithWhisper, case let .seal(seal) = model.form {
-        ActivitySealView(seal: seal, size: 12)
-          .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-        if !seal.tally.isEmpty { ActivityTallyView(seal: seal, height: 9) }
-      }
-      if model.leadsWithWhisper, case .queue = model.form {
-        ActivityQueueBars(width: 11)
-          .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-      }
       content()
         .frame(maxWidth: .infinity, alignment: .leading)
       LiveActivityShelf(model: model)
@@ -610,8 +617,8 @@ struct LiveActivityLead<Accessory: View>: View {
 }
 
 extension LiveActivityLead where Accessory == EmptyView {
-  init(model: LiveActivityModel, titleFont: Font = ActivityType.title, titleLines: Int = 2) {
-    self.init(model: model, titleFont: titleFont, titleLines: titleLines) { EmptyView() }
+  init(model: LiveActivityModel, titleFont: Font = ActivityType.title, titleLines: Int = 2, whisperFont: Font = ActivityType.whisper) {
+    self.init(model: model, titleFont: titleFont, titleLines: titleLines, whisperFont: whisperFont) { EmptyView() }
   }
 }
 
@@ -819,15 +826,9 @@ struct LiveActivityUnlockRow: View {
   let locked: Bool
 
   var body: some View {
-    let label = liveActivityString(locked ? "liveActivity.unlockToAnswer" : "liveActivity.openToAnswer")
-    LiveActivityIntentButton(activityName: model.activityName, target: target, kind: .opensApp, accessibilityLabel: label) {
-      HStack(spacing: 4) {
-        Text(label)
-        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-      }
-      .font(ActivityType.stateLine)
-      .foregroundStyle(ActivityInk.secondary)
-      .contentShape(Rectangle())
+    let label = ActivityAnswerLabel(locked: locked)
+    LiveActivityIntentButton(activityName: model.activityName, target: target, kind: .opensApp, accessibilityLabel: label.text) {
+      label
     }
   }
 }
@@ -897,7 +898,9 @@ struct LiveActivityActions: View {
   }
 }
 
-/// A Workflow's held rail and its one action share a row, so the rail leads into "Review step".
+/// Each kind's form leads into its one action. A Workflow's held rail shares the row with "Review step"; while a Review
+/// or a Triage queue waits, its seal or its counted bars stand left of "Open review", "Open issue" or the unlock line,
+/// so the kind still reads with every word blurred.
 struct LiveActivityFormAndActions: View {
   let model: LiveActivityModel
   let buttonHeight: CGFloat
@@ -906,6 +909,8 @@ struct LiveActivityFormAndActions: View {
   let actionSpacing: CGFloat
   var roomForNames: Bool = true
   var tailLimit: Int = 2
+  /// The seal's size beside an action (the queue's bars scale with it).
+  var tokenSize: CGFloat = 20
 
   var body: some View {
     let hasForm = LiveActivityFormLine.hasContent(model, tailLimit: tailLimit)
@@ -914,6 +919,22 @@ struct LiveActivityFormAndActions: View {
         LiveActivityFormLine(model: model, roomForNames: false)
         LiveActivityTrailingButton(model: model, label: label, symbol: nil, target: target, height: buttonHeight)
       }
+      .padding(.top, actionSpacing)
+    } else if let token = LiveActivityKindToken(model: model, size: tokenSize), model.action != .none {
+      if hasForm {
+        LiveActivityFormLine(model: model, roomForNames: roomForNames, tailLimit: tailLimit)
+          .padding(.top, formSpacing)
+      }
+      HStack(alignment: .center, spacing: 10) {
+        token
+        if case let .openItem(label, target) = model.action {
+          Spacer(minLength: 8)
+          LiveActivityTrailingButton(model: model, label: label, symbol: nil, target: target, height: buttonHeight)
+        } else {
+          LiveActivityActions(model: model, buttonHeight: buttonHeight, locked: locked)
+        }
+      }
+      .frame(minHeight: tokenSize + 4)
       .padding(.top, actionSpacing)
     } else {
       if hasForm {
@@ -924,6 +945,38 @@ struct LiveActivityFormAndActions: View {
         LiveActivityActions(model: model, buttonHeight: buttonHeight, locked: locked)
           .padding(.top, actionSpacing)
       }
+    }
+  }
+}
+
+/// While a Review or a Triage queue waits on you, its form in a size that reads beside an action: the hollow seal, or
+/// the receding bars. Their counts are said once, in the words above. Nil for every other kind and at rest, where the measure corner
+/// already draws the form.
+struct LiveActivityKindToken: View {
+  let model: LiveActivityModel
+  let size: CGFloat
+  private let form: ActivityForm
+
+  init?(model: LiveActivityModel, size: CGFloat) {
+    guard model.leadsWithWhisper, model.pendingPhase == nil, let form = model.form else { return nil }
+    switch form {
+    case .seal, .queue: break
+    default: return nil
+    }
+    self.model = model
+    self.size = size
+    self.form = form
+  }
+
+  var body: some View {
+    switch form {
+    case let .seal(seal):
+      ActivitySealView(seal: seal, size: size)
+    case let .queue(queue):
+      // The whisper or the title says the depth in words; the bars say "queue" without repeating it.
+      ActivityQueueToken(queue: queue, font: ActivityType.timer, barWidth: size * 0.8, showsCount: false)
+    default:
+      EmptyView()
     }
   }
 }
@@ -1006,7 +1059,11 @@ struct LiveActivityBannerLayout: View {
       HStack(alignment: .top, spacing: 12) {
         LiveActivityLeadingMark(model: model, slot: isFullscreen ? 40 : 28, ring: isFullscreen ? ActivityInk.island : ActivityInk.planeSolid)
         if isFullscreen {
-          LiveActivityLead(model: model, titleFont: ActivityType.askTitle)
+          // StandBy reads across a room: the ask grows toward the measure, the whisper with it.
+          LiveActivityLead(
+            model: model, titleFont: model.leadsWithWhisper ? ActivityType.standByAsk : ActivityType.askTitle,
+            whisperFont: ActivityType.standByWhisper
+          )
           Spacer(minLength: 8)
           ActivityMeasureView(measure: standByMeasure, font: ActivityType.standByMeasure, slot: 150, formSize: 96)
         } else {
@@ -1024,7 +1081,7 @@ struct LiveActivityBannerLayout: View {
       }
       LiveActivityFormAndActions(
         model: model, buttonHeight: isFullscreen ? 52 : 40, locked: true, formSpacing: 10, actionSpacing: 12,
-        tailLimit: model.action == .none ? 2 : 1
+        tailLimit: model.action == .none ? 2 : 1, tokenSize: isFullscreen ? 32 : 22
       )
     }
     .padding(16)
@@ -1067,7 +1124,7 @@ struct LiveActivitySmallView: View {
       } else if case let .seal(seal) = model.form {
         ActivitySealView(seal: seal, size: 15)
       } else if case let .queue(queue) = model.form {
-        ActivityMeasureView(measure: .queue(queue.outstanding), font: ActivityType.smallTitle, slot: 34, formSize: 14)
+        ActivityMeasureView(measure: .queue(queue), font: ActivityType.smallTitle, slot: 34, formSize: 14)
       }
     }
     .padding(.horizontal, 10)
