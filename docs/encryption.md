@@ -1041,12 +1041,14 @@ Saved Secret changes retain their own catalog and dependent Profile projection.
 Direct `update-account` encryption-currentness pushes, reconnect, observer gaps
 and fresh authority admission retain their existing owners and semantics.
 Older kind-less wakes remain readable.
-A daemon or session host socket that declares change-row demand receives its
-wake with the rows that wake committed, projected for its own credential exactly
-as `GET /v2/changes` projects them (the same plain row hints and Session access
-witness, by the feed owner at fan-out); it carries no content, key or credential
-material the feed read would not. Between server nodes the delivery event
-carries the unprojected rows (plain hints, never content or keys).
+A daemon or session host socket that declares change-row demand receives the
+matching committed rows, with the same hints and Session access witness as
+`GET /v2/changes`. A fully inspected wake with no matching rows reserves its
+contiguous cursor range for the next matching page without sending a frame.
+An uncovered cursor gap or matching rows beyond an empty first page still
+requires feed recovery. The pushed page contains only facts the credential
+could read from the feed. Between server nodes the delivery event carries the
+unprojected row hints without content or keys.
 
 Ordinary socket loss and resume refreshes (reconnect, foreground, reachable and
 manual) withdraw that settled observation, but do not retire a captured finite

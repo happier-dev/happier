@@ -88,19 +88,25 @@ function shouldSampleEventFanoutPayloadBytes(): boolean {
     return Math.random() < EVENT_FANOUT_PAYLOAD_BYTES_SAMPLE_RATE;
 }
 
-/** A row-demand socket on this node and how to reach it. */
-type AccountChangeRowsRecipient = Readonly<{ socket: Pick<Socket, 'data'>; clientType: unknown; emit: (payload: UpdatePayload) => void }>;
+type AccountChangeRowsRecipient = Readonly<{ socket: Pick<Socket, 'id' | 'data'>; clientType: unknown }>;
+type SendAccountChangeRows = (recipients: readonly AccountChangeRowsRecipient[], payload: UpdatePayload) => void;
+type AccountChangeRowsDemandDelivery = {
+    skipped?: Readonly<{ after: number; through: number }>;
+    sessionCredentialKey?: string;
+};
 
 /** Row-demand sockets that see the same page: equal demand, compatibility and credential facts. */
 type AccountChangeRowsGroup = {
     recipients: AccountChangeRowsRecipient[];
     socket: Pick<Socket, 'data'>;
     compatibility: ReturnType<typeof readAccountStoredContentCompatibilityForSocket>;
+    visibleKindKey: string;
     visibleRows: AccountChangeRowFacts[];
 };
 
 class EventRouter {
     private accountChangeRowsTails = new Map<string, Promise<void>>();
+    private accountChangeRowsDemandDelivery = new WeakMap<object, AccountChangeRowsDemandDelivery>();
     private userConnections = new Map<string, Set<ClientConnection>>();
     private io: SocketRoomEmitter | null = null;
     private serverOwnedRpcForwarder: ServerOwnedRpcForwarder | null = null;
@@ -614,8 +620,9 @@ class EventRouter {
         }
         void this.enqueueAccountChangeRowsDelivery(delivery, async () => [...this.userConnections.get(params.userId) ?? []]
             .filter(connection => connection.socket.data?.accountChangeRows)
-            .map(connection => ({ socket: connection.socket, clientType: connection.connectionType,
-                emit: (payload: UpdatePayload) => { connection.socket.emit('update', payload); } })));
+            .map(connection => ({ socket: connection.socket, clientType: connection.connectionType })), (recipients, payload) => {
+            for (const { socket } of recipients) (socket as Socket).emit('update', payload);
+        });
     }
 
     /** Each receiving node authorizes the wake's rows for its own row-demand sockets. */
@@ -628,9 +635,8 @@ class EventRouter {
         await this.enqueueAccountChangeRowsDelivery(delivery, async () => {
             const sockets = await localIo.in(getAccountChangeRowsSocketRoom(delivery.accountId)).fetchSockets();
             return sockets.filter(socket => socket.data.userId === delivery.accountId && socket.data.accountChangeRows)
-                .map(socket => ({ socket, clientType: socket.data.clientType,
-                    emit: (payload: UpdatePayload) => { localIo.to(socket.id).emit('update', payload); } }));
-        });
+                .map(socket => ({ socket, clientType: socket.data.clientType }));
+        }, (recipients, payload) => localIo.to(recipients.map(({ socket }) => socket.id)).emit('update', payload));
     }
 
     /**
@@ -638,9 +644,9 @@ class EventRouter {
      * so each socket's pages stay contiguous.
      */
     private enqueueAccountChangeRowsDelivery(delivery: AccountChangeRowsDeliveryV1,
-        resolveRecipients: () => Promise<readonly AccountChangeRowsRecipient[]>): Promise<void> {
+        resolveRecipients: () => Promise<readonly AccountChangeRowsRecipient[]>, send: SendAccountChangeRows): Promise<void> {
         const previous = this.accountChangeRowsTails.get(delivery.accountId) ?? Promise.resolve();
-        const tail = previous.then(async () => this.deliverAccountChangeRows(delivery, await resolveRecipients())).catch((error: unknown) => {
+        const tail = previous.then(async () => this.deliverAccountChangeRows(delivery, await resolveRecipients(), send)).catch((error: unknown) => {
             recordEventFanoutDrop({ eventName: "update", reason: "no_matching_connections" });
             log({ module: "websocket", level: "warn", error }, "Account change-row delivery failed");
         });
@@ -654,13 +660,13 @@ class EventRouter {
     /**
      * One wake for this node's row-demand sockets. The Account-wide facts of the rows (queued run ids)
      * are read once per wake, and each distinct credential's Session access once per wake, through
-     * the feed's own owner; sockets sharing a credential share its page. A page covers exactly its
-     * wake, `(fromCursor - 1, toCursor]`, so it never claims rows it does not carry (a wake the socket
-     * was excluded from, a settings-only allocation): a consumer behind it reads that gap. A failed
+     * the feed's own owner; sockets sharing a credential share its page. A page covers its wake and
+     * any contiguous range proven empty for that socket's demand. A consumer still reads any gap
+     * the server couldn't cover (a wake the socket was excluded from, a settings-only allocation). A failed
      * authorization sends the bare wake: the consumer reads the feed, whose own refusal stays the feed's.
      */
     private async deliverAccountChangeRows(
-        delivery: AccountChangeRowsDeliveryV1, recipients: readonly AccountChangeRowsRecipient[],
+        delivery: AccountChangeRowsDeliveryV1, recipients: readonly AccountChangeRowsRecipient[], send: SendAccountChangeRows,
     ): Promise<void> {
         const included: AccountChangeRowsRecipient[] = [];
         // A socket the bare wake skips because that Session's current view reaches it still needs this
@@ -683,8 +689,9 @@ class EventRouter {
         if (included.length === 0) return;
         const payload = delivery.payload as UpdatePayload;
         // A socket covered by the current view needs no bare wake: its consumer would only re-read.
-        const sendBare = (targets: readonly AccountChangeRowsRecipient[]) => {
-            for (const target of targets) if (!coveredByView.has(target)) target.emit(payload);
+        const sendBare = (targets: readonly AccountChangeRowsRecipient[], includesOtherRows = false) => {
+            const eligible = includesOtherRows ? targets : targets.filter(target => !coveredByView.has(target));
+            if (eligible.length > 0) send(eligible, payload);
         };
         if (!delivery.rows) return sendBare(included);
 
@@ -695,18 +702,57 @@ class EventRouter {
                 || (left.entityId < right.entityId ? -1 : left.entityId > right.entityId ? 1 : 0));
         const { rows, full } = cutAccountChangesPage(sorted, ACCOUNT_CHANGES_PAGE_LIMIT_V1, { supportsFull: true });
         const nextCursor = full ? rows[rows.length - 1]!.cursor : delivery.toCursor;
+        const beforeWake = delivery.fromCursor - 1;
 
         const groups = new Map<string, AccountChangeRowsGroup>();
+        const laterRows = full ? sorted.slice(rows.length) : [];
+        const selections = new Map<string, { visibleKindKey: string; visibleRows: AccountChangeRowFacts[]; hasLaterRows: boolean; hasSessions: boolean }>();
+        const afterByRecipient = new Map<AccountChangeRowsRecipient, number>();
+        const requiresCatchUp: AccountChangeRowsRecipient[] = [];
         for (const recipient of included) {
             const compatibility = readAccountStoredContentCompatibilityForSocket(recipient.socket);
-            const { env: _env, ...credential } = readSessionAccessAuthenticationFromSocket(recipient.socket);
-            const kinds = recipient.socket.data.accountChangeRows!.kinds;
-            // Equal facts decide equal pages; a key miss only costs one more read, never a wrong page.
-            const key = JSON.stringify([[...kinds].sort(), compatibility, credential]);
+            const demand = recipient.socket.data.accountChangeRows!;
+            const visibleKinds = new Set<string>(demand.kinds.filter(kind => isAccountChangeRowVisibleToCompatibility({ kind }, compatibility)));
+            const selectionKey = [...visibleKinds].sort().join(',');
+            let selection = selections.get(selectionKey);
+            if (!selection) {
+                const visibleRows = rows.filter(row => visibleKinds.has(row.kind));
+                selection = { visibleRows, visibleKindKey: [...new Set(visibleRows.map(row => row.kind))].sort().join(','),
+                    hasLaterRows: laterRows.some(row => visibleKinds.has(row.kind)),
+                    hasSessions: visibleRows.some(row => row.kind === 'session') };
+                selections.set(selectionKey, selection);
+            }
+            let demandDelivery = this.accountChangeRowsDemandDelivery.get(demand);
+            if (!demandDelivery) this.accountChangeRowsDemandDelivery.set(demand, demandDelivery = {});
+            const skipped = demandDelivery.skipped;
+            const after = skipped?.through === beforeWake ? skipped.after : beforeWake;
+            if (selection.visibleRows.length === 0 && !selection.hasLaterRows) {
+                demandDelivery.skipped = { after, through: delivery.toCursor };
+                continue;
+            }
+            delete demandDelivery.skipped;
+            if (selection.visibleRows.length === 0) {
+                requiresCatchUp.push(recipient);
+                continue;
+            }
+            afterByRecipient.set(recipient, after);
+            const supportsWitness = compatibility.supportsSessionAccessWitnessProtocol;
+            let credentialKey = '';
+            if (supportsWitness && selection.hasSessions) {
+                // Row-demand admission belongs to an unrestricted socket. The
+                // verified credential facts are fixed for that demand's lifetime.
+                if (demandDelivery.sessionCredentialKey === undefined) {
+                    const { env: _env, ...credential } = readSessionAccessAuthenticationFromSocket(recipient.socket);
+                    demandDelivery.sessionCredentialKey = JSON.stringify(credential);
+                }
+                credentialKey = demandDelivery.sessionCredentialKey;
+            }
+            // Only an access-bearing page needs the socket's credential facts in its group key.
+            const key = `${selection.visibleKindKey}:${supportsWitness}:${credentialKey}`;
             const group = groups.get(key);
             if (group) group.recipients.push(recipient);
             else groups.set(key, { recipients: [recipient], compatibility, socket: recipient.socket,
-                visibleRows: rows.filter(row => (kinds as readonly string[]).includes(row.kind) && isAccountChangeRowVisibleToCompatibility(row, compatibility)) });
+                visibleKindKey: selection.visibleKindKey, visibleRows: selection.visibleRows });
         }
         const needsReads = [...groups.values()].some(group => group.visibleRows.some(row => row.kind === 'session'));
         const pages = new Map<AccountChangeRowsGroup, ReturnType<typeof projectAccountChangesPage>>();
@@ -730,17 +776,33 @@ class EventRouter {
             else await project();
         } catch (error) {
             log({ module: "websocket", level: "warn", error }, "Account change-row authorization failed; sending the bare wake");
-            return sendBare(included);
+            requiresCatchUp.push(...[...groups.values()].flatMap(group => group.recipients.filter(target => !coveredByView.has(target))));
+            return sendBare(requiresCatchUp, true);
         }
+        const broadcasts = new Map<string, Readonly<{ payload: UpdatePayload; recipients: AccountChangeRowsRecipient[] }>>();
         for (const [group, page] of pages) {
             if (page.status !== 'ok') {
-                sendBare(group.recipients);
+                requiresCatchUp.push(...group.recipients.filter(target => !coveredByView.has(target)));
                 continue;
             }
-            const pushed: PushedAccountChangesPageV1 = { v: 1, after: delivery.fromCursor - 1, page: page.page };
-            for (const recipient of group.recipients) recipient.emit({ ...payload, body: { ...payload.body, rows: pushed,
-                ...(coveredByView.has(recipient) ? { rowFactsPushedSessionId: viewedSessionId } : {}) } });
+            // Every other field comes from the same committed row set. The
+            // projected witness is the only credential-specific fact in a page.
+            const projectionKey = `${group.visibleKindKey}:${JSON.stringify(page.page.sessionAccessWitness)}`;
+            for (const recipient of group.recipients) {
+                const after = afterByRecipient.get(recipient)!;
+                const covered = coveredByView.has(recipient);
+                const key = `${after}:${covered}:${projectionKey}`;
+                const batch = broadcasts.get(key);
+                if (batch) batch.recipients.push(recipient);
+                else {
+                    const pushed: PushedAccountChangesPageV1 = { v: 1, after, page: page.page };
+                    broadcasts.set(key, { recipients: [recipient], payload: { ...payload, body: { ...payload.body, rows: pushed,
+                        ...(covered ? { rowFactsPushedSessionId: viewedSessionId } : {}) } } });
+                }
+            }
         }
+        sendBare(requiresCatchUp, true);
+        for (const batch of broadcasts.values()) send(batch.recipients, batch.payload);
     }
 
     /**

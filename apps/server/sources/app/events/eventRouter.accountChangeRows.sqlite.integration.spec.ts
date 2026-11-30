@@ -161,17 +161,20 @@ describe('Account wake with per-socket authorized change rows (SQLite)', () => {
         const address = http.address();
         if (!address || typeof address === 'string') throw new Error('Missing test address');
         eventRouter.setIo(io);
-        const open = (machineId: string, evidence: unknown[]) => connect(`http://127.0.0.1:${address.port}`, {
+        const open = (machineId: string, evidence: unknown[], kinds = ['session', 'share', 'account']) => connect(`http://127.0.0.1:${address.port}`, {
             path: '/v1/updates', transports: ['websocket'], reconnection: false,
             auth: { test: { machineId, evidence },
                 accountStoredContentCompatibility: { v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION },
-                accountChangeRows: { v: 1, kinds: ['session', 'share', 'account'] } },
+                accountChangeRows: { v: 1, kinds } },
         });
         // Two sockets share one credential; the third holds another.
         const keyChallenge = [{ kind: 'home_method', methodId: 'key_challenge' }];
         const clients = [open('m1', []), open('m2', []), open('m3', keyChallenge)];
-        const received = new Map<ClientSocket, Wake[]>(clients.map(client => [client, []]));
-        for (const client of clients) client.on('update', (wake: Wake) => received.get(client)!.push(wake));
+        const automationOnly = open('automation', [], ['automation']);
+        const allClients = [...clients, automationOnly];
+        const received = new Map<ClientSocket, Wake[]>(allClients.map(client => [client, []]));
+        for (const client of allClients) client.on('update', (wake: Wake) => received.get(client)!.push(wake));
+        const broadcasts = vi.spyOn(io.of('/').adapter, 'broadcast');
         // The database is the boundary: count the post-commit reads the fan-out issues.
         const counts = { pageReads: 0, floorReads: 0, pendingReads: 0, accessReads: 0 };
         let observing = false;
@@ -185,7 +188,7 @@ describe('Account wake with per-socket authorized change rows (SQLite)', () => {
         } });
         const WAKES = 3;
         try {
-            await Promise.all(clients.map(client => new Promise<void>((resolve, reject) => {
+            await Promise.all(allClients.map(client => new Promise<void>((resolve, reject) => {
                 client.once('joined', () => resolve()); client.once('connect_error', reject);
             })));
             observing = true;
@@ -196,6 +199,15 @@ describe('Account wake with per-socket authorized change rows (SQLite)', () => {
             }
             observing = false;
             expect(counts).toEqual({ pageReads: 0, floorReads: 0, pendingReads: WAKES, accessReads: WAKES * 2 });
+            const rowBroadcasts = broadcasts.mock.calls.filter(([packet]) => {
+                const data = packet.data as ['update', Wake] | undefined;
+                return data?.[0] === 'update' && data[1].body.rows !== undefined;
+            });
+            expect.soft(received.get(automationOnly)).toEqual([]);
+            // All credentials resolve to the same own-Session page. Each wake
+            // encodes one Socket.IO packet for its three recipients.
+            expect.soft(rowBroadcasts).toHaveLength(WAKES);
+            expect.soft(rowBroadcasts.filter(([, options]) => options.rooms.size === 3)).toHaveLength(WAKES);
 
             const seq = (await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq;
             const serverSockets = await io.fetchSockets();
@@ -214,9 +226,21 @@ describe('Account wake with per-socket authorized change rows (SQLite)', () => {
                     else expect(pushed.page.changes).toEqual([expect.objectContaining({ cursor: pushed.page.nextCursor, entityId: session.id })]);
                 }
             }
+            await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'automation', entityId: 'new-automation' }));
+            await vi.waitFor(() => expect(received.get(automationOnly)?.at(-1)?.body.rows?.page.changes).toMatchObject([
+                { entityId: 'new-automation' },
+            ]));
+            const automationSocket = serverSockets.find(socket => socket.id === automationOnly.id)!;
+            const caughtUp = await readAccountChangesPage({ accountId: account.id, after: 0, limit: 200, kinds: ['automation'],
+                compatibility: { ...automationSocket.data.accountStoredContentCompatibility },
+                readAuthentication: () => readSessionAccessAuthenticationFromSocket(automationSocket) });
+            expect.soft(received.get(automationOnly)).toHaveLength(1);
+            expect.soft(received.get(automationOnly)?.at(-1)?.body.rows).toEqual({ after: 0,
+                v: 1, page: caughtUp.status === 'ok' ? caughtUp.page : undefined });
         } finally {
             stop();
-            clients.forEach(client => client.close());
+            broadcasts.mockRestore();
+            allClients.forEach(client => client.close());
             eventRouter.clearIo();
             await io.close();
         }
@@ -287,14 +311,20 @@ describe('Account wake with per-socket authorized change rows (SQLite)', () => {
         const address = http.address();
         if (!address || typeof address === 'string') throw new Error('Missing test address');
         eventRouter.setIo(io);
-        const client = connect(`http://127.0.0.1:${address.port}`, { path: '/v1/updates', transports: ['websocket'], reconnection: false,
+        const open = (kinds: string[]) => connect(`http://127.0.0.1:${address.port}`, { path: '/v1/updates', transports: ['websocket'], reconnection: false,
             auth: { accountStoredContentCompatibility: { v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION },
-                accountChangeRows: { v: 1, kinds: ['account', 'machine'] } } });
+                accountChangeRows: { v: 1, kinds } } });
+        const client = open(['account', 'machine']);
+        const accountOnly = open(['account']);
         const wakes: Wake[] = [];
+        const accountWakes: Wake[] = [];
         client.on('update', (wake: Wake) => { if (wake.body.t === 'account-change') wakes.push(wake); });
+        accountOnly.on('update', (wake: Wake) => { if (wake.body.t === 'account-change') accountWakes.push(wake); });
         const limit = ACCOUNT_CHANGES_PAGE_LIMIT_V1;
         try {
-            await new Promise<void>((resolve, reject) => { client.once('joined', () => resolve()); client.once('connect_error', reject); });
+            await Promise.all([client, accountOnly].map(socket => new Promise<void>((resolve, reject) => {
+                socket.once('joined', () => resolve()); socket.once('connect_error', reject);
+            })));
             // One wake: a page's worth of rows whose last two straddle a quota pair.
             await inTx(async tx => {
                 await markAccountProjectionChanges(tx, 'machine', new Map(Array.from({ length: limit - 1 },
@@ -303,6 +333,10 @@ describe('Account wake with per-socket authorized change rows (SQLite)', () => {
                 await markAccountChanged(tx, { accountId: account.id, ...exact });
             });
             await vi.waitFor(() => expect(wakes).toHaveLength(1));
+            await vi.waitFor(() => expect(accountWakes).toHaveLength(1));
+            // This socket needs only the paired rows beyond the cut. A bare
+            // wake keeps its feed recovery live without encoding an empty page.
+            expect(accountWakes[0]!.body.rows).toBeUndefined();
             const pushed = wakes[0]!.body.rows!;
             expect(pushed.page.changes.map(change => change.entityId)).not.toContain(global.entityId);
             expect(pushed.page).toEqual(expect.objectContaining({ full: true, nextCursor: pushed.page.changes.at(-1)!.cursor }));
@@ -314,6 +348,7 @@ describe('Account wake with per-socket authorized change rows (SQLite)', () => {
                 .toEqual({ status: 'ok', page: pushed.page });
         } finally {
             client.close();
+            accountOnly.close();
             eventRouter.clearIo();
             await io.close();
         }
