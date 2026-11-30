@@ -2521,6 +2521,13 @@ full response from an earlier Home. Machine publications and persisted formats
 are unchanged. The inspected `../0.2` frontier `c598798f151` has no corresponding
 materialization contract.
 
+The complete UI inventory adds the `inventoryFormat=2` query parameter to that
+Accept value. An earlier Home can ignore the parameter and send its existing
+census. Version 2 shares equal materialization facts once in a response and keeps
+each Machine's identity, installation ID, timestamp, row order, and empty
+snapshots. Clients feed the expanded rows through the same snapshot admission.
+The inspected `../0.2` frontier `cf6f0ce686b` has no corresponding read route.
+
 ## Managed provisioner check qualification (unreleased 0.3)
 
 The closed `machines.provisioners.check` V1 input adds optional `selectors`, using

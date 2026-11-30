@@ -65,11 +65,18 @@ describe('cold Plugin Account Availability census', () => {
                 expect(JSON.parse(String(init?.body))).toEqual({});
                 expect(new Headers(init?.headers).get('Accept'))
                     .toBe('application/vnd.happier.plugin-availability-census-v1+json');
+                expect(url.searchParams.get('inventoryFormat')).toBe('2');
                 const requested = url.searchParams.get('includeIntentCensus') === '1';
                 if (!bundled || !requested) return Response.json(materializations);
                 const firstPage = paginated ? { ...intentCensus, nextCursor: accountPlugin,
                     intentReads: intentCensus.intentReads.slice(0, 1) } : intentCensus;
-                return Response.json({ ...materializations, intentCensus: firstPage });
+                const snapshot = materializations.snapshots[0]!;
+                const { serverIdentityId: _server, machineId: _machine, materializationId, observedAt, uiArtifacts, ...row }
+                    = snapshot.materializations[0]!;
+                return Response.json({ ...materializations, intentCensus: firstPage,
+                    snapshots: [{ ...snapshot, materializations: [[0, materializationId, observedAt]] }],
+                    materializationTemplates: [{ ...row, uiArtifactSet: 0 }], uiArtifactSets: [uiArtifacts],
+                });
             }
             expect(path).toBe(intentsPath);
             expect(JSON.parse(String(init?.body))).toEqual({

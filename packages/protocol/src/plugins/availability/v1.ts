@@ -20,7 +20,7 @@ import {
   PluginMachineMaterializationSnapshotV1ReadSchema,
   PluginMachineMaterializationV1LoadSchema,
   PluginReleaseFactsV1LoadSchema,
-  expandPluginMachineUiArtifactSetsV1,
+  expandPluginAccountAvailabilitySnapshotsV1,
 } from './load.js';
 export {
   PluginMachineMaterializationSnapshotV1LoadSchema,
@@ -31,6 +31,8 @@ export {
   isAdmittedPluginMachineUiArtifactSetV1,
   PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
   PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
+  PLUGIN_AVAILABILITY_INVENTORY_FORMAT_QUERY,
+  PLUGIN_AVAILABILITY_SHARED_INVENTORY_FORMAT,
 } from './load.js';
 export {
   PluginPortableReleaseManifestV1Schema,
@@ -700,7 +702,7 @@ export type PluginAccountAvailabilityMaterializationsReadResponseV1 = Readonly<{
  * `encodePluginAccountAvailabilityMaterializationsReadV1`.
  */
 export const PluginAccountAvailabilityMaterializationsReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityMaterializationsReadResponseV1> = lazyZodSchema(() => z.pipe(
-  z.pipe(PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema, z.transform(expandPluginMachineUiArtifactSetsV1)),
+  z.pipe(PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema, z.transform(expandPluginAccountAvailabilitySnapshotsV1)),
   z.strictObject({
     availabilityCursor: MachineMaterializationRevisionSchema,
     snapshots: z.readonly(z.array(PluginMachineMaterializationSnapshotV1ReadSchema)),

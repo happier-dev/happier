@@ -921,6 +921,37 @@ describe('Plugin Account availability v1', () => {
       .toBe(false);
   });
 
+  it('shares repeated census row facts while preserving every Machine installation and observation', () => {
+    const schema = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema;
+    const serverIdentityId = 'srv_availability_fixture';
+    const template = {
+      pluginId: 'com.acme.fixture', version: '1.2.3', sourceClass: 'bundledFirstParty',
+      portableRelease: false, enabled: true, trustState: 'trusted', uiArtifacts: [],
+    } as const;
+    const response = { availabilityCursor: 12, inventoryComplete: true,
+      snapshots: Array.from({ length: 33 }, (_, index) => {
+        const machineId = `machine-${index}`;
+        return { serverIdentityId, machineId, materializations: index === 32 ? [] : [{
+          ...template, serverIdentityId, machineId, materializationId: `installed-${index}`, observedAt: index + 1,
+          enabled: index !== 31,
+        }] };
+      }),
+    };
+    const compact = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, { compactCensus: true });
+    const options = { compactCensus: true, shareSnapshotRows: true };
+    const shared = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, options);
+    expect(shared.materializationTemplates).toHaveLength(2);
+    expect(JSON.stringify(shared).length).toBeLessThan(JSON.stringify(compact).length);
+    expect(schema.parse(shared)).toEqual(schema.parse(compact));
+    const snapshot = response.snapshots[0]!;
+    expect(schema.safeParse({ ...shared, snapshots: [{ ...snapshot,
+      materializations: [[2, 'installed-0', 1]],
+    }] }).success).toBe(false);
+    expect(schema.safeParse({ ...shared, snapshots: [{ ...snapshot,
+      materializations: [[0, 'installed-0', 1], [0, 'installed-0', 2]],
+    }] }).success).toBe(false);
+  });
+
   it('avoids serializing repeated compact slot sets while preserving distinct slot facts', () => {
     const slot = {
       contributionId: 'panel', artifactId: 'panel-ui', tier: 'hostedWeb', platform: 'web',

@@ -5,6 +5,8 @@ import {
     encodePluginAccountAvailabilityMaterializationsReadV1,
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
     PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
+    PLUGIN_AVAILABILITY_INVENTORY_FORMAT_QUERY,
+    PLUGIN_AVAILABILITY_SHARED_INVENTORY_FORMAT,
 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { FastifyReply } from "fastify";
 import { EPHEMERAL_HOSTED_WEB_ASSET_DELIVERY_HEADERS_V1 } from '@happier-dev/protocol/plugins/ui/hostedWebAssetPolicy';
@@ -254,7 +256,10 @@ export function registerPluginAvailabilityRoutes(
         }
     });
 
-    app.post<{ Querystring: { [PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY]?: string } }>(materializationsReadPath, {
+    app.post<{ Querystring: {
+        [PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY]?: string;
+        [PLUGIN_AVAILABILITY_INVENTORY_FORMAT_QUERY]?: string;
+    } }>(materializationsReadPath, {
         preHandler: app.authenticate,
     }, async (request, reply) => {
         try {
@@ -268,6 +273,7 @@ export function registerPluginAvailabilityRoutes(
             const projectionStarted = performance.now();
             let body = encodePluginAccountAvailabilityMaterializationsReadV1(materializations, {
                 compactCensus: request.headers.accept === PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+                shareSnapshotRows: request.query[PLUGIN_AVAILABILITY_INVENTORY_FORMAT_QUERY] === PLUGIN_AVAILABILITY_SHARED_INVENTORY_FORMAT,
                 sha256Hex: identity => hash('sha256', identity),
             });
             record('projection', performance.now() - projectionStarted);

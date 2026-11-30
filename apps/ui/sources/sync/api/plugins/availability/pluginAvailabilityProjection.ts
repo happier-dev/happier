@@ -6,6 +6,8 @@ import {
     PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
     PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
+    PLUGIN_AVAILABILITY_INVENTORY_FORMAT_QUERY,
+    PLUGIN_AVAILABILITY_SHARED_INVENTORY_FORMAT,
     type PluginAccountDeclarationBodyV1,
     type PluginAvailabilityMaterializationsReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
@@ -410,13 +412,12 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             if (!materializations) {
                 const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
                 // An older Home still recognizes the compact Accept type and
-                // can ignore the opt-in while serving the same inventory.
-                const censusPath = knownPluginIds.size === 0
-                    ? `${path}?${PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY}=1`
-                    : path;
+                // can ignore the row-sharing opt-in while serving the same inventory.
+                const query = new URLSearchParams({ [PLUGIN_AVAILABILITY_INVENTORY_FORMAT_QUERY]: PLUGIN_AVAILABILITY_SHARED_INVENTORY_FORMAT });
+                if (knownPluginIds.size === 0) query.set(PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY, '1');
                 const materializationsBody = await postJson(
                     capturedAuthority,
-                    censusPath,
+                    `${path}?${query}`,
                     {},
                     controller.signal,
                     'materializations',

@@ -153,7 +153,8 @@ describe("plugin Availability report transaction contract", () => {
                 expect(compact.statusCode, compact.body).toBe(200);
                 const digest = digestPluginMachineUiArtifactSetV1(uiArtifacts);
                 expect(compact.json().uiArtifactSets).toEqual([digest]);
-                expect(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(compact.json())).toEqual({
+                const compactResult = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(compact.json());
+                expect(compactResult).toEqual({
                     ...result,
                     snapshots: result.snapshots.map(snapshot => ({ ...snapshot,
                         materializations: snapshot.materializations.map(row => ({
@@ -161,6 +162,16 @@ describe("plugin Availability report transaction contract", () => {
                         })),
                     })),
                 });
+
+                const shared = await post(`${path}?inventoryFormat=2`, PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE);
+                expect(shared.statusCode, shared.body).toBe(200);
+                expect(shared.json().materializationTemplates).toHaveLength(1);
+                expect(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(shared.json())).toEqual(compactResult);
+
+                const defaultFormat = await post(`${path}?inventoryFormat=2`);
+                expect(defaultFormat.statusCode, defaultFormat.body).toBe(200);
+                expect(defaultFormat.json()).not.toHaveProperty("materializationTemplates");
+                expect(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(defaultFormat.json())).toEqual(result);
 
                 const combined = await post(`${path}?includeIntentCensus=1`);
                 expect(combined.statusCode, combined.body).toBe(200);

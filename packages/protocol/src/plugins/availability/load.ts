@@ -82,6 +82,8 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 
 export const PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE = 'application/vnd.happier.plugin-availability-census-v1+json';
 export const PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY = 'includeIntentCensus';
+export const PLUGIN_AVAILABILITY_INVENTORY_FORMAT_QUERY = 'inventoryFormat';
+export const PLUGIN_AVAILABILITY_SHARED_INVENTORY_FORMAT = '2';
 
 const artifactSlotIdentityFields = [
   'contributionId', 'artifactId', 'tier', 'platform', 'artifactDigest', 'hostUiApiRange',
@@ -114,10 +116,15 @@ function sameOrderedArtifactSlotIdentities(
   });
 }
 
-/** Transport envelope: `uiArtifactSets` is admitted here; rows are admitted by the decoded schema. */
+const materializationReferenceFields = ['serverIdentityId', 'machineId', 'materializationId', 'observedAt'] as const;
+
+/** Optional transport dictionaries. Expanded rows still cross the canonical snapshot schema. */
 export const PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema = lazyZodSchema(() => z.looseObject({
   snapshots: z.readonly(z.array(z.unknown())),
   uiArtifactSets: z.optional(z.readonly(z.array(z.union([PluginMachineUiArtifactSetV1Schema, PluginUiArtifactDigestV1Schema])))),
+  materializationTemplates: z.optional(z.readonly(z.array(z.record(z.string(), z.unknown()).check(
+    z.refine(template => materializationReferenceFields.every(field => !Object.hasOwn(template, field))),
+  )))),
 }));
 
 /**
@@ -125,15 +132,23 @@ export const PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema =
  * Explicit identities on older rows still pass through the snapshot check.
  * Inline lists are admitted on their own, and invalid indices fail admission.
  */
-export function expandPluginMachineUiArtifactSetsV1(
-  wire: Readonly<{ snapshots: readonly unknown[]; uiArtifactSets?: readonly (readonly PluginMachineUiArtifactV1[] | PluginUiArtifactDigestV1)[] }>,
+export function expandPluginAccountAvailabilitySnapshotsV1(
+  wire: z.infer<typeof PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema>,
 ): Record<string, unknown> {
   const sets = (wire.uiArtifactSets ?? []).map(set => typeof set === 'string' ? set : admitUiArtifactSet(set));
   const emptySlots = admitUiArtifactSet([]);
-  const { uiArtifactSets: _sets, ...fields } = wire;
+  const { uiArtifactSets: _sets, materializationTemplates, ...fields } = wire;
   return { ...fields, snapshots: wire.snapshots.map(snapshot => !isRecord(snapshot) || !Array.isArray(snapshot.materializations) ? snapshot : {
     ...snapshot,
-    materializations: snapshot.materializations.map((row: unknown) => {
+    materializations: snapshot.materializations.map((entry: unknown) => {
+      let row = entry;
+      if (materializationTemplates !== undefined) {
+        if (!Array.isArray(entry) || entry.length !== 3) return null;
+        const [index, materializationId, observedAt]: readonly unknown[] = entry;
+        const template = typeof index === 'number' && Number.isSafeInteger(index) ? materializationTemplates[index] : undefined;
+        if (!template) return null;
+        row = { ...template, materializationId, observedAt };
+      }
       if (!isRecord(row)) return row;
       if ('uiArtifactSet' in row) {
         const { uiArtifactSet, ...materialization } = row;
@@ -153,17 +168,20 @@ export function expandPluginMachineUiArtifactSetsV1(
   }) };
 }
 
-/** Server transport encoding: Machine identity once per snapshot, each artifact list once per response. */
+/** Server transport encoding: Machine identity once per snapshot and shared facts once per response. */
 export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends Readonly<{
   snapshots: readonly Readonly<{ materializations: readonly Readonly<{
     serverIdentityId?: string;
     machineId?: string;
     sourceClass?: PluginMachineMaterializationV1['sourceClass'];
     portableRelease?: boolean;
+    materializationId: string;
+    observedAt: number;
     uiArtifacts: readonly PluginMachineUiArtifactV1[];
   }>[] }>[];
 }>>(response: T, options?: Readonly<{
   compactCensus: boolean;
+  shareSnapshotRows?: boolean;
   sha256Hex?: (identity: string) => string;
 }>): Record<string, unknown> {
   const uiArtifactSets: (readonly PluginMachineUiArtifactV1[] | PluginUiArtifactDigestV1)[] = [];
@@ -172,8 +190,12 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
     slots: readonly PluginMachineUiArtifactV1[];
     index: number;
   }>>();
-  const snapshots = response.snapshots.map(snapshot => ({ ...snapshot, materializations: snapshot.materializations.map(row => {
-    const { serverIdentityId: _serverIdentityId, machineId: _machineId, uiArtifacts, ...materialization } = row;
+  const readArtifactSetIndex = (row: Readonly<{
+    sourceClass?: PluginMachineMaterializationV1['sourceClass'];
+    portableRelease?: boolean;
+    uiArtifacts: readonly PluginMachineUiArtifactV1[];
+  }>) => {
+    const { uiArtifacts } = row;
     const defer = options?.compactCensus === true && row.sourceClass === 'bundledFirstParty'
       && row.portableRelease === false && uiArtifacts.length > 0;
     const firstDigest = defer ? uiArtifacts[0]!.artifactDigest : undefined;
@@ -182,7 +204,7 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
       // must agree before reusing the wire index across Machine reports.
       const recent = recentCompactSetByFirstDigest.get(firstDigest);
       if (recent && sameOrderedArtifactSlotIdentities(uiArtifacts, recent.slots)) {
-        return Object.assign(materialization, { uiArtifactSet: recent.index });
+        return recent.index;
       }
     }
     const identity = defer ? artifactSetIdentity(uiArtifacts) : uiArtifacts.length === 0 ? '[]' : JSON.stringify(uiArtifacts);
@@ -194,7 +216,28 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
       indexByContent.set(key, uiArtifactSet);
     }
     if (firstDigest !== undefined) recentCompactSetByFirstDigest.set(firstDigest, { slots: uiArtifacts, index: uiArtifactSet });
-    return Object.assign(materialization, { uiArtifactSet });
+    return uiArtifactSet;
+  };
+  if (options?.compactCensus && options.shareSnapshotRows) {
+    const materializationTemplates: Record<string, unknown>[] = [];
+    const templateIndexByContent = new Map<string, number>();
+    const snapshots = response.snapshots.map(snapshot => ({ ...snapshot, materializations: snapshot.materializations.map(row => {
+      const { serverIdentityId: _server, machineId: _machine, uiArtifacts: _slots, materializationId, observedAt, ...facts } = row;
+      const template = Object.assign(facts, { uiArtifactSet: readArtifactSetIndex(row) });
+      const key = JSON.stringify(template);
+      let index = templateIndexByContent.get(key);
+      if (index === undefined) {
+        index = materializationTemplates.length;
+        materializationTemplates.push(template);
+        templateIndexByContent.set(key, index);
+      }
+      return [index, materializationId, observedAt];
+    }) }));
+    return { ...response, snapshots, uiArtifactSets, materializationTemplates };
+  }
+  const snapshots = response.snapshots.map(snapshot => ({ ...snapshot, materializations: snapshot.materializations.map(row => {
+    const { serverIdentityId: _server, machineId: _machine, uiArtifacts: _slots, ...materialization } = row;
+    return Object.assign(materialization, { uiArtifactSet: readArtifactSetIndex(row) });
   }) }));
   return { ...response, snapshots, uiArtifactSets };
 }
