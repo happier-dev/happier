@@ -212,6 +212,7 @@ export const DAEMON_PROJECTION_SECTION_FRAME_BYTES = 48 * 1024;
 /** The current immutable build cannot serve a previously advertised section. */
 export const DAEMON_PROJECTION_SECTION_STALE_CODE = 'plugin_projection_section_stale';
 const sectionDigest = () => z.string().check(z.regex(/^[a-f0-9]{64}$/u));
+const INCLUDED_BODIES_FIELD_BYTES = utf8ToBytes(',"bodies":[]').length;
 export const DaemonProjectionDeferredSectionsResponseSchema = lazyZodSchema(() => z.object({
   protocolVersion: z.literal(1), deferredSections: z.literal(true), projectionDigest: sectionDigest(),
   /** Section index frames travel as their raw index text, not wrapped in a JSON array. */
@@ -226,6 +227,8 @@ export const DaemonProjectionDeferredSectionsResponseSchema = lazyZodSchema(() =
    * sections. Absent from older daemons: a Session then reads whole sections.
    */
   sessionPluginIds: z.optional(z.array(z.string())),
+  /** Whole digest-addressed bodies for the caller's exact initial demand. */
+  bodies: z.optional(z.array(z.object({ digest: sectionDigest(), body: z.readonly(z.array(z.string())) }))),
 }));
 export type DaemonProjectionDeferredSectionsResponse = z.infer<typeof DaemonProjectionDeferredSectionsResponseSchema>;
 export const DaemonProjectionSectionBodyResponseSchema = lazyZodSchema(() => z.object({
@@ -253,6 +256,7 @@ export function buildDeferredDaemonProjectionSections(
   };
   const sections: Record<string, string> = {};
   const bindingSections: Record<string, string> = {};
+  const indexes = new Map<string, DaemonContributionRegistryProjectionSectionsResponse>();
   const add = (id: string, fields: Record<string, unknown>) => {
     const { values, parts, ...layout } = frameProjectionFields(fields, hash,
       (digest, spans, text) => addBody(digest, spans, text, false), options.bindingOverlay === true);
@@ -270,6 +274,7 @@ export function buildDeferredDaemonProjectionSections(
     // Preserve the original key order for legacy readers and their held digests.
     const { protocolVersion, sectioned, ...rest } = layout;
     const index = { protocolVersion, sectioned, ...(!options.bindingOverlay && values ? { values } : {}), ...rest, parts: indexParts };
+    indexes.set(id, index);
     const body = [JSON.stringify(index)];
     const text = JSON.stringify(body);
     const digest = digestSectionText(text, hash);
@@ -309,7 +314,43 @@ export function buildDeferredDaemonProjectionSections(
     sessionPluginIds: sessionFacingPluginIds(response),
     ...(Object.keys(bindingSections).length ? { bindingSections } : {}),
   };
-  return { manifest, read(digest: string, offset: number, includeDigests: readonly string[] = []) {
+  const manifestBytes = utf8ToBytes(JSON.stringify(manifest)).length;
+  const packBodies = (digests: Iterable<string>, baseBytes: number, excluded?: string) => {
+    const included: NonNullable<DaemonProjectionDeferredSectionsResponse['bodies']> = [];
+    let bytes = 0;
+    const seen = new Set<string>();
+    for (const digest of digests) {
+      if (digest === excluded || seen.has(digest)) continue;
+      seen.add(digest);
+      const body = bodies.get(digest);
+      if (!body) continue;
+      const nextBytes = bytes + body.peerByteLength + (included.length ? 1 : 0);
+      if (baseBytes + INCLUDED_BODIES_FIELD_BYTES + nextBytes > DAEMON_PROJECTION_SECTION_FRAME_BYTES) continue;
+      included.push({ digest, body: body.spans });
+      bytes = nextBytes;
+    }
+    return { included, bytes: included.length ? INCLUDED_BODIES_FIELD_BYTES + bytes : 0 };
+  };
+  return { manifest, describe(requested?: readonly string[]): DaemonProjectionDeferredSectionsResponse {
+    if (requested === undefined || manifestBytes + INCLUDED_BODIES_FIELD_BYTES >= DAEMON_PROJECTION_SECTION_FRAME_BYTES) return manifest;
+    const demand = groupDaemonProjectionSectionDemand(demandedDaemonProjectionSections(manifest, requested));
+    const digests: string[] = [];
+    // Put demanded indexes and bindings first so any remaining pages can
+    // hydrate directly from their addresses.
+    for (const section of demand.keys()) {
+      digests.push(sections[section]!);
+      const binding = bindingSections[section];
+      if (binding) digests.push(binding);
+    }
+    for (const [section, plugins] of demand) {
+      const index = indexes.get(section)!;
+      for (const part of index.parts) {
+        if (typeof part !== 'string' && isDaemonProjectionSectionPartDemanded(index, part, plugins)) digests.push(part.digest);
+      }
+    }
+    const { included } = packBodies(digests, manifestBytes);
+    return included.length ? { ...manifest, bodies: included } : manifest;
+  }, read(digest: string, offset: number, includeDigests: readonly string[] = []) {
     const body = bodies.get(digest);
     if (!body) return null;
     // An index frame travels as its raw index text; its digest still covers the one-span array.
@@ -322,26 +363,10 @@ export function buildDeferredDaemonProjectionSections(
     const carrierEnd = text.length - offset <= DAEMON_PROJECTION_SECTION_FRAME_BYTES
       && utf8ToBytes(JSON.stringify(reply(text.length))).length <= DAEMON_PROJECTION_SECTION_FRAME_BYTES
       ? text.length : offset + 1;
-    const included: { digest: string; body: readonly string[] }[] = [];
-    let includedPeerBytes = 0;
-    const bodiesFieldBytes = utf8ToBytes(',"bodies":[]').length;
-    const carrierByteLength = utf8ToBytes(JSON.stringify(reply(carrierEnd))).length;
-    const seen = new Set([digest]);
-    for (const digest of includeDigests) {
-      if (seen.has(digest)) continue;
-      seen.add(digest);
-      const body = bodies.get(digest);
-      if (!body) continue;
-      // Whole peers take space before the carrier fills the remaining frame.
-      // Otherwise a multi-page carrier crowds out every packable peer and
-      // turns one shared demand into a singleton read for each declaration.
-      if (carrierByteLength + bodiesFieldBytes + includedPeerBytes + body.peerByteLength + included.length <= DAEMON_PROJECTION_SECTION_FRAME_BYTES) {
-        included.push({ digest, body: body.spans });
-        includedPeerBytes += body.peerByteLength;
-      }
-    }
+    // Whole peers take space before a multi-page carrier fills the frame.
+    const { included, bytes: includedBodiesBytes } = packBodies(
+      includeDigests, utf8ToBytes(JSON.stringify(reply(carrierEnd))).length, digest);
     const framedReply = (end: number) => included.length ? { ...reply(end), bodies: included } : reply(end);
-    const includedBodiesBytes = included.length ? bodiesFieldBytes + includedPeerBytes + included.length - 1 : 0;
     let low = offset + 1;
     let high = Math.min(text.length, offset + DAEMON_PROJECTION_SECTION_FRAME_BYTES);
     while (low <= high) {
@@ -408,7 +433,7 @@ export function demandedDaemonProjectionSections(manifest: DaemonProjectionDefer
   return [...new Set(['base', 'installedPackagesById',
     ...(demand.includes('searchProviders') ? ['searchProviders'] : []), ...demand])].filter(id => {
     const { section, pluginId } = parsePluginSectionId(id);
-    return section in manifest.sections && (pluginId === null || !whole.has(section));
+    return Object.hasOwn(manifest.sections, section) && (pluginId === null || !whole.has(section));
   });
 }
 
@@ -448,6 +473,31 @@ export function readDaemonProjectionSectionPartPlugin(
 /** The section a (possibly plugin-sliced) demand id reads, and the plugin it selects. */
 export function readDaemonProjectionSectionDemand(id: string): Readonly<{ section: string; pluginId: string | null }> {
   return parsePluginSectionId(id);
+}
+
+/** Whole sections and selected plugin slices share one demand classification. */
+export function groupDaemonProjectionSectionDemand(ids: readonly string[]): ReadonlyMap<string, ReadonlySet<string> | null> {
+  const bySection = new Map<string, Set<string> | null>();
+  for (const id of ids) {
+    const { section, pluginId } = parsePluginSectionId(id);
+    if (pluginId === null) bySection.set(section, null);
+    else {
+      const plugins = bySection.get(section);
+      if (plugins) plugins.add(pluginId);
+      else if (plugins === undefined) bySection.set(section, new Set([pluginId]));
+    }
+  }
+  return bySection;
+}
+
+export function isDaemonProjectionSectionPartDemanded(
+  index: DaemonContributionRegistryProjectionSectionsResponse,
+  part: DaemonContributionRegistryProjectionSection,
+  plugins?: ReadonlySet<string> | null,
+): boolean {
+  if (!plugins || part.plugin === undefined) return true;
+  const plugin = readDaemonProjectionSectionPartPlugin(index, part);
+  return plugin !== undefined && plugins.has(plugin);
 }
 
 const DaemonProjectionSectionBindingsSchema = lazyZodSchema(() => z.strictObject({
@@ -505,8 +555,7 @@ export function reassembleDaemonProjectionSections(
       continue;
     }
     run ??= [];
-    const plugin = readDaemonProjectionSectionPartPlugin(response, part);
-    if (pluginIds && part.plugin !== undefined && (plugin === undefined || !pluginIds.has(plugin))) continue;
+    if (!isDaemonProjectionSectionPartDemanded(response, part, pluginIds)) continue;
     const body = held.get(part.digest);
     if (!body || body.length !== part.values.length + 1) return null;
     const assembled: string[] = [];

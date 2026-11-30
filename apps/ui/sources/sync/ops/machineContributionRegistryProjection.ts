@@ -402,6 +402,12 @@ export async function machineContributionRegistryProjectionDescribe(
                 signal,
                 readAdmission: projectionReadAdmission(scope, request),
             });
+            // Existing section bytes and in-flight pages can serve later reads by digest.
+            const invokeDescribe = (request: typeof payload) => invoke(request.deferredSections === true && opts?.sections !== undefined
+                && opts.sections.length > 0 && !opts.deferredProjection && !opts.sectionBodies?.size
+                && !opts.sectionCache?.bodies.size && !opts.sectionCache?.pendingReads.size
+                ? { ...request, sectionDemand: [...opts.sections] }
+                : request);
             const hydrate = async (manifest: DaemonProjectionDeferredSectionsResponse) => {
                 // Parallel carrier reads belong to this hydration, including
                 // its failure. A retired batch must not retain sibling reads
@@ -448,7 +454,7 @@ export async function machineContributionRegistryProjectionDescribe(
                         // without advancing registry generation. Re-establish once
                         // through current authority, without a held conditional digest.
                         const { knownProjectionDigest: _known, ...freshRequest } = payload;
-                        const fresh = DaemonProjectionDeferredSectionsResponseSchema.safeParse(await invoke(freshRequest));
+                        const fresh = DaemonProjectionDeferredSectionsResponseSchema.safeParse(await invokeDescribe(freshRequest));
                         if (!fresh.success) throw new InvalidDaemonProjectionSection('manifest-admission');
                         manifest = fresh.data;
                         return { supported: true, ...await hydrate(manifest) };
@@ -465,7 +471,7 @@ export async function machineContributionRegistryProjectionDescribe(
             if (opts?.reuseManifest && opts.deferredProjection) {
                 return await hydrateResult(opts.deferredProjection.manifest);
             }
-            const response = await invoke(payload);
+            const response = await invokeDescribe(payload);
             if (isRpcMethodNotFoundResult(response)) {
                 return { supported: false, reason: 'not-supported' };
             }

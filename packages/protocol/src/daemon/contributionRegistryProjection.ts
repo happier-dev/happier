@@ -374,6 +374,8 @@ export const DaemonContributionRegistryProjectionDescribeRequestSchema = lazyZod
     deferredSections: z.optional(z.literal(true)),
     /** Offer a reader that can reattach the selected Machine's binding values. */
     sectionBindingOverlay: z.optional(z.literal(true)),
+    /** Demand for whole bodies that can fit beside the first digest manifest. */
+    sectionDemand: z.optional(z.array(z.string())),
     /** Only used after a matching daemon advertised its digest manifest. */
     sectionRead: z.optional(z.strictObject({ digest: z.string().check(z.regex(/^[a-f0-9]{64}$/u)),
       offset: z.number().check(z.int(), z.minimum(0)),
@@ -392,8 +394,11 @@ export const DaemonContributionRegistryProjectionDescribeRequestSchema = lazyZod
       context.addIssue({ code: 'custom', path: ['knownProjectionDigest'], message: 'A projection digest requires full discovery' });
     }
     if ((value.selection !== undefined && value.deferredSections !== undefined)
-      || (value.sectionRead !== undefined && value.deferredSections !== true)) {
+      || ((value.sectionRead !== undefined || value.sectionDemand !== undefined) && value.deferredSections !== true)) {
       context.addIssue({ code: 'custom', message: 'Section reads require negotiated full discovery' });
+    }
+    if (value.sectionDemand !== undefined && value.sectionRead !== undefined) {
+      context.addIssue({ code: 'custom', message: 'Section demand belongs to the initial Describe' });
     }
   })),
 ]));
@@ -3426,6 +3431,7 @@ export { DaemonContributionRegistryProjectionSectionsResponseSchema,
   DaemonProjectionSectionBodyResponseSchema, buildDeferredDaemonProjectionSections, demandedDaemonProjectionSections, daemonProjectionSectionsCover,
   DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS, DAEMON_PROJECTION_SESSION_PLUGINS, daemonProjectionPluginSectionId,
   readDaemonProjectionSectionPlugins, readDaemonProjectionSectionDemand, readDaemonProjectionSectionPartPlugin,
+  groupDaemonProjectionSectionDemand, isDaemonProjectionSectionPartDemanded,
   type DaemonProjectionDeferredSectionsResponse,
   computeDaemonProjectionSectionDigest, computeDaemonProjectionSectionDigestAsync, reassembleDaemonProjectionSections,
   applyDaemonProjectionSectionBindings,

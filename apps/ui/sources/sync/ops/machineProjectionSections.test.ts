@@ -418,9 +418,12 @@ describe('section digest verification', () => {
         } finally { hashing.scramble = false; }
     });
 
-    it.each(['carrier', 'included'] as const)('still fails closed on a tampered %s body', async target => {
+    it.each(['carrier', 'included', 'initial'] as const)('still fails closed on a tampered %s body', async target => {
         const built = snapshot(3);
-        const rejection = readDeferredProjection({ manifest: built.manifest, sections: ['installedPackagesById'], held: new Map(),
+        const initial = built.describe(['installedPackagesById']);
+        const manifest = target === 'initial' ? { ...initial, bodies: initial.bodies!.map((entry, index) =>
+            index === 0 ? { ...entry, body: [...entry.body, 'tampered'] } : entry) } : built.manifest;
+        const rejection = readDeferredProjection({ manifest, sections: ['installedPackagesById'], held: new Map(),
             read: async (digest, offset, peers) => {
                 // Read as the consumer does: through the canonical reply schema (bodies are optional).
                 const page = DaemonProjectionSectionBodyResponseSchema.parse(built.read(digest, offset, peers));

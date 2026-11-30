@@ -1949,7 +1949,7 @@ async function describeProjection(
                 return body;
             }
             if (request.knownProjectionDigest !== build.response.projectionDigest) {
-                return sections.manifest;
+                return sections.describe(request.sectionDemand);
             }
         }
         if (request.selection === undefined && request.knownProjectionDigest !== undefined

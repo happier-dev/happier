@@ -544,15 +544,18 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(describes - beforeReopen).toBe(0);
     });
 
-    it('shares one cold Browse inventory read for 512 unrelated contributions and reopens without Describe', async () => {
+    it.each(['current', 'legacy'] as const)('reads the cold agent catalogue without unrelated contributions (%s daemon)', async (daemon) => {
         const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
         const { DAEMON_AGENT_CATALOG_SECTIONS } = await import('./agentCatalogSections');
         const account = createAccountLifetime('account-a');
         onTestFinished(() => account.retire());
+        const pluginId = `happier.fixture-${daemon}`;
         const snapshot = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
             protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
                 ...daemonProjection(7),
                 agentsById: { codex: { id: 'codex', title: 'Codex' } },
+                installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Fixture', version: '0.0.0',
+                    enabled: true, source: { kind: 'development', locator: '/qa/fixture' } } },
                 resourcesById: Object.fromEntries(Array.from({ length: 512 }, (_, index) => [
                     `acme.review/unused-${index}`,
                     { id: `unused-${index}`, pluginId: 'acme.review', resourceKind: 'config', scope: 'global', contentType: 'application/json' },
@@ -560,14 +563,18 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             },
         }));
         const manifestReady = createDeferred<void>();
-        const reads: Array<Readonly<{ sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }>> = [];
+        const reads: Array<Readonly<{ sectionDemand?: readonly string[];
+            sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }>> = [];
         network.setRpcAckResponder(async call => {
             if (call.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) throw new Error('Unexpected RPC');
             const request = call.payload as (typeof reads)[number];
             reads.push(request);
             if (!request.sectionRead) {
                 await manifestReady.promise;
-                return { ok: true, result: snapshot.manifest };
+                const result = daemon === 'current' && request.sectionDemand
+                    ? snapshot.describe(request.sectionDemand) : snapshot.manifest;
+                expect(JSON.stringify(result)).not.toContain('unused-0');
+                return { ok: true, result };
             }
             const { digest, offset, includeDigests } = request.sectionRead;
             return { ok: true, result: snapshot.read(digest, offset, includeDigests) };
@@ -579,14 +586,13 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             await vi.waitFor(() => expect(reads).toHaveLength(1));
             manifestReady.resolve();
             const [answer, shared] = await Promise.all([first, concurrent]);
-            expect(answer).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { agentsById: { codex: { title: 'Codex' } } } } });
+            expect(answer).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: {
+                agentsById: { codex: { title: 'Codex' } },
+                installedPackagesById: { [pluginId]: { enabled: true, version: '0.0.0' } },
+            } } });
             expect(shared).toBe(answer);
-            // One manifest, one packed section-index frame, one packed body
-            // frame. Digest-addressed indexes disclose the bodies to request;
-            // both phases retain the existing wire-frame size boundary.
-            console.info('BROWSE_INVENTORY_COST', JSON.stringify({ contributions: 512, describes: reads.length,
-                manifests: reads.filter(read => !read.sectionRead).length }));
-            expect.soft(reads).toHaveLength(3);
+            expect.soft(reads).toHaveLength(daemon === 'current' ? 1 : 3);
+            expect.soft(reads[0]?.sectionDemand).toEqual(DAEMON_AGENT_CATALOG_SECTIONS);
             const digests = reads.flatMap(read => read.sectionRead
                 ? [read.sectionRead.digest, ...read.sectionRead.includeDigests ?? []] : []);
             expect.soft(digests).not.toContain(snapshot.manifest.sections.resourcesById);
@@ -1241,8 +1247,9 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         const { createResolvedContributionRegistry } = await import(new URL('../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry.ts', import.meta.url).href);
         const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
         const rpc = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain', logger: () => {} });
+        const generation = encoding === 'bad-page' ? 8 : 7;
         registerDaemonContributionRegistryProjectionHandler(rpc, {
-            resolveRegistry: async () => createResolvedContributionRegistry({}), resolveGeneration: async () => 7,
+            resolveRegistry: async () => createResolvedContributionRegistry({}), resolveGeneration: async () => generation,
             resolveInstalledPackages: async () => [], resolveServerFeaturesSnapshot: () => undefined,
         });
         const frames: unknown[] = [];
@@ -1251,6 +1258,8 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         network.setRpcAckResponder(async request => {
             const payload = { ...request.payload as Record<string, unknown> };
             requests.push({ ...payload });
+            // Exercise a daemon that returns the index on a follow-up page.
+            if (encoding === 'bad-page') delete payload.sectionDemand;
             let reply = await rpc.invokeLocal(request.method, payload);
             if (corrupt && encoding === 'unsupported-version' && reply && typeof reply === 'object' && 'deferredSections' in reply) {
                 reply = { ...reply, sectionFrameVersion: 3 };
@@ -1279,7 +1288,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             // demand reads current frames without old ones poisoning admission.
             corrupt = false;
             expect(await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', ...params, reuseFreshReady: false }))
-                .toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation: 7 } } });
+                .toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation } } });
             account.retire();
             return;
         }
@@ -1428,7 +1437,9 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         const { tmpdir } = await import('node:os');
         const { join } = await import('node:path');
         const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
-        const account = createAccountLifetime('account-a');
+        const accountId = provisioner ? 'account-provisioner' : 'account-a';
+        await network.setAccount('https://server-1', accountId);
+        const account = createAccountLifetime(accountId);
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'projection-sections-loader-'));
         const runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes: getResolvedContributionRegistry(), generation: 1,
             resolveServerFeaturesSnapshot: () => undefined,
@@ -1471,7 +1482,8 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
                 reply = await rpc.invokeLocal(request.method, request.payload);
                 const manifest = DaemonProjectionDeferredSectionsResponseSchema.safeParse(reply);
                 if (manifest.success && !sectionSnapshots.has(request.targetId)) {
-                    const { deferredSections: _deferred, knownProjectionDigest: _known, ...fullRequest } = payload;
+                    const { deferredSections: _deferred, knownProjectionDigest: _known,
+                        sectionDemand: _demand, ...fullRequest } = payload;
                     const raw = await rpc.invokeLocal(request.method, fullRequest);
                     const full = DaemonContributionRegistryProjectionDescribeResponseSchema.parse(raw);
                     completeSnapshots.set(request.targetId, full);
@@ -1482,7 +1494,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
                     // order because digest-addressed bytes are not a reserialization.
                     const snapshot = buildDeferredDaemonProjectionSections({
                         ...(raw as typeof full), projectionDigest: full.projectionDigest,
-                    });
+                    }, { bindingOverlay: payload.sectionBindingOverlay === true });
                     if (Object.entries(snapshot.manifest.sections).some(([id, digest]) => manifest.data.sections[id] !== digest)) {
                         throw new Error('Captured section bytes differ from the real Machine manifest');
                     }
@@ -1490,8 +1502,10 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
                 }
             }
             const page = DaemonProjectionSectionBodyResponseSchema.safeParse(reply);
+            const initial = DaemonProjectionDeferredSectionsResponseSchema.safeParse(reply);
             replies.push({ target: request.targetId, payload: request.payload, bytes: new TextEncoder().encode(JSON.stringify(reply)).length,
-                transferred: page.success ? [...(page.data.offset === 0 ? [page.data.digest] : []), ...(page.data.bodies ?? []).map(body => body.digest)] : [],
+                transferred: page.success ? [...(page.data.offset === 0 ? [page.data.digest] : []), ...(page.data.bodies ?? []).map(body => body.digest)]
+                    : initial.success ? (initial.data.bodies ?? []).map(body => body.digest) : [],
                 knownDigest: Boolean(request.payload && typeof request.payload === 'object' && 'knownProjectionDigest' in request.payload) });
             return { ok: true, result: reply };
         });
@@ -1533,9 +1547,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(Object.keys(firstPaint.inputs.pluginUiProjection.reactNativeBundlesById).length).toBeGreaterThan(0);
         const actionDigest = firstPaint.deferredProjection?.manifest.sections.actionsById;
         expect(actionDigest).toBeTruthy();
-        const sectionReads = () => replies.flatMap(reply => reply.payload && typeof reply.payload === 'object' && 'sectionRead' in reply.payload
-            ? [reply.payload.sectionRead as Readonly<{ digest: string; offset: number }>] : []);
-        expect(sectionReads().some(read => read.digest === actionDigest)).toBe(provisioner);
+        expect(replies.some(reply => reply.transferred.includes(actionDigest!))).toBe(provisioner);
         const beforeUse = replies.length;
         const repeatedPaint = await loadDaemonMergedProjectionCacheEntry({ ...firstPaintRequest, reuseFreshReady: true });
         expect(repeatedPaint?.kind).toBe('ready');
@@ -1543,7 +1555,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         const actionRequest = { ...firstPaintRequest, sections: ['actionsById'], reuseFreshReady: true };
         const actions = await loadDaemonMergedProjectionCacheEntry(actionRequest);
         expect(actions?.kind === 'ready' && Object.keys(actions.inputs.pluginProjectionV2?.actionsById ?? {}).length).toBeGreaterThan(0);
-        expect(sectionReads().filter(read => read.digest === actionDigest && read.offset === 0)).toHaveLength(1);
+        expect(replies.filter(reply => reply.transferred.includes(actionDigest!))).toHaveLength(1);
         const afterUse = replies.length;
         await loadDaemonMergedProjectionCacheEntry(actionRequest);
         expect(replies).toHaveLength(afterUse);

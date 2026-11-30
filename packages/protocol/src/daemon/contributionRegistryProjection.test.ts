@@ -254,8 +254,14 @@ describe('daemon contribution registry projection (wire)', () => {
       return spans;
     };
     const framed = DaemonContributionRegistryProjectionSectionsResponseSchema.parse(JSON.parse(fetch(indexDigest, true)[0]!));
+    const initial = built.describe(['installedPackagesById']);
+    expect(new TextEncoder().encode(JSON.stringify(initial)).length).toBeLessThanOrEqual(DAEMON_PROJECTION_SECTION_FRAME_BYTES);
+    const seeded = new Map(initial.bodies?.map(body => [body.digest, body.body]));
+    expect(seeded.get(indexDigest)).toEqual(fetch(indexDigest, true));
+    const partDigests = framed.parts.flatMap(part => typeof part === 'string' ? [] : [part.digest]);
+    expect(partDigests.filter(digest => seeded.has(digest))).toHaveLength(1);
     const packed = DaemonProjectionSectionBodyResponseSchema.parse(built.read(indexDigest, 0,
-      framed.parts.flatMap(part => typeof part === 'string' ? [] : [part.digest])));
+      partDigests));
     expect(new TextEncoder().encode(JSON.stringify(packed)).length).toBeLessThanOrEqual(DAEMON_PROJECTION_SECTION_FRAME_BYTES);
     expect(packed.bodies).toHaveLength(1);
     expect(packed.bodies?.[0]?.body.join('')).toContain('acme.two');

@@ -1,7 +1,8 @@
 import { DaemonContributionRegistryProjectionSectionsResponseSchema, reassembleDaemonProjectionSections,
     applyDaemonProjectionSectionBindings,
     DaemonProjectionSectionBodyResponseSchema, computeDaemonProjectionSectionDigestAsync, demandedDaemonProjectionSections,
-    DAEMON_PROJECTION_SECTION_STALE_CODE, DAEMON_PROJECTION_SECTION_FRAME_BYTES, readDaemonProjectionSectionDemand, readDaemonProjectionSectionPartPlugin,
+    DAEMON_PROJECTION_SECTION_STALE_CODE, DAEMON_PROJECTION_SECTION_FRAME_BYTES,
+    groupDaemonProjectionSectionDemand, isDaemonProjectionSectionPartDemanded,
     type DaemonProjectionDeferredSectionsResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { digest as platformDigest } from '@/platform/digest';
 import { parseDaemonContributionRegistryProjectionDescribeResponse } from '@/sync/api/daemon/daemonContributionRegistryProjectionProtocol';
@@ -230,16 +231,21 @@ export async function readDeferredProjection(params: Readonly<{
     const projection: Record<string, unknown> = { installedPackagesById: {}, agentsById: {}, actionsById: {},
         resourcesById: {}, settingsById: {}, familiesById: {} };
     const response: Record<string, unknown> = { projection };
+    const { bodies: initialBodies, ...digestManifest } = params.manifest;
+    if (initialBodies?.length) {
+        const digests = await Promise.all(initialBodies.map(({ body }) => computeSectionDigest(body)));
+        if (initialBodies.some(({ digest }, index) => digest !== digests[index])) throw new InvalidDaemonProjectionSection('section-digest');
+        params.signal?.throwIfAborted();
+        for (const { digest, body } of initialBodies) {
+            bodies.set(digest, body);
+            fetched.set(digest, body);
+            params.shared?.bodies.set(digest, body);
+        }
+    }
     const loadedSections = demandedDaemonProjectionSections(params.manifest, params.sections);
     // A plugin-sliced demand reads its section's index once and only the
     // selected plugins' bodies; a whole-section demand reads every body.
-    const pluginsBySection = new Map<string, Set<string> | null>();
-    for (const id of loadedSections) {
-        const { section, pluginId } = readDaemonProjectionSectionDemand(id);
-        const selected = pluginsBySection.get(section);
-        if (pluginId === null) pluginsBySection.set(section, null);
-        else if (selected !== null) pluginsBySection.set(section, new Set([...(selected ?? []), pluginId]));
-    }
+    const pluginsBySection = groupDaemonProjectionSectionDemand(loadedSections);
     const indexSections = [...pluginsBySection.keys()];
     const indexDigests = indexSections.flatMap(section => {
         const binding = params.manifest.bindingSections?.[section];
@@ -269,10 +275,8 @@ export async function readDeferredProjection(params: Readonly<{
     // Indexes disclose the body demand. Gather across every selected section
     // before awaiting a body so the existing wire-frame owner can include peers.
     const digests = [...new Set([...frames].flatMap(([section, frame]) => frame.parts.flatMap(part => {
-        if (typeof part === 'string') return [];
-        const plugins = pluginsBySection.get(section);
-        const plugin = readDaemonProjectionSectionPartPlugin(frame, part);
-        return !plugins || part.plugin === undefined || (plugin !== undefined && plugins.has(plugin)) ? [part.digest] : [];
+        return typeof part !== 'string' && isDaemonProjectionSectionPartDemanded(frame, part, pluginsBySection.get(section))
+            ? [part.digest] : [];
     })))];
     if (params.store) await restore(digests);
     await Promise.all(digests.map(digest => body(digest,
@@ -318,5 +322,7 @@ export async function readDeferredProjection(params: Readonly<{
     if (params.store && fetched.size) {
         void params.store.retain({ projectionDigest: params.manifest.projectionDigest, used: [...bodies.keys()], fetched });
     }
-    return { ...parsed, sectionBodies: bodies, deferredProjection: { manifest: params.manifest, loadedSections } };
+    return { ...parsed, sectionBodies: bodies, deferredProjection: {
+        manifest: initialBodies === undefined ? params.manifest : digestManifest, loadedSections,
+    } };
 }

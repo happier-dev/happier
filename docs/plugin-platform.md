@@ -6195,6 +6195,12 @@ for its demanded sections, verifies the digests, and reconstructs the original
 projection before admission. The base still carries the answering Machine's
 projection witness, generation and diagnostics.
 
+An initial deferred Describe can carry the caller's explicit `sectionDemand`.
+The daemon packs complete bodies from those sections beside the manifest within
+the existing frame budget. The client verifies them by digest and reads any
+remaining pages by address. The manifest still advertises the full set of
+addresses so later consumers can expand coverage through the same authority.
+
 A section digest is the lowercase hex SHA-256 of the body's JSON span array
 encoded as UTF-8; the protocol owns that encoding. The daemon hashes with
 Node's `node:crypto`; the app verifies with the platform digest owner

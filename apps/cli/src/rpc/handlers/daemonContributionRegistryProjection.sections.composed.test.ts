@@ -3,6 +3,7 @@ import {
     DaemonProjectionDeferredSectionsResponseSchema,
     DaemonProjectionSectionBodyResponseSchema,
     DaemonContributionRegistryProjectionSectionsResponseSchema, reassembleDaemonProjectionSections,
+    DAEMON_PROJECTION_SECTION_FRAME_BYTES, computeDaemonProjectionSectionDigest,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -95,6 +96,16 @@ it('advertises exact Search Action bodies in the narrow Search section', async (
         invalidateDaemonContributionRegistryProjectionCache();
         const current = DaemonProjectionDeferredSectionsResponseSchema.parse(await read());
         expect(current.sections.searchProviders).toBeDefined();
+        const seeded = DaemonProjectionDeferredSectionsResponseSchema.parse(await read({ sectionDemand: ['searchProviders'] }));
+        // The first packet holds the declared body graph for Search, while
+        // preserving the original digests and later expansion to full Actions.
+        expect(seeded.projectionDigest).toBe(current.projectionDigest);
+        const digests = (seeded.bodies ?? []).map(body => body.digest);
+        expect(digests).toContain(current.sections.searchProviders);
+        expect(digests).not.toContain(current.sections.actionsById);
+        expect(seeded.bodies?.every(body => computeDaemonProjectionSectionDigest(body.body) === body.digest)).toBe(true);
+        expect(Buffer.byteLength(JSON.stringify(seeded))).toBeLessThanOrEqual(DAEMON_PROJECTION_SECTION_FRAME_BYTES);
+        expect(JSON.stringify(seeded.bodies)).not.toContain('unrelated');
         const indexPage = DaemonProjectionSectionBodyResponseSchema.parse(await read({ sectionRead: { digest: current.sections.searchProviders!, offset: 0 } }));
         expect(indexPage.nextOffset).toBeNull();
         const index = DaemonContributionRegistryProjectionSectionsResponseSchema.parse(JSON.parse(indexPage.chunk));

@@ -14615,6 +14615,14 @@ sections. Hydrating additional sections may reuse an already current manifest
 only when the caller explicitly permits fresh-cache reuse; an explicitly fresh
 read still asks current daemon authority first.
 
+A client with explicit section demand can send `sectionDemand` on its initial
+deferred Describe. The daemon can include complete bodies from that demand with
+the manifest when they fit the existing frame budget. The app verifies these
+bodies by digest and pages any remainder through the same reader. The wire
+epoch and section frame version stay at 1 and 2 respectively. Older daemons
+ignore the optional offer and return their usual manifest or full response.
+Older clients omit the offer and receive the existing response.
+
 ### Action operation observation epochs (development)
 
 The admitted Action owner can supply an optional `subjectLabel` in its
