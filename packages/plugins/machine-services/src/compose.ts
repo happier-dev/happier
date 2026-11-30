@@ -54,13 +54,8 @@ async function engine(context: PluginInvocationContext, options?: PluginCancella
     } catch { return null; }
 }
 
-async function containers(context: PluginInvocationContext, options?: PluginCancellationOptions,
-    project?: string): Promise<readonly Container[] | null> {
-    const listed = await command(['ps', '--all', '--no-trunc', '--filter',
-        `label=com.docker.compose.project${project === undefined ? '' : `=${project}`}`,
-        '--filter', 'label=com.docker.compose.oneoff=False', '--format', '{{.ID}}'], context, options);
-    if (!listed.complete) return null;
-    const ids = listed.stdout.trim() ? listed.stdout.trim().split(/\r?\n/u) : [];
+async function inspectContainers(ids: readonly string[], context: PluginInvocationContext,
+    options?: PluginCancellationOptions, project?: string): Promise<readonly Container[] | null> {
     const selectedIds = new Set(ids);
     if (ids.some(id => !/^[a-f0-9]{64}$/u.test(id)) || selectedIds.size !== ids.length) return null;
     if (!ids.length) return [];
@@ -91,6 +86,16 @@ async function containers(context: PluginInvocationContext, options?: PluginCanc
     } catch { return null; }
 }
 
+async function containers(context: PluginInvocationContext, options?: PluginCancellationOptions,
+    project?: string): Promise<readonly Container[] | null> {
+    const listed = await command(['ps', '--all', '--no-trunc', '--filter',
+        `label=com.docker.compose.project${project === undefined ? '' : `=${project}`}`,
+        '--filter', 'label=com.docker.compose.oneoff=False', '--format', '{{.ID}}'], context, options);
+    if (!listed.complete) return null;
+    const ids = listed.stdout.trim() ? listed.stdout.trim().split(/\r?\n/u) : [];
+    return inspectContainers(ids, context, options, project);
+}
+
 function composeServices(rows: readonly Container[]): string[] {
     return [...new Set(rows.map(row => row.service))].sort();
 }
@@ -110,8 +115,9 @@ function observation(rows: readonly Container[], projectLevel = true): ManagedSe
 async function current(instance: ManagedServiceNativeInstanceV1, context: PluginInvocationContext,
     options?: PluginCancellationOptions): Promise<readonly Container[] | null> {
     const selected = selection(instance);
-    if (!selected || await engine(context, options) !== selected.engineId) return null;
-    const rows = await containers(context, options, selected.project);
+    if (!selected) return null;
+    const [engineId, rows] = await Promise.all([engine(context, options), containers(context, options, selected.project)]);
+    if (engineId !== selected.engineId) return null;
     return rows && selected.service ? rows.filter(row => row.service === selected.service) : rows;
 }
 
@@ -120,15 +126,18 @@ async function control(verb: 'start' | 'stop' | 'restart', instance: ManagedServ
     if (!context) return { kind: 'unavailable', code: 'native_adapter_invocation_unavailable' };
     let issued = false;
     try {
+        const selected = selection(instance);
         const rows = await current(instance, context, options);
-        if (!rows?.length) return { kind: 'unavailable', code: 'compose_service_unavailable' };
+        if (!selected || !rows?.length) return { kind: 'unavailable', code: 'compose_service_unavailable' };
         // Control only existing members. Exec retains the admitted service's
         // cancellation and process settlement; no Compose launcher runs here.
+        const ids = rows.map(row => row.id).sort();
         issued = true;
-        const result = await command([verb, ...rows.map(row => row.id).sort()], context, options);
+        const result = await command([verb, ...ids], context, options);
         if (!result.successful) return { kind: 'failed', code: 'compose_native_unavailable' };
-        const observed = await current(instance, context, options);
-        return observed ? observation(observed, !selection(instance)?.service) : unknown;
+        const inspected = await inspectContainers(ids, context, options, selected.project);
+        const observed = inspected && selected.service ? inspected.filter(row => row.service === selected.service) : inspected;
+        return observed ? observation(observed, !selected.service) : unknown;
     } catch (error) {
         const cause = failure(error, options);
         // After dispatch, an unavailable Docker read cannot establish that Stop was refused.
@@ -154,16 +163,13 @@ async function logs(instance: ManagedServiceNativeInstanceV1, request: ManagedSe
         const sourceRevision = JSON.stringify(rows.map(row => row.id).sort());
         if (request.cursor && request.cursor.sourceRevision !== sourceRevision) return unavailable({ kind: 'source-changed', sourceRevision });
         if (request.kind === 'watch') return followLogs(rows, sourceRevision, request, context);
-        const parts: string[] = [];
-        let truncated = false;
-        for (const row of rows) {
+        const fetched = await Promise.all(rows.map(row =>
             // Match the native codec's on-demand diagnostic window. The host's
             // byte budget also bounds the genuine Exec output at its owner.
-            const result = await command(['logs', '--tail', String(request.maxBytes), row.id], context, request, request.maxBytes);
-            if (!result.successful) return { kind: 'unavailable', reason: 'unavailable' };
-            parts.push(result.stdout + result.stderr);
-            truncated ||= result.truncated;
-        }
+            command(['logs', '--tail', String(request.maxBytes), row.id], context, request, request.maxBytes)));
+        if (fetched.some(result => !result.successful)) return { kind: 'unavailable', reason: 'unavailable' };
+        const parts = fetched.map(result => result.stdout + result.stderr);
+        const truncated = fetched.some(result => result.truncated);
         const bytes = new TextEncoder().encode(parts.join('\n'));
         return { kind: 'page', page: { sourceRevision,
             text: new TextDecoder('utf-8').decode(bytes.subarray(0, request.maxBytes), { stream: true }),
@@ -230,9 +236,8 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
     async discover(_machine, options, context) {
         if (!context) return { kind: 'unavailable', code: 'native_adapter_invocation_unavailable' };
         try {
-            const engineId = await engine(context, options);
+            const [engineId, rows] = await Promise.all([engine(context, options), containers(context, options)]);
             if (!engineId) return { kind: 'unavailable', code: 'compose_engine_unavailable' };
-            const rows = await containers(context, options);
             if (!rows) return { kind: 'unavailable', code: 'compose_discovery_unavailable' };
             const projects = new Map<string, Container[]>();
             for (const row of rows) {

@@ -49,19 +49,8 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                 syncSubscriptions?.();
             }
             const { due, failures, pendingChecks } = state;
-            const retained = await storage.get(key, { signal: context.signal });
-            const parsed = retained && !('deleted' in retained) ? cursorStoredSchema.parse(retained.value) : undefined;
             const savedSource = { sourceInstanceId: definition.sourceInstanceId, subject: source.subject };
-            const previous: Cursor = { ...(parsed?.basis === basis ? parsed : { basis, checks: [] }), source: savedSource };
-            const sourceChanged = !parsed?.source || createCanonicalJsonSigningInput(parsed.source) !== createCanonicalJsonSigningInput(savedSource);
-            let version: number | 'absent' = retained?.version ?? 'absent';
             const time = now();
-            const offeredChecks = new Map(previous.checks.map(value => [value.checkId, value]));
-            const transitions = new Map((previous.transitions ?? []).map(value => [value.checkId, value]));
-            const pending = [...(previous.pending ?? [])];
-            const replaying = pending.length > 0;
-            let baselineChanged = false;
-            let transitionsChanged = false;
             const selected = source.checks.filter(check => {
                 const deadline = due.get(check.checkId);
                 return pendingChecks.has(check.checkId) || deadline === undefined || deadline !== null && deadline <= time;
@@ -72,82 +61,132 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             const results = selected.length ? await context.services.healthChecks.read({
                 sourceInstanceId: definition.sourceInstanceId, checkIds: selected.map(check => check.checkId),
             }, { signal: context.signal }) : [];
-            // Current results settle independently of transition admission and alert thresholds.
-            const currentChecks = new Map((previous.current?.checks ?? []).map(value => [value.checkId, value]));
-            for (const observation of results) currentChecks.set(observation.checkId,
-                retainHealthResult(currentChecks.get(observation.checkId), observation.checkId, observation.result));
-            const current = healthResultProjectionSchema.parse({ v: 1,
-                members: definitions.map(member => ({ automationId: member.automationId, triggerId: member.triggerId,
-                    triggerRevision: member.triggerRevision, sourceSelectorId: member.sourceSelectorId })),
-                checks: source.checks.flatMap(check => currentChecks.has(check.checkId) ? [currentChecks.get(check.checkId)!] : []),
-            });
-            const currentChanged = current.checks.length > 0 && (!previous.current
-                || healthResultProjectionIdentity(previous.current) !== healthResultProjectionIdentity(current));
-            let retainedCurrent = currentChanged ? current : previous.current;
-            if (currentChanged || sourceChanged && current.checks.length > 0) {
-                const checkpoint = fitHealthResultCheckpoint({ ...previous, current });
-                const written = await storage.set(key, checkpoint, { expectedVersion: version, signal: context.signal });
-                retainedCurrent = checkpoint.current;
-                version = written.version;
-            }
-            for (const check of selected) {
-                const identity = check.checkId;
-                const observation = results.find(value => value.checkId === check.checkId);
-                // Named heartbeat liveness reuses this due loop: null before
-                // the first ping; one true age deadline; person-chosen period
-                // observations until D5 settles, then null until a receipt or
-                // adoption/reconnect hint. No heartbeat means no extra idle work.
-                due.set(identity, observation?.nextEligibleAt === undefined ? time + check.periodMs : observation.nextEligibleAt);
-                const result = observation?.result;
-                if (!result) throw new PluginError({ code: 'health_check_result_unavailable', message: 'The saved check did not return a result' });
-                if (isMonitorCheck(check)) {
-                    due.set(identity, null);
-                    // The shared runner parks this drain until pending admission settles.
-                    if (replaying) pendingChecks.add(identity);
-                    const identityOfResult = createCanonicalJsonSigningInput(result);
-                    if (state.monitorResults.get(identity) === identityOfResult) continue;
-                    state.monitorResults.set(identity, identityOfResult);
+            const commit = async (useCached: boolean) => {
+                let parsed: Cursor | undefined;
+                let version: number | 'absent';
+                if (useCached && state!.stored) {
+                    parsed = state!.stored.value;
+                    version = state!.stored.version;
+                } else {
+                    const retained = await storage.get(key, { signal: context.signal });
+                    parsed = retained && !('deleted' in retained) ? cursorStoredSchema.parse(retained.value) : undefined;
+                    version = retained?.version ?? 'absent';
                 }
-                if (result.status === 'unknown') { failures.delete(identity); continue; }
-                if (result.status !== 'up') {
-                    const count = (failures.get(identity) ?? 0) + 1;
-                    failures.set(identity, count);
-                    if (count < check.consecutiveFailuresBeforeAlerting) continue;
-                    if (!replaying && check.kind.localId === 'heartbeat') due.set(identity, null);
-                } else failures.delete(identity);
-                const offered = offeredChecks.get(identity);
-                const latest = transitions.get(identity);
-                const priorStatus = latest?.result.status ?? offered?.status;
-                // Down and degraded are the same failed condition. A change
-                // between them does not recover or open another failure.
-                if (priorStatus && (priorStatus === 'up') === (result.status === 'up')) continue;
-                const ordinal = (latest?.ordinal ?? offered?.ordinal ?? 0) + 1;
-                if (!priorStatus && result.status === 'up') {
-                    offeredChecks.set(identity, { checkId: identity, status: result.status, ordinal });
-                    baselineChanged = true;
-                    continue;
+                const previous: Cursor = { ...(parsed?.basis === basis ? parsed : { basis, checks: [] }), source: savedSource };
+                const sourceChanged = version === 'absent' || !parsed?.source
+                    || createCanonicalJsonSigningInput(parsed.source) !== createCanonicalJsonSigningInput(savedSource);
+                const offeredChecks = new Map(previous.checks.map(value => [value.checkId, value]));
+                const transitions = new Map((previous.transitions ?? []).map(value => [value.checkId, value]));
+                const pending = [...(previous.pending ?? [])];
+                const replaying = pending.length > 0;
+                let baselineChanged = false;
+                let transitionsChanged = false;
+                // Current results settle independently of transition admission and alert thresholds.
+                const currentChecks = new Map((previous.current?.checks ?? []).map(value => [value.checkId, value]));
+                for (const observation of results) currentChecks.set(observation.checkId,
+                    retainHealthResult(currentChecks.get(observation.checkId), observation.checkId, observation.result));
+                const current = healthResultProjectionSchema.parse({ v: 1,
+                    members: definitions.map(member => ({ automationId: member.automationId, triggerId: member.triggerId,
+                        triggerRevision: member.triggerRevision, sourceSelectorId: member.sourceSelectorId })),
+                    checks: source.checks.flatMap(check => currentChecks.has(check.checkId) ? [currentChecks.get(check.checkId)!] : []),
+                });
+                const currentChanged = current.checks.length > 0 && (!previous.current
+                    || healthResultProjectionIdentity(previous.current) !== healthResultProjectionIdentity(current));
+                const shouldPersistCurrent = currentChanged || sourceChanged && current.checks.length > 0;
+                const retainedCurrent = shouldPersistCurrent ? current : previous.current;
+                const nextDue = new Map(due);
+                const nextFailures = new Map(failures);
+                const nextMonitorResults = new Map(state!.monitorResults);
+                const deferredMonitorChecks: string[] = [];
+                for (const check of selected) {
+                    const identity = check.checkId;
+                    const observation = results.find(value => value.checkId === check.checkId);
+                    // Named heartbeat liveness reuses this due loop: null before
+                    // the first ping; one true age deadline; person-chosen period
+                    // observations until D5 settles, then null until a receipt or
+                    // adoption/reconnect hint. No heartbeat means no extra idle work.
+                    nextDue.set(identity, observation?.nextEligibleAt === undefined ? time + check.periodMs : observation.nextEligibleAt);
+                    const result = observation?.result;
+                    if (!result) {
+                        if (shouldPersistCurrent) {
+                            const checkpoint = fitHealthResultCheckpoint({ ...previous, current });
+                            state!.stored = undefined;
+                            const written = await storage.set(key, checkpoint, { expectedVersion: version, signal: context.signal });
+                            state!.stored = { version: written.version, value: checkpoint };
+                        }
+                        due.clear(); for (const [k, v] of nextDue) due.set(k, v);
+                        throw new PluginError({ code: 'health_check_result_unavailable', message: 'The saved check did not return a result' });
+                    }
+                    if (isMonitorCheck(check)) {
+                        nextDue.set(identity, null);
+                        // The shared runner parks this drain until pending admission settles.
+                        if (replaying) deferredMonitorChecks.push(identity);
+                        const identityOfResult = createCanonicalJsonSigningInput(result);
+                        if (nextMonitorResults.get(identity) === identityOfResult) continue;
+                        nextMonitorResults.set(identity, identityOfResult);
+                    }
+                    if (result.status === 'unknown') { nextFailures.delete(identity); continue; }
+                    if (result.status !== 'up') {
+                        const count = (nextFailures.get(identity) ?? 0) + 1;
+                        nextFailures.set(identity, count);
+                        if (count < check.consecutiveFailuresBeforeAlerting) continue;
+                        if (!replaying && check.kind.localId === 'heartbeat') nextDue.set(identity, null);
+                    } else nextFailures.delete(identity);
+                    const offered = offeredChecks.get(identity);
+                    const latest = transitions.get(identity);
+                    const priorStatus = latest?.result.status ?? offered?.status;
+                    // Down and degraded are the same failed condition. A change
+                    // between them does not recover or open another failure.
+                    if (priorStatus && (priorStatus === 'up') === (result.status === 'up')) continue;
+                    const ordinal = (latest?.ordinal ?? offered?.ordinal ?? 0) + 1;
+                    if (!priorStatus && result.status === 'up') {
+                        offeredChecks.set(identity, { checkId: identity, status: result.status, ordinal });
+                        baselineChanged = true;
+                        continue;
+                    }
+                    transitions.set(identity, { checkId: identity, ordinal, result, receivedAt: time });
+                    transitionsChanged = true;
                 }
-                transitions.set(identity, { checkId: identity, ordinal, result, receivedAt: time });
-                transitionsChanged = true;
-            }
-            // Saved listeners read the latest transition even while the native
-            // admission still owns an older occurrence. Once it acknowledges,
-            // offer any newer retained transition to the native listener.
-            if (!replaying) {
-                for (const value of transitions.values()) {
-                    const status = value.result.status;
-                    if (status === 'unknown' || (offeredChecks.get(value.checkId)?.ordinal ?? 0) >= value.ordinal) continue;
-                    offeredChecks.set(value.checkId, { checkId: value.checkId, status, ordinal: value.ordinal });
-                    pending.push(value);
+                // Saved listeners read the latest transition even while the native
+                // admission still owns an older occurrence. Once it acknowledges,
+                // offer any newer retained transition to the native listener.
+                if (!replaying) {
+                    for (const value of transitions.values()) {
+                        const status = value.result.status;
+                        if (status === 'unknown' || (offeredChecks.get(value.checkId)?.ordinal ?? 0) >= value.ordinal) continue;
+                        offeredChecks.set(value.checkId, { checkId: value.checkId, status, ordinal: value.ordinal });
+                        pending.push(value);
+                    }
+                }
+                let cursor: Cursor = { ...previous, checks: [...offeredChecks.values()], transitions: [...transitions.values()],
+                    ...(pending.length ? { pending } : {}), ...(retainedCurrent ? { current: retainedCurrent } : {}) };
+                const shouldPersistTransitions = transitionsChanged || (!replaying && pending.length) || (replaying && baselineChanged);
+                if (shouldPersistCurrent || shouldPersistTransitions) {
+                    cursor = fitHealthResultCheckpoint(cursor);
+                    state!.stored = undefined;
+                    const written = await storage.set(key, cursor, { expectedVersion: version, signal: context.signal });
+                    version = written.version;
+                }
+                due.clear(); for (const [k, v] of nextDue) due.set(k, v);
+                failures.clear(); for (const [k, v] of nextFailures) failures.set(k, v);
+                state!.monitorResults.clear(); for (const [k, v] of nextMonitorResults) state!.monitorResults.set(k, v);
+                for (const v of deferredMonitorChecks) pendingChecks.add(v);
+                state!.stored = { version, value: cursor };
+                return { cursor, version, pending, replaying, baselineChanged };
+            };
+            const hadCached = Boolean(state.stored);
+            let settled: Awaited<ReturnType<typeof commit>>;
+            try {
+                settled = await commit(true);
+            } catch (error) {
+                state.stored = undefined;
+                if (hadCached && isPluginError(error) && error.code === 'plugin_account_kv_conflict') {
+                    settled = await commit(false);
+                } else {
+                    throw error;
                 }
             }
-            let cursor: Cursor = { ...previous, checks: [...offeredChecks.values()], transitions: [...transitions.values()],
-                ...(pending.length ? { pending } : {}), ...(retainedCurrent ? { current: retainedCurrent } : {}) };
-            if (transitionsChanged || (!replaying && pending.length) || (replaying && baselineChanged)) {
-                cursor = fitHealthResultCheckpoint(cursor);
-                const written = await storage.set(key, cursor, { expectedVersion: version, signal: context.signal });
-                version = written.version;
-            }
+            const { cursor, version, pending, replaying, baselineChanged } = settled;
             const observations = pending.flatMap(value => {
                 const localId = value.result.status === 'up' ? HEALTH_CHECK_RECOVERED_EVENT : HEALTH_CHECK_FAILED_EVENT;
                 // The incumbent health-status enrollment remains readable. All
@@ -166,7 +205,6 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             });
             const deadlines = source.checks.map(check => due.has(check.checkId) ? due.get(check.checkId) : time + check.periodMs)
                 .filter((value): value is number => typeof value === 'number');
-            state.stored = { version, value: cursor };
             return { observations, complete: true,
                 nextEligibleAt: pendingChecks.size ? time : deadlines.length ? Math.min(...deadlines) : null,
                 ...(baselineChanged || pending.length ? { checkpoint: { key, expectedVersion: version, value: cursor } } : {}),
@@ -179,6 +217,7 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             const stored = state?.basis === checkpoint.value.basis ? state.stored : undefined;
             const { pending: _pending, ...acknowledged } = stored?.value ?? checkpoint.value;
             const value = fitHealthResultCheckpoint(acknowledged);
+            if (state) state.stored = undefined;
             const written = await requireAccountStorage(context, { code: 'health_check_storage_unavailable', message: 'Health status storage is unavailable' }).kv.set(checkpoint.key, value,
                 { expectedVersion: stored?.version ?? checkpoint.expectedVersion, signal: context.signal });
             if (state && stored) state.stored = { version: written.version, value };

@@ -41,13 +41,21 @@ async function pages(input: CloudflareRoleInput<DeploymentTargetDomainInputV1>, 
   const path = `${root}/domains/${encodeURIComponent(input.domain.hostname)}`;
   let project: unknown;
   let value: unknown;
+  let valueResult: PromiseSettledResult<unknown> | undefined;
   if (operation === 'read' || operation === 'verify') {
-    [project, value] = await Promise.all([native(context, input, root), native(context, input, path)]);
+    let projectResult: PromiseSettledResult<unknown>;
+    [projectResult, valueResult] = await Promise.allSettled([native(context, input, root), native(context, input, path)]);
+    if (projectResult.status === 'rejected') throw projectResult.reason;
+    project = projectResult.value;
   } else {
     project = await native(context, input, root);
   }
   if (!isObject(project) || project.id !== input.providerIdentity.providerResourceId || project.name !== projectName
     || typeof project.subdomain !== 'string' || !project.subdomain) refuse('provider_response_invalid');
+  if (valueResult) {
+    if (valueResult.status === 'rejected') throw valueResult.reason;
+    value = valueResult.value;
+  }
   if (operation === 'remove') {
     await settleDeploymentTargetDomainRemovalV1({
       remove: () => native(context, input, path, ['write', 'DELETE']),

@@ -444,18 +444,21 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             : { checkId: item.check.checkId, result: await (item.check.kind.localId === 'http'
                                 ? readHttpHealthCheckV1 : readCertificateHealthCheckV1)(item.value, context) }));
                         signal.throwIfAborted();
-                        for (let index = 0; index < admitted.length; index++) {
-                            signal.throwIfAborted();
-                            const item = admitted[index]!;
-                            if (item.kind !== 'domain') continue;
-                            await input.onDomainResult?.({ sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision,
-                                caller, occurrenceId: seed.occurrenceId, check: item.check,
-                                checkId: item.check.checkId,
-                                kind: item.check.kind.localId as 'http' | 'certificate', subject,
-                                environment: environment.environment, targetLink: item.current.targetLink,
-                                domain: item.current.domain, observer, result: results[index]!.result,
-                                tlsKind: item.current.content.tls?.kind, signal });
+                        if (input.onDomainResult) {
+                            const onDomainResult = input.onDomainResult;
+                            await Promise.all(admitted.flatMap((item, index) => {
+                                if (item.kind !== 'domain') return [];
+                                signal.throwIfAborted();
+                                return [onDomainResult({ sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision,
+                                    caller, occurrenceId: seed.occurrenceId, check: item.check,
+                                    checkId: item.check.checkId,
+                                    kind: item.check.kind.localId as 'http' | 'certificate', subject,
+                                    environment: environment.environment, targetLink: item.current.targetLink,
+                                    domain: item.current.domain, observer, result: results[index]!.result,
+                                    tlsKind: item.current.content.tls?.kind, signal })];
+                            }));
                         }
+                        signal.throwIfAborted();
                         return results;
                     }
                     const admittedActions = bindAdmittedActions();
@@ -479,12 +482,19 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     const context = { signal, http: services.http, now: input.now ?? Date.now };
                     const results = await Promise.all(admitted.map(check => check.kind === 'contributed'
                         ? readContributed(check.check, admittedActions) : readSavedEndpointCheck(check, context, readHeartbeat)));
-                    for (const observation of results) {
-                        await input.onServiceResult?.({ serverId: input.serverId, sourceInstanceId: request.sourceInstanceId,
-                            caller, occurrenceId: seed.occurrenceId, subject, generation: detail.service.generation,
-                            check: checks.find(check => check.checkId === observation.checkId)!, result: observation.result,
-                            retirementSignal: seed.retirementSignal });
+                    signal.throwIfAborted();
+                    if (input.onServiceResult) {
+                        const onServiceResult = input.onServiceResult;
+                        const checksById = new Map(checks.map(check => [check.checkId, check]));
+                        await Promise.all(results.map(observation => {
+                            signal.throwIfAborted();
+                            return onServiceResult({ serverId: input.serverId, sourceInstanceId: request.sourceInstanceId,
+                                caller, occurrenceId: seed.occurrenceId, subject, generation: detail.service.generation,
+                                check: checksById.get(observation.checkId)!, result: observation.result,
+                                retirementSignal: seed.retirementSignal });
+                        }));
                     }
+                    signal.throwIfAborted();
                     return results;
                 },
             });

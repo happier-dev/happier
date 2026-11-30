@@ -93,14 +93,34 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                         installationId: input.installationId, service: input.service, kind: 'runtime', logs });
                 });
             }
-            const environment = await host.readEnvironmentMetadata({ environmentId: input.environmentId, context });
-            const link = environment.targetLinks.find(item => item.id === input.targetLinkId);
-            if (environment.environment.id !== input.environmentId || !environment.environment.capabilities.read) return failure('action_forbidden');
-            if (!link) return failure('target_mismatch');
-            if (link.targetKind !== 'ownServer') return failure('unsupported_action');
-            const receipt = await host.readReceipt({ environmentId: input.environmentId, deploymentId: input.deploymentId, context });
-            if (receipt.deployment.id !== input.deploymentId
-                || receipt.deployment.environmentId !== input.environmentId || receipt.deployment.targetLinkId !== link.id) return failure('target_mismatch');
+            // Health reads project only the receipt header and live native service
+            // facts, so they do not need to open or decrypt the receipt artifact body.
+            let environmentHeader: DeploymentEnvironmentDetailV1['environment'];
+            let link: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'];
+            let deploymentHeader: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readReceipt']>>['deployment'];
+            let receipt: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readReceipt']>> | undefined;
+            if (actionId === 'deployments.health.read') {
+                const headers = await host.readRetentionHeaders({ environmentId: input.environmentId,
+                    deploymentId: input.deploymentId, targetLinkId: input.targetLinkId, context });
+                if (headers.environment.id !== input.environmentId || !headers.environment.capabilities.read) return failure('action_forbidden');
+                if (headers.link.id !== input.targetLinkId) return failure('target_mismatch');
+                if (headers.link.targetKind !== 'ownServer') return failure('unsupported_action');
+                environmentHeader = headers.environment;
+                link = headers.link;
+                deploymentHeader = headers.deployment;
+            } else {
+                const environment = await host.readEnvironmentMetadata({ environmentId: input.environmentId, context });
+                const foundLink = environment.targetLinks.find(item => item.id === input.targetLinkId);
+                if (environment.environment.id !== input.environmentId || !environment.environment.capabilities.read) return failure('action_forbidden');
+                if (!foundLink) return failure('target_mismatch');
+                if (foundLink.targetKind !== 'ownServer') return failure('unsupported_action');
+                receipt = await host.readReceipt({ environmentId: input.environmentId, deploymentId: input.deploymentId, context });
+                environmentHeader = environment.environment;
+                link = foundLink;
+                deploymentHeader = receipt.deployment;
+            }
+            if (deploymentHeader.id !== input.deploymentId
+                || deploymentHeader.environmentId !== input.environmentId || deploymentHeader.targetLinkId !== link.id) return failure('target_mismatch');
             // This finite page spends the Home admission above. The next page
             // admits again; completion retains only local cancellation/custody.
             const assertReadCurrent = async () => {
@@ -111,7 +131,7 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
             const placement = { environmentId: input.environmentId, deploymentId: input.deploymentId, targetLinkId: input.targetLinkId,
                 machineId: input.machineId, installationId: input.installationId };
             if (!('service' in input)) {
-                if (actionId !== 'deployments.logs.read' || !('kind' in input) || input.kind !== 'build') return failure('invalid_parameters');
+                if (actionId !== 'deployments.logs.read' || !('kind' in input) || input.kind !== 'build' || !receipt) return failure('invalid_parameters');
                 const nativeIdentity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
                     serverId: host.serverId, environmentId: input.environmentId });
                 const logs = await readOwnServerDeploymentStageLogs({ deploymentRoot: nativeIdentity.deploymentRoot,
@@ -159,13 +179,13 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                 return DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, ...target,
                     freshness: current ? 'current' : 'unavailable', observedAtMs: current ? observedAtMs : null,
                     native: current ? native : null, health,
-                    evidence: [{ source: 'receipt', observedAtMs: null, revision: String(receipt.deployment.revision) },
+                    evidence: [{ source: 'receipt', observedAtMs: null, revision: String(deploymentHeader.revision) },
                         ...(current ? [{ source: 'native', observedAtMs }] : [])] });
             }
-            if (!('expectedRevision' in input)) return failure('invalid_parameters');
+            if (!('expectedRevision' in input) || !receipt) return failure('invalid_parameters');
             const differingFields: Field[] = [];
             const missingFields: Field[] = [];
-            if (environment.environment.revision !== input.expectedRevision) differingFields.push('environmentRevision');
+            if (environmentHeader.revision !== input.expectedRevision) differingFields.push('environmentRevision');
             if (handle.deploymentId !== input.deploymentId || link.activeDeploymentId !== input.deploymentId) differingFields.push('activeDeployment');
             const basis = receipt.content.ownServer?.approvedInputBasis;
             if (!basis) missingFields.push('composeDigest', 'materializationReceipt', 'ownerLabels');
@@ -193,7 +213,7 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                     || row.imageConfigDigest && expectedImages.length && !expectedImages.some(image => image.configDigest === row.imageConfigDigest))) differingFields.push('configDigest');
             }
             await assertDisclosureCurrent();
-            return DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, ...target, revision: environment.environment.revision,
+            return DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, ...target, revision: environmentHeader.revision,
                 freshness, observedAtMs, status: differingFields.length ? 'drifted' : missingFields.length ? 'unknown' : 'in_sync',
                 differingFields, missingFields });
         } catch (error) {

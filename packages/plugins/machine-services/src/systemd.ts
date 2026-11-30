@@ -108,16 +108,20 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
         const candidates: Array<{ instance: ManagedServiceNativeInstanceV1; name: string; observation: ManagedServiceNativeObservationV1 }> = [];
         const failures: PluginProjectNativeFailureV1[] = [];
         // One finite query per native manager, only on explicit discovery demand.
-        for (const scope of ['user', 'system'] as const) {
-            let result: Awaited<ReturnType<typeof command>>;
-            try {
-                result = await command(scope, ['list-units', '--type=service', '--all', '--plain', '--no-legend', '--no-pager'], options, context);
-            } catch (error) {
-                if (isPluginError(error) && error.code === 'plugin_exec_system_tool_unavailable') {
-                    return { kind: 'unavailable', code: 'systemd_tool_unavailable' };
-                }
-                throw error;
+        const scopes = ['user', 'system'] as const;
+        let results: Awaited<ReturnType<typeof command>>[];
+        try {
+            results = await Promise.all(scopes.map(scope =>
+                command(scope, ['list-units', '--type=service', '--all', '--plain', '--no-legend', '--no-pager'], options, context)));
+        } catch (error) {
+            if (isPluginError(error) && error.code === 'plugin_exec_system_tool_unavailable') {
+                return { kind: 'unavailable', code: 'systemd_tool_unavailable' };
             }
+            throw error;
+        }
+        for (let index = 0; index < scopes.length; index++) {
+            const scope = scopes[index]!;
+            const result = results[index]!;
             if (!result.successful) { failures.push({ kind: 'unavailable', code: `systemd_${scope}_discovery_unavailable` }); continue; }
             const lines = result.output.split(/\r?\n/u);
             if (result.truncated) {

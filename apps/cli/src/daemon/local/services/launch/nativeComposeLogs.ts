@@ -70,11 +70,23 @@ export async function readNativeComposeLogsForHost(input: NativeComposeLogSource
     const redaction = temporaryRedaction ?? input.redactionLease!;
     try {
         for (const [index, id] of input.containerIds.entries()) {
-            if (index) append(Buffer.from('\n'));
-            // Docker selects lines, whose lengths are unbounded. Only this
-            // byte projection retains output; the process result buffers none.
+            if (used >= bytes.byteLength) {
+                truncated = true;
+                break;
+            }
+            if (index) {
+                append(Buffer.from('\n'));
+                if (used >= bytes.byteLength) {
+                    truncated = true;
+                    break;
+                }
+            }
+            // Docker selects lines, whose lengths are unbounded. Shrink --tail
+            // by the remaining byte budget; the byte projection retains output
+            // and the process result buffers none.
             const start = used;
-            const result = await input.run(['logs', '--tail', String(options.maxBytes), id], options.signal, {
+            const tailLines = Math.max(1, bytes.byteLength - used);
+            const result = await input.run(['logs', '--tail', String(tailLines), id], options.signal, {
                 maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,
                 output: { redaction, onChunk(_stream, chunk) { append(chunk); } },
             });

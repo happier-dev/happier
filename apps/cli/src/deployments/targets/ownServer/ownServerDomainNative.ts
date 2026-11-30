@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { homedir } from 'node:os';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { readCaddyExpectedIngressIpv4, readCaddyGeneratedAddressOffer, readCaddyWildcardAddressOffer } from '@happier-dev/cli-common/relayAccess';
 import {
     observeNativeCaddyContainer, connectNativeCaddyNetworks, createNativeCaddyAdminExchange, hashNativeCaddyPassword, checkNativeCaddyPortAvailability,
@@ -121,13 +122,10 @@ export function createOwnServerStartFirstRoutesForHost(host: Readonly<{
         };
         // A positively empty Domain inventory needs no installed Caddy. Defer
         // its actual observation until the inventory owner encounters a leg.
+        // Cutover reads only adminSocketPath, containerId and networkNames, so
+        // it needs no Home round-trip for private reachability networks.
         const observeCaddy = async () => {
-            const machine = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => request.context.externalActionExecutionAuthorization
-                ? ApiClient.getRequesterMachine(host.machineId, { authorization: request.context.externalActionExecutionAuthorization,
-                    signal: input.signal, effectActionId: request.actionId })
-                : ApiClient.create(host.credentials).then(api => api.getMachine(host.machineId, { signal: input.signal })));
-            const caddy = await observeNativeCaddyContainer({ privateNetworks: machine?.daemonState?.reachability?.privateNetworks ?? [] },
-                { run, signal: input.signal });
+            const caddy = await observeNativeCaddyContainer({}, { run, signal: input.signal });
             if (caddy.status !== 'ready') return refuse(caddy.status === 'unavailable' ? caddy.reason : 'native_route_unavailable',
                 caddy.status === 'unavailable' ? caddy.details : undefined);
             return caddy;
@@ -139,12 +137,19 @@ export function createOwnServerStartFirstRoutesForHost(host: Readonly<{
             exchange: async exchange => createNativeCaddyAdminExchange((await caddy()).adminSocketPath)(exchange) });
         const { openMany } = host;
         const context = { ...request.context, signal: input.signal };
+        const openArtifacts = openMany
+            ? (ids: readonly string[]) => openMany(ids, context)
+            : (ids: readonly string[]) => mapWithConcurrency(ids, 4, id =>
+                host.open(id, context).then(
+                    value => ({ status: 'fulfilled' as const, value }),
+                    reason => ({ status: 'rejected' as const, reason }),
+                ));
         const inventory = await readDomainCaddyStartFirstLegs({ serverId: host.serverId,
             environmentId: request.input.environmentId, targetLinkId: request.input.targetLinkId,
             machineId: host.machineId, installationId: input.installationId, dockerEngineId: input.docker.engineId,
             affectedServices: [...input.affectedServices], list: host.list,
             open: id => host.open(id, context),
-            ...(openMany ? { openMany: (ids: readonly string[]) => openMany(ids, context) } : {}),
+            openMany: openArtifacts,
             routes, signal: input.signal });
         if (inventory.kind !== 'ready') return refuse(inventory.reason);
         const adapter = createNativeCaddyStartFirstRoutes({ routes, legs: inventory.legs });
@@ -204,18 +209,38 @@ export function createOwnServerDomainNative(host: Readonly<{
         const signal = context.signal ?? new AbortController().signal;
         const identity = requireInstallation(job, signal);
         const reviewing = job.kind === 'domainReview';
+        const removing = job.kind === 'domain' ? !job.capture.desired : isDeploymentDomainRemoveActionIdV1(job.actionId);
+        const observing = job.kind === 'domain' && job.actionId === 'deployments.domains.verify';
+        const withoutWorkload = removing || observing || job.kind === 'domainDns';
+        const domainWorkloadRefs = job.kind === 'domain' && !withoutWorkload
+            && job.capture.environmentContent && job.capture.targetLinkContent && job.topology
+            ? { domainRef: job.capture.content, environmentRef: job.capture.environmentContent, linkRef: job.capture.targetLinkContent }
+            : undefined;
+        let prefetched: readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[] | undefined;
+        if (domainWorkloadRefs) {
+            prefetched = await mapWithConcurrency([
+                domainWorkloadRefs.domainRef.contentArtifactId,
+                domainWorkloadRefs.environmentRef.contentArtifactId,
+                domainWorkloadRefs.linkRef.contentArtifactId,
+            ], 4, id => host.open(id, context).then(
+                value => ({ status: 'fulfilled' as const, value }),
+                reason => ({ status: 'rejected' as const, reason }),
+            ));
+        }
+        const unwrapSettled = (result: PromiseSettledResult<DeploymentArtifactDocumentV1 | null>): DeploymentArtifactDocumentV1 | null => {
+            if (result.status === 'rejected') throw result.reason;
+            return result.value;
+        };
         const opened = job.kind === 'domainDns' || reviewing && 'content' in job.input
             ? { ok: true as const, content: job.input.content } : await (async () => {
             const reference = job.kind === 'domain' ? job.capture.content : job.input;
             if (!('contentArtifactId' in reference)) return refuse('invalid_action_transport_input');
-            return readDeploymentDomainArtifactV1(reference, await host.open(reference.contentArtifactId, context));
+            const document = prefetched ? unwrapSettled(prefetched[0]!) : await host.open(reference.contentArtifactId, context);
+            return readDeploymentDomainArtifactV1(reference, document);
         })();
         if (!opened.ok) return refuse(opened.error, undefined, opened.failureCause);
         if (opened.content.hostname === null && job.kind !== 'domainDns') return refuse('target_mismatch');
         const domain: DeploymentDomainContentV1 = opened.content;
-        const removing = job.kind === 'domain' ? !job.capture.desired : isDeploymentDomainRemoveActionIdV1(job.actionId);
-        const observing = job.kind === 'domain' && job.actionId === 'deployments.domains.verify';
-        const withoutWorkload = removing || observing || job.kind === 'domainDns';
         const telemetryApp = job.kind === 'domainDiscover' || reviewing ? job.telemetryApp : job.kind === 'domain'
             ? job.topology?.machines.find(machine => machine.machineId === host.machineId
                 && machine.installationId === identity.installationId)?.telemetryApp : undefined;
@@ -241,9 +266,11 @@ export function createOwnServerDomainNative(host: Readonly<{
             // fresh Source ACL, mutable head reference or target membership.
             const { environmentContent: environmentRef, targetLinkContent: linkRef } = job.capture;
             if (!environmentRef || !linkRef || !job.topology) return refuse('target_mismatch');
-            const environment = readDeploymentEnvironmentArtifactV1(environmentRef, await host.open(environmentRef.contentArtifactId, context));
+            const environment = readDeploymentEnvironmentArtifactV1(environmentRef,
+                prefetched ? unwrapSettled(prefetched[1]!) : await host.open(environmentRef.contentArtifactId, context));
             if (!environment.ok) return refuse(environment.error, undefined, environment.failureCause);
-            const link = readDeploymentTargetLinkArtifactV1(linkRef, await host.open(linkRef.contentArtifactId, context));
+            const link = readDeploymentTargetLinkArtifactV1(linkRef,
+                prefetched ? unwrapSettled(prefetched[2]!) : await host.open(linkRef.contentArtifactId, context));
             if (!link.ok) return refuse(link.error, undefined, link.failureCause);
             environmentContent = environment.content;
             members = job.topology.members.map(member => ({ ...member, state: 'active' }));
@@ -284,11 +311,16 @@ export function createOwnServerDomainNative(host: Readonly<{
             };
             const needsPrivateNetwork = job.kind === 'domain' && (job.observeTopology
                 || observing && telemetry && job.capture.desired && job.capture.listener === 'privateOrigin');
-            const machine = withoutWorkload && !needsPrivateNetwork ? null : await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => context.externalActionExecutionAuthorization
-                ? ApiClient.getRequesterMachine(host.machineId, { authorization: context.externalActionExecutionAuthorization, signal,
-                    effectActionId: job.actionId })
-                : (await ApiClient.create(host.credentials)).getMachine(host.machineId, { signal }));
-            const privateNetworks = machine?.daemonState?.reachability?.privateNetworks ?? [];
+            const admittedPrivateNetworks = job.kind === 'domain' && !withoutWorkload && !needsPrivateNetwork
+                ? job.topology?.machines.find(item => item.machineId === host.machineId
+                    && item.installationId === identity.installationId && item.dockerEngineId === docker.engineId)?.privateNetworks
+                : undefined;
+            const machine = admittedPrivateNetworks !== undefined || (withoutWorkload && !needsPrivateNetwork) ? null
+                : await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => context.externalActionExecutionAuthorization
+                    ? ApiClient.getRequesterMachine(host.machineId, { authorization: context.externalActionExecutionAuthorization, signal,
+                        effectActionId: job.actionId })
+                    : (await ApiClient.create(host.credentials)).getMachine(host.machineId, { signal }));
+            const privateNetworks = admittedPrivateNetworks ?? machine?.daemonState?.reachability?.privateNetworks ?? [];
             const observed = service?.readNativeContainers?.();
             const replicas = job.kind === 'domainDns' ? [] : observed?.filter(container => container.service === serviceName).map(container => {
                 if (!container.containerName || !container.networkNames) return serviceUnavailable(job, 'container_identity');
