@@ -303,11 +303,20 @@ function projectDayNightActivity(input: Pick<UsageAgentCalendarInput, 'accountin
         coverage: input.accounting?.coverage?.status === 'complete' && input.accounting.coverage.range.complete ? 'complete_for_supplied_facts' : 'partial' };
 }
 
+export function isUsageCalendarActiveAgentDay(metrics: Pick<CalendarMetrics, 'tokens' | 'eventCount' | 'busyMs'>): boolean {
+    return (metrics.tokens ?? 0) > 0 || (metrics.eventCount ?? 0) > 0 || (metrics.busyMs ?? 0) > 0;
+}
+
+/** Counts the date union of the same Agent activity used for the per-Agent day totals. */
+export function countUsageCalendarActiveDays(days: UsageAgentCalendar['days']): number {
+    return days.filter(day => day.agents.some(agent => isUsageCalendarActiveAgentDay(agent.metrics))).length;
+}
+
 function projectActiveDays(days: UsageAgentCalendar['days'], accounting: ReadonlyMap<string | null, CalendarCoverage>,
     busyAgents: ReadonlySet<string | null>, busyCoverage: CalendarCoverage): UsageAgentCalendar['agentActiveDays'] {
     const membership = new Map<string | null, Set<string>>();
     for (const day of days) for (const agent of day.agents) {
-        if ((agent.metrics.tokens ?? 0) <= 0 && (agent.metrics.eventCount ?? 0) <= 0 && (agent.metrics.busyMs ?? 0) <= 0) continue;
+        if (!isUsageCalendarActiveAgentDay(agent.metrics)) continue;
         const active = membership.get(agent.agentId) ?? new Set<string>();
         active.add(day.date);
         membership.set(agent.agentId, active);

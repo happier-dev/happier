@@ -21,7 +21,8 @@ import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceIdSchema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ConnectedServiceCredentialRevisionV1Schema, ConnectedServiceUsageSourceV1Schema, isConnectedServiceCredentialHealthStatusUsable, isConnectedServiceQuotaRecoveryCreditAvailable } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { compareConnectedServiceQuotaObservationRecency, isConnectedServiceQuotaObservationFresh, wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
+import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import { compareConnectedServiceQuotaObservationRecency, isConnectedServiceQuotaObservationAtOrBeforeNow, isConnectedServiceQuotaObservationFresh, wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/accountSubscription';
 import { openQualifiedConnectedAccountQuotaResponseV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { isProviderAccountUsageIdentityMatch, projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1, sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
@@ -178,28 +179,6 @@ type ScheduledQuotaRecordTrace = {
   writeResult: 'written' | 'unchanged' | 'refused' | null;
 };
 
-function classifyQuotaMeterExhaustion(meter: Pick<ConnectedServiceQuotaSnapshotV1['meters'][number],
-  'isExhausted' | 'remaining' | 'remainingPct' | 'usedPct' | 'utilizationPct'>): boolean | undefined {
-  if (meter.isExhausted !== undefined) return meter.isExhausted;
-  if (meter.remaining != null) return meter.remaining <= 0;
-  if (meter.remainingPct != null) return meter.remainingPct === 0;
-  const usedPct = meter.usedPct ?? meter.utilizationPct;
-  return usedPct === null ? undefined : usedPct === 100;
-}
-
-function classifyRetainedQuotaMeters<T extends Pick<ConnectedServiceQuotaSnapshotV1, 'confidence' | 'meters'>>(snapshot: T): T {
-  if (snapshot.confidence === 'unknown') return snapshot;
-  let meters: typeof snapshot.meters | undefined;
-  for (const [index, meter] of snapshot.meters.entries()) {
-    if (meter.isExhausted !== undefined || meter.confidence === 'unknown') continue;
-    const isExhausted = classifyQuotaMeterExhaustion(meter);
-    if (isExhausted === undefined) continue;
-    meters ??= snapshot.meters.slice();
-    meters[index] = { ...meter, isExhausted };
-  }
-  return meters ? { ...snapshot, meters } : snapshot;
-}
-
 /**
  * The replacement read starts one refresh interval before the reading's freshness deadline, so a
  * reading is called old only when its replacement is late. A window no longer than one interval
@@ -209,7 +188,7 @@ function quotaObservationProbeAt(input: Readonly<{
   fetchedAt: number;
   staleAfterMs: number;
   refreshIntervalMs: number;
-  meters: ReadonlyArray<Pick<ProviderAccountUsageSnapshotV1['meters'][number], 'isExhausted' | 'resetsAt'>>;
+  meters: readonly ConnectedServiceQuotaSnapshotV1['meters'][number][];
   refreshWhenStale?: boolean;
   refreshAtResetForNotifications?: boolean;
 }>): number {
@@ -220,11 +199,26 @@ function quotaObservationProbeAt(input: Readonly<{
   let next = input.refreshWhenStale === false ? Infinity : input.fetchedAt + refreshAfterMs;
   for (const meter of input.meters) {
     if (input.refreshWhenStale === false && !input.refreshAtResetForNotifications
-      && meter.isExhausted !== true) continue;
+      && readConnectedServiceQuotaMeterExhaustion(meter) !== true) continue;
     const at = meter.resetsAt;
     if (typeof at === 'number' && Number.isFinite(at) && at > input.fetchedAt) next = Math.min(next, at);
   }
   return next;
+}
+
+function canReuseScheduledQuotaObservation(input: Readonly<{
+  fetchedAt: number;
+  staleAfterMs: number;
+  meters: ReadonlyArray<Pick<ConnectedServiceQuotaSnapshotV1['meters'][number], 'status'>>;
+  now: number;
+  refreshWhenStale: boolean;
+}>): boolean {
+  const time = { observedAtMs: input.fetchedAt, nowMs: input.now };
+  // An idle reading with a witnessed meter keeps its reset deadline after it goes stale for display.
+  if (!input.refreshWhenStale && input.meters.some(meter => meter.status === 'ok')) {
+    return isConnectedServiceQuotaObservationAtOrBeforeNow(time);
+  }
+  return isConnectedServiceQuotaObservationFresh({ ...time, maxAgeMs: input.staleAfterMs });
 }
 
 type PluginConnectedAccountQuotaSnapshot = NonNullable<ConnectedAccountRuntimeEstablishedResult<Readonly<{ kind: 'quota' }>>>;
@@ -365,15 +359,13 @@ export function buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota
     const remainingPct = typeof limit.remainingPct === 'number' && Number.isFinite(limit.remainingPct)
       ? Math.min(100, Math.max(0, limit.remainingPct))
       : hasPositiveTotal && remaining !== null ? Math.min(100, Math.max(0, (remaining / total) * 100)) : null;
-    const isExhausted = classifyQuotaMeterExhaustion({ isExhausted: limit.isExhausted, remaining, remainingPct,
-      usedPct, utilizationPct: usedPct });
     const resetsAt =
       typeof limit.resetsAtMs === 'number'
       && Number.isInteger(limit.resetsAtMs)
       && limit.resetsAtMs >= 0
         ? limit.resetsAtMs
         : null;
-    return {
+    const meter = {
       meterId: limit.id,
       label: limit.label ?? limit.id,
       used,
@@ -386,7 +378,6 @@ export function buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota
       providerLimitId: limit.providerLimitId ?? limit.id,
       ...(limit.windowDurationMs === undefined ? {} : { windowDurationMs: limit.windowDurationMs }),
       ...(limit.modelId === undefined ? {} : { modelId: limit.modelId }),
-      ...(isExhausted === undefined ? {} : { isExhausted }),
       unit: limit.unit ?? 'unknown' as const,
       utilizationPct: usedPct,
       resetsAt,
@@ -402,6 +393,8 @@ export function buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota
         remainingPct,
       },
     };
+    const isExhausted = readConnectedServiceQuotaMeterExhaustion({ ...meter, isExhausted: limit.isExhausted });
+    return { ...meter, ...(isExhausted === undefined ? {} : { isExhausted }) };
   });
   return ProviderAccountUsageSnapshotV1Schema.parse({
     v: 1,
@@ -4155,7 +4148,7 @@ export class ConnectedServiceQuotasCoordinator {
         context: proof ?? context, verifiedCredentialFingerprint: proof ? proof.credentialFingerprint : undefined });
       if (matchesCurrentQuotaObservationCredential({ credential: proof,
         providerAccountId: localEntry.snapshot.activeAccountId ?? '',
-        credentialFingerprint: localEntry.verifiedCredentialFingerprint })) localSnapshot = classifyRetainedQuotaMeters(localEntry.snapshot);
+        credentialFingerprint: localEntry.verifiedCredentialFingerprint })) localSnapshot = localEntry.snapshot;
     }
     const stored = await this.readStoredQualifiedAccountQuota(profile, usageIdentity, signal).catch(error => {
       // Refused prior evidence cannot block acquisition of a new provider observation.
@@ -4167,7 +4160,7 @@ export class ConnectedServiceQuotasCoordinator {
     const newerCloudSnapshot = snapshot && localSnapshot
       && compareConnectedServiceQuotaObservationRecency({ existingObservedAtMs: localSnapshot.fetchedAtMs ?? localSnapshot.fetchedAt,
         incomingObservedAtMs: snapshot.fetchedAtMs ?? snapshot.fetchedAt, nowMs: this.now() }) === 'incoming_newer';
-    return { response, snapshot: snapshot ? classifyRetainedQuotaMeters(snapshot) : null,
+    return { response, snapshot,
       localSnapshot: newerCloudSnapshot ? null : localSnapshot };
   }
 
@@ -4794,8 +4787,7 @@ export class ConnectedServiceQuotasCoordinator {
         const localProbeAt = localSnapshot ? quotaObservationProbeAt({ fetchedAt: localSnapshot.fetchedAt, refreshIntervalMs: this.quotaPersistenceMinFreshnessMs,
           staleAfterMs: localSnapshot.staleAfterMs, meters: localSnapshot.meters, refreshWhenStale, refreshAtResetForNotifications }) : null;
         if (localSnapshot && localSnapshot.fetchedAt > 0 && localProbeAt !== null && localProbeAt > input.now
-          && isConnectedServiceQuotaObservationFresh({ observedAtMs: localSnapshot.fetchedAt, nowMs: input.now,
-            maxAgeMs: localSnapshot.staleAfterMs })
+          && canReuseScheduledQuotaObservation({ ...localSnapshot, now: input.now, refreshWhenStale })
           && (existing?.metadata.refreshRequestedAt === undefined || existing.metadata.refreshRequestedAt <= localSnapshot.fetchedAt)) {
           trace.reason = 'current';
           nextProbeAt = canProbe ? localProbeAt : null;
@@ -4815,11 +4807,8 @@ export class ConnectedServiceQuotasCoordinator {
           && existing.metadata.status !== 'error'
           && existing.metadata.fetchedAt > 0
           && existingProbeAt !== null && existingProbeAt > input.now
-          && isConnectedServiceQuotaObservationFresh({
-            observedAtMs: existing.metadata.fetchedAt,
-            nowMs: input.now,
-            maxAgeMs: existing.metadata.staleAfterMs,
-          })
+          && canReuseScheduledQuotaObservation({ fetchedAt: existing.metadata.fetchedAt, staleAfterMs: existing.metadata.staleAfterMs,
+            meters: existingSnapshot.meters, now: input.now, refreshWhenStale })
           && (
             existing.metadata.refreshRequestedAt === undefined
             || existing.metadata.refreshRequestedAt
@@ -4829,10 +4818,10 @@ export class ConnectedServiceQuotasCoordinator {
           trace.reason = 'current';
           nextProbeAt = canProbe ? existingProbeAt : null;
           this.failureStateByBindingKey.delete(key);
-          // Fresh authoritative server row: hydrate the local canonical store passively
+          // Retained authoritative server row: hydrate the local canonical store passively
           // (profile + qualified group_member sources), let the row participate in the later
           // cold switch evaluation, and keep reconstruction cold — no live lifecycle edge,
-          // no provider invocation, and no server rewrite for a fresh row.
+          // no provider invocation, and no server rewrite.
           await this.recordQualifiedPolledAccountUsageLocally({
             signal: input.signal,
             profile,

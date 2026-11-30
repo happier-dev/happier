@@ -52,7 +52,7 @@ it.each(['en', 'fr'] as const)('keeps an unreported Crew share quiet in the real
   } finally { setPreferredLanguageFromSettings(previousLanguage); }
 });
 
-it('puts shared Crew coverage in the card caption and mixed coverage on the rows', async () => {
+it('uses the same Crew day basis for each member and the period, with coverage in the caption or rows', async () => {
   const startMs = Date.UTC(2026, 8, 7);
   const endMs = startMs + 86_400_000;
   const query = normalizeUsageQuery({ period: { startMs, endMs }, includeActivity: true, includeSessionEvidence: false });
@@ -61,12 +61,12 @@ it('puts shared Crew coverage in the card caption and mixed coverage on the rows
   const contributions = ['codex', 'claude'].map(agentId => ({
     id: agentId, agentId, source: 'runtime', sourceContext: { path: 'runtime' as const },
     machineId: agentId, sessionId: agentId, turnId: null, modelId: null, projectKey: null, workspaceId: null,
-    observedAtMs: startMs + 1, eventCount: 1, tokens, cost,
+    observedAtMs: startMs + 1, eventCount: 0, tokens, cost,
   }));
   function Placement({ mixed }: { mixed: boolean }) {
     const [caption, setCaption] = React.useState<string | null>(null);
     const value: UsageAnalyticsQueryResponse = {
-      v: 1, contributions, totals: { eventCount: 2, tokens: { ...tokens, input: 50, total: 50 }, cost },
+      v: 1, contributions, totals: { eventCount: 0, tokens: { ...tokens, input: 50, total: 50 }, cost },
       coverage: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [], ranked: [],
         range: { startMs, endMs, complete: true },
         sources: contributions.map(row => ({
@@ -83,10 +83,11 @@ it('puts shared Crew coverage in the card caption and mixed coverage on the rows
     </WidgetFrameBodyCaptionContext.Provider>;
   }
   const partial = t('usage.board.charts.coveragePartialShort');
-  const caption = `${t('usage.board.charts.inputCrew')} · ${usageChartMetricName('tokens')}`;
+  const caption = `${t('usage.board.charts.inputCrew')} · ${usageChartMetricName('tokens')} · ${t('usage.board.charts.activeBasis_usage')}`;
   const rowCaveat = t('usage.board.charts.coveragePartial');
   const screen = await renderScreen(<Placement mixed={false} />);
   expect(screen.findByTestId('crew-body.crewChart')).not.toBeNull();
+  expect(screen.getTextContent()).toContain(t('usage.board.charts.daysOf', { count: 1, total: 1 }));
   expect(screen.getTextContent()).toContain(`${caption} · ${partial}`);
   expect(screen.getTextContent()).not.toContain(rowCaveat);
   await screen.update(<Placement mixed />);

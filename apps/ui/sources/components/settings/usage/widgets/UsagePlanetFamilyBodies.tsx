@@ -166,8 +166,9 @@ export function UsageCalendarArtStyleBody(
 /** Orbit · Style Moons. */
 export function UsageMoonsBody(props: UsageBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  usePeriodCaption(props);
   const models = usePlanetFamilyModels(props);
+  const period = usagePeriodPhrase(props.query);
+  useWidgetFrameBodyCaption(models?.moons.agents.length ? `${period} · ${usageActiveDayBasis('usage')}` : period);
   if (!models) return <Pending {...props} />;
   const agents = models.moons.agents.flatMap((member) =>
     member.agentId === null ? [] : [host.agent(member.agentId)],

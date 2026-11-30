@@ -3,6 +3,7 @@ import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from './resolveConnected
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import credentialAxios from '@/api/client/credentialAxios';
+import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { deriveProviderAccountUsagePace } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { buildProviderAccountUsageDaySummaryV1, ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { ApiClient } from '@/api/api';
@@ -793,7 +794,9 @@ it.each(['usable', 'partial_usable', 'partial_active', 'partial_unknown', 'no_us
   }
 });
 
-it.each(['absolute', 'percentage-only'] as const)('refreshes an exhausted parked %s quota reading once at its reset', async format => {
+const creditAtSpendLimit = { unit: 'credits', remaining: 5, remainingPct: 0, isExhausted: false } as const;
+
+it.each(['absolute', 'percentage-only', 'credit-percentage'] as const)('refreshes an exhausted parked %s quota reading once at its reset', async format => {
   const observedAt = 1_000_000;
   const lifetimeMs = 2 * DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS;
   const resetAt = observedAt + 3_600_000;
@@ -807,7 +810,8 @@ it.each(['absolute', 'percentage-only'] as const)('refreshes an exhausted parked
   const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, {
     scriptedObservation: true,
     quotaLimitsByProfileId: { [profile.ref.accountId]: [
-      { id: 'weekly', ...(format === 'absolute' ? { used: 100, remaining: 0, limit: 100 } : { utilizationPct: 100 }),
+      { id: 'weekly', ...(format === 'absolute' ? { used: 100, remaining: 0, limit: 100 }
+        : format === 'credit-percentage' ? creditAtSpendLimit : { utilizationPct: 100 }),
         resetsAtMs: resetAt, windowDurationMs: 4_000_000 },
       { id: 'healthy', utilizationPct: 25, resetsAtMs: resetAt - 60_000 },
     ] },
@@ -854,6 +858,12 @@ it.each(['absolute', 'percentage-only'] as const)('refreshes an exhausted parked
     expect.objectContaining({ meterId: 'weekly', resetsAt: resetAt }),
     expect.objectContaining({ meterId: 'healthy', resetsAt: resetAt - 60_000 }),
   ]) });
+
+  const weekly = first!.meters.find(meter => meter.meterId === 'weekly')!;
+  expect(weekly.isExhausted).toBe(readConnectedServiceQuotaMeterExhaustion({
+    ...weekly, isExhausted: format === 'credit-percentage' ? false : undefined,
+  }));
+  expect(weekly.isExhausted).toBe(true);
 
   now = observedAt + lifetimeMs + 1;
   expect(deriveProviderAccountUsagePace({ snapshot: first!, history: admitted, meterId: 'weekly', nowMs: now }))
@@ -2767,7 +2777,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     expect(loadQuota).not.toHaveBeenCalled();
   });
 
-  it.each(['settlement_init_unconfigured', 'settlement_init_unconfigured_e2ee', 'inventory_init_unconfigured', 'deadline_idle', 'deadline_notice', 'deadline_unknown', 'deadline_active', 'persistence_timeout', 'persistence_unchanged_plain', 'persistence_unchanged_e2ee', 'deadline_no_quota', 'deadline_no_quota_needs_reauth', 'deadline_no_quota_summary_conflict_winner', 'deadline_no_quota_summary_conflict_pending', 'deadline_no_quota_summary_conflict_refresh', 'deadline_no_quota_summary_conflict_refusal', 'deadline_no_quota_recovery', 'deadline_fresh', 'deadline_reset', 'deadline_reset_percentage_only', 'usage_notice_requester', 'completion_observation_plain', 'completion_observation_clockless', 'completion_observation_no_quota', 'completion_observation_e2ee', 'completion_observation_publication_failed', 'completion_observation_settlement_failed', 'settlement_init_plain', 'settlement_init_e2ee', 'settlement_init_existing', 'settlement_init_no_quota', 'settlement_init_stale', 'settlement_init_failed', 'quota_error', 'quota_error_deferred_request', 'quota_error_deferred_request_e2ee', 'quota_error_cold', 'quota_family', 'unusable_spare', 'enumerated', 'enumerated_no_expiry', 'aggregate', 'aggregate_timeout', 'aggregate_network', 'read_failure', 'not_available', 'nothing_to_reset', 'already_consumed', 'manual_selected', 'manual_next', 'manual_not_available', 'manual_missing', 'manual_codex_alias', 'manual_claude_alias', 'manual_stale_basis', 'manual_persistence_failed', 'discovery_inventory', 'discovery_inventory_e2ee', 'discovery_malformed', 'discovery_unavailable', 'discovery_no_facet', 'automatic_target_then_manual', 'automatic_without_context_then_manual', 'automatic_pending_then_manual', 'automatic_pending_then_target', 'manual_distinct', 'manual_same_selector', 'manual_aggregate_selected', 'manual_known_no_effect_error', 'manual_unknown_error', 'manual_predecessor_error', 'manual_timeout_reconciliation', 'manual_reconcile_redeemed', 'manual_reconcile_absent', 'manual_reconcile_refresh_absent', 'manual_reconcile_refresh_late_unknown', 'manual_reconcile_refresh_available', 'manual_reconcile_refresh_expired', 'manual_configured_late_acknowledgement', 'manual_configured_checked_late_acknowledgement', 'manual_configured_terminal_read_acknowledgement', 'automatic_configured_late_after_inventory', 'manual_late_acknowledgement', 'manual_lost_loopback_acknowledgement', 'manual_reset_after_quota_error', 'manual_reset_after_provider_backoff', 'quota_future', 'quota_refresh_marker', 'quota_all_unavailable', 'quota_profile_separator', 'quota_data_key', 'quota_no_provider_identity', 'quota_timeout_configured', 'quota_timeout_absent', 'quota_stale_basis', 'quota_error_network', 'quota_error_network_reset', 'quota_error_idle_network', 'quota_error_idle_network_reconnect', 'quota_error_idle_network_publish', 'quota_error_native', 'quota_error_refresh_marker', 'quota_inventory_retry'] as const)('schedules a qualified account through the plugin quota leaf and canonical V4 usage writer (%s recovery)', async (recoveryMode) => {
+  it.each(['settlement_init_unconfigured', 'settlement_init_unconfigured_e2ee', 'inventory_init_unconfigured', 'deadline_idle', 'deadline_notice', 'deadline_unknown', 'deadline_active', 'persistence_timeout', 'persistence_unchanged_plain', 'persistence_unchanged_e2ee', 'deadline_no_quota', 'deadline_no_quota_needs_reauth', 'deadline_no_quota_summary_conflict_winner', 'deadline_no_quota_summary_conflict_pending', 'deadline_no_quota_summary_conflict_refresh', 'deadline_no_quota_summary_conflict_refusal', 'deadline_no_quota_recovery', 'deadline_fresh', 'deadline_reset', 'deadline_reset_percentage_only', 'deadline_reset_credit_percentage', 'usage_notice_requester', 'completion_observation_plain', 'completion_observation_clockless', 'completion_observation_no_quota', 'completion_observation_e2ee', 'completion_observation_publication_failed', 'completion_observation_settlement_failed', 'settlement_init_plain', 'settlement_init_e2ee', 'settlement_init_existing', 'settlement_init_no_quota', 'settlement_init_stale', 'settlement_init_failed', 'quota_error', 'quota_error_deferred_request', 'quota_error_deferred_request_e2ee', 'quota_error_cold', 'quota_family', 'unusable_spare', 'enumerated', 'enumerated_no_expiry', 'aggregate', 'aggregate_timeout', 'aggregate_network', 'read_failure', 'not_available', 'nothing_to_reset', 'already_consumed', 'manual_selected', 'manual_next', 'manual_not_available', 'manual_missing', 'manual_codex_alias', 'manual_claude_alias', 'manual_stale_basis', 'manual_persistence_failed', 'discovery_inventory', 'discovery_inventory_e2ee', 'discovery_malformed', 'discovery_unavailable', 'discovery_no_facet', 'automatic_target_then_manual', 'automatic_without_context_then_manual', 'automatic_pending_then_manual', 'automatic_pending_then_target', 'manual_distinct', 'manual_same_selector', 'manual_aggregate_selected', 'manual_known_no_effect_error', 'manual_unknown_error', 'manual_predecessor_error', 'manual_timeout_reconciliation', 'manual_reconcile_redeemed', 'manual_reconcile_absent', 'manual_reconcile_refresh_absent', 'manual_reconcile_refresh_late_unknown', 'manual_reconcile_refresh_available', 'manual_reconcile_refresh_expired', 'manual_configured_late_acknowledgement', 'manual_configured_checked_late_acknowledgement', 'manual_configured_terminal_read_acknowledgement', 'automatic_configured_late_after_inventory', 'manual_late_acknowledgement', 'manual_lost_loopback_acknowledgement', 'manual_reset_after_quota_error', 'manual_reset_after_provider_backoff', 'quota_future', 'quota_refresh_marker', 'quota_all_unavailable', 'quota_profile_separator', 'quota_data_key', 'quota_no_provider_identity', 'quota_timeout_configured', 'quota_timeout_absent', 'quota_stale_basis', 'quota_error_network', 'quota_error_network_reset', 'quota_error_idle_network', 'quota_error_idle_network_reconnect', 'quota_error_idle_network_publish', 'quota_error_native', 'quota_error_refresh_marker', 'quota_inventory_retry'] as const)('schedules a qualified account through the plugin quota leaf and canonical V4 usage writer (%s recovery)', async (recoveryMode) => {
     const coldNetwork = recoveryMode.startsWith('quota_error_idle_network');
     const networkReconnect = recoveryMode === 'quota_error_idle_network_reconnect';
     let rejectIdleDiagnostic = recoveryMode === 'quota_error_idle_network_publish';
@@ -3175,11 +3185,13 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       previous.staleAfterMs = 300_000;
       if (recoveryMode.startsWith('deadline_reset')) {
         previous.state = 'loaded_data';
+        const credit = recoveryMode === 'deadline_reset_credit_percentage';
         previous.meters = [{ meterId: 'monthly', label: 'Monthly',
           ...(recoveryMode === 'deadline_reset_percentage_only'
             ? { used: null, limit: null, remaining: null }
-            : { used: 100, limit: 100, remaining: 0 }),
-          utilizationPct: 100, unit: 'requests', resetsAt: now + 2_000, status: 'ok', details: {} }];
+            : credit ? { used: 100, limit: 100, ...creditAtSpendLimit } : { used: 100, limit: 100, remaining: 0 }),
+          utilizationPct: 100, unit: credit ? 'credits' : 'requests', resetsAt: now + 2_000, status: 'ok', details: {} }];
+        if (credit) expect(readConnectedServiceQuotaMeterExhaustion(previous.meters[0]!)).toBe(true);
       }
     }
     if (recoveryMode === 'quota_future') {
@@ -3192,7 +3204,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       previous.fetchedAtMs = now - 1_000;
       previous.staleAfterMs = 300_000;
     }
-    if (recoveryMode === 'quota_error' || recoveryMode === 'deadline_no_quota') {
+    if (recoveryMode === 'quota_error' || recoveryMode === 'deadline_no_quota' || recoveryMode === 'deadline_idle') {
       previous.state = 'loaded_data';
       previous.meters = [{ meterId: 'monthly', label: 'Monthly', used: 25, limit: 100, remaining: 75,
         utilizationPct: 25, unit: 'requests', resetsAt: now + 60_000, status: 'ok', details: {} }];
@@ -3903,6 +3915,16 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         }
         expect(hourlyWakes).toBe(0);
         expect(schedule).toEqual({ nextAutomaticRunAfterMs: polling ? 60_000 : null });
+        if (recoveryMode === 'deadline_idle') {
+          // Startup and a reconnect both see the retained healthy reading after its display freshness expires.
+          for (let minute = 0; minute < 60; minute++) {
+            now += 60_000;
+            if (minute === 30) coordinator.invalidateInventory({ resetQuotaSchedule: true });
+            await expect(coordinator.tickOnce()).resolves.toEqual({ nextAutomaticRunAfterMs: null });
+          }
+          expect(readCredential).not.toHaveBeenCalled();
+          expect(writeProviderAccountUsage).not.toHaveBeenCalled();
+        }
         if (polling) {
           // A polled reading stays current until its scheduled replacement is a whole refresh late,
           // so pool surfaces do not call it old while the next read is still on time.

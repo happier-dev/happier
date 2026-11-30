@@ -10,8 +10,10 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { t } from '@/text';
-import { UsagePlanetBody, UsageRecordsStyleBody } from './UsageChartStyleBodies';
+import { UsageCrewBody, UsagePlanetBody, UsageRecordsStyleBody } from './UsageChartStyleBodies';
 import { UsageRhythmWidget } from './UsageRhythmWidget';
+import { UsageOrbitStyleBody } from './UsagePlanetFamilyBodies';
+import { UsagePeriodSummaryWidget } from './UsagePeriodSummaryWidget';
 import type { UsageBodyProps } from './usageBodyKit';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -47,6 +49,30 @@ function Card(card: Readonly<{ body: React.ReactNode }>) {
   </WidgetFrameBodyCaptionContext.Provider>;
 }
 
+const noView = resolveUsagePageAggregation({ queries: [query],
+  sources: [{ source: 'accounting', status: 'pending' }],
+}, bundledUsageModelPriceCatalog).results[0]!;
+const pendingProps = { ...props, slice: noView, model: { ...props.model, slice: noView, pending: true } };
+
+it.each([
+  ['Crew pending', <UsageCrewBody {...pendingProps} id="usage_breakdowns" />],
+  ['Moons pending', <UsageOrbitStyleBody {...pendingProps} id="usage_orbit" presentation={{ style: 'moons' }} />],
+  ['Period summary without a view', <UsagePeriodSummaryWidget {...pendingProps} id="usage_period_summary" />],
+] as const)('%s omits the active-day basis from its frame caption', async (_name, pending) => {
+  const screen = await renderScreen(<Card body={pending} />);
+  expect(screen.getTextContent()).not.toContain(t('usage.board.charts.activeBasis_usage'));
+  await screen.unmount();
+});
+
+it('names Agent time in the Period summary frame when that variant is shown', async () => {
+  const screen = await renderScreen(<Card body={<UsagePeriodSummaryWidget {...props} id="usage_period_summary"
+    query={{ ...query, includeSessionEvidence: true }} />} />);
+  const caption = screen.findByType(WidgetFrame).props.source;
+  expect(caption).toContain(t('usage.board.page.agentTime'));
+  expect(caption).not.toContain(t('usage.board.charts.activeBasis_usage'));
+  await screen.unmount();
+});
+
 // Owner decision 2026-11-29 (W2): the cards count active days differently until one classifier serves them; each
 // card's caption says what it counts, so different numbers read as deliberate.
 describe('each day-figure card names what it counts as an active day', () => {
@@ -56,6 +82,8 @@ describe('each day-figure card names what it counts as an active day', () => {
     ['Rhythm counts days with recorded usage', <UsageRhythmWidget {...props} />, 'usage.board.charts.activeBasis_usage'],
     ['Your planet counts days with recorded usage', <UsagePlanetBody {...props} id="usage_how_you_work" />, 'usage.board.charts.activeBasis_usage'],
     ['a calendar Style counts days with recorded usage', <UsageRhythmWidget {...props} presentation={{ style: 'ninetyPlanets' }} />, 'usage.board.charts.activeBasis_usage'],
+    ['Moons counts days with recorded usage', <UsageOrbitStyleBody {...props} id="usage_orbit" presentation={{ style: 'moons' }} />, 'usage.board.charts.activeBasis_usage'],
+    ['Period summary names the basis of its active-days stat', <UsagePeriodSummaryWidget {...props} id="usage_period_summary" />, 'usage.board.charts.activeBasis_usage'],
   ] as const)('%s', async (_name, body, basis) => {
     const screen = await renderScreen(<Card body={body} />);
     const source = screen.findByTestId('frame.source');

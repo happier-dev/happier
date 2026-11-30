@@ -17,6 +17,7 @@ import {
 } from './usageBodyKit';
 import { usageCostKindPhrase, usagePageCostCaption } from '../usageCostPresentation';
 import { formatUsageDurationCompact } from './usageHowYouWorkPresentation';
+import { usageActiveDayBasis } from './usageChartHost';
 import { usageComparison } from '../usageComparisonPresentation';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 
@@ -31,7 +32,13 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const view = useUsageAnalyticsView(props.slice, props.query);
   const previousCost = useUsageComparisonCost(props.slice, props.query.costBasis,
     props.query.metric === 'cost' ? view?.pageCost.selection : null);
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  const period = usagePeriodPhrase(props.query);
+  const basis = view
+    ? props.query.includeSessionEvidence
+      ? t('usage.board.page.agentTime')
+      : view.insights.activeDays !== null || view.hero.longestStreakDays !== null ? usageActiveDayBasis('usage') : null
+    : null;
+  useWidgetFrameBodyCaption(basis ? `${period} · ${basis}` : period);
   if (!view)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={{ kind: 'summary' }} onRetry={props.model.refresh} />;
   const cost = props.query.metric === 'cost';

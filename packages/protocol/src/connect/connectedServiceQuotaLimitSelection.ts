@@ -33,19 +33,32 @@ function finiteOrNull(value: number | null | undefined): number | null {
 }
 
 /**
- * Whether a credit meter shows the provider will still bill requests to credits. An explicit
- * provider verdict (`isExhausted`) wins; then the remaining share of a capped spend limit; then a
- * remaining balance. A meter that only says "not exhausted" (unlimited credits) has headroom.
+ * Whether a credit meter shows the provider will still bill requests to credits. A reported
+ * exhaustion wins, followed by the remaining share of capped spend and the remaining balance.
+ * A meter that only says "not exhausted" (unlimited credits) has headroom.
  */
 export function hasConnectedServiceQuotaCreditHeadroom(meter: ConnectedServiceQuotaMeterV1): boolean {
-  if (!isConnectedServiceQuotaCreditMeter(meter) || meter.status === 'unavailable') return false;
-  if (meter.isExhausted === true) return false;
-  const utilizationPct = finiteOrNull(meter.utilizationPct);
-  const remainingPct = finiteOrNull(meter.remainingPct) ?? (utilizationPct === null ? null : 100 - utilizationPct);
-  if (remainingPct !== null) return remainingPct > 0;
+  return isConnectedServiceQuotaCreditMeter(meter) && readConnectedServiceQuotaMeterExhaustion(meter) === false;
+}
+
+/** Reads the provider's exhaustion evidence, retaining unknown when a meter has no measurement. */
+export function readConnectedServiceQuotaMeterExhaustion(meter: Pick<ConnectedServiceQuotaMeterV1,
+  'isExhausted' | 'remaining' | 'remainingPct' | 'usedPct' | 'utilizationPct' | 'unit' | 'details' | 'status'>): boolean | undefined {
   const remaining = finiteOrNull(meter.remaining);
-  if (remaining !== null) return remaining > 0;
-  return meter.isExhausted === false;
+  const remainingPct = finiteOrNull(meter.remainingPct);
+  const utilizationPct = finiteOrNull(meter.utilizationPct);
+  if (isConnectedServiceQuotaCreditMeter(meter)) {
+    if (meter.status === 'unavailable') return undefined;
+    if (meter.isExhausted === true) return true;
+    const spendRemainingPct = remainingPct ?? (utilizationPct === null ? null : 100 - utilizationPct);
+    if (spendRemainingPct !== null) return spendRemainingPct <= 0;
+    return remaining === null ? meter.isExhausted : remaining <= 0;
+  }
+  if (meter.isExhausted !== undefined) return meter.isExhausted;
+  if (remaining !== null) return remaining <= 0;
+  if (remainingPct !== null) return remainingPct === 0;
+  const usedPct = finiteOrNull(meter.usedPct) ?? utilizationPct;
+  return usedPct === null ? undefined : usedPct === 100;
 }
 
 export type ConnectedServiceQuotaCreditSummary = Readonly<{

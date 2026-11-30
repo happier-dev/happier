@@ -5,6 +5,7 @@ import {
   UsageAgentRiver, UsageConstellation, UsageCrew, UsageDayInAgents, UsageDaylight, UsageOrbit, UsagePlanetPortrait, UsageRunLength,
   UsageChartGhost, UsagePersonalRecords, UsageScore, UsageShipped, UsageSkyOfDays, UsageSteeringTide, UsageWeekTide, type UsageChartGhostShape,
 } from '@happier-dev/plugin-ui/presentation';
+import { countUsageCalendarActiveDays } from '@happier-dev/protocol/usage/usageAgentCalendar';
 import { readUsageAgentAccountingCalendar } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { t } from '@/text';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
@@ -262,10 +263,10 @@ export function UsageCrewBody(props: UsageChartStyleBodyProps) {
     [calendar]);
   const shares = React.useMemo(() => calendar ? projectUsageAgentShares(calendar, metric, coverage.rows) : null, [calendar, metric, coverage.rows]);
   useStyleCaption(t('usage.board.charts.inputCrew'), [usageChartMetricName(metric, calendar?.periodSummary.totals.tokensFromParts),
-    coverage.header].filter(Boolean).join(' · '));
+    shares?.length ? usageActiveDayBasis('usage') : null, coverage.header].filter(Boolean).join(' · '));
   const agents = React.useMemo(() => (shares ?? []).flatMap((share) => share.agentId === null ? [] : [host.agent(share.agentId)]), [shares, host.agent]);
   if (!shares || shares.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
-  const activeDays = calendar?.days.filter((day) => (day.totals.eventCount ?? 0) > 0).length ?? null;
+  const activeDays = calendar ? countUsageCalendarActiveDays(calendar.days) : null;
   return <View style={{ gap: 12 }} testID={`${props.testID}.crew`}>
     <UsageCrew theme={host.theme} paint={host.paint} agents={agents} model={shares} testID={`${props.testID}.crewChart`} label={t('usage.board.charts.crewA11y')}
       labels={usageCrewLabels(activeDays)} />
@@ -433,7 +434,7 @@ export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
     facts.longestClosedTurn ? { id: 'turn', title: t('usage.board.charts.recordLongestTurn'), value: formatUsageDuration(facts.longestClosedTurn.ms),
       detail: facts.longestClosedTurn.agentId ? host.agent(facts.longestClosedTurn.agentId).name : usageAgentTitle('') } : null,
     facts.mostAgents ? { id: 'agents', title: t('usage.board.charts.recordMostAgents'), value: t('usage.board.charts.countOf', { count: facts.mostAgents.count, total: agents.size }),
-      detail: dates.day(facts.mostAgents.date) } : null,
+      detail: `${dates.day(facts.mostAgents.date)} · ${usageActiveDayBasis('usage')}` } : null,
   ].filter((record): record is NonNullable<typeof record> => record !== null);
   if (records.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.records`}>
