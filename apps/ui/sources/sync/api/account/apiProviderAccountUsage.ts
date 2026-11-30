@@ -243,7 +243,7 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
         publish();
         let active = true;
         const pacing = options.readPacingTargets ? options.readPacingTargets().then(value => {
-            if (!active) return;
+            if (!active || sameStrictJsonValue(targets ?? [], value)) return;
             targets = value; publish();
         }) : Promise.resolve();
         const pending = options.includePendingWork === false ? Promise.resolve() :
@@ -253,7 +253,7 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
             });
         const initialCurrent = current;
         const price = initialCurrent && options.readEnteredMonthlyPrice ? options.readEnteredMonthlyPrice().then(enteredMonthlyPrice => {
-            if (!active) return;
+            if (!active || !enteredMonthlyPrice) return;
             throwIfAborted(options.signal); options.assertCurrent?.();
             current = projectProviderAccountUsageEnteredPriceV1(initialCurrent, enteredMonthlyPrice);
             publish();
@@ -407,11 +407,11 @@ async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentia
     };
     publish();
     const pacing = options.readPacingTargets ? options.readPacingTargets().then(value => {
-        if (!active) return;
+        if (!active || sameStrictJsonValue(targets ?? [], value)) return;
         targets = value; publish();
     }) : Promise.resolve();
     const price = initialCurrent && options.readEnteredMonthlyPrice ? options.readEnteredMonthlyPrice().then(enteredMonthlyPrice => {
-        if (!active) return;
+        if (!active || !enteredMonthlyPrice) return;
         assertCurrent();
         current = projectProviderAccountUsageEnteredPriceV1(initialCurrent, enteredMonthlyPrice);
         publish();

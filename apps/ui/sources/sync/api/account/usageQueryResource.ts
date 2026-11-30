@@ -1855,6 +1855,29 @@ export async function readUiUsageQueryBatch(
         publish();
     }, { settingsScope: true, settings: ['usageNightHoursV1'] }) : undefined;
     try {
+        const readCoachSuppressions = async () => {
+            if (coachQueries.length === 0) return;
+            const priorSuppressions = accountOwner.coachSuppressions;
+            let errorCode: string | undefined;
+            try {
+                await accountOwner.readCoachSuppressions(async () => {
+                    const state = await createUiCoachSuppressionPort(context, signal,
+                        async () => (await readSessionCurrentness()).read()).read();
+                    requireCurrent(context, signal);
+                    return state;
+                });
+            } catch (error) {
+                requireCurrent(context, signal);
+                const failure = readUsageHistoryFailure(error);
+                if (failure.errorCode !== 'account_kv_content_unreadable'
+                    && !(error instanceof UsageCoachSuppressionInvalidResponse) && !isTransientConnectivityError(error)) throw error;
+                errorCode = failure.errorCode;
+            }
+            coachSuppression = errorCode === undefined ? null
+                : { source: USAGE_COACH_PREFERENCES_READ_SOURCE, status: 'error', errorCode };
+            if (coachQueries.some(({ key }) => settledHowYouWorkQueries.has(key) || priorCoachPhases.get(key)?.errorCode !== errorCode)
+                || !sameStrictJsonValue(priorSuppressions, accountOwner.coachSuppressions)) publish();
+        };
         const readAccountingAndEvidence = async () => {
         // Issue accounting before its projection and dependent evidence.
         if (accountingAdmissions.length) await Promise.all(accountingAdmissions);
@@ -1952,29 +1975,6 @@ export async function readUiUsageQueryBatch(
         };
         await Promise.all([
         settleAccounting(),
-        (async () => {
-            if (coachQueries.length === 0) return;
-            const priorSuppressions = accountOwner.coachSuppressions;
-            let errorCode: string | undefined;
-            try {
-                await accountOwner.readCoachSuppressions(async () => {
-                    const state = await createUiCoachSuppressionPort(context, signal,
-                        async () => (await readSessionCurrentness()).read()).read();
-                    requireCurrent(context, signal);
-                    return state;
-                });
-            } catch (error) {
-                requireCurrent(context, signal);
-                const failure = readUsageHistoryFailure(error);
-                if (failure.errorCode !== 'account_kv_content_unreadable'
-                    && !(error instanceof UsageCoachSuppressionInvalidResponse) && !isTransientConnectivityError(error)) throw error;
-                errorCode = failure.errorCode;
-            }
-            coachSuppression = errorCode === undefined ? null
-                : { source: USAGE_COACH_PREFERENCES_READ_SOURCE, status: 'error', errorCode };
-            if (coachQueries.some(({ key }) => settledHowYouWorkQueries.has(key) || priorCoachPhases.get(key)?.errorCode !== errorCode)
-                || !sameStrictJsonValue(priorSuppressions, accountOwner.coachSuppressions)) publish();
-        })(),
         ...queries.map(async (query, index) => {
             if (!query.includeAccounting || !query.includeWorkEvidence) return;
             // Each slice needs only its own contributions. Native Session reads
@@ -2121,7 +2121,7 @@ export async function readUiUsageQueryBatch(
             return retainUsageQueryResultReferences({ v: 1, results }, shown);
         } : undefined);
         };
-        await Promise.all([readAllowance(), readAccountingAndEvidence()]);
+        await Promise.all([readAllowance(), readAccountingAndEvidence(), readCoachSuppressions()]);
         await progress;
         requireCurrent(context, signal);
         // Settlement reuses this finite read's last consumed projection. The

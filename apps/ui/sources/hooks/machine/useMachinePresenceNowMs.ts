@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { subscribeMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
 import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
@@ -6,6 +7,7 @@ import { readMachineStatusNextRefreshAtMs } from '@/utils/sessions/machineUtils'
 
 /** Preserve callers' sampled instant, waking only for authoritative presence changes. */
 export function useMachinePresenceNowMs(machines: readonly Parameters<typeof readMachineStatusNextRefreshAtMs>[0][]): number {
+    const presentation = useLayoutPresentationSignal();
     const source = React.useMemo(() => {
         let previous: string | undefined;
         let sampledAtMs = Date.now();
@@ -16,7 +18,8 @@ export function useMachinePresenceNowMs(machines: readonly Parameters<typeof rea
             previous = presence;
             return sampledAtMs;
         };
-        return { getSnapshot, subscribe: (listener: () => void) => {
+        return { getSnapshot, subscribe: (listener: () => void) => followSignal(presentation, presented => {
+            if (!presented) return;
             const token = {};
             const reconcileDeadline = () => {
                 let next: number | null = null;
@@ -34,8 +37,9 @@ export function useMachinePresenceNowMs(machines: readonly Parameters<typeof rea
                 listener();
             });
             reconcileDeadline();
+            listener();
             return () => { for (const stop of stops) stop(); stopClock(); };
-        } };
-    }, [machines]);
+        }) };
+    }, [machines, presentation]);
     return React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
 }

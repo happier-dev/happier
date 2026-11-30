@@ -53,6 +53,8 @@ import {
     type PluginLocalizedTextResolver,
 } from '@/sync/domains/plugins/ui/i18n';
 
+import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
+
 export { buildSummaryMeters, type ConnectedServiceQuotaSummaryMeter } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
 
 export type ConnectedServiceQuotaSummary = Readonly<{
@@ -76,6 +78,8 @@ export type ConnectedServiceQuotaSummary = Readonly<{
     staleAfterMs?: number;
     /** The account's usage resets (Codex), as this read reported them; null when it has none. */
     recoveryCredits: ConnectedServiceQuotaRecoveryCreditsV1 | null;
+    /** The subscription carried by the qualified quota observation. */
+    subscription?: ProviderAccountSubscriptionV1;
 } & ConnectedServiceQuotaAccountIdentity>;
 
 /**
@@ -415,6 +419,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                 fetchedAt: snapshot.fetchedAt,
                 ...(snapshot.staleAfterMs !== undefined ? { staleAfterMs: snapshot.staleAfterMs } : {}),
                 recoveryCredits: snapshot.recoveryCredits ?? null,
+                ...('ref' in snapshot && snapshot.subscription ? { subscription: snapshot.subscription } : {}),
             });
         }
 

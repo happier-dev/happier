@@ -4,6 +4,7 @@ import { act } from 'react';
 
 import { createRenderCommitCounter, flushHookEffects, renderHook, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { useSessionListRuntimeNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { useMachinePresenceNowMs } from './useMachinePresenceNowMs';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -29,6 +30,34 @@ it('expires legacy presence at the incumbent grace boundary and renews from held
     expect(isMachineOnline(machine, hook.getCurrent())).toBe(false);
     await hook.unmount();
     expect(vi.getTimerCount()).toBe(0);
+});
+
+it('uses no deadline or renders while the Machine presence surface is hidden', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_MACHINE_ONLINE_GRACE_MS', '1000');
+    vi.setSystemTime(20_000);
+    const machine = { active: true, activeAt: Date.now() };
+    publishMachineActivity(machine, machine, []);
+    const machines = [machine];
+    const count = createRenderCommitCounter();
+    function Row() {
+        const online = isMachineOnline(machine, useMachinePresenceNowMs(machines));
+        useRenderCommitCounter(count);
+        return React.createElement('row', { testID: 'presence', online });
+    }
+    const row = <Row />;
+    const view = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>{row}</PluginSurfaceFocusEligibilityProvider>;
+    const screen = await renderScreen(view(true));
+    try {
+        expect(screen.findByTestId('presence')?.props.online).toBe(true);
+        await screen.update(view(false));
+        count.reset();
+        await flushHookEffects({ advanceTimersMs: 1_001, cycles: 1, turns: 2 });
+        expect.soft(count.read(), 'commits while hidden').toEqual({ renders: 0, commits: 0 });
+        await screen.update(view(true));
+        expect(screen.findByTestId('presence')?.props.online).toBe(false);
+        expect(count.read()).toEqual({ renders: 1, commits: 1 });
+    } finally { await screen.unmount(); }
 });
 
 it('observes authoritative presence pushes without a timer or heartbeat rerenders', async () => {

@@ -34,7 +34,6 @@ import {
     useConnectedServiceQuotaSummaries,
     type ConnectedServiceAccountNeedingSignIn,
 } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
-import { useProviderAccountUsageSnapshots } from '@/hooks/server/connectedServices/useProviderAccountUsageSnapshots';
 import {
     useConnectedAccountIdentityPrivacy,
     type ConnectedAccountIdentityPresenter,
@@ -161,54 +160,31 @@ export function useUsagePopoverData(): Readonly<{
     const usage = useUsageSummary({ load: 'visible' });
     // The facts beside usage come from the same summaries owner the usage summary reads.
     const quota = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only' });
-    // Each read account's subscription lives on its provider usage record (one batched read while open).
-    const recordIds = React.useMemo(
-        () => Object.values(quota.usageRecordIdsByKey).filter((id): id is NonNullable<typeof id> => id !== null),
-        [quota.usageRecordIdsByKey],
-    );
-    const usageRecords = useProviderAccountUsageSnapshots(recordIds, { loading: true });
     const accounts = React.useMemo(() => {
         const byKey: Record<string, UsagePopoverAccountFacts> = {};
         for (const summary of quota.summaries) {
-            const recordId = quota.usageRecordIdsByKey[summary.key] ?? null;
             byKey[summary.key] = {
-                subscription: recordId ? usageRecords.snapshotsByRecordId[recordId]?.subscription ?? null : null,
+                subscription: summary.subscription ?? null,
                 recoveryCredits: summary.recoveryCredits,
                 quotaExhausted: summary.quotaExhausted,
             };
         }
         return byKey;
-    }, [quota.summaries, quota.usageRecordIdsByKey, usageRecords.snapshotsByRecordId]);
+    }, [quota.summaries]);
     const facts = React.useMemo((): SidebarUsageAccountFacts => ({
         accountsNeedingSignIn: quota.accountsNeedingSignIn,
         keysWithoutLimits: quota.keysWithoutLimits,
         accounts,
     }), [accounts, quota.accountsNeedingSignIn, quota.keysWithoutLimits]);
     const privacy = useConnectedAccountIdentityPrivacy({ mutation: true });
-    const loadingByKey = React.useMemo(() => {
-        const loading = { ...quota.loadingByKey };
-        for (const [key, recordId] of Object.entries(quota.usageRecordIdsByKey)) {
-            if (recordId && usageRecords.loadingByRecordId[recordId]) loading[key] = true;
-        }
-        return loading;
-    }, [quota.loadingByKey, quota.usageRecordIdsByKey, usageRecords.loadingByRecordId]);
-    const errorsByKey = React.useMemo(() => {
-        const errors = { ...quota.errorsByKey };
-        for (const [key, recordId] of Object.entries(quota.usageRecordIdsByKey)) {
-            if (!recordId || errors[key] != null) continue;
-            const state = usageRecords.stateByRecordId[recordId];
-            if (state === 'failed' || state === 'error_last_known_good') errors[key] = t('connectedServices.errors.quotaRefreshFailed');
-        }
-        return errors;
-    }, [quota.errorsByKey, quota.usageRecordIdsByKey, usageRecords.stateByRecordId]);
     const refresh = React.useMemo((): UsagePopoverRefresh => ({
         keys: quota.refreshableKeys,
-        loadingByKey,
+        loadingByKey: quota.loadingByKey,
         refreshingByKey: quota.refreshingByKey,
-        errorsByKey,
+        errorsByKey: quota.errorsByKey,
         accountIdentities: quota.accountIdentities,
         run: quota.refresh,
-    }), [loadingByKey, quota.refreshableKeys, quota.refreshingByKey, errorsByKey, quota.accountIdentities, quota.refresh]);
+    }), [quota.loadingByKey, quota.refreshableKeys, quota.refreshingByKey, quota.errorsByKey, quota.accountIdentities, quota.refresh]);
     return { usage, facts, privacy, refresh };
 }
 

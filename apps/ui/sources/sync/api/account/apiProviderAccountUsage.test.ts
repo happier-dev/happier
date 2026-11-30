@@ -68,6 +68,54 @@ async function loadApi(options: Readonly<{ daySummaries?: boolean }> = {}) {
 }
 
 describe('apiProviderAccountUsage', () => {
+    it('publishes only changed price and pacing for twelve connected accounts', async () => {
+        const { getProviderAccountUsageQuota } = await loadApi({ daySummaries: true });
+        const accounts = Array.from({ length: 12 }, (_, index) => {
+            const accountId = `account-${index}`;
+            const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId },
+                bindingKind: 'account' as const };
+            const recordKey = { ...makeSnapshot().recordKey, accountSubjectId: accountId };
+            const snapshot = { ...makeSnapshot(), recordKey, recordId: buildProviderAccountUsageRecordId(recordKey),
+                accountSubject: { kind: 'providerSubject' as const, id: accountId } };
+            return { source, snapshot, progress: [] as ConnectedServiceQuotaGetResultV1[] };
+        });
+        const projectionDocuments: import('./apiProviderAccountUsage').ProviderAccountUsageProjectionDocuments = new Map();
+        const enteredPrice = { amount: 25, currency: 'USD', enteredAtMs: 1 };
+        const target = { id: 'personal', scope: { kind: 'personal' as const }, utilizationFraction: 0.75 };
+        const reads = accounts.map(({ source, snapshot, progress }, index) => {
+            const record = { content: { t: 'plain', v: snapshot },
+                metadata: { fetchedAt: 1, staleAfterMs: 2, status: 'ok' }, sources: [source] };
+            return getProviderAccountUsageQuota({ token: 'plain' }, { source,
+                projection: { range: { startAtMs: 0, endAtMs: 2 }, resolution: 'accepted_observations' } }, {
+                accountMode: 'plain', projectionDocuments, nowMs: 1, includePendingWork: false,
+                readEnteredMonthlyPrice: async () => index === 0 ? enteredPrice : undefined,
+                readPacingTargets: async () => index === 1 ? [target] : [],
+                readAllHistory: { onProgress: value => progress.push(value) },
+                request: async (path, init) => {
+                    const url = new URL(path, 'https://test.invalid');
+                    if (url.pathname.endsWith('/sources/resolve')) return Response.json({ source, recordId: snapshot.recordId,
+                        providerAccountId: snapshot.recordKey.accountSubjectId, fetchedAt: 1, staleAfterMs: 2 });
+                    if (url.pathname.endsWith('/record')) return Response.json(record);
+                    if (url.pathname.endsWith('/day-summaries')) return Response.json({ summaries: [], missingDays: [] });
+                    if (url.pathname.endsWith('/history')) {
+                        if (init?.method === 'PUT') return new Response(null, { status: 204 });
+                        const query = JSON.parse(url.searchParams.get('query')!);
+                        if (query.projection) return Response.json({ projection: null, complete: false });
+                        return Response.json({ entries: [], nextCursor: null });
+                    }
+                    throw new Error(`Unexpected request ${path}`);
+                },
+            });
+        });
+        const results = await Promise.all(reads);
+        expect.soft(accounts.reduce((count, account) => count + account.progress.length, 0), 'visible account progress publications').toBe(26);
+        expect.soft(accounts.map(account => account.progress.length)).toEqual([3, 3, ...Array(10).fill(2)]);
+        expect(results[0]?.current?.subscription?.enteredMonthlyPrice).toEqual(enteredPrice);
+        expect(results[1]?.targets).toEqual([target]);
+        expect(results.slice(1).map(result => result.current)).toEqual(accounts.slice(1).map(account => account.snapshot));
+        expect(results).toEqual(accounts.map(account => account.progress.at(-1)));
+    });
+
     it.each(['plain', 'e2ee'] as const)('conserves %s daily facts across a failed summary write and an independent rewrite', async accountMode => {
         const { buildProviderAccountUsageDaySummaryV1, sealProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS: day } =
             await import('@happier-dev/protocol/connect/providerAccountUsageDaySummary');
@@ -1052,13 +1100,14 @@ describe('apiProviderAccountUsage', () => {
         const { getProviderAccountUsageQuota } = await loadApi();
         const input = { source, projection: { range: { startAtMs: 0, endAtMs: 5 }, resolution: 'accepted_observations' as const } };
         const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
-        const price = createDeferred<undefined>();
+        const enteredPrice = { amount: 25, currency: 'USD', enteredAtMs: 1 };
+        const price = createDeferred<typeof enteredPrice>();
         const progress: ConnectedServiceQuotaGetResultV1[] = [];
         const options = { accountMode, material, nowMs: 1, includePendingWork: false,
             readEnteredMonthlyPrice: () => price.promise,
             readAllHistory: { onProgress: (value: ConnectedServiceQuotaGetResultV1) => {
                 progress.push(value);
-                if (value.pageFacts) price.resolve(undefined);
+                if (value.pageFacts) price.resolve(enteredPrice);
             } } };
         const first = await getProviderAccountUsageQuota({ token: 'test-token' }, input, options);
         const projected = progress.filter(value => value.pageFacts);

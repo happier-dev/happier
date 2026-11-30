@@ -2302,6 +2302,44 @@ describe('usage query captured Resource adapter', () => {
     } finally { release(); }
   });
 
+  it('issues one Coach preference read while cold accounting issuance is held', async () => {
+    const releaseAccounting = createDeferred<void>();
+    let preferenceReads = 0;
+    const captured = await context(request => {
+      if (request.path === '/v1/kv/bulk'
+        && (request.body as { keys?: string[] } | undefined)?.keys?.includes(USAGE_COACH_SUPPRESSIONS_KV_KEY)) {
+        preferenceReads++;
+      }
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      return Response.json({ v: 1, results: queries.map(query => ({ query, value })) });
+    });
+    const reachedAccounting = createDeferred<void>();
+    const readTransport = captured.readTransport!;
+    const batch = readUiUsageQueryBatch({
+      ...captured,
+      readTransport: { ...readTransport, async read(path, init, options, consume) {
+        if (path === '/v2/usage/query-batch') {
+          reachedAccounting.resolve();
+          await releaseAccounting.promise;
+        }
+        return readTransport.read(path, init, options, consume);
+      } },
+    }, { queries: [normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 },
+      includeQuota: false, includeComparison: false, includeWorkEvidence: false,
+      includeSessionEvidence: true, includeCoach: true })] });
+    try {
+      await reachedAccounting.promise;
+      await vi.waitFor(() => expect(preferenceReads).toBe(1));
+      expect(home!.httpRequests.filter(row => row.path === '/v2/usage/query-batch')).toHaveLength(0);
+    } finally {
+      releaseAccounting.resolve();
+      await batch;
+    }
+    expect(preferenceReads).toBe(1);
+    expect((await batch).results[0]?.accounting?.totals).toEqual(value.totals);
+  });
+
   it('lets Retry cancel the in-flight accounting body and issue exactly one replacement read', async () => {
     const held = createDeferred<void>();
     let revision = 1;

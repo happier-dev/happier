@@ -85,3 +85,60 @@ describe('Usage identity privacy through real Action wiring', () => {
         },
     );
 });
+
+it('renders subscriptions for twelve connected accounts without reopening their provider usage records', async () => {
+    const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+    const { buildProviderAccountUsageRecordId } = await import('@happier-dev/protocol/connect/account-usage-primitives');
+    const { createQualifiedQuotaTestHarness, quotaTestResponse, quotaTestSnapshot,
+        quotaTestProviderUsageSnapshot, quotaTestProviderUsageResponse } =
+        await import('@/hooks/server/connectedServices/qualifiedConnectedAccountQuotaTestHarness');
+    const now = Date.now();
+    const subscription = { status: 'subscribed', renewal: 'on', observedAtMs: now,
+        staleAfterMs: 60_000, currentPeriodEndAtMs: now + 86_400_000 } as const;
+    const accounts = Array.from({ length: 12 }, (_, index) => {
+        const accountId = `codex-${index}`;
+        const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId };
+        const seed = quotaTestProviderUsageSnapshot(now);
+        const recordKey = { ...seed.recordKey, providerId: 'codex', accountSubjectId: accountId };
+        const reading = { ...seed, recordKey, recordId: buildProviderAccountUsageRecordId(recordKey), providerId: 'codex',
+            accountSubject: { kind: 'providerSubject' as const, id: accountId }, subscription };
+        return { ref, reading };
+    });
+    const quotaHome = await createQualifiedQuotaTestHarness();
+    const previousRuntime = getAppliedActiveServerSnapshot();
+    const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        quotaHome.read.mockImplementation(async ref => {
+            const account = accounts.find(row => row.ref.accountId === ref.accountId);
+            if (!account) throw new Error(`Unexpected quota read for ${ref.accountId}`);
+            const { reading: { recordId, meters } } = account;
+            const value = quotaTestResponse({ ...quotaTestSnapshot, ref, activeAccountId: ref.accountId,
+                fetchedAt: now, meters, subscription });
+            return Response.json({ ...value, sourceResolution: { ...value.sourceResolution, recordId } });
+        });
+        quotaHome.usageRead.mockImplementation(async recordId => {
+            const account = accounts.find(row => row.reading.recordId === recordId);
+            return account ? Response.json({ ...quotaTestProviderUsageResponse(account.reading),
+                sources: [{ ref: account.ref, bindingKind: 'account' }] }) : new Response(null, { status: 404 });
+        });
+        storage.getState().applySettingsLocal({ featureToggles: { connectedServices: true, 'connectedServices.quotas': true } });
+        storage.getState().applyProfile(AccountProfileSchema.parse({ ...storage.getState().profile,
+            connectedAccountsV4: accounts.map(({ ref }) => ({ ref, status: 'connected', authenticationModeId: 'manual',
+                revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz',
+                configurationReady: false, configurationRevision: null, scopes: [] })) }));
+        screen = await renderScreen(<InjectedAuthProvider credentials={quotaHome.account.credentials}><ModalProvider>
+            <SidebarUsagePopoverContent close={() => {}} maxHeight={520} />
+        </ModalProvider></InjectedAuthProvider>);
+        const facts = () => Object.values(screen?.findAllByType(SidebarUsagePopoverView)[0]?.props.facts.accounts ?? {});
+        await vi.waitFor(() => expect(facts().filter(row => row.subscription?.renewal === 'on')).toHaveLength(accounts.length));
+        await flushHookEffects();
+        expect(quotaHome.read).toHaveBeenCalledTimes(accounts.length);
+        expect(quotaHome.usageRead).toHaveBeenCalledTimes(0);
+    } finally {
+        await screen?.unmount();
+        publishAppliedActiveServerSnapshot(previousRuntime, previousAvailable);
+        await quotaHome.dispose();
+    }
+});
