@@ -199,6 +199,99 @@ describe('concurrent session cache socket routing', () => {
         } finally { finishFirstRead.resolve(); release(); releaseVisible(); }
     });
 
+    it('shares Voice startup metadata reads with the exact carrier tuple writer and retains conflict freshness', async () => {
+        const { UpdateContainerSchema } = await import('@happier-dev/protocol/updates');
+        const { retainVisibleSessionListSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+        const { sessionRuntimeObservations } = await import('@/sync/domains/session/sessionRuntimeObservation');
+        const home = h.homeA;
+        const id = 'voice-startup-carrier';
+        const address = { serverId: home.id, sessionId: id };
+        const makeRow = (version: number, name = `Startup ${version}`) => createPlainSessionWithDisplayRecordFixture({
+            id, seq: 0, active: true, activeAt: 1, updatedAt: 100 + version, metadataVersion: version,
+            agentStateVersion: version >= 8 ? 2 : 1,
+            metadata: { name, path: '/voice', host: 'voice-host', machineId: 'machine-a' },
+        });
+        const push = (version: number) => h.socket(home).trigger('update', UpdateContainerSchema.parse({
+            id: `voice-startup-${version}`, seq: 22239 + version - 1 + (version > 1 ? 1 : 0),
+            createdAt: 100 + version,
+            body: { t: 'update-session', id, sid: id, metadataDocument: 'omitted', metadataLayoutVersion: 1, metadataVersion: version,
+                ...(version === 3 || version === 8 ? { agentState: { version: version === 8 ? 2 : 1, value: '{}' },
+                    pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 100 + version } : {}),
+            },
+        }));
+        let current = makeRow(0);
+        h.setSessions(home, [current]);
+        h.setMachines(home, [h.machine(home)]);
+        await h.startFocused();
+        const sync = getSyncSingleton();
+        await sync.refreshSessions();
+        await sync.ensureSessionVisibleForMessageRoute(id, { serverId: home.id, hydrateMessages: false });
+
+        const firstReadStarted = createDeferred<void>();
+        const respondToFirstRead = createDeferred<void>();
+        const conflictStarted = createDeferred<void>();
+        const respondToConflict = createDeferred<void>();
+        const readVersions: number[] = [];
+        const patchVersions: number[] = [];
+        const batch = createSessionReadBatchFetchBoundary(async input => {
+            if (new URL(String(input)).pathname !== `/v2/sessions/${id}`) return undefined;
+            const row = current;
+            readVersions.push(row.metadataVersion);
+            if (row.metadataVersion === 4 && readVersions.length === 1) {
+                firstReadStarted.resolve();
+                await respondToFirstRead.promise;
+            }
+            return Response.json({ session: row });
+        });
+        h.setResponder(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin !== home.serverUrl) return null;
+            if (url.pathname === '/v2/sessions/read-batch') return await batch(input, init) ?? null;
+            if (url.pathname !== `/v2/sessions/${id}` || init?.method !== 'PATCH') return null;
+            const patch = JSON.parse(String(init.body));
+            patchVersions.push(patch.sharedMetadata.expectedVersion);
+            if (patchVersions.length === 1) {
+                conflictStarted.resolve();
+                await respondToConflict.promise;
+                return Response.json({ code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+                    sharedMetadata: { version: current.metadataVersion } }, { status: 409 });
+            }
+            expect(patch.sharedMetadata.expectedVersion).toBe(11);
+            current = makeRow(12, 'Voice carrier');
+            return Response.json({ success: true, metadataLayoutVersion: 1,
+                sharedMetadata: { version: 12 }, agentState: { version: 2 } });
+        });
+        for (const version of [1, 2, 3]) {
+            current = makeRow(version);
+            push(version);
+        }
+        const release = retainVisibleSessionListSurfaces([address], 'list-display');
+        try {
+            current = makeRow(4);
+            const write = sync.patchSessionMetadataWithRetry(id, metadata => ({ ...metadata, name: 'Voice carrier' }));
+            void write.catch(() => {});
+            await firstReadStarted.promise;
+            push(4);
+            await vi.waitFor(() => expect(sessionRuntimeObservations.read(address)?.serverObservationCursor).toBe(22243));
+            respondToFirstRead.resolve();
+            await conflictStarted.promise;
+            for (const version of [5, 6, 7, 8, 9, 10, 11]) {
+                current = makeRow(version);
+                push(version);
+            }
+            respondToConflict.resolve();
+            await write;
+            await vi.waitFor(() => expect(h.storage.getState().sessions[id]?.metadataVersion).toBe(12));
+            expect(patchVersions).toEqual([4, 11]);
+            expect(readVersions).toEqual([4, 11]);
+        } finally {
+            respondToFirstRead.resolve();
+            respondToConflict.resolve();
+            release();
+        }
+    });
+
     it('pushes a changed role into an open secondary Home Session without a page reload or inventory read', async () => {
         const { registerSessionRealtimeTranscriptConsumer } = await import('@/sync/runtime/sessionRealtimeTranscriptConsumers');
         const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');

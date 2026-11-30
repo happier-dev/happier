@@ -135,7 +135,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
         applySessionMetadata?: (
             next: SessionMetadataSnapshot<M>,
         ) => void;
-        acquireTupleSnapshot: () => Promise<TupleSnapshot<M, A>>;
+        acquireTupleSnapshot: (fresh?: boolean) => Promise<TupleSnapshot<M, A>>;
         /** Exact, authorized full tuple already opened by this operation. */
         initialSnapshot?: TupleSnapshot<M, A>;
         tupleCrypto: SessionMetadataTupleMutationCryptoV1;
@@ -247,7 +247,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
                 }
             }
             await params.refreshSessions();
-            const refreshed = await acquireTupleSnapshot();
+            const refreshed = await acquireTupleSnapshot(true);
             if (refreshed.mode !== 'legacy_owner') {
                 throw createMetadataPrivacyUpgradeRequiredError(
                     'Legacy Session metadata changed layout after commit',
@@ -283,7 +283,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
             }
             if (!current) {
                 await params.refreshSessions();
-                current = await acquireTupleSnapshot();
+                current = await acquireTupleSnapshot(true);
             }
             if (current.mode !== 'legacy_owner') {
                 throw createMetadataPrivacyUpgradeRequiredError(
@@ -310,6 +310,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
             result.message || 'Failed to update session metadata',
         );
     };
+    let conflict: UpdateMetadataAck | undefined;
     const updated = await updateSessionMetadataTupleWithRetry<M, A>({
         initialSnapshot: exactInitial,
         mutation: updater === 'ownerMigration'
@@ -321,6 +322,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
         crypto: tupleCrypto,
         botPausedAt: params.botPausedAt,
         commit: async (patch) => {
+            conflict = undefined;
             if ((params.sessionExpectation || params.teamCredentialBinding) && patch.mode !== 'owner') {
                 throw createMetadataPrivacyUpgradeRequiredError(
                     'Inactive model intent requires Session owner metadata',
@@ -359,6 +361,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
                 };
             }
             if (result.result === 'version-mismatch') {
+                conflict = result;
                 return { result: 'conflict' as const };
             }
             if (result.result === 'session-active') {
@@ -381,8 +384,25 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
                 || 'Failed to update session metadata',
             );
         },
-        refreshAfterConflict: async () =>
-            await acquireTupleSnapshot(),
+        refreshAfterConflict: async (previous) => {
+            const version = conflict?.version;
+            const agentStateVersion = conflict?.agentStateVersion;
+            const previousAgentStateVersion = 'agentStateVersion' in previous ? previous.agentStateVersion : undefined;
+            const canVerifyBorrowedTuple =
+                conflict?.metadataLayoutVersion === previous.metadataLayoutVersion
+                && typeof version === 'number' && (version > previous.metadataVersion
+                    || (typeof agentStateVersion === 'number' && typeof previousAgentStateVersion === 'number'
+                        && agentStateVersion > previousAgentStateVersion));
+            if (!canVerifyBorrowedTuple) return await acquireTupleSnapshot(true);
+            const borrowed = await acquireTupleSnapshot();
+            // A definite conflict supplies a revision witness. An already
+            // pending read can repair it if the admitted tuple covers that witness.
+            if (borrowed.metadataLayoutVersion === previous.metadataLayoutVersion
+                && borrowed.metadataVersion >= version
+                && (agentStateVersion === undefined
+                    || ('agentStateVersion' in borrowed && borrowed.agentStateVersion >= agentStateVersion))) return borrowed;
+            return await acquireTupleSnapshot(true);
+        },
         isAmbiguousCommitError: isAmbiguousTupleCommitError,
         ownerMigrationCurrentness:
             params.getOwnerMigrationCurrentness?.(),

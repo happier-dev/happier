@@ -619,7 +619,10 @@ describe('updateSessionMetadataWithRetry', () => {
         expect(refreshSessions).toHaveBeenCalledTimes(1);
     });
 
-    it('reacquires and reapplies policy after an explicit layout-1 conflict', async () => {
+    it.each([
+        ['the pending read covers the conflict', false],
+        ['the pending read predates the conflict witness', true],
+    ])('reapplies policy after a layout-1 conflict when %s', async (_case, borrowedIsBehind) => {
         const snapshots = [
             {
                 mode: 'shared_editor' as const,
@@ -642,7 +645,7 @@ describe('updateSessionMetadataWithRetry', () => {
             {
                 mode: 'shared_editor' as const,
                 metadataLayoutVersion: 1 as const,
-                metadataVersion: 2,
+                metadataVersion: 3,
                 sharedMetadataCiphertext: 'shared-concurrent',
                 value: {
                     metadata: {
@@ -660,7 +663,14 @@ describe('updateSessionMetadataWithRetry', () => {
                 },
             },
         ];
-        const acquireTupleSnapshot = async () => snapshots.shift()!;
+        const acquireTupleSnapshot = async (fresh?: boolean) => {
+            if (borrowedIsBehind && snapshots.length === 1 && !fresh) {
+                // A concurrent ordinary read can be newer than the failed
+                // attempt and still miss the revision the server reported.
+                return { ...snapshots[0]!, metadataVersion: 2 };
+            }
+            return snapshots.shift()!;
+        };
         const updaterBases: Metadata[] = [];
         const attempts: unknown[] = [];
 
@@ -687,12 +697,12 @@ describe('updateSessionMetadataWithRetry', () => {
                     ? {
                         result: 'version-mismatch',
                         metadataLayoutVersion: 1,
-                        version: 2,
+                        version: 3,
                     }
                     : {
                         result: 'success',
                         metadataLayoutVersion: 1,
-                        version: 3,
+                        version: 4,
                     };
             },
             applyTupleSnapshot: () => undefined,
@@ -722,7 +732,7 @@ describe('updateSessionMetadataWithRetry', () => {
             }),
             expect.objectContaining({
                 sharedMetadata: expect.objectContaining({
-                    expectedVersion: 2,
+                    expectedVersion: 3,
                 }),
             }),
         ]);

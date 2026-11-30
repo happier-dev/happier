@@ -645,7 +645,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
                 params.includeMetadataTupleMutationSnapshot
                 ?? ((params.contentDemand === undefined || params.contentDemand === 'session')
                     && readCredentialAuthorityKind(params.activeCredentials.token) === 'account'),
-            fresh: params.fresh || params.includeMetadataTupleMutationSnapshot === true,
+            fresh: params.fresh,
             onSessionObservation: params.onSessionObservation,
             isCurrent: () => accountCurrentnessSource.isCurrent() && params.isCurrent?.() !== false,
             accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(params.serverId),
@@ -723,7 +723,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             params.includeMetadataTupleMutationSnapshot
             ?? ((params.contentDemand === undefined || params.contentDemand === 'session')
                 && readCredentialAuthorityKind(context.credentials.token) === 'account'),
-        fresh: params.fresh || params.includeMetadataTupleMutationSnapshot === true,
+        fresh: params.fresh,
         onSessionObservation: params.onSessionObservation,
         isCurrent: () => accountCurrentnessSource.isCurrent() && params.isCurrent?.() !== false,
         accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(context.targetServerId),

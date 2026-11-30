@@ -5888,6 +5888,7 @@ class Sync {
 
         const fetchLatestSession = async (
             includeMetadataTupleMutationSnapshot = false,
+            fresh = false,
         ) => {
             assertCurrent();
             if (exactAuthority) {
@@ -5920,6 +5921,7 @@ class Sync {
                     log,
                     includeTurnsProjection: false,
                     includeMetadataTupleMutationSnapshot,
+                    fresh,
                     accountCurrentnessSource,
                     isCurrent,
                 });
@@ -5959,6 +5961,7 @@ class Sync {
                 log,
                 includeTurnsProjection: false,
                 includeMetadataTupleMutationSnapshot,
+                fresh,
                 accountCurrentnessSource,
                 isCurrent,
             });
@@ -5983,9 +5986,10 @@ class Sync {
         let prefetchedTupleRead: Awaited<
             ReturnType<typeof fetchSessionByIdWithServerScope>
         > | undefined;
+        const requiresFreshBaseline = options?.expectedMetadataRevision !== undefined;
         let patchContext = resolvePatchContext();
         if (exactAuthority || !patchContext.session?.metadata || (patchContext.sessionEncryptionMode === 'e2ee' && !patchContext.encryption)) {
-            prefetchedTupleRead = await fetchLatestSession(true);
+            prefetchedTupleRead = await fetchLatestSession(true, requiresFreshBaseline);
             patchContext = resolvePatchContext();
         }
 
@@ -6008,10 +6012,10 @@ class Sync {
             }
             return tupleWriterContextRef.current;
         };
-        const acquireTupleSnapshot = async () => {
+        const acquireTupleSnapshot = async (fresh = requiresFreshBaseline) => {
             assertCurrent();
             const result = prefetchedTupleRead
-                ?? await fetchLatestSession(true);
+                ?? await fetchLatestSession(true, fresh);
             assertCurrent();
             prefetchedTupleRead = undefined;
             patchContext = resolvePatchContext();
@@ -14480,17 +14484,28 @@ class Sync {
             sequence: update.seq, revision: { metadataLayoutVersion: body.metadataLayoutVersion,
                 metadataVersion: body.metadataDocument === 'omitted' ? body.metadataVersion : body.metadata?.version },
             activeRequest: this.requestViaConfiguredSocket,
-            hydrate: (authority, currentDemand, contentDemand, fresh) => contentDemand === 'session'
-                ? this.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true,
-                    hydrateMessages: false, includeTurnsProjection: false, fresh, authority, scopeCurrentness: currentDemand })
-                : refreshSessionListProjection({ serverId, sessionId, accountId: authority.scope.accountId,
-                    contentDemand: 'list-display', fresh,
-                    read: { authority, activeCredentials: input.credentials, activeEncryption: input.encryption,
-                        activeRequest: authority.request, sessionDataKeys: this.sessionDataKeys,
-                        sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes, applySessions: this.applySessions },
-                    pendingReads: this.sessionByIdHydrationInFlight, isScopeCurrent: currentDemand,
-                    retireSession: () => this.retireLocalSession(sessionId, serverId),
-                    deferHydration: () => this.markSessionStateHydrationDeferred(sessionId) }),
+            hydrate: (authority, currentDemand, contentDemand, fresh) => {
+                const target = this.getAppliedTransportTarget();
+                const credentials = authority.context.credentials;
+                const preparedRead = target && input.credentials === this.credentials && credentials
+                    && resolveAuthCredentialsScopeKey(credentials) === resolveAuthCredentialsScopeKey(input.credentials)
+                    && areServerProfileIdentifiersEquivalent(target.serverId, authority.scope.serverId)
+                    ? this.createAppliedReadTransport(target) : undefined;
+                // Use the active Home transport for this same Home and Account
+                // so hydration and tuple acquisition share the batch reader.
+                const readAuthority = preparedRead ? { ...authority, readTransport: preparedRead } : authority;
+                return contentDemand === 'session'
+                    ? this.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true,
+                        hydrateMessages: false, includeTurnsProjection: false, fresh, authority: readAuthority, scopeCurrentness: currentDemand })
+                    : refreshSessionListProjection({ serverId, sessionId, accountId: authority.scope.accountId,
+                        contentDemand: 'list-display', fresh,
+                        read: { authority: readAuthority, activeCredentials: input.credentials, activeEncryption: input.encryption,
+                            activeRequest: authority.request, sessionDataKeys: this.sessionDataKeys,
+                            sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes, applySessions: this.applySessions },
+                        pendingReads: this.sessionByIdHydrationInFlight, isScopeCurrent: currentDemand,
+                        retireSession: () => this.retireLocalSession(sessionId, serverId),
+                        deferHydration: () => this.markSessionStateHydrationDeferred(sessionId) });
+            },
         });
     };
 
