@@ -39,6 +39,7 @@ export type LiveActivitySnapshot = Partial<LiveActivitySessionFacts> & Readonly<
     subtitle: string | null;
     previewText: string | null;
     statusText: string | null;
+    statusLabelKey?: ActivitySurfaceSessionViewModel['statusLabelKey'];
     attentionState: ActivitySurfaceSessionViewModel['attentionState'];
     presentationTemplate: ReturnType<typeof resolveLiveActivityUpdateBudget>['template'];
     apnsPriority: ReturnType<typeof resolveLiveActivityUpdateBudget>['apnsPriority'];
@@ -99,8 +100,8 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
     });
     return slots.selectedCandidates.flatMap<LiveActivityPresentationSnapshot>((candidate, index) => {
         if (candidate.kind === 'item') {
-            // The same native props are readable on the Lock Screen. Send status and a local
-            // lookup token with no private title, detail, progress counts or destination operands.
+            // The same native props are readable on the Lock Screen. Only owner timing,
+            // numeric progress and the opaque local token accompany the status.
             const card = buildActivitySurfaceViewModel({ candidate, policy: params.policy, privacyMode: 'status_only' });
             const budget = resolveLiveActivityUpdateBudget({
                 attentionState: candidate.attentionState, runtimeVisibility: 'foreground_unlocked',
@@ -108,7 +109,12 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
             const snapshot = projectLocalActivityItemContent({
                 version: 1, generatedAt: nowMs, staleAt: nowMs + staleAfterMs,
                 activityName: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, activityInstanceKey: card.key,
-                serverId: null, sessionId: null, item: { kind: card.subjectKind, glyph: card.glyph, template: card.template, openTarget: card.interactionTarget },
+                serverId: null, sessionId: null,
+                item: {
+                    kind: card.subjectKind, glyph: card.glyph, template: card.template, openTarget: card.interactionTarget,
+                    ...(candidate.sinceMs !== undefined && { sinceMs: candidate.sinceMs }),
+                    ...(candidate.progress && { progress: candidate.progress }),
+                },
                 title: '', subtitle: null, previewText: null, statusText: card.workStatus.word,
                 attentionState: candidate.attentionState, presentationTemplate: budget.template,
                 apnsPriority: budget.apnsPriority, relevanceScore: resolveLiveActivityRelevanceScore(candidate.attentionState),
@@ -138,6 +144,7 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
             runtimeVisibility: 'foreground_unlocked',
         });
 
+        const statusText = card.statusLabelKey ? null : candidate.workStatus.word || null;
         const snapshot = projectHappierFocusLiveActivityContent({
             ...card.liveActivity,
             generatedAt: nowMs,
@@ -149,7 +156,8 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
             title: card.title,
             subtitle: card.contextLine ?? card.subtitle,
             previewText: card.previewText,
-            statusText: null,
+            statusText,
+            statusLabelKey: card.statusLabelKey,
             attentionState: card.attentionState,
             presentationTemplate: budget.template,
             apnsPriority: budget.apnsPriority,
@@ -159,6 +167,7 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
             openInbox: params.policy.tapTarget === 'open_sessions',
             previewCeiling: card.liveActivity.previewCeiling === 'status_only' ? 'status_only' : undefined,
             contextSubtitle: card.contextLine,
+            statusOnlyWord: statusText ?? undefined,
             overflowCount: slots.overflowCount,
             totalAttentionCount: overview.counts.totalAttention,
             allowActionButtons: params.policy.liveActivities.allowActionButtons,

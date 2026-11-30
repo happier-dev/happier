@@ -1,13 +1,18 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { SESSION_STATUS_LABEL_KEYS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 
 import { t } from '@/text';
 
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { presentSessionAwarenessStateV1 } from '@/utils/sessions/sessionUtils';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { buildActivitySurfaceSnapshot } from '@/activity/presentation/activitySurfaceSnapshot';
+import { buildLiveActivitySnapshots } from '@/activity/adapters/ios/liveActivities/buildLiveActivitySnapshots';
+import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { buildActivityOverviewFromSource } from '@/activity/source/buildActivityOverviewFromSource';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildDesktopActivityOverlayModel } from '@/activity/adapters/desktop/presentation/buildDesktopActivityOverlayModel';
@@ -81,6 +86,62 @@ function createOverlaySource(params: Readonly<{
 }
 
 describe('buildDesktopActivityOverlaySnapshot', () => {
+    it('localizes the shared Session labels in the native extension', () => {
+        const file = new URL('../../../../../widgets/native/LiveActivity.xcstrings', import.meta.url);
+        const catalog = JSON.parse(readFileSync(file, 'utf8')) as {
+            strings: Record<string, { localizations: Record<string, { stringUnit: { value: string } }> }>;
+        };
+        const locales = Object.keys(catalog.strings['liveActivity.allowOnce'].localizations);
+        for (const key of Object.values(SESSION_STATUS_LABEL_KEYS_V1)) {
+            expect(Object.keys(catalog.strings[key]?.localizations ?? {}).sort(), key).toEqual([...locales].sort());
+            expect(catalog.strings[key].localizations.en.stringUnit.value, key).toBe(t(key));
+        }
+    });
+
+    it.each([
+        ['permission_required', 'needs_you', 'status.permissionRequired'],
+        ['action_required', 'needs_you', 'status.actionRequired'],
+        ['action_required', 'needs_you', 'workStatus.words.question'],
+        ['thinking', 'working', 'status.working'],
+        ['finished_unseen', 'finished', 'workStatus.buckets.finished'],
+        ['waiting', 'idle', 'status.online'],
+        ['disconnected', 'offline', 'status.disconnected'],
+        ['failed', 'idle', 'status.error'],
+    ] as const)('preserves the Session owner label on every surface for %s', (state, bucket, labelKey) => {
+        const nowMs = 1_000;
+        const question = labelKey === 'workStatus.words.question';
+        const session = createSessionFixture({
+            id: 'activity-label', serverId: 'server-1', encryptionMode: 'plain', active: true, presence: 'online',
+            ...(question && {
+                pendingUserActionRequestCount: 1, pendingRequestObservedAt: 950,
+                agentState: { controlledByUser: null, requests: {
+                    question: { tool: 'AskUserQuestion', kind: 'user_action', createdAt: 950, arguments: {} },
+                } },
+            }),
+        });
+        const source = createOverlaySource({ sessions: [session] });
+        const policy = resolveActivitySurfacePolicy({
+            activitySurfacePrivacyMode: 'include_preview', homeScreenWidgetsMode: 'summary',
+        });
+        const base = buildSessionActivityAttention({ session, nowMs });
+        const presented = presentSessionAwarenessStateV1(state);
+        const word = question ? base.workStatus.word : presented.statusText;
+        const attentionType = state === 'permission_required' ? 'approval' : state === 'action_required' ? 'decision' : 'update';
+        const overview = buildActivityOverviewFromCandidates([{ ...base, attentionState: state, hasAttention: true,
+            statusLabelKey: question ? base.statusLabelKey : presented.statusLabelKey,
+            reasons: { ...base.reasons, isThinking: true },
+            workStatus: { ...base.workStatus, state, bucket, word, attentionType } }]);
+        const [island] = buildLiveActivitySnapshots({ sessions: [session], overview, policy, nowMs });
+        const widget = buildActivitySurfaceSnapshot({ sessions: [session], overview, policy, nowMs }).sessions[0];
+        const notch = buildDesktopActivityOverlaySnapshot({
+            source, sourceOverview: overview, activityPolicy: policy,
+            desktopPolicy: createDesktopPolicy({ visibilityMode: 'always_when_enabled' }), nowMs,
+        }).sessions[0];
+        expect([island?.statusLabelKey, widget?.statusLabelKey, notch?.statusLabelKey]).toEqual([labelKey, labelKey, labelKey]);
+        expect(widget?.statusText).toBe(word);
+        expect(notch?.statusText).toBe(word);
+    });
+
     it('delivers the same Workflow item to the notch and widget with an opaque open target under status-only privacy', () => {
         const scope = { serverId: 'server-1', accountId: 'account-1' };
         const summary = createWorkflowRunSummaryFixture({

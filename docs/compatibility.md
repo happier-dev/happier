@@ -15330,9 +15330,12 @@ compact permission choice projection. Replacement targets stay bound to the
 registered Home and Session. The Expo background-wake fallback verifies the
 active native Session target before it applies a replacement or dismissal.
 App binaries without that native lookup continue to get on-device updates and
-can use direct APNs when enrolled. iOS resolves labels from the widget extension's
-string catalog. The remote writer sends null for unknown attention counts and
-omits the local pending action. A replacement can hide an in-flight sending
+can use direct APNs when enrolled. The Session presenter supplies the status label
+key used by the notch, Live Activity and Home widgets. iOS resolves that key
+from the widget extension's string catalog. The key is optional, so current
+renderers can also read snapshots with pretranslated or legacy labels. The
+remote writer sends null for unknown attention counts and omits the local
+pending action. A replacement can hide an in-flight sending
 line or the overflow row until the next on-device snapshot. The current Home
 and client still read the older 0.3 content shape with pretranslated labels and
 the optional always-true `requiresUnlock` flag. New writers omit that flag

@@ -34,6 +34,26 @@ export const SESSION_AWARENESS_PRESENTATION_STATES_V1 = [
 export const SessionAwarenessPresentationStateV1Schema = lazyZodSchema(() => z.enum(SESSION_AWARENESS_PRESENTATION_STATES_V1));
 export type SessionAwarenessPresentationStateV1 = z.infer<typeof SessionAwarenessPresentationStateV1Schema>;
 
+/** Static Session status copy shared by app and system surfaces. Dynamic copy stays with its presenter. */
+export const SESSION_STATUS_LABEL_KEYS_V1 = {
+  permission_required: 'status.permissionRequired',
+  action_required: 'status.actionRequired',
+  question: 'workStatus.words.question',
+  failed: 'status.error',
+  thinking: 'status.working',
+  ready: 'status.ready',
+  unread: 'status.unread',
+  finished_unseen: 'workStatus.buckets.finished',
+  waiting: 'status.online',
+  disconnected: 'status.disconnected',
+} as const satisfies Partial<Record<SessionAwarenessPresentationStateV1 | 'question', string>>;
+export type SessionStatusLabelKeyV1 = typeof SESSION_STATUS_LABEL_KEYS_V1[keyof typeof SESSION_STATUS_LABEL_KEYS_V1];
+
+export function readSessionStatusLabelKeyV1(state: SessionAwarenessPresentationStateV1, question = false): SessionStatusLabelKeyV1 | undefined {
+  const labels: Partial<Record<SessionAwarenessPresentationStateV1, SessionStatusLabelKeyV1>> = SESSION_STATUS_LABEL_KEYS_V1;
+  return state === 'action_required' && question ? SESSION_STATUS_LABEL_KEYS_V1.question : labels[state];
+}
+
 /** One precedence for localized Session words, Work buckets and tones. No lifecycle is changed. */
 export function readSessionAwarenessPresentationV1(awareness: SessionAwarenessPresentationFactsV1): SessionAwarenessPresentationStateV1 {
   const state = classifySessionAwarenessPresentationV1(awareness);

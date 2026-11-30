@@ -60,6 +60,7 @@ export function buildSessionActivityAttention<T extends SessionPresentationRecor
     const presented = presentSessionAwarenessV1({ ...awareness, viewer: { attention: personalAttention } });
     const facts = sessionWorkStatusFactsFromStatus(params.session, {
         awareness, state: presented.state, statusText: includeDisplayDetails ? presented.statusText : '',
+        ...(includeDisplayDetails && presented.statusLabelKey && { statusLabelKey: presented.statusLabelKey }),
     }, { nowMs, personalAttention, presentationSource: source });
     const workStatus = resolveWorkStatusTone({ kind: 'session', facts });
     const attentionState = presented.state;
@@ -74,6 +75,7 @@ export function buildSessionActivityAttention<T extends SessionPresentationRecor
         title: !includeDisplayDetails ? '' : mayShowPrivateContent ? getSessionName(display) : readLockedSessionName(),
         subtitle: includeDisplayDetails && mayShowPrivateContent ? getSessionSubtitle(display) : '',
         attentionState,
+        ...(facts.statusLabelKey && !workStatus.quietManualStanding && { statusLabelKey: facts.statusLabelKey }),
         workStatus,
         personalAttention,
         ...(followRulePolicies?.length ? { followRulePolicies } : {}),

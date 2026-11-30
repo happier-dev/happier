@@ -1,4 +1,5 @@
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import type { SessionStatusLabelKeyV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 
 export type ActivitySurfaceSessionViewModel = Readonly<{
     serverId: string | null;
@@ -10,6 +11,7 @@ export type ActivitySurfaceSessionViewModel = Readonly<{
     subtitle: string | null;
     previewText: string | null;
     statusText: string | null;
+    statusLabelKey?: SessionStatusLabelKeyV1;
     attentionState: SessionActivityAttention['attentionState'];
     route: string;
     target: string;

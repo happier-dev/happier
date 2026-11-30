@@ -173,7 +173,10 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
     work: { bucket, tone },
     turnStartedAtMs: requestFacts?.turnStartedAtMs ?? null,
     ask,
-  }, { serverId, allowActionButtons: ask !== null, previewCeiling: params.decision.previewBehavior });
+  }, {
+    serverId, allowActionButtons: ask !== null, previewCeiling: params.decision.previewBehavior,
+    question: requestEvent?.topic === 'user_action_request',
+  });
   if (!contentState) return null;
 
   const interruptiveAlert = cleared ? undefined : resolveInterruptiveAlert({

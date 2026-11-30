@@ -1,5 +1,5 @@
 import type { SessionManagedSessionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { readSessionAwarenessPresentationV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import { readSessionAwarenessPresentationV1, SESSION_STATUS_LABEL_KEYS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { SessionPersonalAttentionProjectionV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { resolveSessionInboxAttentionV1, resolveRequestFollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -18,6 +18,7 @@ import { createCollectionSessionRequestIdentity } from '@/components/ui/lists/co
 
 export type SessionWorkStatusFacts = Extract<WorkStatusInput, { kind: 'session' }>['facts'] & Readonly<{
     awareness: SessionStatus['awareness'];
+    statusLabelKey?: SessionStatus['statusLabelKey'];
 }>;
 
 type SessionReportCounts = Readonly<{ managedSessions?: SessionManagedSessionsV1 | null }>;
@@ -63,7 +64,7 @@ export function readSessionWorkStatusFacts(
  */
 export function sessionWorkStatusFactsFromStatus(
     session: Parameters<typeof getSessionStatus>[0] & SessionReportCounts,
-    status: Pick<SessionStatus, 'awareness' | 'statusText' | 'state'>,
+    status: Pick<SessionStatus, 'awareness' | 'statusText' | 'statusLabelKey' | 'state'>,
     options: Readonly<{ nowMs?: number; personalAttention?: SessionPersonalAttentionProjectionV1; presentationSource?: SessionListPresentationSource }> = {},
 ): SessionWorkStatusFacts {
     const personal = options.personalAttention
@@ -91,6 +92,11 @@ export function sessionWorkStatusFactsFromStatus(
         questionType: request?.questionV1?.type,
         onceDelivery, onceAttentionReason: resolvePersonalFollowOnceAttentionV1({ delivery: onceDelivery }),
     });
+    const unknown = status.state !== 'archiving' && readSessionAwarenessPresentationV1({ ...status.awareness, viewer }) === 'unknown';
+    // A question has its own word. Blocked delivery and blocked input keep the presenter's word.
+    const question = !unknown && status.state === 'action_required' && (requestReason === 'user_action_required'
+        || status.awareness.operational.reasons.includes('action_required'));
+    const statusLabelKey = question ? SESSION_STATUS_LABEL_KEYS_V1.question : unknown ? undefined : status.statusLabelKey;
     return withOutstandingReports({
         awareness: status.awareness,
         viewer,
@@ -100,17 +106,11 @@ export function sessionWorkStatusFactsFromStatus(
             : requestReason && 'currentRequestRef' in session ? session.currentRequestRef ?? null : null,
         ...(requestFollowEvent ? { requestFollowEvent } : {}),
         archiving: status.state === 'archiving',
-        word: status.state === 'archiving' ? status.statusText
-            // An unopened identity is still loading, not a runtime diagnosis. Keep confirmed
-            // working/offline/request facts and only omit an unhydrated Unknown word.
-            : readSessionAwarenessPresentationV1({ ...status.awareness, viewer }) === 'unknown'
-                ? (options.presentationSource ? options.presentationSource.metadata : session.metadata) == null
-                    ? '' : t('status.unknownState')
-            // A pending request is named in one short word (lab `clicon:word`): the request it is, not "Action required".
-            // A blocked delivery or blocked input keeps the presenter's own word.
-            : status.state === 'action_required' && (requestReason === 'user_action_required'
-                || status.awareness.operational.reasons.includes('action_required')) ? t('workStatus.words.question')
-            : status.statusText,
+        ...(statusLabelKey && { statusLabelKey }),
+        // An unopened identity is still loading. Keep confirmed facts and omit an unhydrated Unknown word.
+        word: unknown ? (options.presentationSource ? options.presentationSource.metadata : session.metadata) == null
+            ? '' : t('status.unknownState')
+            : question ? t(SESSION_STATUS_LABEL_KEYS_V1.question) : status.statusText,
         // Settled is the Session's own statement — its latest turn completed and it reads Ready — not
         // merely "no turn in flight": a quiet Session with nothing to show is idle, not finished.
         settled: status.awareness.operational.primary === 'ready',

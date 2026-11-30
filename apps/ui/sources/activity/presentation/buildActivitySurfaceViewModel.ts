@@ -196,7 +196,7 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
             workStatus: candidate.workStatus,
             title: effective === 'status_only' ? candidate.workStatus.word : candidate.title,
             subtitle: includesDetails ? candidate.subtitle : null,
-            ...(includesDetails && candidate.progress ? {
+            ...(template === 'progress' && candidate.progress ? {
                 progress: candidate.progress,
                 progressLabel: formatActivityItemStep(candidate.progress),
             } : {}),
@@ -246,6 +246,7 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
             statusText,
             privacyMode,
         }),
+        ...(params.candidate.statusLabelKey && { statusLabelKey: params.candidate.statusLabelKey }),
         attentionState: params.candidate.attentionState,
         route: params.candidate.route ?? createActivitySurfaceSessionRoute(
             params.candidate.sessionId,

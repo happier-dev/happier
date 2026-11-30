@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
+import { SESSION_STATUS_LABEL_KEYS_V1 } from '../../sessions/awareness/presentationV1.js';
 
 import {
   countLiveActivityContentBytes,
   encodeHappierFocusLiveActivityContent,
+  HappierFocusLiveActivityContentStateV1Schema,
   LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES,
+  projectHappierFocusLiveActivityContent,
   projectLocalActivityItemContent,
 } from './remoteUpdates.js';
 
 it('preserves local activity item identity and counts within the actual ActivityKit byte limit', () => {
   const interactionTarget = 'open-activity-item:' + 'a'.repeat(64);
   const item = { kind: 'workflow_run', template: 'progress', openTarget: interactionTarget,
+    sinceMs: Number.MAX_SAFE_INTEGER,
     progress: { completed: Number.MAX_SAFE_INTEGER - 1, total: Number.MAX_SAFE_INTEGER } } as const;
   const longText = '😀"\\\n'.repeat(4096);
   const content = {
@@ -72,6 +76,26 @@ function createRemoteUpdateRequest(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Live Activity remote update protocol', () => {
+  it('keeps the owner question word when the status-only ceiling removes the ask', () => {
+    const snapshot = projectHappierFocusLiveActivityContent({
+      generatedAt: 1_762_000_000_000,
+      staleAt: 1_762_001_800_000,
+      sessionId: 'session-1',
+      title: 'private title',
+      subtitle: 'private subtitle',
+      previewText: 'private question',
+      statusText: null,
+      attentionState: 'action_required',
+    }, { serverId: 'server-1', previewCeiling: 'status_only', question: true });
+    expect(HappierFocusLiveActivityContentStateV1Schema.parse(snapshot)).toMatchObject({
+      ask: null, statusLabelKey: SESSION_STATUS_LABEL_KEYS_V1.question, titleKey: 'liveActivity.state',
+    });
+    expect(JSON.stringify(snapshot)).not.toContain('private');
+    expect(HappierFocusLiveActivityContentStateV1Schema.safeParse({
+      ...snapshot, statusLabelKey: 'private question',
+    }).success).toBe(false);
+  });
+
   it('accepts the canonical Session presentation states without collapsing failure or stopped work', async () => {
     const remoteUpdates = await loadRemoteUpdatesModule();
     expect(remoteUpdates).not.toBeNull();

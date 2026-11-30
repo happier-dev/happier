@@ -6,6 +6,10 @@ import { buildSessionActivityAttention } from '@/activity/attention/buildSession
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { buildWorkflowActivityItem } from '@/activity/source/buildWorkflowActivityItem';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { buildAccountNoticeActivityItem } from '@/activity/source/buildAccountNoticeActivityItem';
+import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { readInboxArtifactEntry } from '@/sync/domains/artifacts/inboxArtifacts';
+import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol';
 
 import { resolveIosActivitySurfacePolicies } from '../runtime/resolveIosActivitySurfacePolicies';
 import {
@@ -40,10 +44,43 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
 }
 
 describe('buildLiveActivitySnapshots', () => {
+    it('keeps an owner timestamp and known Workflow counts in locked item state', () => {
+        const nowMs = 1_762_000_000_000;
+        const sinceMs = nowMs - 90_000;
+        const scope = { serverId: 'private-home', accountId: 'private-account' };
+        const summary = createWorkflowRunSummaryFixture({
+            id: 'private-run', createdAt: new Date(sinceMs).toISOString(), stepProgress: { completed: 2, total: 5 },
+        });
+        const workflow = buildWorkflowActivityItem({ id: summary.id, updatedAt: nowMs, summary, metadata: null }, scope)!;
+        const policy = resolveActivitySurfacePolicy({ activityLiveActivitiesEnabled: true, activitySurfacePrivacyMode: 'status_only' });
+        const snapshot = (item: typeof workflow) => buildLiveActivitySnapshots({
+            sessions: [], includeItems: true, nowMs,
+            policy: { ...policy, liveActivities: { ...policy.liveActivities, enabled: true, strategy: 'dynamic_primary' } },
+            overview: buildActivityOverviewFromCandidates([], [item]),
+        })[0];
+        expect(snapshot(workflow)).toMatchObject({ item: { sinceMs, progress: { completed: 2, total: 5 } } });
+        expect(JSON.stringify(snapshot(workflow))).not.toMatch(/private-(run|home|account)/);
+        for (const glyph of ['review', 'triage'] as const) {
+            const artifact = createAccountNoticeArtifactFixture({
+                ownerAccountId: scope.accountId,
+                header: { type: 'decision', source: { kind: 'plugin', pluginId: REVIEW_TRIAGE_SOURCE_V1.pluginId, itemId: 'private-item' },
+                    ...(glyph === 'review' && { reviewAttention: { requestedVerdict: true, subjectKind: 'comparison' } }) },
+            });
+            const entry = readInboxArtifactEntry({ ...artifact, createdAt: sinceMs, updatedAt: nowMs });
+            if (!entry?.notice) throw new Error('Expected an Account notice');
+            const item = buildAccountNoticeActivityItem(entry.notice, scope, nowMs)!;
+            const live = snapshot(item);
+            expect(live).toMatchObject({ item: { glyph, sinceMs } });
+            expect(live).not.toHaveProperty('item.progress');
+            expect(JSON.stringify(live)).not.toContain('private-item');
+        }
+    });
+
     it('selects an urgent Workflow in the existing dynamic slot and keeps Lock Screen content status-only', () => {
         const summary = createWorkflowRunSummaryFixture({
             id: 'private-run', state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true,
             heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'PRIVATE-STEP' },
+            stepProgress: { completed: 1, total: 4 },
         });
         const item = buildWorkflowActivityItem({ id: summary.id, updatedAt: 950, summary, metadata: null },
             { serverId: 'private-home', accountId: 'private-account' })!;
@@ -53,7 +90,7 @@ describe('buildLiveActivitySnapshots', () => {
             overview: buildActivityOverviewFromCandidates([], [item]),
         });
         expect(snapshots).toMatchObject([{ sessionId: null, serverId: null, attentionState: 'action_required',
-            item: { kind: 'workflow_run', template: 'status' }, allowActionButtons: false,
+            item: { kind: 'workflow_run', template: 'status', progress: { completed: 1, total: 4 } }, allowActionButtons: false,
         }]);
         expect(JSON.stringify(snapshots)).not.toMatch(/private-(run|home|account)|PRIVATE-STEP/);
     });

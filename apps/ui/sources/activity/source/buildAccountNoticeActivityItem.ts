@@ -33,6 +33,7 @@ export function buildAccountNoticeActivityItem(
         kind: 'item', glyph: header.reviewAttention ? 'review' : 'triage', scope, subject: { kind: 'account_notice', artifactId: artifact.id, pluginId: source.pluginId, itemId: source.itemId },
         sourceKey, occurrenceKey: artifact.id, activityInstanceKey: activityItemInstanceKey(scope, sourceKey),
         meaningfulActivityAt: artifact.updatedAt, active: true, hasAttention: needsYou,
+        sinceMs: row.createdAt,
         attentionState, priority: readSessionAwarenessPresentationRankV1(attentionState),
         workStatus: { state: row.type, bucket: needsYou ? 'needs_you' : 'idle', tone: needsYou ? 'attention' : 'neutral',
             glyph: needsYou ? 'attention' : 'waiting',

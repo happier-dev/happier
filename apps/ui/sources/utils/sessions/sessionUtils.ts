@@ -6,7 +6,7 @@ import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRun
 import { resolveSessionAwarenessContentLabel } from '@/sync/domains/session/awareness/sessionAwarenessContentLabels';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
-import { readSessionAwarenessWorkStatusV1, type SessionAwarenessPresentationFactsV1, type SessionAwarenessPresentationStateV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import { readSessionAwarenessWorkStatusV1, SESSION_STATUS_LABEL_KEYS_V1, type SessionAwarenessPresentationFactsV1, type SessionAwarenessPresentationStateV1, type SessionStatusLabelKeyV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionBotV1, readSessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -68,6 +68,7 @@ export type SessionAwarenessPresentationV1 = Readonly<{
     state: SessionAwarenessPresentationStateV1;
     actionRequiredReason?: ReturnType<typeof readSessionAwarenessWorkStatusV1>['actionRequiredReason'];
     statusText: string;
+    statusLabelKey?: SessionStatusLabelKeyV1;
     detailText?: string;
     /** The canonical owner's judgement that this state needs no badge (idle online, archived). */
     quiet: boolean;
@@ -98,6 +99,7 @@ export interface SessionStatus {
     bucket: ReturnType<typeof readSessionAwarenessWorkStatusV1>['bucket'];
     tone: ReturnType<typeof readSessionAwarenessWorkStatusV1>['tone'];
     statusText: string;
+    statusLabelKey?: SessionStatusLabelKeyV1;
     detailText?: string;
     shouldShowStatus: boolean;
     statusColor: string;
@@ -401,6 +403,14 @@ export function presentSessionAwarenessV1(
     return status.actionRequiredReason ? { ...presented, actionRequiredReason: status.actionRequiredReason } : presented;
 }
 
+function presentSessionStatusLabel(
+    state: SessionAwarenessPresentationStateV1,
+    statusLabelKey: SessionStatusLabelKeyV1,
+    quiet = false,
+): SessionAwarenessPresentationV1 {
+    return { state, statusText: t(statusLabelKey), statusLabelKey, quiet };
+}
+
 /** Localize an already classified state without running a second presentation decision. */
 export function presentSessionAwarenessStateV1(
     state: SessionAwarenessPresentationStateV1,
@@ -409,6 +419,7 @@ export function presentSessionAwarenessStateV1(
     if (state === 'archived') {
         return { state, statusText: t('session.inactiveArchived'), quiet: true };
     }
+    const labels = SESSION_STATUS_LABEL_KEYS_V1;
     // Settled content blockers keep their recovery copy; unreadable content must not be guessed
     // into an operational state such as working.
     if (state === 'locked' || state === 'preparing' || state === 'repair_needed' || state === 'access_pending' || state === 'setup_required' || state === 'content_unavailable') {
@@ -422,15 +433,10 @@ export function presentSessionAwarenessStateV1(
     }
     if (state === 'disconnected') {
         const lastSeenAtMs = options?.lastSeenAtMs;
-        return {
-            state: 'disconnected',
-            statusText: options?.disconnectedTextMode === 'offline'
-                    ? t('status.offline')
-                    : typeof lastSeenAtMs === 'number'
-                        ? t('status.lastSeen', { time: formatLastSeen(lastSeenAtMs, false) })
-                        : t('status.disconnected'),
-            quiet: false,
-        };
+        if (options?.disconnectedTextMode === 'offline') return { state, statusText: t('status.offline'), quiet: false };
+        return typeof lastSeenAtMs === 'number'
+            ? { state, statusText: t('status.lastSeen', { time: formatLastSeen(lastSeenAtMs, false) }), quiet: false }
+            : presentSessionStatusLabel(state, labels.disconnected);
     }
     if (state === 'unknown') return { state: 'unknown', statusText: '—', quiet: true };
     if (state === 'stale') return { state: 'stale', statusText: formatStaleSessionStatus(options?.staleSinceObservationAtMs), quiet: false };
@@ -439,27 +445,29 @@ export function presentSessionAwarenessStateV1(
         case 'archiving': return { state, statusText: t('status.archiving'), quiet: false };
         case 'stopped': return { state, statusText: t('sessionWork.states.stopped'), quiet: false };
         case 'usage_limited': return { state, statusText: t('session.usageLimitRecovery.banner.title'), quiet: false };
-        case 'finished_unseen': return { state, statusText: t('workStatus.buckets.finished'), quiet: false };
         case 'mentioned': return { state, statusText: t('status.mentioned'), quiet: false };
-        case 'unread': return { state, statusText: t('status.unread'), quiet: false };
-        case 'failed': return { state: 'failed', statusText: t('status.error'), quiet: false };
-        case 'action_required': return { state: 'action_required', statusText: t('status.actionRequired'), quiet: false };
-        case 'permission_required': return { state: 'permission_required', statusText: t('status.permissionRequired'), quiet: false };
-        case 'thinking': return {
-            state: 'thinking',
-            statusText: options?.turnRetry ? t('status.tryingAgain')
-                : options?.workingLabel ?? t('status.working'),
-            ...(options?.turnRetry ? { detailText: t('status.retryingAttempt', { attempt: options.turnRetry.attempt }) } : {}),
-            quiet: false,
-        };
-        case 'ready': return { state: 'ready', statusText: t('status.ready'), quiet: false };
+        case 'finished_unseen':
+        case 'unread':
+        case 'failed':
+        case 'action_required':
+        case 'permission_required':
+        case 'ready':
+            return presentSessionStatusLabel(state, labels[state]);
+        case 'thinking':
+            if (options?.turnRetry) return { state, statusText: t('status.tryingAgain'),
+                detailText: t('status.retryingAttempt', { attempt: options.turnRetry.attempt }), quiet: false };
+            return options?.workingLabel !== undefined
+                ? { state, statusText: options.workingLabel, quiet: false }
+                : presentSessionStatusLabel(state, labels.thinking);
         case 'pending_input': return { state: 'pending_input', statusText: t('status.queuedInput'), quiet: false };
         case 'background_active': return { state, quiet: false,
             statusText: options?.freshness === 'stale' ? formatStaleSessionStatus(options.staleSinceObservationAtMs) : t('status.backgroundActive') };
         case 'waiting':
             // An idle, reachable Session is not news: the canonical presenter has always kept
             // this one quiet rather than labelling it.
-            return { state, statusText: t(options?.quietManualStanding ? 'status.keptInAttention' : 'status.online'), quiet: true };
+            return options?.quietManualStanding
+                ? { state, statusText: t('status.keptInAttention'), quiet: true }
+                : presentSessionStatusLabel(state, labels.waiting, true);
     }
 }
 
@@ -510,6 +518,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
         bucket: status.bucket,
         tone: status.tone,
         statusText: presented.statusText,
+        ...(presented.statusLabelKey && { statusLabelKey: presented.statusLabelKey }),
         ...(presented.detailText ? { detailText: presented.detailText } : {}),
         ...(turnRetry ? { turnRetry } : {}),
         ...(awareness.statusReason ? { statusReason: awareness.statusReason } : {}),

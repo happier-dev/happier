@@ -137,6 +137,7 @@ function buildDesktopActivityOverlaySessionSnapshots(
             title: viewModel.title,
             subtitle: askerContext ?? viewModel.contextLine ?? viewModel.subtitle ?? null,
             statusText: viewModel.statusText ?? null,
+            ...(viewModel.statusLabelKey && { statusLabelKey: viewModel.statusLabelKey }),
             previewText: viewModel.previewText ?? null,
             attentionState: viewModel.attentionState,
             active: (candidate?.presentationSource?.lifecycle.active ?? candidate?.session.active) === true,

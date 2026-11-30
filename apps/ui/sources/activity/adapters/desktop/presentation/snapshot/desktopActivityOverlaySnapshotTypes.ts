@@ -23,7 +23,7 @@ export type DesktopActivityOverlaySessionIdentity = Readonly<{
 
 export type DesktopActivityOverlaySessionSnapshot = Pick<
     ActivitySurfaceSessionViewModel,
-    'sessionId' | 'serverId' | 'title' | 'subtitle' | 'statusText' | 'previewText' | 'attentionState'
+    'sessionId' | 'serverId' | 'title' | 'subtitle' | 'statusText' | 'statusLabelKey' | 'previewText' | 'attentionState'
 > & Readonly<{
     active: boolean;
     updatedAt: number;

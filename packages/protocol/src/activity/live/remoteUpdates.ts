@@ -5,6 +5,8 @@ import { PUSH_NOTIFICATION_BUNDLED_SOUND_FILES } from '../../push/pushNotificati
 import type { AttentionPreviewBehavior } from '../../account/settings/attentionDeliveryPolicy.js';
 import {
   readSessionPresentationStateWorkStatusV1,
+  readSessionStatusLabelKeyV1,
+  SESSION_STATUS_LABEL_KEYS_V1,
   SESSION_WORK_STATUS_BUCKETS_V1,
   SESSION_WORK_STATUS_TONES_V1,
   SessionAwarenessPresentationStateV1Schema,
@@ -188,6 +190,8 @@ export type LocalActivityItemDescriptor = Readonly<{
   kind: 'workflow_run' | 'execution_run' | 'account_notice';
   template: LocalActivityItemTemplate;
   openTarget: string;
+  /** When the owning Run or notice began, in epoch milliseconds. */
+  sinceMs?: number;
   progress?: Readonly<{ completed: number; total: number }>;
 }>;
 
@@ -225,6 +229,7 @@ export const HappierFocusLiveActivityContentStateV1Schema = lazyZodSchema(() => 
     subtitle: z.nullable(z.string()),
     previewText: z.nullable(z.string()),
     statusText: z.nullable(z.string()),
+    statusLabelKey: z.optional(z.enum(Object.values(SESSION_STATUS_LABEL_KEYS_V1))),
     attentionState: HappierFocusLiveActivityAttentionStateSchema,
     defaultTarget: z.string().check(z.trim(), z.minLength(1)),
     sessionTarget: z.string().check(z.trim(), z.minLength(1)),
@@ -261,6 +266,7 @@ function restrictLiveActivityContentPreview<T extends LiveActivityDisplay & Pick
   content: T,
   ceiling: AttentionPreviewBehavior | undefined,
   contextSubtitle: string | null,
+  statusOnlyWord?: string,
 ) {
   if (!ceiling || ceiling === 'include_preview') return content;
   const statusOnly = ceiling === 'status_only';
@@ -271,7 +277,7 @@ function restrictLiveActivityContentPreview<T extends LiveActivityDisplay & Pick
       : { title: '', titleKey: 'liveActivity.state' as const })),
     subtitle: contextSubtitle,
     previewText: null,
-    statusText: null,
+    statusText: statusOnly ? statusOnlyWord ?? null : null,
     allowActionButtons: false,
     ask: null,
   };
@@ -280,7 +286,7 @@ function restrictLiveActivityContentPreview<T extends LiveActivityDisplay & Pick
 /** Assembles the render contract after the caller supplies the display facts it owns. */
 export function projectHappierFocusLiveActivityContent<
   TDisplay extends LiveActivityDisplay & Partial<Pick<HappierFocusLiveActivityContentStateV1,
-    'work' | 'turnStartedAtMs' | 'ask' | 'titleKey'>>,
+    'work' | 'turnStartedAtMs' | 'ask' | 'titleKey' | 'statusLabelKey'>>,
   TContext extends Partial<LiveActivityContentContext>,
 >(
   display: TDisplay,
@@ -289,12 +295,19 @@ export function projectHappierFocusLiveActivityContent<
     openInbox?: boolean;
     previewCeiling?: AttentionPreviewBehavior;
     contextSubtitle?: string | null;
+    question?: boolean;
+    /** An on-device, already localized owner word that has no static key. */
+    statusOnlyWord?: string;
   }>,
 ) {
   const sessionTarget = createActivityLiveSessionTarget(display.sessionId, context.serverId);
   const { bucket, tone } = readSessionPresentationStateWorkStatusV1(display.attentionState);
+  const statusLabelKey = display.statusLabelKey ?? (display.statusText == null
+    ? readSessionStatusLabelKeyV1(display.attentionState, context.question ?? (display.ask?.kind === 'question'))
+    : undefined);
   const content = {
     ...display,
+    ...(statusLabelKey && { statusLabelKey }),
     work: display.work ?? { bucket, tone },
     turnStartedAtMs: display.turnStartedAtMs ?? null,
     ask: display.ask ?? null,
@@ -306,7 +319,7 @@ export function projectHappierFocusLiveActivityContent<
     allowActionButtons: context.allowActionButtons ?? false,
   };
   return fitLiveActivityContent(
-    restrictLiveActivityContentPreview(content, context.previewCeiling, context.contextSubtitle ?? null),
+    restrictLiveActivityContentPreview(content, context.previewCeiling, context.contextSubtitle ?? null, context.statusOnlyWord),
     encodeHappierFocusLiveActivityContent,
   );
 }

@@ -35,20 +35,21 @@ export function buildWorkflowActivityItem(
         : { kind: 'workflow_run', serverId: scope.serverId, id: row.id, ...(hold ? { invocationId: hold.invocationId } : {}) };
     const subject = { kind: 'workflow_run', runId: row.id } as const;
     const sourceKey = followDeliveryMuteScopeKeyV1({ kind: 'source', source: subject });
-    const progress = active && !hold && summary.stepProgress && summary.stepProgress.total > 0
+    const progress = summary.stepProgress && summary.stepProgress.total > 0
         ? { completed: summary.stepProgress.completed, total: summary.stepProgress.total } : undefined;
     return {
         kind: 'item', glyph: 'workflow', scope, subject, sourceKey,
         occurrenceKey: hold ? JSON.stringify([sourceKey, hold.invocationId]) : sourceKey,
         activityInstanceKey: activityItemInstanceKey(scope, sourceKey),
         meaningfulActivityAt: row.updatedAt,
+        sinceMs: Date.parse(summary.createdAt),
         active, hasAttention: true,
         workStatus: hold ? { ...workStatus, attentionType: holdType } : { ...workStatus, attentionType: 'update' },
         attentionState, priority: readSessionAwarenessPresentationRankV1(attentionState),
         title: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row.metadata), summary.state),
-        subtitle: hold?.label ?? (progress ? describeWorkflowRunProgress(summary.stepProgress) : null),
+        subtitle: hold?.label ?? (active && progress ? describeWorkflowRunProgress(summary.stepProgress) : null),
         openTarget, openRoute: resolveInboxItemPageRoute(openTarget),
-        template: hold ? 'needs_you' : progress ? 'progress' : 'status',
+        template: hold ? 'needs_you' : active && progress ? 'progress' : 'status',
         ...(progress ? { progress } : {}),
         ...(follow && hold ? { follow: {
             policies: [follow.policy, ...(follow.onceDeliveries?.some(delivery => delivery.event.kind === 'needs_you'
