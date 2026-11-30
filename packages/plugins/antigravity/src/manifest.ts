@@ -1,5 +1,5 @@
 import { createAntigravityAgentRuntime } from './agent/runtime/factory.js';
-import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/protocol/agents/antigravity/oauth-profile';
+import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { antigravityConnectedAccountRuntime } from './connectedAccounts/antigravityNativeRuntime.js';
 import { antigravityAccountAuthentication } from './connectedAccounts/account.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';

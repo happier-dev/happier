@@ -2600,10 +2600,10 @@ importers:
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
+    devDependencies:
       '@happier-dev/protocol':
         specifier: 0.0.0
         version: link:../../protocol
-    devDependencies:
       typescript:
         specifier: ^5.9.2
         version: 5.9.3

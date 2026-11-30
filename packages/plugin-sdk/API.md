@@ -1537,6 +1537,7 @@
 | `./collections` | `projectPluginAccountCollectionDeclaration` | value | any |
 | `./connected-accounts` | `ANTHROPIC_API_KEY_ENV` | value | any |
 | `./connected-accounts` | `ANTHROPIC_CONNECTED_ACCOUNT_SERVICE` | value | any |
+| `./connected-accounts` | `ANTIGRAVITY_OAUTH_PROFILE` | value | any |
 | `./connected-accounts` | `AgentConnectedAccountPurposeTeamResourceDefault` | type | any |
 | `./connected-accounts` | `AuthCallbackCreateInput` | type | any |
 | `./connected-accounts` | `AuthCallbackCreateResult` | type | any |

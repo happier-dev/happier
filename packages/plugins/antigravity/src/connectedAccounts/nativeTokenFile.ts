@@ -1,4 +1,4 @@
-import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/protocol/agents/antigravity/oauth-profile';
+import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/connected-accounts';
 
 export type AgyNativeCredential = Readonly<{
   accessToken: string | null;
