@@ -4,6 +4,7 @@ import type { DesktopOverlayPolicy } from '@/activity/adapters/desktop/runtime/r
 import { buildDesktopActivityOverlayAttentionMarks, buildDesktopActivityOverlayCollapsedModel } from './model/buildDesktopActivityOverlayCollapsedModel';
 import {
     buildDesktopActivityOverlayExpandedCards,
+    buildDesktopActivityOverlayItemRows,
     buildDesktopActivityOverlaySessionRows,
 } from './model/buildDesktopActivityOverlayExpandedCards';
 import type {
@@ -24,6 +25,7 @@ export function buildDesktopActivityOverlayModel(params: Readonly<{
     const needsYou = params.sharedActivity.entries.flatMap(entry => entry.activity === 'needsYou' ? [entry.id] : []);
     const rows = buildDesktopActivityOverlaySessionRows(params.snapshot.sessions, needsYou);
     const cards = buildDesktopActivityOverlayExpandedCards(params.snapshot, rows);
+    const items = buildDesktopActivityOverlayItemRows(params.snapshot.sessions, rows, params.snapshot.items);
 
     return {
         visible: params.policy.enabled && (params.sharedActivity.visible || params.snapshot.conversation !== null
@@ -40,7 +42,7 @@ export function buildDesktopActivityOverlayModel(params: Readonly<{
             title: params.snapshot.labels.sessionsTitle,
             rows,
             cards,
-            ...(params.snapshot.items ? { items: params.snapshot.items } : {}),
+            ...(items ? { items } : {}),
         },
     };
 }

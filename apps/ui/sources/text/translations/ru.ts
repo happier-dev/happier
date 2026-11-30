@@ -6100,6 +6100,12 @@ export const ru: TranslationStructure = {
       privacyStatusOnlyTitle: 'Только статус',
       privacyTitleOnlyTitle: 'Только заголовок',
       privacyIncludePreviewTitle: 'Включать текст превью',
+      items: {
+        stepProgress: ({ current, total }: { current: number; total: number }) => `Шаг ${current} из ${total}`,
+        reviewStep: "Проверить шаг",
+        openReview: "Открыть ревью",
+        openItem: "Открыть элемент",
+      },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: 'Доступно со стратегией «Для сессии».',
         title: 'Живые активности',

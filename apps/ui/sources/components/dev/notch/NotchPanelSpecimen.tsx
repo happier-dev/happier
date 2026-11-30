@@ -181,6 +181,42 @@ function snapshot(
   } as DesktopActivityOverlaySnapshot;
 }
 
+type ItemSnapshot = NonNullable<DesktopActivityOverlaySnapshot['items']>[number];
+
+/** Workflow Runs and Account notices beside Sessions: one hold, one Review asked of you, one run mid-way, one quiet update. */
+const ITEMS: readonly ItemSnapshot[] = [
+  {
+    key: 'item-release', interactionTarget: 'open-activity-item:release', subjectKind: 'workflow_run', glyph: 'workflow',
+    template: 'needs_you', title: 'Nightly release', subtitle: 'Approve the production deploy', openLabel: 'Review step',
+    workStatus: { state: 'waiting_for_review', bucket: 'needs_you', tone: 'attention', glyph: 'attention', attentionType: 'decision', word: 'Waiting for review' },
+    sessionsBefore: 1,
+  },
+  {
+    key: 'item-review', interactionTarget: 'open-activity-item:review', subjectKind: 'account_notice', glyph: 'review',
+    template: 'needs_you', title: 'Retry failed card charges', subtitle: 'Requested from you', openLabel: 'Open review',
+    workStatus: { state: 'decision', bucket: 'needs_you', tone: 'attention', glyph: 'attention', attentionType: 'decision', word: 'Needs your decision' },
+    sessionsBefore: 1,
+  },
+  {
+    key: 'item-docs', interactionTarget: 'open-activity-item:docs', subjectKind: 'workflow_run', glyph: 'workflow',
+    template: 'progress', title: 'Docs site rebuild', subtitle: null, progress: { completed: 2, total: 5 }, progressLabel: 'Step 3 of 5',
+    workStatus: { state: 'running', bucket: 'working', tone: 'neutral', glyph: 'working', attentionType: 'update', word: 'Running' },
+    sessionsBefore: 2,
+  },
+  {
+    key: 'item-triage', interactionTarget: 'open-activity-item:triage', subjectKind: 'account_notice', glyph: 'triage',
+    template: 'status', title: 'Checkout fails on Safari 18', subtitle: 'New issue · happier/web',
+    workStatus: { state: 'update', bucket: 'idle', tone: 'neutral', glyph: 'waiting', attentionType: 'update', word: 'Updates' },
+    sessionsBefore: 3,
+  },
+] as readonly ItemSnapshot[];
+
+const ITEM_SESSIONS: readonly SessionSnapshot[] = [
+  session('s-auth', 'Token refresh race', 'Action required', 'attention', 'claude', 'happier/server'),
+  { ...session('s-docs', 'Release notes draft', 'Working', 'neutral', 'muse', 'happier/docs'), attentionState: 'thinking' },
+  { ...session('s-tests', 'Flaky checkout tests', 'Working', 'neutral', 'codex', 'happier/web'), attentionState: 'thinking' },
+];
+
 const entry = (sessionId: string) => ({
   id: sessionAddressKey({ serverId: SERVER_ID, sessionId }),
   dismissKey: sessionId,
@@ -214,6 +250,15 @@ export function NotchPanelSpecimen(props: Readonly<{ only: string | null }>) {
       }),
     [],
   );
+  const items = React.useMemo(
+    () =>
+      buildDesktopActivityOverlayModel({
+        snapshot: { ...snapshot({ ask: false }), sessions: ITEM_SESSIONS, items: ITEMS },
+        policy: POLICY,
+        sharedActivity: { ...SHARED, entries: [entry('s-auth')] },
+      }),
+    [],
+  );
   const idle = React.useMemo(
     () =>
       buildDesktopActivityOverlayModel({
@@ -242,6 +287,16 @@ export function NotchPanelSpecimen(props: Readonly<{ only: string | null }>) {
         <Panel title="Open list: an ask, then the Sessions that need you, then the rest">
           <DesktopActivityOverlayExpandedCards
             model={list}
+            visualMode="notch_integrated"
+            onOpenSession={() => {}}
+            onAction={() => {}}
+          />
+        </Panel>
+      ) : null}
+      {show('items') ? (
+        <Panel title="Workflow Runs, Reviews and Triage beside Sessions, as one list">
+          <DesktopActivityOverlayExpandedCards
+            model={items}
             visualMode="notch_integrated"
             onOpenSession={() => {}}
             onAction={() => {}}
@@ -348,7 +403,7 @@ function Plane(props: React.PropsWithChildren<Readonly<{ bare?: boolean }>>) {
   const { theme } = useUnistyles();
   const plane = useNotchPlanePaint();
   return (
-    <View style={[props.bare ? styles.planeBare : styles.plane, { backgroundColor: plane, width: resolveNotchMetrics(theme).openWidth }]}>
+    <View testID="notch-panel-plane" style={[props.bare ? styles.planeBare : styles.plane, { backgroundColor: plane, width: resolveNotchMetrics(theme).openWidth }]}>
       {props.children}
     </View>
   );

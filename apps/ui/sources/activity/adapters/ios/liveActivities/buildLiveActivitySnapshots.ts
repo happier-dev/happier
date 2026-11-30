@@ -7,6 +7,7 @@ import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivity
 import {
     buildActivitySurfaceViewModel,
     type ActivitySurfaceCandidatePrivacyModeResolver,
+    type ActivitySurfaceItemViewModel,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import type { LiveActivityPendingAction, LiveActivitySessionFacts } from '@/activity/presentation/buildLiveActivitySessionFacts';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
@@ -52,7 +53,8 @@ export type LiveActivitySnapshot = Partial<LiveActivitySessionFacts> & Readonly<
 
 export type LiveActivityItemSnapshot = Omit<LiveActivitySnapshot, 'sessionId'> & Readonly<{
     sessionId: null;
-    item: LocalActivityItemDescriptor;
+    /** `glyph` names the kind of work the native view draws in the identity slot; it carries no content. */
+    item: LocalActivityItemDescriptor & Readonly<{ glyph: ActivitySurfaceItemViewModel['glyph'] }>;
 }>;
 
 export type LiveActivityPresentationSnapshot = LiveActivitySnapshot | LiveActivityItemSnapshot;
@@ -106,7 +108,7 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
             const snapshot = projectLocalActivityItemContent({
                 version: 1, generatedAt: nowMs, staleAt: nowMs + staleAfterMs,
                 activityName: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, activityInstanceKey: card.key,
-                serverId: null, sessionId: null, item: { kind: card.subjectKind, template: card.template, openTarget: card.interactionTarget },
+                serverId: null, sessionId: null, item: { kind: card.subjectKind, glyph: card.glyph, template: card.template, openTarget: card.interactionTarget },
                 title: '', subtitle: null, previewText: null, statusText: card.workStatus.word,
                 attentionState: candidate.attentionState, presentationTemplate: budget.template,
                 apnsPriority: budget.apnsPriority, relevanceScore: resolveLiveActivityRelevanceScore(candidate.attentionState),

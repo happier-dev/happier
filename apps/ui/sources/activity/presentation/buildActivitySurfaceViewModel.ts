@@ -3,7 +3,8 @@ import { restrictAttentionPreviewBehavior } from '@happier-dev/protocol/account/
 import { readLockedSessionName } from '@/utils/sessions/sessionUtils';
 import { activityItemInteractionTarget } from '@/activity/actions/resolveActivityItemOpenRoute';
 
-import type { ActivityAttentionItem, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import type { ActivityAttentionItem, ActivitySurfaceCandidate, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import { t } from '@/text';
 import { normalizeActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import {
@@ -128,13 +129,39 @@ export type ActivitySurfaceItemViewModel = Readonly<{
     key: string;
     interactionTarget: string;
     subjectKind: ActivityAttentionItem['subject']['kind'];
+    glyph: ActivityAttentionItem['glyph'];
     template: ActivityAttentionItem['template'];
     workStatus: ActivityAttentionItem['workStatus'];
     title: string;
     subtitle: string | null;
     progress?: ActivityAttentionItem['progress'];
+    /** "Step 3 of 5": present exactly when `progress` is. */
+    progressLabel?: string;
+    /** The one primary action's words on a needs-you item ("Review step"). */
+    openLabel?: string;
     openTarget?: ActivityAttentionItem['openTarget'];
+    /**
+     * How many of the surface's selected Sessions read before this item, so a renderer can draw Sessions and
+     * items as one list in the selection's order. Set by `buildActivitySurfaceItemViewModels`.
+     */
+    sessionsBefore?: number;
 }>;
+
+/** The step the run is on, counted from one and never past the last. */
+function formatActivityItemStep(progress: NonNullable<ActivityAttentionItem['progress']>): string {
+    return t('settingsNotifications.activitySurfaces.items.stepProgress', {
+        current: Math.min(progress.completed + 1, progress.total),
+        total: progress.total,
+    });
+}
+
+function resolveActivityItemOpenLabel(glyph: ActivityAttentionItem['glyph']): string {
+    switch (glyph) {
+        case 'workflow': return t('settingsNotifications.activitySurfaces.items.reviewStep');
+        case 'review': return t('settingsNotifications.activitySurfaces.items.openReview');
+        case 'triage': return t('settingsNotifications.activitySurfaces.items.openItem');
+    }
+}
 
 type BuildActivitySurfaceItemViewModelParams = Readonly<{
     candidate: ActivityAttentionItem;
@@ -159,15 +186,21 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
         const effective = restrictAttentionPreviewBehavior(privacyMode, policy.privacyMode);
         const includesDetails = effective === 'include_preview';
         const key = candidate.activityInstanceKey;
+        const template = includesDetails ? candidate.template : 'status';
         return {
             key,
             interactionTarget: activityItemInteractionTarget(candidate),
             subjectKind: candidate.subject.kind,
-            template: includesDetails ? candidate.template : 'status',
+            glyph: candidate.glyph,
+            template,
             workStatus: candidate.workStatus,
             title: effective === 'status_only' ? candidate.workStatus.word : candidate.title,
             subtitle: includesDetails ? candidate.subtitle : null,
-            ...(includesDetails && candidate.progress ? { progress: candidate.progress } : {}),
+            ...(includesDetails && candidate.progress ? {
+                progress: candidate.progress,
+                progressLabel: formatActivityItemStep(candidate.progress),
+            } : {}),
+            ...(template === 'needs_you' ? { openLabel: resolveActivityItemOpenLabel(candidate.glyph) } : {}),
             ...(effective === 'status_only' ? {} : { openTarget: candidate.openTarget }),
         };
     }
@@ -271,4 +304,27 @@ export function buildActivitySurfaceViewModels(params: Readonly<{
             resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
         }),
     );
+}
+
+/**
+ * The selected items in the selection's order, each knowing how many selected Sessions read before it,
+ * so Sessions and items sort as one list on every surface that draws both.
+ */
+export function buildActivitySurfaceItemViewModels(params: Readonly<{
+    selectedCandidates: readonly ActivitySurfaceCandidate[];
+    policy: ActivitySurfacePolicy;
+    resolveItemPrivacyMode?: (item: ActivityAttentionItem) => ActivitySurfacePolicy['privacyMode'] | null;
+}>): readonly ActivitySurfaceItemViewModel[] {
+    let sessionsBefore = 0;
+    return params.selectedCandidates.flatMap((candidate) => {
+        if (candidate.kind !== 'item') {
+            sessionsBefore += 1;
+            return [];
+        }
+        return [{
+            ...buildActivitySurfaceViewModel({ candidate, policy: params.policy,
+                privacyMode: params.resolveItemPrivacyMode?.(candidate) ?? params.policy.privacyMode }),
+            sessionsBefore,
+        }];
+    });
 }

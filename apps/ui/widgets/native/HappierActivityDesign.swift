@@ -161,6 +161,49 @@ enum ActivityPhase {
   case needsYou, working, finished, failed, offline, idle
 }
 
+/// The kind of work a non-Session item is (`ActivityItemGlyph` in activityAttentionTypes.ts). It names a kind,
+/// never content, so it draws on a status-only surface too.
+enum ActivityItemGlyph: String {
+  case workflow, review, triage
+
+  init?(_ raw: String?) {
+    guard let raw, let glyph = ActivityItemGlyph(rawValue: raw) else { return nil }
+    self = glyph
+  }
+
+  /// The glyphs each kind has in the app (Workflow's tree, Review's eye, Triage's pull request). Not the Workflows
+  /// tab's dotted symbol: WidgetKit returned an empty view for every widget entry that drew it (LA-ITEMS-RENDER-1130).
+  var symbol: String {
+    switch self {
+    case .workflow: return "flowchart"
+    case .review: return "eye"
+    case .triage: return "arrow.triangle.pull"
+    }
+  }
+
+  /// The kind's name, for a status-only surface that has no title to show.
+  var name: String { liveActivityString("liveActivity.item.\(rawValue)") }
+}
+
+/// A run's completed share of its known total: a thin determinate bar under its words, ink on ink.
+struct ActivityProgressBar: View {
+  let completed: Int
+  let total: Int
+  var palette: ActivityPalette = .ink
+
+  var body: some View {
+    let fraction = total > 0 ? min(max(Double(completed) / Double(total), 0), 1) : 0
+    GeometryReader { proxy in
+      ZStack(alignment: .leading) {
+        Capsule().fill(palette.tertiary.opacity(0.45))
+        Capsule().fill(palette.secondary).frame(width: proxy.size.width * fraction)
+      }
+    }
+    .frame(height: 3)
+    .accessibilityHidden(true)
+  }
+}
+
 // MARK: - Identity mark
 
 /// Who: the agent mark (or the Happier planet), with the one amber needs-you dot anchored to the slot.
@@ -173,6 +216,8 @@ struct ActivityMark: View {
   /// False where the system tints or makes the surface vibrant: the planet loses its atmosphere and the
   /// dot keeps its shape on its accent layer.
   var fullColor: Bool = true
+  /// A Workflow, Review or Triage item: its kind's glyph stands in the slot in place of an agent mark.
+  var itemGlyph: ActivityItemGlyph? = nil
 
   private var assetName: String? {
     guard identity?.kind == "agent", let key = identity?.assetKey, !key.isEmpty else { return nil }
@@ -183,7 +228,14 @@ struct ActivityMark: View {
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
       Group {
-        if let assetName {
+        if let itemGlyph {
+          // Bold and a little larger than an agent mark's box: the kinds' outline symbols are sparse, so this
+          // gives them the same ink as the solid marks in the same column.
+          Image(systemName: itemGlyph.symbol)
+            .font(.system(size: slot * 0.56, weight: .bold))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(fullColor ? ActivityInk.primary : Color.primary)
+        } else if let assetName {
           Image(assetName)
             .renderingMode(.template)
             .resizable()

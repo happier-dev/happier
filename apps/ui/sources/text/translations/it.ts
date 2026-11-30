@@ -6573,6 +6573,12 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       privacyStatusOnlyTitle: "Solo stato",
       privacyTitleOnlyTitle: "Solo titolo",
       privacyIncludePreviewTitle: "Includi testo di anteprima",
+      items: {
+        stepProgress: ({ current, total }: { current: number; total: number }) => `Passaggio ${current} di ${total}`,
+        reviewStep: "Rivedi passaggio",
+        openReview: "Apri revisione",
+        openItem: "Apri elemento",
+      },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: 'Disponibile con la strategia Specifica della sessione.',
         title: 'Attività Live',

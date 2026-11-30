@@ -13,6 +13,8 @@ internal import ExpoWidgets
 
 // MARK: - Snapshot (decoded timeline props; every field optional so an older snapshot still renders)
 
+/// One row a widget draws: a Session, or a Workflow, Review or Triage item projected into the same anatomy
+/// (`WidgetSurfaceItemSnapshot.row`), so both read as one list with one set of views.
 struct WidgetSurfaceSession: Decodable, Hashable, Identifiable {
   let sessionId: String
   let title: String?
@@ -25,10 +27,67 @@ struct WidgetSurfaceSession: Decodable, Hashable, Identifiable {
   let identity: ActivityIdentity?
   /// The ask's wait start while the Session needs you, else its turn start.
   let sinceMs: Double?
+  /// Set only on an item's row (`WidgetSurfaceItemSnapshot.row`); a Session's JSON never carries it.
+  var item: WidgetRowItem? = nil
 
   var id: String { sessionId }
+  var itemGlyph: ActivityItemGlyph? { ActivityItemGlyph(item?.glyph) }
   var phase: ActivityPhase { work?.phase ?? .idle }
   var context: String? { contextLine ?? subtitle }
+}
+
+struct WidgetItemProgress: Decodable, Hashable {
+  let completed: Int
+  let total: Int
+}
+
+/// What an item's row adds to the Session anatomy: its kind's glyph, its opaque open token and its progress.
+struct WidgetRowItem: Decodable, Hashable {
+  let glyph: String?
+  let target: String?
+  let progress: WidgetItemProgress?
+  /// The one action's words on a needs-you item ("Review step").
+  let openLabel: String?
+}
+
+struct WidgetItemWorkStatus: Decodable, Hashable {
+  let bucket: String?
+  let tone: String?
+  let word: String?
+}
+
+/// A Workflow Run, Review or Triage item as `buildActivitySurfaceItemViewModels` writes it. The snapshot already
+/// applied the Home's privacy: under status only the title is the state word and no detail or progress is sent.
+struct WidgetSurfaceItemSnapshot: Decodable, Hashable {
+  let key: String
+  let interactionTarget: String?
+  let glyph: String?
+  let workStatus: WidgetItemWorkStatus?
+  let title: String?
+  let subtitle: String?
+  let progress: WidgetItemProgress?
+  let progressLabel: String?
+  let openLabel: String?
+  /// How many of the snapshot's Sessions read before this item.
+  let sessionsBefore: Int?
+
+  var row: WidgetSurfaceSession {
+    WidgetSurfaceSession(
+      sessionId: key,
+      title: title,
+      subtitle: nil,
+      contextLine: progressLabel ?? subtitle,
+      previewText: nil,
+      statusText: workStatus?.word,
+      route: nil,
+      work: ActivityWork(bucket: workStatus?.bucket, tone: workStatus?.tone),
+      identity: nil,
+      sinceMs: nil,
+      item: WidgetRowItem(
+        glyph: glyph, target: interactionTarget, progress: progressLabel == nil ? nil : progress, openLabel: openLabel
+      )
+    )
+  }
 }
 
 struct WidgetSurfaceCounts: Decodable, Hashable {
@@ -52,13 +111,17 @@ struct WidgetSurfaceSnapshot: Decodable, Hashable {
   let summaryCounts: WidgetSurfaceCounts?
   let primary: WidgetSurfaceSession?
   let sessions: [WidgetSurfaceSession]?
+  let items: [WidgetSurfaceItemSnapshot]?
+  /// Set when the selection's first candidate is an item rather than a Session.
+  let primaryItem: WidgetSurfaceItemSnapshot?
   let labels: WidgetSurfaceLabels?
   let staleAt: Double?
   let defaultRoute: String?
   let inboxRoute: String?
 
   static let empty = WidgetSurfaceSnapshot(
-    summaryCounts: nil, primary: nil, sessions: nil, labels: nil, staleAt: nil, defaultRoute: nil, inboxRoute: nil
+    summaryCounts: nil, primary: nil, sessions: nil, items: nil, primaryItem: nil, labels: nil, staleAt: nil, defaultRoute: nil,
+    inboxRoute: nil
   )
 
   static func decode(_ props: [String: Any]?) -> WidgetSurfaceSnapshot {
@@ -76,17 +139,38 @@ struct WidgetSurfaceModel {
   let date: Date
   let palette: ActivityPalette
   let fullColor: Bool
+  /// The widget kind, named as the source of an item's open press.
+  let source: String
 
-  init(snapshot: WidgetSurfaceSnapshot, date: Date, fullColor: Bool) {
+  init(snapshot: WidgetSurfaceSnapshot, date: Date, fullColor: Bool, source: String) {
     self.snapshot = snapshot
     self.date = date
     self.fullColor = fullColor
+    self.source = source
     palette = fullColor ? .ink : .monochrome
   }
 
-  var sessions: [WidgetSurfaceSession] { snapshot.sessions ?? [] }
-  var primary: WidgetSurfaceSession? { snapshot.primary ?? sessions.first }
-  /// The Sessions after the primary, in the snapshot's order.
+  /// Sessions and items as one list, in the selection's order: each item stands before the first Session
+  /// that did not read before it.
+  var sessions: [WidgetSurfaceSession] {
+    let sessionRows = snapshot.sessions ?? []
+    let items = snapshot.items ?? []
+    guard !items.isEmpty else { return sessionRows }
+    var rows: [WidgetSurfaceSession] = []
+    var pending = items[...]
+    for (index, session) in sessionRows.enumerated() {
+      while let next = pending.first, (next.sessionsBefore ?? 0) <= index {
+        rows.append(next.row)
+        pending = pending.dropFirst()
+      }
+      rows.append(session)
+    }
+    rows.append(contentsOf: pending.map(\.row))
+    return rows
+  }
+
+  var primary: WidgetSurfaceSession? { snapshot.primaryItem?.row ?? snapshot.primary ?? sessions.first }
+  /// The rows after the primary, in the list's order.
   var others: [WidgetSurfaceSession] { sessions.filter { $0.sessionId != primary?.sessionId } }
 
   var isStale: Bool {
@@ -134,13 +218,17 @@ struct WidgetSurfaceModel {
 
   /// The whole widget opens what the snapshot says it opens; an empty widget opens the Inbox.
   var defaultURL: URL? {
-    let route = primary == nil ? snapshot.inboxRoute : (snapshot.defaultRoute ?? primary?.route)
+    // An item lead has no route here (it opens through its press); the widget's own tap falls back to the Inbox.
+    let route = primary == nil || primary?.item != nil ? snapshot.inboxRoute : (snapshot.defaultRoute ?? primary?.route)
     return route.flatMap(URL.init(string:))
   }
 
   var inboxURL: URL? { (snapshot.inboxRoute ?? snapshot.defaultRoute).flatMap(URL.init(string:)) }
 
   func url(_ session: WidgetSurfaceSession) -> URL? { session.route.flatMap(URL.init(string:)) }
+
+  /// An item opens itself through its opaque token, never through a route in the widget's storage.
+  func itemTarget(_ session: WidgetSurfaceSession) -> String? { session.item?.target.flatMap { $0.isEmpty ? nil : $0 } }
 
   func accessibilitySummary(_ session: WidgetSurfaceSession) -> String {
     [session.title ?? "", stateWord(session), session.context ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
@@ -164,7 +252,9 @@ struct HappierFocusWidgetView: View {
 
   var body: some View {
     HappierFocusWidgetBody(
-      model: WidgetSurfaceModel(snapshot: .decode(entry.props), date: entry.date, fullColor: renderingMode == .fullColor),
+      model: WidgetSurfaceModel(
+        snapshot: .decode(entry.props), date: entry.date, fullColor: renderingMode == .fullColor, source: "HappierFocusWidget"
+      ),
       family: family
     )
     .widgetSurfaceBackground(family: family)
@@ -180,7 +270,9 @@ struct HappierSessionsWidgetView: View {
 
   var body: some View {
     HappierSessionsWidgetBody(
-      model: WidgetSurfaceModel(snapshot: .decode(entry.props), date: entry.date, fullColor: renderingMode == .fullColor),
+      model: WidgetSurfaceModel(
+        snapshot: .decode(entry.props), date: entry.date, fullColor: renderingMode == .fullColor, source: "HappierSessionsWidget"
+      ),
       family: family
     )
     .widgetSurfaceBackground(family: family)
@@ -200,7 +292,7 @@ struct HappierFocusWidgetBody: View {
         case .accessoryCircular: WidgetCircularView(model: model, session: primary)
         case .accessoryInline: WidgetInlineView(model: model, session: primary)
         case .accessoryRectangular: WidgetRectangularView(model: model, session: primary)
-        case .systemSmall: focusSmall(primary)
+        case .systemSmall: WidgetItemPress(model: model, session: primary) { focusSmall(primary) }
         default: focusWide(primary)
         }
       } else {
@@ -225,36 +317,63 @@ struct HappierFocusWidgetBody: View {
         .lineLimit(2)
       WidgetStateLine(model: model, session: session, showsContext: false)
         .padding(.top, 2)
+      if let progress = session.item?.progress {
+        ActivityProgressBar(completed: progress.completed, total: progress.total, palette: model.palette)
+          .padding(.top, 6)
+      }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(model.accessibilitySummary(session))
   }
 
-  /// Medium and large: the banner grid. Header, the ask or latest line, then who else is waiting.
+  /// Medium and large: the banner grid. Header, the ask or latest line (or an item's bar or its one action),
+  /// then who else is waiting: medium fills its lower half with the next rows instead of leaving it empty.
   private func focusWide(_ session: WidgetSurfaceSession) -> some View {
     let isLarge = family == .systemLarge || family == .systemExtraLarge
-    let rows = isLarge ? Array(model.others.prefix(4)) : []
+    let reading = session.previewText.flatMap { $0.isEmpty ? nil : $0 }
+    let action = model.itemTarget(session) != nil && session.phase == .needsYou ? session.item?.openLabel : nil
+    let progress = session.item?.progress
+    // Medium has room under the header for two rows, or one beside a reading line, a bar or an action.
+    let rowSlots = isLarge ? 4 : (reading != nil || action != nil ? 1 : 2)
+    var rows = Array(model.others.prefix(rowSlots))
+    // Who else needs you and has no row: their marks, as the island's "more need you" line. On medium the
+    // line takes the last row's place.
+    if !isLarge, !rows.isEmpty, model.others.dropFirst(rows.count).contains(where: { $0.phase == .needsYou }) {
+      rows.removeLast()
+    }
+    let rest = model.others.dropFirst(rows.count).filter { $0.phase == .needsYou }
     return VStack(alignment: .leading, spacing: 0) {
-      WidgetHeaderRow(model: model, session: session, slot: 28)
-      if let reading = session.previewText, !reading.isEmpty {
-        ActivityReadingText(text: reading, isAsk: false, lineLimit: isLarge ? 4 : 2, palette: model.palette)
+      WidgetItemPress(model: model, session: session) {
+        VStack(alignment: .leading, spacing: 0) {
+          WidgetHeaderRow(model: model, session: session, slot: 28)
+          if let reading {
+            ActivityReadingText(text: reading, isAsk: false, lineLimit: isLarge ? 4 : (rows.isEmpty ? 2 : 1), palette: model.palette)
+              .padding(.top, 8)
+          }
+          if let progress {
+            ActivityProgressBar(completed: progress.completed, total: progress.total, palette: model.palette)
+              .padding(.leading, 40)
+              .padding(.top, 8)
+          }
+        }
+      }
+      if let action, let target = model.itemTarget(session) {
+        WidgetItemActionButton(model: model, label: action, target: target)
+          .padding(.leading, 40)
           .padding(.top, 8)
       }
-      if !isLarge { Spacer(minLength: 12) }
       if !rows.isEmpty {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: isLarge ? 12 : 10) {
           ForEach(rows) { other in WidgetSessionRow(model: model, session: other) }
         }
-        .padding(.top, 20)
+        .padding(.top, isLarge ? 20 : 14)
       }
-      // Who else needs you and has no row: their marks, as the island's "more need you" line.
-      let rest = model.others.dropFirst(rows.count).filter { $0.phase == .needsYou }
       if !rest.isEmpty {
         WidgetOverflowStack(model: model, sessions: rest)
-          .padding(.top, isLarge ? 16 : 0)
+          .padding(.top, isLarge ? 16 : 12)
       }
-      if isLarge { Spacer(minLength: 0) }
+      Spacer(minLength: 0)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
@@ -311,7 +430,7 @@ struct HappierSessionsWidgetBody: View {
       }
     }
     // A list opens the Inbox; each row opens its own Session where the family allows links.
-    .widgetURL(rows.count == 1 ? model.url(rows[0]) : (model.inboxURL ?? model.defaultURL))
+    .widgetURL(rows.count == 1 ? (model.url(rows[0]) ?? model.inboxURL) : (model.inboxURL ?? model.defaultURL))
   }
 }
 
@@ -329,7 +448,8 @@ struct WidgetSessionMark: View {
       showsDot: model.showsDot(session),
       ring: model.fullColor ? ActivityInk.planeSolid : Color.clear,
       dimmed: model.isStale,
-      fullColor: model.fullColor
+      fullColor: model.fullColor,
+      itemGlyph: session.itemGlyph
     )
   }
 }
@@ -393,6 +513,10 @@ struct WidgetSessionRow: View {
           .foregroundStyle(model.palette.primary)
           .lineLimit(1)
         WidgetStateLine(model: model, session: session)
+        if let progress = session.item?.progress {
+          ActivityProgressBar(completed: progress.completed, total: progress.total, palette: model.palette)
+            .padding(.top, 4)
+        }
       }
       Spacer(minLength: 8)
       // Only a wait is timed in a list; working rows stay quiet.
@@ -401,10 +525,54 @@ struct WidgetSessionRow: View {
     .accessibilityElement(children: .combine)
     .accessibilityLabel(model.accessibilitySummary(session))
 
-    if let url = model.url(session) {
+    if model.itemTarget(session) != nil {
+      WidgetItemPress(model: model, session: session) { row }
+    } else if let url = model.url(session) {
       Link(destination: url) { row }
     } else {
       row
+    }
+  }
+}
+
+/// An item opens itself through its opaque token (iOS 17 interactive widgets); a Session, or an older system,
+/// keeps the widget's own link.
+struct WidgetItemPress<Content: View>: View {
+  let model: WidgetSurfaceModel
+  let session: WidgetSurfaceSession
+  @ViewBuilder let content: () -> Content
+
+  var body: some View {
+    if #available(iOS 17.0, *), let target = model.itemTarget(session) {
+      Button(intent: LiveActivityOpenAppUserInteraction(source: model.source, target: target)) {
+        content().contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(model.accessibilitySummary(session))
+    } else {
+      content()
+    }
+  }
+}
+
+/// A needs-you item's one primary action, at the island's button: filled ink, opens the exact item.
+struct WidgetItemActionButton: View {
+  let model: WidgetSurfaceModel
+  let label: String
+  let target: String
+
+  var body: some View {
+    if #available(iOS 17.0, *) {
+      Button(intent: LiveActivityOpenAppUserInteraction(source: model.source, target: target)) {
+        Text(label)
+          .font(ActivityType.button)
+          .foregroundStyle(model.fullColor ? ActivityInk.onPrimary : Color.primary)
+          .padding(.horizontal, 14)
+          .frame(height: 30)
+          .background(Capsule().fill(model.fullColor ? ActivityInk.primary : Color.primary.opacity(0.2)))
+      }
+      .buttonStyle(.plain)
+      .widgetAccentable()
     }
   }
 }
@@ -539,7 +707,7 @@ struct WidgetRectangularView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 6) {
-        ActivityMark(identity: session.identity, slot: 16, showsDot: model.showsDot(session), ring: .clear, dimmed: model.isStale, fullColor: false)
+        ActivityMark(identity: session.identity, slot: 16, showsDot: model.showsDot(session), ring: .clear, dimmed: model.isStale, fullColor: false, itemGlyph: session.itemGlyph)
         Text(session.title ?? "").font(ActivityType.rowTitle).lineLimit(1)
       }
       HStack(spacing: 4) {
@@ -572,7 +740,7 @@ struct WidgetCircularView: View {
   var body: some View {
     ZStack {
       AccessoryWidgetBackground()
-      ActivityMark(identity: session.identity, slot: 30, showsDot: model.showsDot(session), ring: .clear, dimmed: model.isStale, fullColor: false)
+      ActivityMark(identity: session.identity, slot: 30, showsDot: model.showsDot(session), ring: .clear, dimmed: model.isStale, fullColor: false, itemGlyph: session.itemGlyph)
     }
     .accessibilityLabel(model.accessibilitySummary(session))
   }

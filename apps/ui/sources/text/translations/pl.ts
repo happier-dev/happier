@@ -6221,6 +6221,12 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       privacyStatusOnlyTitle: 'Tylko stan',
       privacyTitleOnlyTitle: 'Tylko tytuł',
       privacyIncludePreviewTitle: 'Uwzględnij tekst podglądu',
+      items: {
+        stepProgress: ({ current, total }: { current: number; total: number }) => `Krok ${current} z ${total}`,
+        reviewStep: "Sprawdź krok",
+        openReview: "Otwórz przegląd",
+        openItem: "Otwórz element",
+      },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: 'Dostępne ze strategią „Dla sesji”.',
         title: 'Aktywności na żywo',

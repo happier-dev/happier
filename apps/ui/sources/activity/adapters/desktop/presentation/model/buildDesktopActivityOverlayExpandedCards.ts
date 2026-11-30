@@ -3,7 +3,11 @@ import { activityInstanceKey, normalizeSessionAddress, sessionAddressKey } from 
 import { buildSessionPermissionChoiceActionAnswer, isRefusingPermissionChoice, resolveSessionPermissionChoiceShortLabels,
     selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 
-import type { DesktopActivityOverlayExpandedCard, DesktopActivityOverlaySessionRowModel } from './desktopActivityOverlayModelTypes';
+import type {
+    DesktopActivityOverlayExpandedCard,
+    DesktopActivityOverlayItemRowModel,
+    DesktopActivityOverlaySessionRowModel,
+} from './desktopActivityOverlayModelTypes';
 import type { DesktopActivityOverlaySnapshot } from '../snapshot/desktopActivityOverlaySnapshotTypes';
 
 function withServerScope(
@@ -50,6 +54,31 @@ export function buildDesktopActivityOverlaySessionRows(
         machineId: session.machineId ?? null,
         botFace: session.botFace ?? null,
     }));
+}
+
+/** The key the opened list knows a Session row by. */
+export function desktopActivityOverlayRowKey(row: Readonly<{ sessionId: string; serverId: string | null }>): string {
+    return `${row.serverId ?? ''}:${row.sessionId}`;
+}
+
+/**
+ * Places each item in the Session rows' reading order. An item that needs you closes the needs-you band,
+ * as the Sessions that need you lead; any other item keeps its selected place among the rest.
+ */
+export function buildDesktopActivityOverlayItemRows(
+    sessions: DesktopActivityOverlaySnapshot['sessions'],
+    rows: readonly DesktopActivityOverlaySessionRowModel[],
+    items: DesktopActivityOverlaySnapshot['items'],
+): readonly DesktopActivityOverlayItemRowModel[] | undefined {
+    if (!items?.length) return undefined;
+    const selectedIndex = new Map(sessions.map((session, index) => [desktopActivityOverlayRowKey(session), index]));
+    const rest = rows.filter(row => row.tone !== 'attention');
+    return items.map((item) => {
+        const before = item.workStatus.bucket === 'needs_you'
+            ? rest[0]
+            : rest.find(row => (selectedIndex.get(desktopActivityOverlayRowKey(row)) ?? Infinity) >= (item.sessionsBefore ?? 0));
+        return { ...item, beforeRowKey: before ? desktopActivityOverlayRowKey(before) : null };
+    });
 }
 
 /** The kind of thing a request acts on, as the card's title; the subject itself is the card's mono line. */

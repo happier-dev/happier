@@ -6703,6 +6703,12 @@ localTailscale: {
       privacyStatusOnlyTitle: "ステータスのみ",
       privacyTitleOnlyTitle: "タイトルのみ",
       privacyIncludePreviewTitle: "プレビュー文字列を含める",
+      items: {
+        stepProgress: ({ current, total }: { current: number; total: number }) => `ステップ ${current}/${total}`,
+        reviewStep: "ステップを確認",
+        openReview: "レビューを開く",
+        openItem: "項目を開く",
+      },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: '「セッション別」戦略で利用できます。',
         title: 'ライブアクティビティ',

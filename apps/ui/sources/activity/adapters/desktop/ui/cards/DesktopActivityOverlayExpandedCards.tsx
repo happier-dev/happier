@@ -14,6 +14,8 @@ import {
 } from '../resolveDesktopActivityOverlayInitialFocusTarget';
 import type { DesktopActivityOverlayVisualModeForTestID as DesktopActivityOverlayVisualMode } from '../shared/desktopActivityOverlaySelectors';
 import { DesktopActivityOverlayLeadRowClearance, DesktopActivityOverlaySessionRow } from '../DesktopActivityOverlaySessionRow';
+import { DesktopActivityOverlayItemRow } from '../DesktopActivityOverlayItemRow';
+import type { DesktopActivityOverlayItemRowModel } from '../../presentation/model/desktopActivityOverlayModelTypes';
 import type {
     DesktopActivityOverlayActionHandler,
     DesktopActivityOverlayExpandedCard,
@@ -45,6 +47,7 @@ function wrapCard(
 }
 
 const NO_FACES: readonly BotFaceSnapshot[] = [];
+const NO_ITEMS: readonly DesktopActivityOverlayItemRowModel[] = [];
 
 function sessionRowKey(sessionId: string, serverId: string | null): string {
     return `${serverId ?? ''}:${sessionId}`;
@@ -366,6 +369,22 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
     // Descriptors hold every item in reading order; row elements are constructed only when the list asks for them.
     const rows: ExpandedRow[] = [];
     let previousEndsOnAsk = false;
+    // Items read in the Session rows' order: each stands just above the row the model placed it before.
+    const rowIndex = new Map(allRows.map((row, index) => [sessionRowKey(row.sessionId, row.serverId), index]));
+    const placedItems = (props.model.expanded.items ?? NO_ITEMS)
+        .map((item, order) => ({ item, order, place: item.beforeRowKey === null ? Infinity : rowIndex.get(item.beforeRowKey) ?? Infinity }))
+        .sort((left, right) => left.place - right.place || left.order - right.order);
+    let nextItem = 0;
+    let listContinues = false;
+    const addItemsBefore = (place: number) => {
+        while (nextItem < placedItems.length && placedItems[nextItem]!.place <= place) {
+            const { item } = placedItems[nextItem]!;
+            nextItem += 1;
+            add(`item:${item.key}`, () => <DesktopActivityOverlayItemRow item={item} visualMode={props.visualMode} onAction={props.onAction} />,
+                false, listContinues);
+            listContinues = true;
+        }
+    };
     const add = (key: string, render: () => React.ReactNode, endsOnAsk: boolean, continues = false, focus = false) => {
         rows.push({ key, render, gap: rows.length === 0 ? 0 : continues ? theme.space.s2 : theme.space.s10,
             separator: previousEndsOnAsk, focus });
@@ -395,13 +414,22 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
     }
     for (const card of visibleCards) {
         if (card.kind === 'multi_session_list') {
-            for (const [index, row] of card.rows.entries()) add(buildSessionRowKey(row.sessionId, row.serverId),
-                () => <View testID={index === 0 ? resolveDesktopActivityOverlayCardKindTestID(card.kind) : undefined}>
-                    <View testID={index === 0 ? resolveDesktopActivityOverlayCardInstanceTestID(card) : undefined}>{sessionRow(row)}</View>
-                </View>, false, index > 0, isFocusedSession(row.sessionId, row.serverId));
-        } else add(`card:${card.id}`, () => <View style={styles.onContentEdge}>{render(card)}</View>, false, false,
-            containsFocusCard([card]) || card.kind === 'session_overview' && isFocusedSession(card.sessionId, card.serverId));
+            for (const [index, row] of card.rows.entries()) {
+                addItemsBefore(rowIndex.get(sessionRowKey(row.sessionId, row.serverId)) ?? Infinity);
+                add(buildSessionRowKey(row.sessionId, row.serverId),
+                    () => <View testID={index === 0 ? resolveDesktopActivityOverlayCardKindTestID(card.kind) : undefined}>
+                        <View testID={index === 0 ? resolveDesktopActivityOverlayCardInstanceTestID(card) : undefined}>{sessionRow(row)}</View>
+                    </View>, false, index > 0 || listContinues, isFocusedSession(row.sessionId, row.serverId));
+                listContinues = true;
+            }
+        } else {
+            if (card.kind === 'session_overview') addItemsBefore(rowIndex.get(sessionRowKey(card.sessionId, card.serverId)) ?? Infinity);
+            add(`card:${card.id}`, () => <View style={styles.onContentEdge}>{render(card)}</View>, false, card.kind === 'session_overview' && listContinues,
+                containsFocusCard([card]) || card.kind === 'session_overview' && isFocusedSession(card.sessionId, card.serverId));
+            listContinues = card.kind === 'session_overview';
+        }
     }
+    addItemsBefore(Infinity);
     const leadClearance = props.leadRowClearance ?? 0;
     const drawRow = (row: ExpandedRow) => <View style={{ paddingTop: row.gap }}>
         {row.separator ? <View style={[styles.separator, { marginBottom: row.gap }]} /> : null}

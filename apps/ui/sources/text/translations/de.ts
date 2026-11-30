@@ -5714,6 +5714,12 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             privacyStatusOnlyTitle: 'Nur Status',
             privacyTitleOnlyTitle: 'Nur Titel',
             privacyIncludePreviewTitle: 'Vorschautext einschließen',
+            items: {
+                stepProgress: ({ current, total }: { current: number; total: number }) => `Schritt ${current} von ${total}`,
+                reviewStep: "Schritt prüfen",
+                openReview: "Review öffnen",
+                openItem: "Eintrag öffnen",
+            },
             liveActivities: {
                 maxConcurrentNeedsSessionSpecific: 'Verfügbar mit der Strategie „Sitzungsspezifisch“.',
                 title: 'Live-Aktivitäten',

@@ -6482,6 +6482,12 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       privacyStatusOnlyTitle: 'Somente status',
       privacyTitleOnlyTitle: 'Somente título',
       privacyIncludePreviewTitle: 'Incluir texto de prévia',
+      items: {
+        stepProgress: ({ current, total }: { current: number; total: number }) => `Passo ${current} de ${total}`,
+        reviewStep: "Rever passo",
+        openReview: "Abrir revisão",
+        openItem: "Abrir item",
+      },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: 'Disponível com a estratégia Específica da sessão.',
         title: 'Atividades em direto',

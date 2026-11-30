@@ -6378,6 +6378,12 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       privacyStatusOnlyTitle: 'Solo estado',
       privacyTitleOnlyTitle: 'Solo título',
       privacyIncludePreviewTitle: 'Incluir texto de vista previa',
+      items: {
+        stepProgress: ({ current, total }: { current: number; total: number }) => `Paso ${current} de ${total}`,
+        reviewStep: "Revisar paso",
+        openReview: "Abrir revisión",
+        openItem: "Abrir elemento",
+      },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: 'Disponible con la estrategia Específica de sesión.',
         title: 'Actividades en directo',

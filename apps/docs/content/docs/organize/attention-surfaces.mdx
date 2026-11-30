@@ -24,6 +24,8 @@ Happier routes these event types through the attention policy:
 
 The strongest states, such as permission requests and user-action requests, are prioritized over passive unread updates.
 
+**Unreleased 0.3 development builds:** work that is not a Session can join the same surfaces. A Workflow Run you follow or are watching shows its current step, and a step held for review asks for you. A Review requested from you or a Triage decision assigned to you can ask for you; other Triage updates stay quiet. These items follow the same Home privacy, Follow, mute and quiet-hours rules as Sessions, and they sort with your Sessions in one list.
+
 ## Where attention can appear
 
 Happier can deliver attention through these channels:
@@ -124,6 +126,9 @@ It can show:
 - user-question cards
 - quota or resource summaries
 - completion states
+- Workflow Runs, Reviews and Triage items, in the same list as your Sessions
+
+**Unreleased 0.3 development builds:** an item reads like a Session row, with its own glyph for a Workflow, a Review or a Triage item. A running Workflow says which step it is on, for example **Step 3 of 5**, with a thin bar when the Run knows its number of steps. An item that needs you carries the amber dot, the reason, and one button that opens exactly that item, for example **Review step** or **Open review**. Clicking the row opens it too. Under **Status only** privacy the row shows only the item's kind of glyph and its state.
 
 Permission cards classify request risk. Low-risk read-only requests can show quick allow options, including an **Always allow** shortcut. High-risk requests do not show the blanket allow shortcut; they keep review-oriented actions visible instead.
 
@@ -217,7 +222,9 @@ These surfaces are designed for glanceable attention:
 
 The Dynamic Island shows who is working (the agent's mark) and a ticking timer. When a session needs you, the mark gets an amber dot and the timer counts how long it has waited; a failed session shows a rose warning. Expand the island, or look at the Lock Screen, to read the request and answer it with **Deny** or **Allow once**. iOS asks you to unlock the device before it sends any answer.
 
-The Home Screen widgets use the same language. **Happier Focus** shows the one session that matters now, with its request or latest line in the medium and large sizes and the other sessions below it in large. **Happier Sessions** lists the sessions in attention order. Happier Focus also comes in the three Lock Screen sizes. Tapping a session opens it. The widgets follow your privacy mode and the tinted and clear Home Screen styles.
+The Home Screen widgets use the same language. **Happier Focus** shows the one session that matters now, with its request or latest line, then the next sessions below it in the medium and large sizes. **Happier Sessions** lists the sessions in attention order. Happier Focus also comes in the three Lock Screen sizes. Tapping a session opens it. The widgets follow your privacy mode and the tinted and clear Home Screen styles.
+
+**Unreleased 0.3 development builds:** Workflow Runs, Reviews and Triage items appear in the Live Activity and both widgets with their own glyph. In the widgets a running Workflow shows its step and a thin progress bar, and an item that needs you shows its reason and one button, such as **Review step**. A Live Activity can be read on the Lock Screen, so for these items it shows only the kind of work and its state, never a title or step. Tapping the expanded island, the Lock Screen banner, or an item in a widget opens that exact Run or notice; tapping the compact island opens the Inbox.
 
 Live Activities can update locally while the app is active or recently available. If your server and device are configured for remote updates, the server can also update or end an existing Live Activity after the app has registered the ActivityKit target. See [Live Activity remote updates](/self-hosting/live-activity-remote-updates) for the deployment side.
 

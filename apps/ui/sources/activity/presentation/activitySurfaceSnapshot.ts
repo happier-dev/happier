@@ -5,6 +5,7 @@ import type { ActivityAttentionItem, ActivityOverviewSnapshot } from '@/activity
 import { resolveActivitySurfacePolicy, type ActivitySurfacePolicy, type ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { buildActivitySurfaceCountsViewModel } from '@/activity/presentation/buildActivitySurfaceCountsViewModel';
 import {
+    buildActivitySurfaceItemViewModels,
     buildActivitySurfaceViewModel,
     resolvePrimaryActivitySurfaceTarget,
     type ActivitySurfaceCandidatePrivacyModeResolver,
@@ -106,9 +107,8 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
     const staleAfterMs = slots.selectedSessions[0]?.surfaceTiming?.homeWidget.staleAfterMs
         ?? DEFAULT_ACTIVITY_SURFACE_TIMING.homeWidget.staleAfterMs;
     const defaultTarget = resolvePrimaryActivitySurfaceTarget(policy, primary?.sessionId ?? null, primary?.serverId);
-    const items = slots.selectedCandidates.flatMap(candidate => candidate.kind === 'item'
-        ? [buildActivitySurfaceViewModel({ candidate, policy,
-            privacyMode: params.resolveItemPrivacyMode?.(candidate) ?? policy.privacyMode })] : []);
+    const items = buildActivitySurfaceItemViewModels({ selectedCandidates: slots.selectedCandidates, policy,
+        resolveItemPrivacyMode: params.resolveItemPrivacyMode });
     const primaryItem = slots.selectedCandidates[0]?.kind === 'item' ? items[0] : undefined;
 
     return {

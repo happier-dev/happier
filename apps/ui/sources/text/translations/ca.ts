@@ -5743,6 +5743,12 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             shared: { title: 'Comportament compartit', footer: 'Tria el comportament dels tocs i del contingut de previsualització a les superfícies d’activitat.' },
             tapTargetTitle: 'Destinació del toc', tapTargetOpenSessionTitle: 'Obre la sessió actual', tapTargetOpenSessionsTitle: 'Obre les sessions actives',
             privacyTitle: 'Privacitat', privacyStatusOnlyTitle: 'Només l’estat', privacyTitleOnlyTitle: 'Només el títol', privacyIncludePreviewTitle: 'Inclou el text de previsualització',
+            items: {
+                stepProgress: ({ current, total }: { current: number; total: number }) => `Pas ${current} de ${total}`,
+                reviewStep: "Revisa el pas",
+                openReview: "Obre la revisió",
+                openItem: "Obre l'element",
+            },
             liveActivities: {
                 title: 'Activitats en directe', footer: 'Controla la presentació a la pantalla de bloqueig i a Dynamic Island a l’iPhone.',
                 enabledSubtitle: 'Activa les activitats en directe en aquest dispositiu',

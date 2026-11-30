@@ -3,7 +3,7 @@ import type { ActivitySurfacePolicy, ActivitySurfacePrivacyMode } from '@/activi
 import { buildActivitySurfaceCountsViewModel } from '@/activity/presentation/buildActivitySurfaceCountsViewModel';
 import {
     buildActivitySurfaceViewModels,
-    buildActivitySurfaceViewModel,
+    buildActivitySurfaceItemViewModels,
     resolvePrimaryActivitySurfaceTarget,
     type ActivitySurfaceCandidatePrivacyModeResolver,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
@@ -215,9 +215,8 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
         sessionViewModels: selectedSessions,
         nowMs,
     });
-    const items = slots.selectedCandidates.flatMap(candidate => candidate.kind === 'item'
-        ? [buildActivitySurfaceViewModel({ candidate, policy: params.activityPolicy,
-            privacyMode: params.resolveItemPrivacyMode?.(candidate) ?? params.activityPolicy.privacyMode })] : []);
+    const items = buildActivitySurfaceItemViewModels({ selectedCandidates: slots.selectedCandidates,
+        policy: params.activityPolicy, resolveItemPrivacyMode: params.resolveItemPrivacyMode });
     const state = slots.selectedCandidates.length > 0 ? 'content' : 'idle';
 
     return {

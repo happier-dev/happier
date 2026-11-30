@@ -103,6 +103,57 @@
         "zh-Hant": { "stringUnit": { "state": "translated", "value": "閒置" } }
       }
     },
+    "liveActivity.item.review": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Review" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Revisió" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Review" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Revisión" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Revue" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Revisione" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "レビュー" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Przegląd" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Revisão" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ревью" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "审查" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "審查" } }
+      }
+    },
+    "liveActivity.item.triage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Triage" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Triatge" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Triage" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Triaje" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Tri" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Triage" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "トリアージ" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Triaż" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Triagem" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сортировка" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "分诊" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "分診" } }
+      }
+    },
+    "liveActivity.item.workflow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Flux de treball" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Flujo de trabajo" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Workflow" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ワークフロー" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Przepływ pracy" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Fluxo de trabalho" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Процесс" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作流" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "工作流程" } }
+      }
+    },
     "liveActivity.moreNeedYou": {
       "extractionState": "manual",
       "localizations": {

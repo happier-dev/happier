@@ -6521,6 +6521,12 @@ const enSettingsNotifications = {
     privacyStatusOnlyTitle: 'Status only',
     privacyTitleOnlyTitle: 'Title only',
     privacyIncludePreviewTitle: 'Include preview text',
+    items: {
+      stepProgress: ({ current, total }: { current: number; total: number }) => `Step ${current} of ${total}`,
+      reviewStep: "Review step",
+      openReview: "Open review",
+      openItem: "Open item",
+    },
     liveActivities: {
       maxConcurrentNeedsSessionSpecific:
         'Available with the Session specific strategy.',

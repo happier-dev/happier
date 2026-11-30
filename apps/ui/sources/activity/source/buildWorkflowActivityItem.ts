@@ -38,7 +38,7 @@ export function buildWorkflowActivityItem(
     const progress = active && !hold && summary.stepProgress && summary.stepProgress.total > 0
         ? { completed: summary.stepProgress.completed, total: summary.stepProgress.total } : undefined;
     return {
-        kind: 'item', scope, subject, sourceKey,
+        kind: 'item', glyph: 'workflow', scope, subject, sourceKey,
         occurrenceKey: hold ? JSON.stringify([sourceKey, hold.invocationId]) : sourceKey,
         activityInstanceKey: activityItemInstanceKey(scope, sourceKey),
         meaningfulActivityAt: row.updatedAt,

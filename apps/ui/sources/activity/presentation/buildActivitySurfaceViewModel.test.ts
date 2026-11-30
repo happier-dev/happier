@@ -4,9 +4,43 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 
-import { buildActivitySurfaceViewModel } from './buildActivitySurfaceViewModel';
+import { buildActivitySurfaceItemViewModels, buildActivitySurfaceViewModel } from './buildActivitySurfaceViewModel';
+import { buildWorkflowActivityItem } from '@/activity/source/buildWorkflowActivityItem';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+
+const SCOPE = { serverId: 'server-a', accountId: 'account-a' };
 
 describe('buildActivitySurfaceViewModel', () => {
+    it('presents a running Workflow as the step it is on, and a held one with its one open action', () => {
+        const policy = resolveActivitySurfacePolicy({ activitySurfacePrivacyMode: 'include_preview' });
+        const running = buildWorkflowActivityItem({ id: 'run-a', updatedAt: 1, metadata: null,
+            summary: createWorkflowRunSummaryFixture({ id: 'run-a', stepProgress: { completed: 2, total: 5 } }) }, SCOPE)!;
+        const held = buildWorkflowActivityItem({ id: 'run-b', updatedAt: 2, metadata: null,
+            summary: createWorkflowRunSummaryFixture({ id: 'run-b', state: 'waiting_for_review', attentionRequired: true,
+                invocationAttentionRequired: true,
+                heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'Approve the production deploy' } }) }, SCOPE)!;
+
+        expect(buildActivitySurfaceViewModel({ candidate: running, policy, privacyMode: 'include_preview' })).toMatchObject({
+            glyph: 'workflow', template: 'progress', progress: { completed: 2, total: 5 }, progressLabel: 'Step 3 of 5',
+        });
+        expect(buildActivitySurfaceViewModel({ candidate: held, policy, privacyMode: 'include_preview' })).toMatchObject({
+            glyph: 'workflow', template: 'needs_you', subtitle: 'Approve the production deploy', openLabel: 'Review step',
+        });
+        const statusOnly = buildActivitySurfaceViewModel({ candidate: held, policy, privacyMode: 'status_only' });
+        expect(statusOnly).toMatchObject({ glyph: 'workflow', template: 'status', subtitle: null });
+        expect(statusOnly).not.toHaveProperty('openLabel');
+        expect(buildActivitySurfaceViewModel({ candidate: running, policy, privacyMode: 'status_only' })).not.toHaveProperty('progressLabel');
+    });
+
+    it('records how many selected Sessions read before each item', () => {
+        const policy = resolveActivitySurfacePolicy({});
+        const session = buildSessionActivityAttention({ session: createSessionFixture({ id: 'session-a' }), nowMs: 1_000 });
+        const workflow = buildWorkflowActivityItem({ id: 'run-a', updatedAt: 1, metadata: null,
+            summary: createWorkflowRunSummaryFixture({ id: 'run-a' }) }, SCOPE)!;
+        const items = buildActivitySurfaceItemViewModels({ selectedCandidates: [workflow, session, session, workflow], policy });
+        expect(items.map(entry => entry.sessionsBefore)).toEqual([0, 2]);
+    });
+
     it('uses the admitted candidate word without reintroducing filtered viewer news', () => {
         const session = createSessionFixture({ active: true, activeAt: 1_000, encryptionMode: 'plain',
             viewer: {

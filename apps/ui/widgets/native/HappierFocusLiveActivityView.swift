@@ -42,7 +42,17 @@ struct LiveActivityPendingAction: Decodable, Hashable {
   let phase: String?
 }
 
+/// A Workflow Run, Review or Triage item (`LiveActivityItemSnapshot.item`). Its props are readable on the
+/// Lock Screen, so it carries only its kind and an opaque token that the app resolves to the exact item.
+struct LiveActivityItem: Decodable, Hashable {
+  let kind: String?
+  let glyph: String?
+  let template: String?
+  let openTarget: String?
+}
+
 struct LiveActivitySnapshot: Decodable, Hashable {
+  let item: LiveActivityItem?
   let title: String?
   let titleKey: String?
   let subtitle: String?
@@ -88,7 +98,16 @@ struct LiveActivityModel {
     self.isStale = isStale
   }
 
-  var title: String { snapshot.titleKey == "liveActivity.state" ? liveActivityString(workLabelKey) : snapshot.title ?? "" }
+  var title: String {
+    // An item carries no title (status only): its kind names it, the state line says where it stands.
+    if let itemGlyph, (snapshot.title ?? "").isEmpty { return itemGlyph.name }
+    return snapshot.titleKey == "liveActivity.state" ? liveActivityString(workLabelKey) : snapshot.title ?? ""
+  }
+
+  var itemGlyph: ActivityItemGlyph? { ActivityItemGlyph(snapshot.item?.glyph) }
+
+  /// Where a tap on an item goes: its opaque token, which the app resolves to the exact Run or notice.
+  var itemTarget: String? { snapshot.item?.openTarget.flatMap { $0.isEmpty ? nil : $0 } }
 
   var phase: ActivityPhase { snapshot.work?.phase ?? .idle }
 
@@ -211,9 +230,10 @@ struct HappierFocusLiveActivityWidget: Widget {
         // Mark and time ride the sensor line; title, state, the ask and the decision run the full
         // width below, within the 160 pt expanded cap.
         DynamicIslandExpandedRegion(.leading) {
-          ActivityMark(identity: model.snapshot.identity, slot: 28, showsDot: model.showsDot, ring: ActivityInk.island, dimmed: model.isStale)
+          ActivityMark(identity: model.snapshot.identity, slot: 28, showsDot: model.showsDot, ring: ActivityInk.island, dimmed: model.isStale, itemGlyph: model.itemGlyph)
             .accessibilityLabel(model.accessibilitySummary)
             .padding(.leading, 6)
+            .opensItem(model)
         }
         DynamicIslandExpandedRegion(.trailing) {
           LiveActivityTrailingView(trailing: model.expandedTrailing, font: ActivityType.timer, maxWidth: 56)
@@ -222,9 +242,10 @@ struct HappierFocusLiveActivityWidget: Widget {
         DynamicIslandExpandedRegion(.bottom) {
           LiveActivityExpandedBody(model: model, buttonHeight: 30)
             .padding(.horizontal, 6)
+            .opensItem(model)
         }
       } compactLeading: {
-        ActivityMark(identity: model.snapshot.identity, slot: 24, showsDot: model.showsDot, ring: ActivityInk.island, dimmed: model.isStale)
+        ActivityMark(identity: model.snapshot.identity, slot: 24, showsDot: model.showsDot, ring: ActivityInk.island, dimmed: model.isStale, itemGlyph: model.itemGlyph)
           .accessibilityLabel(model.accessibilitySummary)
       } compactTrailing: {
         LiveActivityTrailingView(trailing: model.trailing, font: ActivityType.compactNumber, maxWidth: 44)
@@ -235,7 +256,8 @@ struct HappierFocusLiveActivityWidget: Widget {
           slot: 24,
           showsDot: model.showsDot,
           ring: ActivityInk.island,
-          dimmed: model.isStale
+          dimmed: model.isStale,
+          itemGlyph: model.severalNeedYou ? nil : model.itemGlyph
         )
         .accessibilityLabel(model.accessibilitySummary)
       }
@@ -609,7 +631,8 @@ struct LiveActivityBanner: View {
           slot: isFullscreen ? 40 : 28,
           showsDot: model.showsDot,
           ring: isFullscreen ? ActivityInk.island : ActivityInk.planeSolid,
-          dimmed: model.isStale
+          dimmed: model.isStale,
+          itemGlyph: model.itemGlyph
         )
         .accessibilityLabel(model.accessibilitySummary)
         LiveActivityHeading(model: model)
@@ -635,6 +658,7 @@ struct LiveActivityBanner: View {
     }
     .padding(16)
     .frame(maxWidth: .infinity, alignment: .leading)
+    .opensItem(model)
     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     // StandBy draws on black, so the plane goes; everywhere else the banner is the ink plane.
     .activityBackgroundTint(isFullscreen ? Color.clear : ActivityInk.plane)
@@ -648,7 +672,7 @@ struct LiveActivitySmallView: View {
 
   var body: some View {
     HStack(spacing: 8) {
-      ActivityMark(identity: model.snapshot.identity, slot: 20, showsDot: model.showsDot, ring: ActivityInk.planeSolid, dimmed: model.isStale)
+      ActivityMark(identity: model.snapshot.identity, slot: 20, showsDot: model.showsDot, ring: ActivityInk.planeSolid, dimmed: model.isStale, itemGlyph: model.itemGlyph)
         .accessibilityLabel(model.accessibilitySummary)
       VStack(alignment: .leading, spacing: 1) {
         Text(model.title)
@@ -675,6 +699,25 @@ struct LiveActivitySmallView: View {
       return word + Text(" · ").foregroundColor(ActivityInk.secondary) + timer
     default:
       return word
+    }
+  }
+}
+
+// MARK: - Opening an item
+
+private extension View {
+  /// A Workflow, Review or Triage item opens itself, not the Inbox: the press sends its opaque token, which the
+  /// app resolves against its current admission (an item has no other control, so the whole region is the press).
+  /// The compact and minimal islands take no buttons, so there the system's own tap opens the app at the Inbox.
+  @ViewBuilder
+  func opensItem(_ model: LiveActivityModel) -> some View {
+    // Interactive Live Activities start at iOS 17; before that the system's tap opens the app.
+    if #available(iOS 17.0, *), let target = model.itemTarget {
+      LiveActivityIntentButton(activityName: model.activityName, target: target, kind: .opensApp, accessibilityLabel: model.accessibilitySummary) {
+        self.contentShape(Rectangle())
+      }
+    } else {
+      self
     }
   }
 }

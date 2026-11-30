@@ -36,6 +36,14 @@ export type DesktopActivityOverlaySessionRowModel = Readonly<{
     previewText: string | null;
 }> & DesktopActivityOverlaySessionIdentity;
 
+/**
+ * A Workflow Run, Review or Triage item in the opened list. It reads just above the Session row named by
+ * `beforeRowKey` (`serverId:sessionId`), or after every row when null, so items and Sessions read as one list.
+ */
+export type DesktopActivityOverlayItemRowModel = ActivitySurfaceItemViewModel & Readonly<{
+    beforeRowKey: string | null;
+}>;
+
 type DesktopActivityOverlayCardBase = Readonly<{
     id: string;
     kind: DesktopActivityOverlayCardKind;
@@ -142,7 +150,7 @@ export type DesktopActivityOverlayModel = Readonly<{
         activity: BotActivity;
     }>;
     expanded: Readonly<{
-        items?: readonly ActivitySurfaceItemViewModel[];
+        items?: readonly DesktopActivityOverlayItemRowModel[];
         title: string;
         rows: readonly DesktopActivityOverlaySessionRowModel[];
         cards?: readonly DesktopActivityOverlayExpandedCard[];

@@ -66,8 +66,12 @@ export type SessionActivityAttention = Readonly<{
     }>;
 }>;
 
+/** What kind of work an item is, for the glyph each surface draws in the identity slot. */
+export type ActivityItemGlyph = 'workflow' | 'review' | 'triage';
+
 export type ActivityAttentionItem = Readonly<{
     kind: 'item';
+    glyph: ActivityItemGlyph;
     scope: ServerAccountScope;
     subject: Extract<FollowSourceRefV1, { kind: 'workflow_run' | 'execution_run' }>
         | Readonly<{ kind: 'account_notice'; artifactId: string; pluginId: string; itemId: string }>;

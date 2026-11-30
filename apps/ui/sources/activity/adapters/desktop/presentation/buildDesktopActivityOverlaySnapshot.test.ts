@@ -97,7 +97,8 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         const widget = buildActivitySurfaceSnapshot({ sessions: [], overview, policy });
 
         expect(notch.visible).toBe(true);
-        expect(notch.expanded.items).toEqual(widget.items);
+        // The notch only adds where each item reads among its Session rows (none here: after every row).
+        expect(notch.expanded.items).toEqual(widget.items?.map(item => ({ ...item, beforeRowKey: null })));
         expect(widget.primaryItem).toMatchObject({ subjectKind: 'workflow_run', template: 'status', subtitle: null,
             interactionTarget: expect.stringMatching(/^open-activity-item:[a-f0-9]{64}$/) });
         expect(JSON.stringify(widget.items)).not.toContain('private-run');

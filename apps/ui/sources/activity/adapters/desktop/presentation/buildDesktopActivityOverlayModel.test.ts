@@ -131,7 +131,36 @@ function createPolicy(overrides: Partial<DesktopOverlayPolicy> = {}): DesktopOve
     };
 }
 
+type ItemFixture = NonNullable<DesktopActivityOverlaySnapshot['items']>[number];
+function item(key: string, bucket: 'needs_you' | 'working', sessionsBefore: number): ItemFixture {
+    return {
+        key, interactionTarget: `open-activity-item:${key}`, subjectKind: 'workflow_run', glyph: 'workflow',
+        template: bucket === 'needs_you' ? 'needs_you' : 'status',
+        workStatus: { state: 'running', bucket, tone: bucket === 'needs_you' ? 'attention' : 'neutral',
+            attentionType: bucket === 'needs_you' ? 'decision' : 'update', word: bucket === 'needs_you' ? 'Needs you' : 'Running' },
+        title: key, subtitle: null, sessionsBefore,
+    } as ItemFixture;
+}
+
 describe('buildDesktopActivityOverlayModel', () => {
+    it('reads Workflow items and Sessions as one list: a needs-you item closes the needs-you band, others keep their selected place', () => {
+        const sessions = [
+            { ...createSnapshot().sessions[0]!, sessionId: 'asking', tone: 'attention' as const },
+            { ...createSnapshot().sessions[1]!, sessionId: 'first' },
+            { ...createSnapshot().sessions[1]!, sessionId: 'second' },
+        ];
+        const model = buildDesktopActivityOverlayModel({
+            snapshot: createSnapshot({ sessions, items: [item('hold', 'needs_you', 3), item('deploy', 'working', 2), item('late', 'working', 3)] }),
+            policy: createPolicy(),
+        });
+
+        expect(model.expanded.items?.map(entry => [entry.key, entry.beforeRowKey])).toEqual([
+            ['hold', 'server-1:first'],
+            ['deploy', 'server-1:second'],
+            ['late', null],
+        ]);
+    });
+
     it('keeps an explicit conversation visible when privacy removes every ambient Session', () => {
         const snapshot = createSnapshot({ primary: null, sessions: [], state: 'idle', conversation: {
             serverId: 'server-1', accountId: 'account-1', sessionId: 'private', reachable: true, refreshing: false,

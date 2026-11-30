@@ -33,7 +33,7 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
 describe('resolveActivitySurfaceSlots', () => {
     it('gives a Workflow decision the existing capped primary slot', () => {
         const item: ActivityAttentionItem = {
-            kind: 'item',
+            kind: 'item', glyph: 'workflow',
             scope: { serverId: 'server-a', accountId: 'account-a' },
             subject: { kind: 'workflow_run', runId: 'run-a' },
             sourceKey: 'run-a', occurrenceKey: 'invocation-a', activityInstanceKey: 'workflow-a',

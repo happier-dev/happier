@@ -6103,6 +6103,12 @@ export const zhHans: TranslationStructure = {
       privacyStatusOnlyTitle: "仅状态",
       privacyTitleOnlyTitle: "仅标题",
       privacyIncludePreviewTitle: "包含预览文本",
+      items: {
+        stepProgress: ({ current, total }: { current: number; total: number }) => `第 ${current} 步，共 ${total} 步`,
+        reviewStep: "审核步骤",
+        openReview: "打开审查",
+        openItem: "打开条目",
+      },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: '在“按会话”策略下可用。',
         title: '实时活动',

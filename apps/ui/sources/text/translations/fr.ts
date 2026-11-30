@@ -6206,6 +6206,12 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       privacyStatusOnlyTitle: 'Statut seul',
       privacyTitleOnlyTitle: 'Titre seul',
       privacyIncludePreviewTitle: 'Inclure le texte d’aperçu',
+      items: {
+        stepProgress: ({ current, total }: { current: number; total: number }) => `Étape ${current} sur ${total}`,
+        reviewStep: "Vérifier l'étape",
+        openReview: "Ouvrir la revue",
+        openItem: "Ouvrir l'élément",
+      },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: 'Disponible avec la stratégie Spécifique à la session.',
         title: 'Activités en direct',

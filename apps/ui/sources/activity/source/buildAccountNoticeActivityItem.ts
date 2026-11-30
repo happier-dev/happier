@@ -29,7 +29,8 @@ export function buildAccountNoticeActivityItem(
     const attentionState = needsYou ? 'action_required' : 'ready';
     const sourceKey = JSON.stringify(['account_notice', source.pluginId, source.itemId]);
     return {
-        kind: 'item', scope, subject: { kind: 'account_notice', artifactId: artifact.id, pluginId: source.pluginId, itemId: source.itemId },
+        // A requested Review verdict is a Review; every other Triage notice is a Triage entry.
+        kind: 'item', glyph: header.reviewAttention ? 'review' : 'triage', scope, subject: { kind: 'account_notice', artifactId: artifact.id, pluginId: source.pluginId, itemId: source.itemId },
         sourceKey, occurrenceKey: artifact.id, activityInstanceKey: activityItemInstanceKey(scope, sourceKey),
         meaningfulActivityAt: artifact.updatedAt, active: true, hasAttention: needsYou,
         attentionState, priority: readSessionAwarenessPresentationRankV1(attentionState),
