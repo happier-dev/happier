@@ -4,7 +4,8 @@ import {
     type ReviewedActionChildHttpProofV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, PLATFORM_FAILURE_SETUP_ROLE } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DEPLOYMENT_PREVIEW_SETUP_CHILD_ROLE_V1, readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { DEPLOYMENT_PREVIEW_SETUP_CHILD_ROLE_V1, DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1,
+    readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import type { Tx } from '@/storage/inTx';
 import { readDeclaredDeploymentPreparationHttpRead, readDeploymentEnvironmentContentPreparationHttpPurpose,
     readDeploymentLinkPreparationHttpPurpose, readDeploymentPreparationHttpReadPurpose } from './deploymentPreparationAuthorization';
@@ -23,6 +24,10 @@ export async function readDeploymentReviewedSetupHttpPurpose(
     const child = readDeploymentReviewedChildV1(binding, proof.reviewedChild, effectActionId, proof);
     if (child?.entry.action !== 'plugin') return false;
 
+    if (child.entry.role === DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1) {
+        return proof.method.toUpperCase() === 'GET'
+            && await readDeploymentEnvironmentContentPreparationHttpPurpose(tx, binding, binding.actionId, proof, isHttpOperation) === true;
+    }
     if (child.entry.role === DEPLOYMENT_PREVIEW_SETUP_CHILD_ROLE_V1) {
         // Receipt enrollment reads the template selected by this Update. The
         // existing preparation owner retains native admission and operand scope.

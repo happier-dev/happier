@@ -5,7 +5,8 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions';
 import { DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { createDeploymentCandidatePublicationV1, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1, selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -19,6 +20,61 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { request as requestCloudflareDeployment } from '../../../../../packages/plugins/deploy-cloudflare/src/platform/deploymentHttp';
 
 describe('deployment role host admission', () => {
+    it('spends a retained agent Session Builds review with requester custody and refuses another person', async () => {
+        const fixture = createDeploymentTargetRoleAdmissionFixture('link');
+        const actionId = 'deployments.environments.update';
+        const role = DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1;
+        const { environment, targetLinks: [row] } = fixture.state.environment;
+        if (!row) throw new Error('Expected the saved Link');
+        row.targetLink.targetKind = 'cloudflare-workers';
+        environment.runtimeTargetLinkId = row.targetLink.id;
+        const { serverId, environmentId, expectedRevision, targetLinkId, expectedTargetLinkRevision } = fixture.input;
+        const { contentArtifactId, contentBodyVersion, contentHeaderVersion } = environment;
+        const choice = 'c'.repeat(43);
+        const parent = { serverId, environmentId, expectedRevision, contentArtifactId, contentBodyVersion, contentHeaderVersion,
+            cloudflareWorkerBuilds: { targetLinkId, expectedTargetLinkRevision, choice } };
+        const target = { kind: 'machine' as const, machineId: fixture.host.machineId };
+        const envelope = { v: 1 as const, requestId: 'settings-review', target, input: parent };
+        const native = projectDeploymentNativeAdmissionV1(actionId, parent);
+        const selected = normalizeStrictJsonValue({ ...fixture.input, buildTokenChoice: choice });
+        const action = { pluginId: fixture.request.pluginId, localId: fixture.request.localId };
+        const child = { action, role, input: selected };
+        const principal = fixture.host.credentialOwnerAccountId;
+        let writes = 0;
+        function execute(accountId: string) {
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture',
+                binding: { accountId, authentication: { kind: 'account', tokenEpoch: 1 }, admittedMachineRole: 'manage',
+                    custodianAccountId: 'installed-custodian', serverIdentityId: serverId, accountEncryptionMode: 'plain',
+                    machineId: fixture.host.machineId, installationId: fixture.host.installationId,
+                    actionId, environmentId, requestId: envelope.requestId, target,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    deploymentNativeAdmission: native, deploymentReviewedChildPlan: selectDeploymentReviewedChildPlanV1({
+                        actionId, deploymentNativeAdmission: native }) } });
+            const context = { ...fixture.request.context, surface: 'agent' as const,
+                runtimeAccountId: accountId, externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+                actionCaller: { kind: 'session' as const, sessionId: 'settings-agent-session', starterDepth: 0, turnDepth: 0 } };
+            const port = createHostReviewedChildPortV1({ actionId, input: parent, context, reviewAdmitted: true,
+                plan: { children: [child] }, policies: [{ action, role, surface: 'agent' }],
+                async execute(_envelope, admittedContext) {
+                    const binding = admittedContext.externalActionExecutionAuthorization?.binding;
+                    expect(binding?.accountId).toBe(accountId);
+                    expect(binding?.custodianAccountId).toBe('installed-custodian');
+                    expect(admittedContext.actionCaller?.kind).toBe('session');
+                    await admitDeploymentTargetRoleForHost({ ...fixture.request, context: admittedContext, input: selected,
+                        bindings: [{ ...fixture.request.bindings[0]!, targetKind: 'cloudflare-workers' }] },
+                    { ...fixture.host, credentialOwnerAccountId: accountId });
+                    writes++;
+                    return { ok: true, result: null };
+                } });
+            return port.invoke(child);
+        }
+        await expect(execute(principal)).resolves.toMatchObject({ ok: true });
+        await expect(execute('another-person')).rejects.toMatchObject({ code: 'deployment_access_denied' });
+        row.targetLink.revision++;
+        await expect(execute(principal)).rejects.toMatchObject({ code: 'deployment_conflict' });
+        expect(writes).toBe(1);
+    });
+
     it.each([
         ['deploy', 'manager', false],
         ['rollback', 'manager', false],

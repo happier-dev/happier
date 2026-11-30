@@ -29,7 +29,8 @@ import { createDeploymentBackupActionForHost, createDeploymentBackupRecordedHeal
 import { createDeploymentBackupConfigureForHost } from './actions/backupConfigureForHost';
 import { prepareBackupAnotherMachineChildrenForHost } from './backups/anotherMachineForHost';
 import { DeploymentBackupConfigureInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
-import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { DeploymentWorkerBuildsOptionsV1Schema } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { createProjectReadinessActionForHost, projectReadinessEnvironmentFactForHost } from './actions/projectReadiness';
 import { readScmHostingProjectReadinessForHost } from '@/scm/hostingProviders/projectReadinessForHost';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
@@ -1981,7 +1982,36 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
             if (request.actionId === 'deployments.environments.update') {
                 const input = DeploymentActionInputSchemasV1[request.actionId].safeParse(request.input);
-                return input.success ? previewEnrollment.prepare(input.data, request.context) : failure('invalid_parameters');
+                if (!input.success) return failure('invalid_parameters');
+                const builds = input.data.cloudflareWorkerBuilds;
+                if (!builds) return previewEnrollment.prepare(input.data, request.context);
+                try {
+                    const { environmentId, expectedRevision, serverId } = input.data;
+                    const { context } = request;
+                    const detail = await readEnvironmentMetadata({ environmentId, context });
+                    const link = detail.targetLinks.find(item => item.id === detail.environment.runtimeTargetLinkId);
+                    if (detail.environment.revision !== expectedRevision || link?.id !== builds.targetLinkId
+                        || link.revision !== builds.expectedTargetLinkRevision) return failure('deployment_conflict');
+                    if (link.targetKind !== 'cloudflare-workers') return failure('target_mismatch');
+                    const selected = await readTargetLink(link, context);
+                    if (selected.content?.sourceMethod === 'upload' || !selected.content?.preparedNative?.triggerUuid)
+                        return failure('unsupported_action');
+                    return await contributedTarget.withTargetRole({ environmentId, targetLinkId: link.id, context },
+                        { environment: detail.environment, targetLinks: [selected] }, 'link', async ({ action, common }) => {
+                            const role = DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1;
+                            if (builds.choice !== undefined) return { children: [{ action, role,
+                                input: normalizeStrictJsonValue({ ...common, serverId, buildTokenChoice: builds.choice }) }] };
+                            const reader = { pluginId: action.pluginId, localId: 'target-options-read' };
+                            const credentialPrincipal = { ...common.credentialPrincipal,
+                                purpose: { ...common.credentialPrincipal.purpose, consumer: reader } };
+                            return { children: [{ action: reader, role, input: normalizeStrictJsonValue({
+                                credentialRef: common.credentialRef, credentialPrincipal,
+                                providerAccountId: common.providerIdentity.providerAccountId, product: 'workers',
+                                fieldPath: 'providerEnvironment.selection.builds.buildTokenChoice',
+                                ...(builds.cursor === undefined ? {} : { cursor: builds.cursor }),
+                            }) }] };
+                        });
+                } catch (error) { return failure(errorCode(error), error); }
             }
             if (request.actionId === 'deployments.cancel') {
                 const input = DeploymentActionInputSchemasV1[request.actionId].safeParse(request.input);
@@ -2203,6 +2233,24 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 try { await requireDefinitionManage(context,
                     actionId === 'deployments.environments.create' ? 'deployment_access_denied' : 'action_forbidden'); }
                 catch (error) { return failure(errorCode(error), error); }
+            }
+            if (actionId === 'deployments.environments.update' && 'cloudflareWorkerBuilds' in input) {
+                const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
+                if (!parsed.success) return failure('invalid_parameters');
+                const port = context.hostReviewedChild;
+                const child = port?.preparedChildren?.find(item => item.role === DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1);
+                if (!port || !child) return failure('action_forbidden');
+                try {
+                    if (parsed.data.mode === 'preview') {
+                        const result = await port.invoke(child);
+                        return result.ok ? { ok: true, environmentId: parsed.data.environmentId, revision: parsed.data.expectedRevision,
+                            workerBuildsOptions: DeploymentWorkerBuildsOptionsV1Schema.parse(result.result) } : result;
+                    }
+                    const result = await storage(actionId, parsed.data, context, creationReview);
+                    if (!('ok' in result) || !result.ok) return result;
+                    const updated = await port.invoke(child);
+                    return updated.ok ? result : updated;
+                } catch (error) { return failure(errorCode(error), error); }
             }
             if (actionId === 'deployments.health.current') {
                 const selected = DeploymentActionInputSchemasV1[actionId].safeParse(input);

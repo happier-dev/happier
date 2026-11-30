@@ -32,7 +32,7 @@ function acknowledged(reply: NativeReply): unknown {
 }
 
 /** The v4 Builds write, checked 2026-11-23, is the edit permission boundary. */
-async function buildsWrite(io: DeploymentContext, accountId: string, path: string, method: 'PUT' | 'POST', body: unknown) {
+async function buildsWrite(io: DeploymentContext, accountId: string, path: string, method: 'PUT' | 'POST' | 'PATCH', body: unknown) {
   try {
     return acknowledged(await request(io, accountId, path, 'link', ['write', method], body));
   } catch (error) {
@@ -51,6 +51,15 @@ async function buildsWrite(io: DeploymentContext, accountId: string, path: strin
     }
     throw error;
   }
+}
+
+/** Cloudflare stores the selection on the existing trigger. Only its acknowledgement leaves this function. */
+export async function updateWorkerBuildTriggerToken(io: DeploymentContext, accountId: string, triggerUuid: string, choice: string) {
+  const buildTokenUuid = await resolveWorkerBuildToken(io, accountId, choice);
+  const result = await buildsWrite(io, accountId, `/builds/triggers/${encodeURIComponent(triggerUuid)}`, 'PATCH', {
+    build_token_uuid: buildTokenUuid,
+  });
+  if (!isObject(result) || result.trigger_uuid !== triggerUuid) unknownOutcome();
 }
 
 /** Native resource APIs, checked 2026-11-23. No deployment or retry.

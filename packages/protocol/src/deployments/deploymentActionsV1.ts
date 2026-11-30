@@ -162,6 +162,7 @@ export { DEPLOYMENT_ACTION_IDS_V1, isDeploymentActionIdV1, type DeploymentAction
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentReceiptHeaderV1Schema, DeploymentReceiptMetadataV1Schema,
   type DeploymentEnvironmentHeaderV1 } from './deploymentHeadersV1.js';
 import { DeploymentEffectStateV1Schema, DeploymentCancellationConsequenceV1Schema } from './deploymentStateV1.js';
+import { DeploymentWorkerBuildsOptionsV1Schema, DeploymentWorkerBuildsSelectionV1Schema } from './deploymentCandidatePublicationV1.js';
 
 /** Storage transport leaves. Private deployment records remain deployment-protocol owned. */
 export * from './deploymentHeadersV1.js';
@@ -195,8 +196,14 @@ export const DeploymentEnvironmentUpdateInputV1BaseSchema = lazyZodSchema(() => 
   previewWatcher: z.optional(z.union([z.literal('options'), ConnectedAccountActionFormSelectionV1Schema])),
   defaultsFor: z.optional(DeploymentConfigurationDefaultsForV1Schema),
   creationDefaults: z.optional(DeploymentCreationDefaultsV1Schema),
+  /** The reviewed update changes an existing provider trigger, without changing Environment content. */
+  cloudflareWorkerBuilds: z.optional(DeploymentWorkerBuildsSelectionV1Schema),
 }));
-export const DeploymentEnvironmentUpdateInputV1Schema = lazyZodSchema(() => DeploymentEnvironmentUpdateInputV1BaseSchema.check(z.refine(input => input.previewWatcher !== undefined
+export const DeploymentEnvironmentUpdateInputV1Schema = lazyZodSchema(() => DeploymentEnvironmentUpdateInputV1BaseSchema.check(z.refine(input => input.cloudflareWorkerBuilds !== undefined
+  ? input.patch === undefined && input.previewWatcher === undefined && input.defaultsFor === undefined && input.creationDefaults === undefined
+    && (input.mode === 'preview' ? input.cloudflareWorkerBuilds.choice === undefined
+      : input.cloudflareWorkerBuilds.choice !== undefined && input.cloudflareWorkerBuilds.cursor === undefined)
+  : input.previewWatcher !== undefined
   && (!input.patch?.previewTemplate?.enabled || (input.mode === 'preview') !== (input.previewWatcher === 'options'))
   ? false : input.mode === 'preview'
   ? input.defaultsFor !== undefined && input.patch === undefined
@@ -478,6 +485,7 @@ export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.u
     preparedArtifact: z.optional(DeploymentArtifactContentReferenceV1Schema),
     creationDefaults: z.optional(ResolvedDeploymentCreationDefaultsV1Schema),
     backupSourceChoices: z.optional(z.array(DeploymentBackupSourceV1Schema)),
+    workerBuildsOptions: z.optional(DeploymentWorkerBuildsOptionsV1Schema),
     forkEligibility: z.optional(DeploymentPreviewForkEligibilityV1Schema),
     previewWatcher: z.optional(z.strictObject({
       service: asProtocolZod(PluginContributionIdentityV1Schema),

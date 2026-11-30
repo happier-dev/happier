@@ -410,6 +410,16 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
          * content the row showed. The controller re-checks the patch; the row only names what changes.
          */
         updateEnvironment,
+        async updateWorkerBuilds(environment: DeploymentEnvironmentHeaderV1,
+            builds: NonNullable<DeploymentEnvironmentUpdateInputV1['cloudflareWorkerBuilds']>, operation?: UiActionOperation) {
+            assertCurrent();
+            return DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(await invoke('deployments.environments.update', {
+                serverId: lifetime.scope.serverId, environmentId: environment.id, expectedRevision: environment.revision,
+                contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
+                contentBodyVersion: environment.contentBodyVersion,
+                ...(builds.choice === undefined ? { mode: 'preview' } : {}), cloudflareWorkerBuilds: builds,
+            }, operation));
+        },
         async setPreviewBindings(environment: DeploymentEnvironmentHeaderV1,
             template: NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>,
             input: DeploymentUiBindingsInput, operation?: UiActionOperation) {

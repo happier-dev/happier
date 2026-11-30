@@ -17,6 +17,7 @@ export const DEPLOYMENT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = 'teardownPreview';
 /** The same read-only preview for a contributed data project removal. */
 export const DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = 'projects.teardownPreview';
 export const DEPLOYMENT_PREVIEW_SETUP_CHILD_ROLE_V1 = 'preview.setup';
+export const DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1 = 'worker.builds.settings';
 export const DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1 = 'backup.bindings';
 /** A role ending in ':' names a family; the child's role carries a non-empty operand after it. */
 const TEMPLATE_DOMAIN_CHILD_ROLE_FAMILY_V1 = 'template.domain:';
@@ -26,7 +27,7 @@ const TARGET_RETENTION_CHILD_ROLE_FAMILY_V1 = 'target-retention:';
 type ReviewedChildRootV1 = Readonly<{ deploymentReviewedChildPlan?: readonly DeploymentReviewedChildPlanEntryV1[] }>;
 /** The root's own signed admission facts that select its reviewed children, read once at mint. */
 export type DeploymentReviewedChildRootFactsV1 = Readonly<Pick<ExternalActionExecutionAuthorizationBindingV1,
-  'actionId' | 'deploymentPreparationAdmission' | 'deploymentReadAdmission'>>;
+  'actionId' | 'deploymentPreparationAdmission' | 'deploymentReadAdmission' | 'deploymentNativeAdmission'>>;
 /** One declared row: this root may run this reviewed child, and only for this effect. */
 export type DeploymentReviewedChildRowV1 = DeploymentReviewedChildPlanEntryV1 & Readonly<{
   root: string;
@@ -117,6 +118,10 @@ export function readDeploymentReviewedChildPlanV1(): readonly DeploymentReviewed
     { root: ids.DEPLOYMENT_PREPARE_ACTION_ID_V1, when: prepare, role: ids.DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1,
       action: SESSION_MESSAGE_SEND_ACTION_ID_V1, access: 'read' },
     { root: ids.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, role: DEPLOYMENT_PREVIEW_SETUP_CHILD_ROLE_V1, action: 'plugin', access: 'read' },
+    { root: ids.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, role: DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1,
+      when: ({ deploymentNativeAdmission }) => isDeploymentEnvironmentUpdateNativeAdmissionV1(deploymentNativeAdmission)
+        && deploymentNativeAdmission.workerBuilds !== undefined,
+      action: 'plugin', access: 'read' },
     { root: ids.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, role: ids.PLATFORM_FAILURE_SETUP_ROLE, action: 'plugin', access: 'read' },
     // The teardown preview also opens the root Environment's content and its own Links' content (Home reader).
     { root: ids.DEPLOYMENT_TEARDOWN_ACTION_ID_V1, role: DEPLOYMENT_TEARDOWN_PREVIEW_CHILD_ROLE_V1, action: 'plugin', access: 'read' },
@@ -193,7 +198,9 @@ export const declareDeploymentPreparationScopeV1 = (kind: DeploymentPreparationK
   const previewReads = kind === 'update'
     && isDeploymentEnvironmentUpdateNativeAdmissionV1(binding.deploymentNativeAdmission)
     && binding.deploymentNativeAdmission.defaultsFor === undefined
-    ? [ids.DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, ids.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1]
+    ? binding.deploymentNativeAdmission.workerBuilds
+      ? [ids.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1]
+      : [ids.DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, ids.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1]
     : kind === 'create' && admission?.operation === 'create' && admission.preview
       ? [ids.DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, ids.DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1] : [];
   const targetCheck = kind === 'targetCheck' && admission?.operation === 'targetCheck';

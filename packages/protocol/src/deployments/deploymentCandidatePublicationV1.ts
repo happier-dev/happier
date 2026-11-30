@@ -85,10 +85,22 @@ export const DeploymentTelemetryNativeAdmissionV1Schema = lazyZodSchema(() => z.
     inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   }));
 export type DeploymentTelemetryNativeAdmissionV1 = z.infer<typeof DeploymentTelemetryNativeAdmissionV1Schema>;
+const workerBuildsLink = { targetLinkId: id, expectedTargetLinkRevision: revision };
+export const DeploymentWorkerBuildsChoiceV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)));
+const workerBuildsCursor = lazyZodSchema(() => z.string().check(z.regex(/^[1-9][0-9]*$/u)));
+export const DeploymentWorkerBuildsSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  ...workerBuildsLink, choice: z.optional(DeploymentWorkerBuildsChoiceV1Schema), cursor: z.optional(workerBuildsCursor),
+}));
+export const DeploymentWorkerBuildsOptionsV1Schema = lazyZodSchema(() => z.strictObject({
+  options: z.array(z.strictObject({ value: DeploymentWorkerBuildsChoiceV1Schema, label: z.string() })),
+  nextCursor: z.optional(workerBuildsCursor),
+}));
 export const DeploymentEnvironmentUpdateNativeAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
   mode: z.optional(z.literal('preview')),
   defaultsFor: z.optional(DeploymentConfigurationDefaultsForV1Schema),
   previewPlacement: z.optional(z.strictObject({ runtimeTargetLinkId: z.optional(id), buildMachineId: z.optional(id) })),
+  workerBuilds: z.optional(z.strictObject(workerBuildsLink)),
+  expectedRevision: z.optional(revision),
   environmentId: id, inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   authoredMetadataDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
 }));
@@ -146,10 +158,14 @@ export function projectDeploymentNativeAdmissionV1(actionId: string, input: unkn
     const value = readRecord(input);
     const patch = readRecord(value.patch);
     const previewTemplate = readRecord(patch.previewTemplate);
-    if (value.mode !== 'preview' && !hasDeploymentEnvironmentContentPatchV1(value.patch) && patch.buildMachineId === undefined) return undefined;
+    const builds = value.cloudflareWorkerBuilds === undefined ? undefined
+      : DeploymentWorkerBuildsSelectionV1Schema.parse(value.cloudflareWorkerBuilds);
+    if (!builds && value.mode !== 'preview' && !hasDeploymentEnvironmentContentPatchV1(value.patch) && patch.buildMachineId === undefined) return undefined;
     return DeploymentNativeAdmissionV1Schema.parse({ environmentId: value.environmentId,
       ...(value.mode === 'preview' ? { mode: 'preview' } : {}),
       ...(value.defaultsFor === undefined ? {} : { defaultsFor: DeploymentConfigurationDefaultsForV1Schema.parse(value.defaultsFor) }),
+      ...(builds ? { expectedRevision: revision.parse(value.expectedRevision),
+        workerBuilds: { targetLinkId: builds.targetLinkId, expectedTargetLinkRevision: builds.expectedTargetLinkRevision } } : {}),
       ...(previewTemplate.runtimeTargetLinkId === undefined && patch.buildMachineId === undefined ? {} : {
         previewPlacement: {
           ...(previewTemplate.runtimeTargetLinkId === undefined ? {} : { runtimeTargetLinkId: previewTemplate.runtimeTargetLinkId }),

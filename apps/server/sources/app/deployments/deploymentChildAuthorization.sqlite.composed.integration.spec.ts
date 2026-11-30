@@ -524,6 +524,49 @@ describe('deployment children retain their controller Action authority', () => {
             accountKeys, memberContentKeys, artifactKeys };
     }
 
+    it('admits only the reviewed saved Worker Builds operand through the Home PATCH', async () => {
+        const f = await fixture('account', 'account', { readableEnvironment: true, platformTarget: 'workers' });
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { targetKind: 'cloudflare-workers' } });
+        const actionId = 'deployments.environments.update';
+        const target = { kind: 'machine' as const, machineId: f.controller.id };
+        const path = `/v1/deployments/environments/${f.environment.id}`;
+        const input = {
+            serverId, environmentId: f.environment.id, expectedRevision: f.environmentRevision,
+            contentArtifactId: f.environment.contentArtifactId, contentHeaderVersion: f.environment.contentHeaderVersion,
+            contentBodyVersion: f.environment.contentBodyVersion,
+            cloudflareWorkerBuilds: { targetLinkId: f.link.id, expectedTargetLinkRevision: f.link.revision, choice: 'c'.repeat(43) },
+        };
+        const mint = (operand: typeof input) => {
+            const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: operand };
+            return auth.mintExternalActionExecutionAuthorization({
+                serverIdentityId: serverId, accountId: f.account.id, actionId,
+                authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch }, machineId: f.controller.id,
+                requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+            }, { input: operand });
+        };
+        const authorization = await mint(input);
+        const headers = (body: typeof input) => ({
+            ...currentAccountStoredContentCompatibilityHeaders,
+            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                authorizationToken: authorization.token, effectActionId: actionId, target, requestId: authorization.binding.requestId,
+                installationId: f.controller.installationId, method: 'PATCH', path, body, privateKey: f.controller.keys.secretKey }),
+        });
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const changed = { ...input, cloudflareWorkerBuilds: { ...input.cloudflareWorkerBuilds, choice: 'a'.repeat(43) } };
+            const refused = await app.inject({ method: 'PATCH', url: path, headers: headers(changed), payload: changed });
+            expect(refused.statusCode === 401 || refused.statusCode === 403).toBe(true);
+            const accepted = await app.inject({ method: 'PATCH', url: path, headers: headers(input), payload: input });
+            expect(accepted.statusCode).toBe(200);
+            expect(accepted.json()).toMatchObject({ ok: true, revision: input.expectedRevision });
+        }, { authentication: 'real' });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { createdByAccountId: other.id } });
+        await expect(mint(input)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+    });
+
     it.each(['deployments.domains.dns.create', 'deployments.domains.dns.verify'] as const)('retains DNS root %s Environment admission for signed content reads', async actionId => {
         const f = await fixture('team', 'account', { readableEnvironment: true });
         const foreign = await fixture('team', 'account', { readableEnvironment: true });

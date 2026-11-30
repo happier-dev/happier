@@ -1291,6 +1291,42 @@ export async function readDeploymentEnvironmentContentPreparationHttpPurpose(tx:
 ): Promise<boolean | null> {
     const native = binding.deploymentNativeAdmission;
     if (binding.actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
+        && isDeploymentEnvironmentUpdateNativeAdmissionV1(native) && native.workerBuilds) {
+        if (effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
+            return isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(tx, binding, proof);
+        }
+        if (effectActionId !== binding.actionId) return null;
+        const method = proof.method.toUpperCase();
+        if (method === 'PATCH') {
+            if (native.mode === 'preview') return false;
+            const input = DeploymentEnvironmentUpdateStorageInputV1Schema.safeParse(proof.body);
+            return input.success && input.data.cloudflareWorkerBuilds !== undefined
+                && input.data.serverId === binding.serverIdentityId
+                && proof.path === `/v1/deployments/environments/${encodeURIComponent(native.environmentId)}`
+                && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, input.data))
+                && computeDeploymentEnvironmentUpdateInputDigestV1(input.data) === native.inputDigest;
+        }
+        if (method !== 'GET' || proof.body !== undefined) return false;
+        const matches = (expected: unknown) => proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, expected);
+        if (proof.path === '/v1/account/encryption/currentness') return matches({});
+        if (proof.path === `/v1/deployments/environments/${encodeURIComponent(native.environmentId)}?serverId=${encodeURIComponent(binding.serverIdentityId)}`)
+            return isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(tx, binding, proof);
+        const { targetLinkId, expectedTargetLinkRevision } = native.workerBuilds;
+        const artifact = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path);
+        if (!artifact) return false;
+        const environment = await tx.deploymentEnvironment.findFirst({ where: {
+            id: native.environmentId, revision: native.expectedRevision, runtimeTargetLinkId: targetLinkId, deletedAt: null,
+        }, select: { contentArtifactId: true } });
+        if (!environment) return false;
+        const isSelectedArtifact = (id: string) => artifact[1] === encodeURIComponent(id) && matches({ id });
+        if (isSelectedArtifact(environment.contentArtifactId)) return true;
+        const link = await tx.deploymentTargetLink.findFirst({ where: {
+            id: targetLinkId, environmentId: native.environmentId, revision: expectedTargetLinkRevision,
+            deletedAt: null, detachedAt: null,
+        }, select: { contentArtifactId: true } });
+        return link !== null && isSelectedArtifact(link.contentArtifactId);
+    }
+    if (binding.actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
         && isDeploymentPreviewPreparationReadEffect(binding, effectActionId)
         && isDeploymentEnvironmentUpdateNativeAdmissionV1(native)) {
         if (effectActionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {

@@ -291,6 +291,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         // Direct prepared references still enter content admission below.
         let needsContentAdmission = actionId !== 'deployments.environments.create' || creationReview === undefined
           || 'purpose' in preparedInput && preparedInput.purpose === 'preview';
+        if ('cloudflareWorkerBuilds' in preparedInput && preparedInput.cloudflareWorkerBuilds) needsContentAdmission = false;
         if ('patch' in preparedInput && preparedInput.patch) {
           // Placement alone does not open private definition content. Read its
           // exact current reference under the original update authorization;

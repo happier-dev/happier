@@ -918,7 +918,7 @@ class AuthModule {
         const deploymentChildRoot = isDeploymentChildRootActionIdV1(input.actionId, input.deploymentPreparationAdmission);
         // Home alone chooses the reviewed children this root is approved with, once, here.
         if (input.deploymentReviewedChildPlan !== undefined) throw refuse('deployment_reviewed_child_plan_supplied');
-        const deploymentReviewedChildPlan = selectDeploymentReviewedChildPlanV1(input);
+        const deploymentReviewedChildPlan = selectDeploymentReviewedChildPlanV1({ ...input, deploymentNativeAdmission: nativeAdmission });
         // V2 encrypted `session.spawn_new` envelopes carry only the stripped
         // `sessionSpawnAdmission` projection as `context.input` (`canonical_admission`),
         // not the full plaintext input; retain the envelope-bound defaults/checkout

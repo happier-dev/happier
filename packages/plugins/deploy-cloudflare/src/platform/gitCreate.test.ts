@@ -125,6 +125,39 @@ it('rejects native build-token coordinates at the Create boundary', () => {
   expect(isValidPluginJsonSchemaValue(validate, workersGitInput('github', true))).toBe(false);
 });
 
+it('updates the saved Worker trigger using an opaque Builds choice', async () => {
+  const methods: string[] = [];
+  let patchedExactTrigger = false;
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request(request) {
+      const path = new URL(request.url).pathname;
+      methods.push(request.method ?? 'GET');
+      if (path.endsWith('/builds/tokens')) return buildsListFixture();
+      const body = JSON.parse(new TextDecoder().decode(request.body));
+      patchedExactTrigger = path.endsWith(`/builds/triggers/${triggerUuid}`)
+        && Object.keys(body).length === 1 && body.build_token_uuid === buildTokenUuid;
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
+        result: { trigger_uuid: triggerUuid, build_token_uuid: buildTokenUuid } })) };
+    } }),
+  } });
+  try {
+    const draft = workersGitInput('github');
+    const options = await kit.invokeAction('target-options-read', { credentialRef, credentialPrincipal: draft.credentialPrincipal, providerAccountId: 'account',
+      product: 'workers', fieldPath: 'providerEnvironment.selection.builds.buildTokenChoice' });
+    const choice = (options as { options: { value: string }[] }).options[0]!.value;
+    const result = await kit.invokeAction('workers-link', { v: 1, serverId: draft.serverId, environmentId: draft.environmentId,
+      expectedRevision: draft.expectedRevision, targetLinkId: 'worker-link', expectedTargetLinkRevision: 1,
+      credentialRef, credentialPrincipal: draft.credentialPrincipal, sourceMethod: 'gitIntegration',
+      providerIdentity: { providerAccountId: 'account', providerResourceId: 'worker-tag', providerEnvironment: 'my-project' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'my-project' } },
+      repositoryAccess: { status: 'ready', repository: draft.repository },
+      preparedNative: { projectName: 'my-project', triggerUuid }, buildTokenChoice: choice });
+    expect(methods).toEqual(['GET', 'GET', 'PATCH']);
+    expect(patchedExactTrigger).toBe(true);
+    expect(JSON.stringify(result).includes(buildTokenUuid)).toBe(false);
+  } finally { await kit.dispose(); }
+});
+
 it.each(['one', 'many', 'none'] as const)('resolves %s available build tokens before any write', async scenario => {
   const calls: string[] = [];
   let usedExpectedToken = false;

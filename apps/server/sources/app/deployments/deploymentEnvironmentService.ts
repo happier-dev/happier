@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isDeepStrictEqual } from 'node:util';
-import { createDeploymentEnvironmentContentArtifactIdV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
+import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnvironmentContentArtifactIdV1,
+    isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
     type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentPrincipalsV1Schema, DeploymentPreviewDataTargetsV1Schema,
     type DeploymentEnvironmentCreateResultV1, type DeploymentEnvironmentCreateStorageInputV1 } from '@happier-dev/protocol';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
+    DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { environmentSecretBindingIdentityV1, type EnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -499,6 +501,19 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     if (!loaded.ok) return loaded;
     if (loaded.row.deletedAt || !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
+    if (input.cloudflareWorkerBuilds) {
+        const native = executionBinding?.deploymentNativeAdmission;
+        if (executionBinding?.accountId !== actorAccountId || executionBinding.actionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
+            || !isDeploymentEnvironmentUpdateNativeAdmissionV1(native) || !native.workerBuilds
+            || native.environmentId !== input.environmentId || native.inputDigest !== computeDeploymentEnvironmentUpdateInputDigestV1(input)) {
+            return deploymentFailure('deployment_access_denied');
+        }
+        if (loaded.row.runtimeTargetLinkId !== native.workerBuilds.targetLinkId
+            || !isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input))) {
+            return deploymentFailure('deployment_conflict');
+        }
+        return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision };
+    }
     if (contentWriter !== 'environment' && input.patch) return deploymentFailure('deployment_conflict');
     const currentDeployerMode = DeploymentEnvironmentHeaderV1Schema.shape.deployerMode.parse(loaded.row.deployerMode);
     const deployerMode = input.patch?.deployerMode ?? currentDeployerMode;

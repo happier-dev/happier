@@ -15,6 +15,7 @@ import {
   type DeploymentReadControllerV1,
   type DeploymentReadDemandV1,
 } from '@happier-dev/deployments';
+import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBackupConfigureResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 
@@ -88,12 +89,66 @@ const NO_MORE_BACKUP_ACTIONS: readonly never[] = Object.freeze([]);
 /** What a manager can change from Settings and Permissions, through the Action owner. */
 export type DeploymentEnvironmentEditing = Readonly<{
   actions: Pick<ReturnType<typeof createDeploymentActions>, 'setController' | 'updateEnvironment'>
-    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'moveToRepository' | 'prepareConfigurationDefaults' | 'preparePreviewWatcher' | 'preparePreviewForkPolicy' | 'setBindings'>>;
+    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'moveToRepository' | 'prepareConfigurationDefaults' | 'preparePreviewWatcher' | 'preparePreviewForkPolicy' | 'setBindings' | 'updateWorkerBuilds'>>;
   serverId: string;
   review: DeploymentReviewHandle;
   /** A settled change moved the Environment's revision: re-read it. */
   onChanged: () => void;
 }>;
+
+function WorkerBuildsSettings({ environment, link, update, press }: Readonly<{
+  environment: DeploymentEnvironmentHeaderV1;
+  link: DeploymentTargetLinkHeaderV1;
+  update: NonNullable<DeploymentEnvironmentEditing['actions']['updateWorkerBuilds']>;
+  press: ReturnType<typeof useDeploymentChangePress>['press'];
+}>) {
+  const [open, setOpen] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [choices, setChoices] = React.useState<DropdownMenuItem[]>([]);
+  const [cursor, setCursor] = React.useState<string>();
+  const [error, setError] = React.useState<string>();
+  const scope = { targetLinkId: link.id, expectedTargetLinkRevision: link.revision };
+
+  async function load(nextCursor?: string) {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const read = await update(environment, { ...scope, ...(nextCursor ? { cursor: nextCursor } : {}) });
+      if (!read.ok || !read.workerBuildsOptions) {
+        setError(t('common.error'));
+        return;
+      }
+      const { options, nextCursor: next } = read.workerBuildsOptions;
+      setChoices(prior => [...(nextCursor ? prior : []), ...options.map(({ value, label }) => ({ id: value, title: label }))]);
+      setCursor(next);
+    } catch (failure) {
+      const code = failure && typeof failure === 'object' && 'code' in failure ? failure.code : undefined;
+      setError(code === 'unsupported_action' ? 'This Worker is not linked to Workers Builds.' : t('common.error'));
+    } finally { setBusy(false); }
+  }
+
+  return <DropdownMenu
+    testID="project-deployments.environment.settings.worker-builds"
+    itemTrigger={{ title: 'More settings', subtitle: 'Cloudflare Workers Builds', showSelectedDetail: false }}
+    open={open}
+    onOpenChange={next => {
+      setOpen(next);
+      if (next && !busy) {
+        setChoices([]);
+        setCursor(undefined);
+        void load();
+      }
+    }}
+    items={cursor ? [...choices, { id: 'more', title: 'More choices', disabled: busy }] : choices}
+    emptyLabel={busy ? t('common.loading') : error ?? 'Create a Workers Builds token in Cloudflare, then try again.'}
+    closeOnSelect={false}
+    onSelect={choice => {
+      if (choice === 'more') { void load(cursor); return; }
+      setOpen(false);
+      void press(() => update(environment, { ...scope, choice }), 'servers-build');
+    }}
+  />;
+}
 
 /**
  * Environment → Settings (lab r7 `envsettings/page`): the six P40-R54 sections in their canonical order.
@@ -243,6 +298,10 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
           ) : undefined}
         >
           {changeOutcome('servers-build')}
+          {editing?.actions.updateWorkerBuilds && detail.runtimeTargetLink?.targetKind === 'cloudflare-workers' ? (
+            <WorkerBuildsSettings key={`${detail.runtimeTargetLink.id}:${detail.runtimeTargetLink.revision}:${detail.environment.revision}`}
+              environment={detail.environment} link={detail.runtimeTargetLink} update={editing.actions.updateWorkerBuilds} press={change.press} />
+          ) : null}
           {onChangeMachine && props.onManageServers ? <Item
             testID={`${section('servers-build')}.manage`} title={t('projects.deployments.settingsSections.fleet.title')}
             onPress={props.onManageServers} /> : null}

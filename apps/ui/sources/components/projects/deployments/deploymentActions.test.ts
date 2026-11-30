@@ -329,6 +329,40 @@ describe('deployment UI Action callbacks', () => {
         expect(homes.artifacts(serverId).list()).toEqual([]);
     });
 
+    it('sends Worker Builds choices and selection through the existing Environment Update', async () => {
+        const accountId = 'worker-settings-owner';
+        const homeId = `srv_${'7'.repeat(32)}`;
+        const serverId = await homes.addHome({ name: 'Worker settings', serverUrl: 'https://worker-settings.test',
+            serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+            serverId: homeId, owner: { kind: 'account', accountId },
+        }) });
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
+            environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink) } });
+        const scope = { targetLinkId: 'current-worker', expectedTargetLinkRevision: 3 };
+        const choice = 'c'.repeat(43);
+        const seen: Array<'preview' | 'apply'> = [];
+        await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
+            actionId: 'deployments.environments.update', tokenEpoch: 0, execute: raw => {
+                const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
+                const builds = input.cloudflareWorkerBuilds;
+                expect(input.expectedRevision).toBe(detail.environment.revision);
+                expect(builds?.targetLinkId === scope.targetLinkId && builds.expectedTargetLinkRevision === scope.expectedTargetLinkRevision).toBe(true);
+                const preview = input.mode === 'preview';
+                expect(preview ? builds?.choice === undefined : builds?.choice === choice).toBe(true);
+                seen.push(preview ? 'preview' : 'apply');
+                return { ok: true, environmentId: input.environmentId, revision: input.expectedRevision,
+                    ...(preview ? { workerBuildsOptions: { options: [{ value: choice, label: 'New selection' }] } } : {}) };
+            } });
+        const actions = createDeploymentActions(lifetime, detail.environment.projectSourceId);
+        const preview = await actions.updateWorkerBuilds(detail.environment, scope);
+        expect(preview.ok && preview.workerBuildsOptions?.options[0]?.value === choice).toBe(true);
+        await expect(actions.updateWorkerBuilds(detail.environment, { ...scope, choice })).resolves.toMatchObject({ ok: true });
+        expect(seen).toEqual(['preview', 'apply']);
+    });
+
     describe('portable Account plugin on the native host', () => {
         let restorePlatform: (() => void) | undefined;
         beforeEach(async () => {

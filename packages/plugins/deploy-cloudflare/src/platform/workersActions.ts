@@ -7,6 +7,7 @@ import { ScmHostingRepositoryIdentityV1ProtocolSchema, projectNativeJsonValueFor
 import type { PluginAccountActionContext, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { targetProductSchema } from './targetOptions.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
+import { updateWorkerBuildTriggerToken } from './create.js';
 import { workerEnvironmentKey, prepareWorker, deployWorker, observeWorker, cancelWorker, observeUploadedWorker,
   isUploadedWorkerReference, resolveWorkerTag, verifyWorkerTag, workersAddressAccessId } from './workers.js';
 import { inspectPreviewIdentity, preparePreview } from './preview.js';
@@ -131,11 +132,13 @@ export const workersPrepare: PreparationAction = { ...common, title: 'Prepare th
   },
 };
 
-/** The host alone writes the association. This role consumes Connect's facts. */
-const link: PreparationAction = { ...common, title: 'Link the prepared Cloudflare Worker', dangerLevel: 'writesLocal', readOnly: false,
-  confirmation: { title: 'Link this Cloudflare Worker?' }, inputSchema: base, resultSchema: workerLinkSchema,
-  async run(value: JsonValue) {
-    const request = value as unknown as CloudflareRoleInput<DeploymentTargetPreparationBaseV1, WorkerSelection>;
+/** The host owns the association and admits saved-trigger updates through Environment settings. */
+const link: PreparationAction = { ...common, title: 'Link the prepared Cloudflare Worker', dangerLevel: 'writesRemote', readOnly: false,
+  confirmation: { title: 'Link this Cloudflare Worker?' }, inputSchema: { ...base, properties: { ...base.properties,
+    buildTokenChoice: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } } }, resultSchema: workerLinkSchema,
+  async run(value: JsonValue, context: PluginAccountActionContext) {
+    const request = value as unknown as CloudflareRoleInput<DeploymentTargetPreparationBaseV1, WorkerSelection>
+      & { buildTokenChoice?: string };
     if (request.providerEnvironment.selection.kind === 'script') {
       if (!request.providerIdentity || !request.preparedNative?.projectName
         || (request.preparedNative.triggerUuid !== undefined && !request.repositoryAccess)) {
@@ -145,6 +148,13 @@ const link: PreparationAction = { ...common, title: 'Link the prepared Cloudflar
       throw new PluginError({ code: 'unsupported_action' });
     }
     const selection = request.providerEnvironment.selection;
+    if (request.buildTokenChoice !== undefined) {
+      if (selection.kind !== 'script' || !request.targetLinkId || !request.providerIdentity || !request.preparedNative?.triggerUuid) {
+        throw new PluginError({ code: 'deployment_content_unavailable' });
+      }
+      await updateWorkerBuildTriggerToken(io(context), request.providerIdentity.providerAccountId, request.preparedNative.triggerUuid,
+        request.buildTokenChoice);
+    }
     const providerEnvironment = selection.kind === 'script'
       ? { kind: 'native', selection: { kind: selection.kind, scriptName: selection.scriptName,
         ...(selection.workerTag ? { workerTag: selection.workerTag } : {}) } }

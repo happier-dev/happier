@@ -1,9 +1,11 @@
 import { sameStrictJsonValue as isDeepStrictEqual } from '@happier-dev/protocol/json/strictJsonValue';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
-import { readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1,
+import { readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildRoleV1,
     readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
-    DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, isDeploymentTargetLinkActionIdV1, deploymentOperationForRootActionV1, deploymentTargetDomainRoleForActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, isDeploymentTargetLinkActionIdV1, deploymentOperationForRootActionV1, deploymentTargetDomainRoleForActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { WorkflowDataCreationResult } from './workflowDataCreationResult';
 import { z } from 'zod/mini';
@@ -200,6 +202,16 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     const reviewed = readHostReviewedChildOperationV1(request.context, actionId, request.input);
     const admittedReviewedChild = isHostAdmittedReviewedChildPolicyV1(reviewed, actionId, request.input);
     const parent = reviewed?.parent;
+    const buildsChoice = matched.some(entry => entry.binding.targetKind === 'cloudflare-workers') && isRecord(request.input)
+        ? request.input.buildTokenChoice : undefined;
+    if (buildsChoice !== undefined && (!admittedReviewedChild || parent?.actionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
+        || readHostAdmittedReviewedChildRoleV1(request.context, actionId, request.input) !== DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1
+        || !matched.every(entry => entry.binding.role === 'link' && entry.binding.targetKind === 'cloudflare-workers')
+        || !isRecord(parent.input.cloudflareWorkerBuilds) || parent.input.cloudflareWorkerBuilds.choice !== buildsChoice
+        || parent.input.cloudflareWorkerBuilds.targetLinkId !== input.targetLinkId
+        || parent.input.cloudflareWorkerBuilds.expectedTargetLinkRevision !== input.expectedTargetLinkRevision
+        || parent.input.serverId !== input.serverId || parent.input.environmentId !== input.environmentId
+        || parent.input.expectedRevision !== input.expectedRevision)) return refuse('action_forbidden');
     // Accepted receipt reads carry custody, not permission to start another job.
     // Consume the host's existing admission for this exact operation instead of
     // re-admitting it from that deliberately read-only Environment projection.
@@ -285,6 +297,7 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
         ...(input.targetLinkId ? { targetLinkId: input.targetLinkId } : {}), context: request.context }, host);
     const environment = detail.environment;
     if (mutating && environment.revision !== input.expectedRevision) return refuse('deployment_conflict');
+    if (buildsChoice !== undefined && environment.runtimeTargetLinkId !== input.targetLinkId) return refuse('target_mismatch');
     let candidates = matched;
     let executionEnvironment: Readonly<{ phase: 'runtime'; machineId: string; installationId: string }> | undefined;
     if (input.targetLinkId) {

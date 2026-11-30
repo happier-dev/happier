@@ -215,6 +215,16 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
       };
     }
   }
+  if (isDeploymentEnvironmentUpdateNativeAdmissionV1(nativeAdmission) && nativeAdmission.workerBuilds) {
+    const workerBuilds = nativeAdmission.workerBuilds;
+    if (environment.row.runtimeTargetLinkId !== workerBuilds.targetLinkId
+      || environment.row.revision !== nativeAdmission.expectedRevision) return { ok: false, phase: 'worker_builds_revision' };
+    const savedLink = await tx.deploymentTargetLink.findFirst({ where: {
+      id: workerBuilds.targetLinkId, environmentId: environment.row.id, revision: workerBuilds.expectedTargetLinkRevision,
+      deletedAt: null, detachedAt: null, role: 'runtime', targetKind: 'cloudflare-workers', createdByAccountId: root.accountId,
+    }, select: { id: true } });
+    if (!savedLink) return { ok: false, phase: 'worker_builds_link' };
+  }
   if (configureRoot) {
     if (!isDeploymentBackupConfigureNativeAdmissionV1(nativeAdmission) ||
       environment.row.revision !== nativeAdmission.expectedRevision) return { ok: false, phase: 'configure_revision' };

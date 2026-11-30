@@ -122,7 +122,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         return descriptor;
     }
 
-    function readRoleAction(descriptor: ReturnType<typeof readRuntimeDescriptor>, role: Role,
+    function readRoleAction(descriptor: ReturnType<typeof readRuntimeDescriptor>, role: Role | 'link',
         registry: PluginRuntimeRegistryLease['registry']['contributes']) {
         const [group, leaf] = role.split('.');
         // The admitted runtime-role grammar owns which paths are leaves.
@@ -157,7 +157,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         } finally { await lease.release(); }
     }
 
-    async function withRole<T>(request: ScopeRequest, environment: DeploymentTargetRoleEnvironment, role: Role,
+    async function withRole<T>(request: ScopeRequest, environment: DeploymentTargetRoleEnvironment, role: Role | 'link',
         run: (scope: SourceScope & Readonly<{
             common: ReturnType<typeof DeploymentTargetRoleCommonInputV1Schema.parse> & { targetLinkId: string; expectedTargetLinkRevision: number };
             action: Readonly<{ pluginId: string; localId: string }>;

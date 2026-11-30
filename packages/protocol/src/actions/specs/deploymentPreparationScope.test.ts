@@ -13,6 +13,8 @@ import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_ADOPT_BINDINGS_ROLE_V1
 import { MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
+import { projectDeploymentNativeAdmissionV1 } from '../../deployments/deploymentCandidatePublicationV1.js';
+import { DeploymentEnvironmentUpdateStorageInputV1Schema } from '../../deployments/deploymentStorageInputsV1.js';
 
 const PLUGIN = formatQualifiedPluginActionId({ pluginId: 'happier.deploy-railway', localId: 'teardown-preview' });
 const REF = ids.DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1;
@@ -81,6 +83,22 @@ const childFor = (row: Pick<DeploymentReviewedChildPlanEntryV1, 'role' | 'action
 });
 
 describe('deployment reviewed child plan bound at mint', () => {
+  it('binds the signed Builds update and Home PATCH to the exact saved Link', () => {
+    const actionId = ids.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1;
+    const input = {
+      serverId: 'home', environmentId: 'environment', expectedRevision: 7,
+      contentArtifactId: 'settings', contentHeaderVersion: 1, contentBodyVersion: 1,
+      cloudflareWorkerBuilds: { targetLinkId: 'runtime-link', expectedTargetLinkRevision: 3, choice: 'c'.repeat(43) },
+    };
+    expect(DeploymentEnvironmentUpdateStorageInputV1Schema.parse(input)).toEqual(input);
+    const admission = projectDeploymentNativeAdmissionV1(actionId, input);
+    expect(admission).toMatchObject({ environmentId: 'environment', expectedRevision: 7,
+      workerBuilds: { targetLinkId: 'runtime-link', expectedTargetLinkRevision: 3 } });
+    expect(JSON.stringify(admission).includes(input.cloudflareWorkerBuilds.choice)).toBe(false);
+    expect(admission).not.toEqual(projectDeploymentNativeAdmissionV1(actionId, { ...input,
+      cloudflareWorkerBuilds: { ...input.cloudflareWorkerBuilds, choice: 'd'.repeat(43) } }));
+  });
+
   it.each(rootKinds)('%s binds exactly its declared children and admits only those', (_kind, root, shape, expected) => {
     const plan = selectDeploymentReviewedChildPlanV1({ actionId: root, ...shape });
     expect(show(plan)).toEqual([...expected].sort());

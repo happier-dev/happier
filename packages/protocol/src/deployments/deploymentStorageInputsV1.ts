@@ -35,5 +35,8 @@ export const DeploymentEnvironmentUpdateStorageInputV1Schema = lazyZodSchema(() 
         grants: z.array(MachineSecretGrantV1Schema),
         referencedSavedSecretRevisions: DeploymentBindingsPreparedInputV1Schema.shape.referencedSavedSecretRevisions,
     })),
-}));
+}).check(z.refine(input => input.cloudflareWorkerBuilds === undefined
+    || input.mode === undefined && input.authoredInputDigest === undefined && input.preparedBindings === undefined
+        && input.referencedSavedSecretRevisions === undefined,
+{ message: 'A Worker Builds selection uses the existing Environment content reference.' })));
 export type DeploymentEnvironmentUpdateStorageInputV1 = z.infer<typeof DeploymentEnvironmentUpdateStorageInputV1Schema>;
