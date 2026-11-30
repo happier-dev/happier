@@ -25,7 +25,10 @@ import {
 import {
   CHANNEL_DELIVERIES_COLLECTION,
   CHANNEL_STATE_COLLECTION,
+  CHANNEL_STATE_INDEX_ID,
+  CHANNEL_STATE_RECORD_KIND,
 } from './collections.js';
+import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import {
   readConversationOutwardDeliveryLastDeliveries,
 } from './outwardDelivery.js';
@@ -174,14 +177,32 @@ async function fetchChannelsSessionConversationsSnapshot(
   }
 
   const uniqueConnectionIds = [...new Set(bindings.map(binding => binding.connectionId))];
+  const uniqueBindingIds = [...new Set(bindings.map(binding => binding.bindingId))];
+  const readFrontiers = async () => {
+    const rows: Array<Awaited<ReturnType<typeof collection.query>>['rows'][number]> = [];
+    for (let offset = 0; offset < uniqueBindingIds.length; offset += 1_000) {
+      const chunk = uniqueBindingIds.slice(offset, offset + 1_000);
+      let cursor: string | undefined;
+      do {
+        const page = await collection.query({
+          index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+          prefixes: chunk.map(bindingId => [null, bindingId, CHANNEL_STATE_RECORD_KIND.projectionFrontier] as const),
+          order: 'asc',
+          limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+          ...(cursor === undefined ? {} : { cursor }),
+        }, { signal });
+        rows.push(...page.rows);
+        cursor = page.nextCursor;
+      } while (cursor !== undefined);
+    }
+    return rows;
+  };
   const [connections, frontierRows, deliveries] = await Promise.all([
     includeLastDeliveries
       ? readConversationConnectionManagementRows({ collection, signal }).then(page => page.connections)
       : readConversationConnectionManagementPage({ collection, connectionIds: uniqueConnectionIds, signal })
         .then(page => page.connections),
-    Promise.all(bindings.map(binding => collection.get(
-      createConversationSessionProjectionFrontierRowId(binding.bindingId), { signal },
-    ))),
+    readFrontiers(),
     readConversationOutwardDeliveryLastDeliveries({
       deliveriesCollection: accountStorage.collection(CHANNEL_DELIVERIES_COLLECTION),
       signal,

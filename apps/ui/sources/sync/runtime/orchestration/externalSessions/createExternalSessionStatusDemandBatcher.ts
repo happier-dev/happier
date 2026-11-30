@@ -51,6 +51,7 @@ export function createExternalSessionStatusDemandBatcher(
                 revision: 0,
                 entries: buildEntries(snapshot),
             }).entries;
+            if (currentSignature === null && next.length === 0) return;
             const signature = JSON.stringify(next);
             if (signature === currentSignature) return;
             currentEntries = next;

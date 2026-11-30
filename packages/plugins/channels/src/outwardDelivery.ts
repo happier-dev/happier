@@ -2221,71 +2221,88 @@ export async function readConversationOutwardDeliveryLastDeliveries(
     return { record, atMs };
   };
 
-  type TargetReadOutcome =
+  const attentionBindingIds = new Set<string>();
+  const readAttentionBatch = async (): Promise<
+    | Readonly<{ kind: 'ready' }>
+    | Readonly<{ kind: 'invalid'; reason: 'invalidRow' }>
+    | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'storageUnavailable' }>
+  > => {
+    for (let offset = 0; offset < targets.length; offset += 1_000) {
+      const chunk = targets.slice(offset, offset + 1_000);
+      let cursor: string | undefined;
+      do {
+        if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
+        let attentionPage: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
+        try {
+          attentionPage = await input.deliveriesCollection.query({
+            index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
+            prefixes: chunk.map((target) => [target.connectionId, target.bindingId, true] as const),
+            order: 'asc',
+            limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+            ...(cursor === undefined ? {} : { cursor }),
+          }, { signal: input.signal });
+        } catch {
+          return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
+        }
+        for (const row of attentionPage.rows) {
+          const bindingId = row.value[collections.CHANNEL_DELIVERIES_FIELD.bindingId];
+          if (typeof bindingId !== 'string') return { kind: 'invalid', reason: 'invalidRow' };
+          const target = targetsByBindingId.get(bindingId);
+          if (target === undefined) continue;
+          const parsed = parseTargetRow(row as unknown as StoredCollectionRow, target);
+          if (parsed === null) return { kind: 'invalid', reason: 'invalidRow' };
+          if (deriveConversationDeliveryProjection(parsed.record.custody).attention) {
+            attentionBindingIds.add(target.bindingId);
+          }
+        }
+        cursor = attentionPage.nextCursor;
+      } while (cursor !== undefined);
+    }
+    return { kind: 'ready' };
+  };
+
+  type LatestReadOutcome =
     | Readonly<{ kind: 'ready'; attention: boolean; delivery?: ConversationSessionLastDeliveryV1 }>
     | Readonly<{ kind: 'invalid'; reason: 'invalidRow' }>
     | Readonly<{ kind: 'unavailable'; reason: 'cancelled' | 'storageUnavailable' }>;
 
-  const perTarget = await Promise.all(targets.map(async (target): Promise<TargetReadOutcome> => {
-    if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
-    let attentionPage: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
-    let latestPage: Awaited<ReturnType<ChannelDeliveriesCollection['query']>> | undefined;
-    try {
-      if (includeLastDeliveries) {
-        [attentionPage, latestPage] = await Promise.all([
-          input.deliveriesCollection.query({
-            index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
-            prefix: [target.connectionId, target.bindingId, true],
-            order: 'asc',
-            limit: 1,
-          }, { signal: input.signal }),
-          input.deliveriesCollection.query({
-            index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt,
-            prefix: [target.connectionId, target.bindingId],
-            order: 'desc',
-            limit: 1,
-          }, { signal: input.signal }),
-        ]);
-      } else {
-        attentionPage = await input.deliveriesCollection.query({
-          index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
-          prefix: [target.connectionId, target.bindingId, true],
-          order: 'asc',
-          limit: 1,
-        }, { signal: input.signal });
-      }
-    } catch {
-      return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
-    }
+  const [attentionOutcome, latestOutcomes] = await Promise.all([
+    readAttentionBatch(),
+    includeLastDeliveries
+      ? Promise.all(targets.map(async (target): Promise<LatestReadOutcome> => {
+          if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
+          let latestPage: Awaited<ReturnType<ChannelDeliveriesCollection['query']>>;
+          try {
+            latestPage = await input.deliveriesCollection.query({
+              index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt,
+              prefix: [target.connectionId, target.bindingId],
+              order: 'desc',
+              limit: 1,
+            }, { signal: input.signal });
+          } catch {
+            return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
+          }
+          const latestRow = latestPage.rows[0];
+          if (latestRow === undefined) return { kind: 'ready', attention: false };
+          const parsed = parseTargetRow(latestRow as unknown as StoredCollectionRow, target);
+          if (parsed === null) return { kind: 'invalid', reason: 'invalidRow' };
+          return {
+            kind: 'ready',
+            attention: deriveConversationDeliveryProjection(parsed.record.custody).attention,
+            delivery: {
+              bindingId: target.bindingId,
+              atMs: parsed.atMs,
+              outcome: deriveConversationDeliveryLastOutcome(parsed.record.custody),
+            },
+          };
+        }))
+      : Promise.resolve<LatestReadOutcome[]>([]),
+  ]);
 
-    let attention = false;
-    const attentionRow = attentionPage.rows[0];
-    if (attentionRow !== undefined) {
-      const parsed = parseTargetRow(attentionRow as unknown as StoredCollectionRow, target);
-      if (parsed === null) return { kind: 'invalid', reason: 'invalidRow' };
-      if (deriveConversationDeliveryProjection(parsed.record.custody).attention) attention = true;
-    }
-
-    let delivery: ConversationSessionLastDeliveryV1 | undefined;
-    const latestRow = latestPage?.rows[0];
-    if (latestRow !== undefined) {
-      const parsed = parseTargetRow(latestRow as unknown as StoredCollectionRow, target);
-      if (parsed === null) return { kind: 'invalid', reason: 'invalidRow' };
-      if (deriveConversationDeliveryProjection(parsed.record.custody).attention) attention = true;
-      delivery = {
-        bindingId: target.bindingId,
-        atMs: parsed.atMs,
-        outcome: deriveConversationDeliveryLastOutcome(parsed.record.custody),
-      };
-    }
-
-    return { kind: 'ready', attention, ...(delivery === undefined ? {} : { delivery }) };
-  }));
-
+  if (attentionOutcome.kind !== 'ready') return attentionOutcome;
   const lastDeliveries: ConversationSessionLastDeliveryV1[] = [];
-  const attentionBindingIds = new Set<string>();
-  for (let index = 0; index < perTarget.length; index += 1) {
-    const outcome = perTarget[index]!;
+  for (let index = 0; index < latestOutcomes.length; index += 1) {
+    const outcome = latestOutcomes[index]!;
     if (outcome.kind !== 'ready') return outcome;
     if (outcome.attention) attentionBindingIds.add(targets[index]!.bindingId);
     if (outcome.delivery !== undefined) lastDeliveries.push(outcome.delivery);

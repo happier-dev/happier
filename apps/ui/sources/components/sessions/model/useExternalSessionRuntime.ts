@@ -111,9 +111,10 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
     const inFlightRefreshRef = React.useRef<Promise<ExternalSessionRuntimeStatus | null> | null>(null);
     const refreshControllerRef = React.useRef<AbortController | null>(null);
     const currentLeaseIdRef = React.useRef<string | null>(null);
+    const tailCursorEnabled = runtimeEnabled && externalSessionTargetKey !== null;
     const acceptedTailCursor = React.useSyncExternalStore(
         React.useCallback(
-            (listener) => runtimeEnabled
+            (listener) => tailCursorEnabled
                 ? followSignal(activity, (active) => {
                     if (!active) return;
                     // Catch up with a cursor accepted while inactive, then follow it.
@@ -121,13 +122,13 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
                     return sync.subscribeAcceptedExternalSessionTailCursor(normalizedSessionId, listener);
                 })
                 : noopSubscribe(),
-            [activity, normalizedSessionId, runtimeEnabled],
+            [activity, normalizedSessionId, tailCursorEnabled],
         ),
         React.useCallback(
-            () => runtimeEnabled
+            () => tailCursorEnabled
                 ? sync.getAcceptedExternalSessionTailCursor(normalizedSessionId)
                 : null,
-            [normalizedSessionId, runtimeEnabled],
+            [normalizedSessionId, tailCursorEnabled],
         ),
         () => null,
     );

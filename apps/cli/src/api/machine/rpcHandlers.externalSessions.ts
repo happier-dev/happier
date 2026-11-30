@@ -633,6 +633,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
           machineId: statusDemand.machineId,
           changes,
           projection: observationProjection,
+          ...(statusDemandBinding ? { loadCurrentLink: statusDemandBinding.loadCurrentLink } : {}),
         });
         if (result.state === 'retryable-failure') {
           throw new Error(

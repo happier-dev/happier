@@ -46,21 +46,62 @@ export async function observeConversationSessionCollections(invalidate: () => vo
         }
         if (disposed || input.signal.aborted) break;
         const wanted = new Map<string, () => { dispose(): void }>();
+        const deliveryPrefixes = new Map<string, readonly [string, string]>();
+        const statePrefixes = new Map<string, readonly [string | null, string | null, string]>();
         for (const target of targets) {
-          if (deliveries) wanted.set(`delivery:${target.bindingId}`, () => deliveries.watch({
-            index: CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
-            prefix: [target.connectionId, target.bindingId], order: 'asc',
-          }, notify));
+          if (deliveries) {
+            deliveryPrefixes.set(target.bindingId, [target.connectionId, target.bindingId]);
+          }
           if (input.scope === 'outward') continue;
-          wanted.set(`connection:${target.connectionId}`, () => state.watch({
-            index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
-            prefix: [target.connectionId, null, CHANNEL_STATE_RECORD_KIND.connection], order: 'asc',
-          }, notify));
+          statePrefixes.set(`connection:${target.connectionId}`, [
+            target.connectionId,
+            null,
+            CHANNEL_STATE_RECORD_KIND.connection,
+          ]);
           if (input.scope === 'pullRequestWatch') continue;
-          wanted.set(`frontier:${target.bindingId}`, () => state.watch({
-            index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
-            prefix: [null, target.bindingId, CHANNEL_STATE_RECORD_KIND.projectionFrontier], order: 'asc',
-          }, notify));
+          statePrefixes.set(`frontier:${target.bindingId}`, [
+            null,
+            target.bindingId,
+            CHANNEL_STATE_RECORD_KIND.projectionFrontier,
+          ]);
+        }
+        if (deliveries && deliveryPrefixes.size > 0) {
+          const orderedDeliveryKeys = [...deliveryPrefixes.keys()].sort();
+          const orderedDeliveryPrefixes = orderedDeliveryKeys.map((key) => deliveryPrefixes.get(key)!);
+          const deliveryWatchKey = `deliveries:${orderedDeliveryKeys.join('\n')}`;
+          wanted.set(deliveryWatchKey, () => deliveries.watch(
+            orderedDeliveryPrefixes.length === 1
+              ? {
+                index: CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
+                prefix: orderedDeliveryPrefixes[0]!,
+                order: 'asc',
+              }
+              : {
+                index: CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
+                prefixes: orderedDeliveryPrefixes,
+                order: 'asc',
+              },
+            notify,
+          ));
+        }
+        if (statePrefixes.size > 0) {
+          const orderedStateKeys = [...statePrefixes.keys()].sort();
+          const orderedStatePrefixes = orderedStateKeys.map((key) => statePrefixes.get(key)!);
+          const stateWatchKey = `state:${orderedStateKeys.join('\n')}`;
+          wanted.set(stateWatchKey, () => state.watch(
+            orderedStatePrefixes.length === 1
+              ? {
+                index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+                prefix: orderedStatePrefixes[0]!,
+                order: 'asc',
+              }
+              : {
+                index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+                prefixes: orderedStatePrefixes,
+                order: 'asc',
+              },
+            notify,
+          ));
         }
         for (const [key, observation] of dependencies) {
           if (wanted.has(key)) continue;

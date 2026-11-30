@@ -752,8 +752,8 @@ describe('Channels Session conversations Resource', () => {
     ];
     const observations = await Promise.all(runtimes.map((runtime) => runtime.observe!(() => {}, makeOptions())));
     try {
-      // One shared observer across all 5 resources (no dead ingressCensus watch).
-      expect(deliveryWatchSpy).toHaveBeenCalledTimes(2);
+      // One shared observer across all 5 resources (no dead ingressCensus watch, 1 batched delivery watch).
+      expect(deliveryWatchSpy).toHaveBeenCalledTimes(1);
       expect(stateWatchSpy.mock.calls.some(([sel]) => JSON.stringify(sel).includes('ingress-census'))).toBe(false);
 
       const results = await Promise.all(runtimes.map((runtime) => runtime.read(makeOptions())));
@@ -842,8 +842,76 @@ describe('Channels Session conversations Resource', () => {
 
     expect(ComposerControlStateV1Schema.parse(JSON.parse(resourceText(result)))).toBeTruthy();
     const connectionQueries = stateQuerySpy.mock.calls.filter(([query]) =>
-      query.index === CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+      query.index === CHANNEL_STATE_INDEX_ID.byConnectionBindingV2
+      && query.prefixes?.some((prefix) => prefix[2] === CHANNEL_STATE_RECORD_KIND.connection),
     );
     expect(connectionQueries).toHaveLength(1);
+  });
+
+  it('batches frontier and delivery-attention lookups into O(1) prefixed queries for composer control state', async () => {
+    const state = createWatchableCollection();
+    const deliveries = createWatchableCollection();
+    for (const index of [1, 2, 3]) {
+      const connectionId = `connection-${index}`;
+      const bindingId = `binding-${index}`;
+      await state.put(createCurrentConversationConnectionFixture({
+        connectionId,
+        authority: CONNECTION_AUTHORITY,
+      }), { expectedRevision: 'absent' });
+      const binding = sessionBindingRecord(bindingId, 'session-batched');
+      binding['connection-id'] = connectionId;
+      await state.put(binding, { expectedRevision: 'absent' });
+      await state.put(createConversationSessionProjectionFrontierRow({
+        bindingId,
+        targetSessionId: 'session-batched',
+        transcriptCursor: index === 2 ? { kind: 'historyGap', reason: 'cursorRejected', reportedAt: 100 } : null,
+        lastScannedSeq: 1,
+        revision: 1,
+        now: 100,
+      }), { expectedRevision: 'absent' });
+    }
+    const custody = createConversationOutwardDeliveryCollectionStore({
+      stateCollection: state as never,
+      deliveriesCollection: deliveries as never,
+      signal: new AbortController().signal,
+      now: () => 200,
+    });
+    const created = await custody.ensure({
+      connectionId: 'connection-3',
+      bindingId: 'binding-3',
+      routeAuthority: { connectionAuthorityEpoch: 1, bindingRevision: 1, bindingAuthorityEpoch: 1 },
+      source: { kind: 'controlResponse', controlId: 'control-1', controlKind: 'newSession' },
+      endpoint: { kind: 'direct', audience: 'direct', id: 'chat-3' },
+      content: { text: 'Failed delivery' },
+      deliveryKey: 'delivery-failed-3',
+      linkPreviewPolicy: 'suppress',
+    });
+    if (created.kind !== 'created') throw new Error('Expected retained delivery custody');
+    await custody.compareAndSwap({
+      custodyId: created.record.custodyId,
+      expectedRevision: created.record.revision,
+      custody: {
+        state: 'notDelivered',
+        attemptCount: 1,
+        reason: 'providerRejected',
+        providerMessageIds: [],
+      },
+    });
+
+    const storage = accountStorageFor(state, deliveries);
+    const stateGetSpy = vi.spyOn(state, 'get');
+    const deliveryQuerySpy = vi.spyOn(deliveries, 'query');
+    const result = await SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME.read(
+      createTestResourceInvocationContext({
+        signal: new AbortController().signal,
+        context: { kind: 'session' as const, sessionId: 'session-batched' },
+        accountStorage: storage,
+      }),
+    );
+
+    const parsed = ComposerControlStateV1Schema.parse(JSON.parse(resourceText(result)));
+    expect(parsed).toEqual({ visible: true, count: 2 });
+    expect(stateGetSpy).toHaveBeenCalledTimes(0);
+    expect(deliveryQuerySpy).toHaveBeenCalledTimes(1);
   });
 });

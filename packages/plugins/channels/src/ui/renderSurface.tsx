@@ -2137,10 +2137,13 @@ function routerDetailOf(detail: BindingDetailState): RouterDetailState {
 
 const LOADING_BINDING_DETAIL: BindingDetailState = { kind: 'loading' };
 
+const ROUTER_THREAD_BATCH_READ_LIMIT = 100;
+
 /**
- * Reads all child thread bindings for a router in one batched RPC instead of
- * N per-row `bindingRead` calls. Falls back to individual `bindingRead` only
- * when the host/fixture does not expose the batch Action.
+ * Reads child thread bindings for a router in chunked batched RPCs (max 100
+ * per batch) instead of N per-row `bindingRead` calls, preserving already-read
+ * details whose revision has not changed. Falls back to individual
+ * `bindingRead` only when the host/fixture does not expose the batch Action.
  */
 function useRouterThreadDetails(
   threadChildren: readonly BindingPresentation[],
@@ -2150,6 +2153,7 @@ function useRouterThreadDetails(
   const singleReadAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead);
   const canRead = hostApi.version().methods.includes('executeAction');
   const [detailsById, setDetailsById] = React.useState<ReadonlyMap<string, BindingDetailState>>(() => new Map());
+  const loadedByIdRef = React.useRef<Map<string, Readonly<{ revision: number; detail: BindingDetailState }>>>(new Map());
   const requestKey = React.useMemo(
     () => threadChildren.map((child) => `${child.binding.bindingId}:${child.binding.revision}`).join('\n'),
     [threadChildren],
@@ -2160,64 +2164,90 @@ function useRouterThreadDetails(
   executeSingleRef.current = singleReadAction.execute;
   React.useEffect(() => {
     if (!canRead || threadChildren.length === 0) {
-      setDetailsById(new Map());
+      loadedByIdRef.current.clear();
+      setDetailsById((current) => (current.size === 0 ? current : new Map()));
       return;
     }
     let cancelled = false;
-    const bindingIds = threadChildren.map((child) => child.binding.bindingId);
-    const applyBatchResult = (raw: unknown): boolean => {
+    const revisionById = new Map(threadChildren.map((child) => [child.binding.bindingId, child.binding.revision]));
+    for (const bindingId of [...loadedByIdRef.current.keys()]) {
+      if (!revisionById.has(bindingId)) loadedByIdRef.current.delete(bindingId);
+    }
+    const missingIds = threadChildren
+      .filter((child) => {
+        const loaded = loadedByIdRef.current.get(child.binding.bindingId);
+        return loaded === undefined || loaded.revision !== child.binding.revision || loaded.detail.kind !== 'ready';
+      })
+      .map((child) => child.binding.bindingId);
+    const publishLoaded = () => {
+      const next = new Map<string, BindingDetailState>();
+      for (const child of threadChildren) {
+        const loaded = loadedByIdRef.current.get(child.binding.bindingId);
+        if (loaded !== undefined) next.set(child.binding.bindingId, loaded.detail);
+      }
+      setDetailsById(next);
+    };
+    if (missingIds.length === 0) {
+      publishLoaded();
+      return;
+    }
+    const applyChunkResult = (chunkIds: readonly string[], raw: unknown): boolean => {
       if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return false;
       const candidate = raw as Readonly<{ kind?: unknown; bindings?: unknown }>;
       if (candidate.kind !== 'ready' || candidate.bindings === null
         || typeof candidate.bindings !== 'object' || Array.isArray(candidate.bindings)) {
         return false;
       }
-      const next = new Map<string, BindingDetailState>();
-      for (const bindingId of bindingIds) {
+      for (const bindingId of chunkIds) {
         const entry = (candidate.bindings as Readonly<Record<string, unknown>>)[bindingId];
         const parsed = ConversationBindingReadResultV1Schema.safeParse(entry);
-        next.set(
-          bindingId,
-          parsed.success && parsed.data.kind === 'ready'
-            ? { kind: 'ready', binding: parsed.data.binding }
-            : { kind: 'error', retry: () => {} },
-        );
+        const detail: BindingDetailState = parsed.success && parsed.data.kind === 'ready'
+          ? { kind: 'ready', binding: parsed.data.binding }
+          : { kind: 'error', retry: () => {} };
+        loadedByIdRef.current.set(bindingId, { revision: revisionById.get(bindingId) ?? 0, detail });
       }
-      setDetailsById(next);
       return true;
     };
-    const fallbackSingleReads = async () => {
-      const next = new Map<string, BindingDetailState>();
-      for (const bindingId of bindingIds) {
+    const fallbackSingleReads = async (chunkIds: readonly string[]) => {
+      for (const bindingId of chunkIds) {
         if (cancelled) return;
+        let detail: BindingDetailState;
         try {
           const result = await executeSingleRef.current({ bindingId });
           if (cancelled) return;
           if (result.status !== 'success') {
-            next.set(bindingId, { kind: 'error', retry: () => {} });
-            continue;
-          }
-          const parsed = ConversationBindingReadResultV1Schema.safeParse(result.result);
-          next.set(
-            bindingId,
-            parsed.success && parsed.data.kind === 'ready'
+            detail = { kind: 'error', retry: () => {} };
+          } else {
+            const parsed = ConversationBindingReadResultV1Schema.safeParse(result.result);
+            detail = parsed.success && parsed.data.kind === 'ready'
               ? { kind: 'ready', binding: parsed.data.binding }
-              : { kind: 'error', retry: () => {} },
-          );
+              : { kind: 'error', retry: () => {} };
+          }
         } catch {
-          next.set(bindingId, { kind: 'error', retry: () => {} });
+          detail = { kind: 'error', retry: () => {} };
+        }
+        loadedByIdRef.current.set(bindingId, { revision: revisionById.get(bindingId) ?? 0, detail });
+      }
+    };
+    const chunks: string[][] = [];
+    for (let offset = 0; offset < missingIds.length; offset += ROUTER_THREAD_BATCH_READ_LIMIT) {
+      chunks.push(missingIds.slice(offset, offset + ROUTER_THREAD_BATCH_READ_LIMIT));
+    }
+    void (async () => {
+      for (const chunkIds of chunks) {
+        if (cancelled) return;
+        try {
+          const settled = await executeBatchRef.current({ bindingIds: chunkIds });
+          if (cancelled) return;
+          if (settled.status === 'pending' || settled.status === 'idle') continue;
+          if (settled.status === 'success' && applyChunkResult(chunkIds, settled.result)) continue;
+          await fallbackSingleReads(chunkIds);
+        } catch {
+          if (!cancelled) await fallbackSingleReads(chunkIds);
         }
       }
-      if (!cancelled) setDetailsById(next);
-    };
-    void executeBatchRef.current({ bindingIds }).then((settled) => {
-      if (cancelled) return;
-      if (settled.status === 'pending' || settled.status === 'idle') return;
-      if (settled.status === 'success' && applyBatchResult(settled.result)) return;
-      void fallbackSingleReads();
-    }).catch(() => {
-      if (!cancelled) void fallbackSingleReads();
-    });
+      if (!cancelled) publishLoaded();
+    })();
     return () => { cancelled = true; };
     // requestKey captures the exact ordered bindingId:revision list.
   }, [canRead, requestKey]);
@@ -2417,7 +2447,7 @@ function RouterThreadsSection(props: Readonly<{
  * tone while it is unread. Reading the list never marks a thread read.
  * Only mounted rows read their sender, so a long thread list stays cheap.
  */
-function RouterThreadRow(props: Readonly<{
+const RouterThreadRow = React.memo(function RouterThreadRow(props: Readonly<{
   binding: ChannelsBinding;
   detail: BindingDetailState;
   /** The router's sender groups, once its detail is read; a sender's group names the route it came in by. */
@@ -2478,7 +2508,7 @@ function RouterThreadRow(props: Readonly<{
       onPress={() => onOpenThread(binding.bindingId)}
     />
   );
-}
+});
 
 /**
  * The viewport of a list that sits inside a page section (thread rows, target
@@ -8748,6 +8778,14 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
   const selectedPresentation = props.location.bindingId === undefined
     ? undefined
     : props.presentations.find((presentation) => presentation.binding.bindingId === props.location.bindingId);
+  const selectedBindingId = selectedPresentation?.binding.bindingId;
+  const threadChildren = React.useMemo(() => (
+    selectedBindingId === undefined
+      ? []
+      : props.presentations.filter((presentation) => (
+        presentation.binding.parentBindingId === selectedBindingId
+      ))
+  ), [props.presentations, selectedBindingId]);
   const liveBots = props.connections.some((connection) => connection.deletionState === 'none');
 
   const sectionUnavailableContent = (() => {
@@ -8819,9 +8857,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
       return (
         <ConversationDetail
           presentation={selectedPresentation}
-          threadChildren={props.presentations.filter((presentation) => (
-            presentation.binding.parentBindingId === selectedPresentation.binding.bindingId
-          ))}
+          threadChildren={threadChildren}
           execution={execution}
           {...(props.deleteOperation === undefined ? {} : { deleteOperation: props.deleteOperation, onDelete })}
           activeBindingId={activeBindingId}

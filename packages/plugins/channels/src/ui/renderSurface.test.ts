@@ -11867,4 +11867,135 @@ describe('Channels page (the one owner of linked conversations)', () => {
       await fixture.dispose();
     }
   });
+
+  it('chunks router child binding batch reads at 100 instead of falling back to N sequential single reads', async () => {
+    const childCount = 105;
+    const routerBinding = {
+      v: 1 as const,
+      id: 'router-large',
+      connectionId: 'connection-1',
+      endpoint: { kind: 'direct' as const, audience: 'direct' as const, id: 'router-large@batiplus.ch', label: 'router-large@batiplus.ch' },
+      target: {
+        kind: 'threadRouter' as const,
+        principalGroups: [],
+        routes: [],
+      },
+      allowedPrincipalIds: [],
+      allowBotSenders: false,
+      inputMode: 'allAllowedMessages' as const,
+      inboundDebounceMs: 0,
+      linkPreviewPolicy: 'suppress' as const,
+      senderFeedback: 'off' as const,
+      authorityEpoch: 1,
+      enabled: true,
+      deletionState: 'none' as const,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const childBindings = Array.from({ length: childCount }, (_, index) => ({
+      bindingId: `thread-${index}`,
+      parentBindingId: 'router-large',
+      revision: 1,
+      connectionId: 'connection-1',
+      endpoint: { audience: 'shared' as const, label: `Thread ${index}` },
+      target: { kind: 'session' as const, summary: `Session ${index}`, sessionId: `session-thread-${index}` },
+      inputMode: 'allAllowedMessages' as const,
+      deliveryMode: 'repliesOnly' as const,
+      approval: { kind: 'off' as const },
+      enabled: true,
+      deletionState: 'none' as const,
+    }));
+    const resource = jsonResource({
+      bindings: [
+        {
+          bindingId: 'router-large',
+          revision: 1,
+          connectionId: 'connection-1',
+          endpoint: { audience: 'direct', label: 'router-large@batiplus.ch' },
+          target: { kind: 'threadRouter', summary: 'threadRouter' },
+          inputMode: 'allAllowedMessages',
+          deliveryMode: 'none',
+          approval: { kind: 'notApplicable' },
+          enabled: true,
+          deletionState: 'none',
+        },
+        ...childBindings,
+      ],
+    }, '1');
+    const batchCalls: number[] = [];
+    const singleCalls: string[] = [];
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === 'binding/batch-read-v1') {
+        const ids = (input as Readonly<{ bindingIds: readonly string[] }>).bindingIds;
+        batchCalls.push(ids.length);
+        if (ids.length > 100) {
+          throw new PluginError({ code: 'invalid_input', message: 'maxItems: 100', retryable: false });
+        }
+        const bindings: Record<string, unknown> = {};
+        for (const id of ids) {
+          bindings[id] = ConversationBindingReadResultV1Schema.parse({
+            kind: 'ready',
+            revision: 1,
+            binding: {
+              ...routerBinding,
+              id,
+              endpoint: { kind: 'thread' as const, audience: 'shared' as const, id: `${id}@batiplus.ch`, label: `Full ${id}` },
+              target: {
+                kind: 'session' as const,
+                sessionId: `session-${id}`,
+                policy: { deliveryMode: 'repliesOnly' as const, permissionCeiling: 'read-only' as const, approvals: { kind: 'off' as const }, newSession: { kind: 'off' as const } },
+              },
+              allowedPrincipalIds: ['anna@batiplus.ch'],
+            },
+          });
+        }
+        return { kind: 'ready', bindings } as JsonValue;
+      }
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) {
+        const bindingId = (input as Readonly<{ bindingId: string }>).bindingId;
+        singleCalls.push(bindingId);
+        return ConversationBindingReadResultV1Schema.parse({
+          kind: 'ready',
+          revision: 1,
+          binding: bindingId === 'router-large'
+            ? routerBinding
+            : {
+              ...routerBinding,
+              id: bindingId,
+              endpoint: { kind: 'thread' as const, audience: 'shared' as const, id: `${bindingId}@batiplus.ch`, label: `Full ${bindingId}` },
+              target: {
+                kind: 'session' as const,
+                sessionId: `session-${bindingId}`,
+                policy: { deliveryMode: 'repliesOnly' as const, permissionCeiling: 'read-only' as const, approvals: { kind: 'off' as const }, newSession: { kind: 'off' as const } },
+              },
+              allowedPrincipalIds: ['anna@batiplus.ch'],
+            },
+        });
+      }
+      throw new Error(`Unexpected Action: ${String(action)}`);
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-router-large', mountNonce: 'fixture-router-large' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: 'router-large',
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        executeAction,
+        readResource: bindingResourceReader(() => resource),
+        readSession: () => null,
+      },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(batchCalls.length).toBeGreaterThanOrEqual(2);
+      });
+      expect(batchCalls).toEqual([100, 5]);
+      expect(singleCalls).toEqual(['router-large']);
+    } finally {
+      await fixture.dispose();
+    }
+  });
 });

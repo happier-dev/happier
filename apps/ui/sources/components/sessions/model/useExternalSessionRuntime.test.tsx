@@ -404,19 +404,19 @@ describe('useExternalSessionRuntime', () => {
       return useExternalSessionMaterialize({ sessionId: 'session-1', hasWriteAccess: true, externalSessionRuntime: runtime });
     });
     const first = await render();
-    let pending!: Promise<boolean>;
+    let pending!: Promise<unknown>;
     await act(async () => {
       pending = first.getCurrent().requestMaterialize();
       await materializeRequestIssued.promise;
     });
     await first.unmount();
     expect(materializeRequestSignals[0]?.aborted).toBe(true);
-    await expect(pending).resolves.toBe(false);
+    await expect(pending).resolves.toBeNull();
     // Acknowledgement cancellation is not an operation Cancel/Discard request.
     expect(rpcRequests.filter(request => /operation\.(cancel|discard)/.test(request.method))).toHaveLength(0);
     materializeReply = Promise.resolve({ ok: false, error: { code: 'operation_conflict', message: 'Already admitted' } });
     const second = await render();
-    await act(async () => { await expect(second.getCurrent().requestMaterialize()).resolves.toBe(false); });
+    await act(async () => { await expect(second.getCurrent().requestMaterialize()).resolves.toBeNull(); });
     expect(materializeRequestSignals).toHaveLength(2);
     expect(second.getCurrent().materializeInFlight).toBe(false);
     await second.unmount();
@@ -1447,5 +1447,20 @@ describe('useExternalSessionRuntime', () => {
     await harness.unmount();
 
     expect(machineExternalSessionDetachSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not subscribe to external tail cursors for a native Happier session without an external link', async () => {
+    const { useExternalSessionRuntime } = await import('./useExternalSessionRuntime');
+    const hook = await renderHook(() => useExternalSessionRuntime({
+      sessionId: 'session-native',
+      metadata: {
+        path: '/repo',
+        host: 'mac-1',
+      } as any,
+    }));
+    expect(hook.getCurrent().externalSessionLink).toBeNull();
+    expect(acceptedTailCursorState.listeners.size).toBe(0);
+    expect(machineExternalSessionAttachSpy).not.toHaveBeenCalled();
+    await hook.unmount();
   });
 });

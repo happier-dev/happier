@@ -164,4 +164,79 @@ describe('selected Session Collection observation', () => {
     state.resetObservation();
     expect(invalidate).toHaveBeenCalledTimes(afterDispose);
   });
+
+  it('collapses multi-binding session watches into O(1) prefixed watches while still invalidating on real changes', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    for (const index of [1, 2, 3]) {
+      const connectionId = `connection-${index}`;
+      await state.put(createCurrentConversationConnectionFixture({
+        connectionId,
+        authority: {
+          providerPluginId: 'happier.channel.example',
+          providerContributionSelection: { contributionId: 'provider' },
+          providerSetupInput: {},
+          credentialRef: null,
+          transportOrigin: { serverIdentityId: 'srv_example', machineId: 'machine-1' },
+          providerConnectionKey: `provider-connection-${index}`,
+          providerConfig: {},
+          routingIdentityKey: 'a'.repeat(43),
+          integrationPrincipal: { id: 'person-1' },
+          authorityEpoch: 1,
+        },
+        transport: { kind: 'checkpointedPull' },
+        overlapSafety: 'safe',
+        replayContinuity: 'checkpointed',
+      }), { expectedRevision: 'absent' });
+      const binding = bindingValue(`binding-${index}`, 'session-multi-watch');
+      binding['connection-id'] = connectionId;
+      await state.put(binding, { expectedRevision: 'absent' });
+    }
+    const storage = {
+      collection: (definition: { id: string }) => definition.id === CHANNEL_STATE_COLLECTION.id ? state : deliveries,
+    } as unknown as PluginAccountStorageScope;
+    const stateWatchSpy = vi.spyOn(state, 'watch');
+    const deliveryWatchSpy = vi.spyOn(deliveries, 'watch');
+    const invalidate = vi.fn();
+    const controller = new AbortController();
+    const observation = await observeConversationSessionCollections(invalidate, {
+      accountStorage: storage,
+      sessionId: 'session-multi-watch',
+      signal: controller.signal,
+      scope: 'conversations',
+    });
+    try {
+      expect(deliveryWatchSpy).toHaveBeenCalledTimes(1);
+      expect(stateWatchSpy).toHaveBeenCalledTimes(2);
+
+      invalidate.mockClear();
+      const custody = createConversationOutwardDeliveryCollectionStore({
+        stateCollection: state as never,
+        deliveriesCollection: deliveries as never,
+        signal: controller.signal,
+        now: () => 100,
+      });
+      const created = await custody.ensure({
+        connectionId: 'connection-2',
+        bindingId: 'binding-2',
+        routeAuthority: { connectionAuthorityEpoch: 1, bindingRevision: 1, bindingAuthorityEpoch: 1 },
+        source: { kind: 'controlResponse', controlId: 'control-1', controlKind: 'newSession' },
+        endpoint: { kind: 'direct', audience: 'direct', id: 'chat-2' },
+        content: { text: 'Delivery content' },
+        deliveryKey: 'delivery-multi-2',
+        linkPreviewPolicy: 'suppress',
+      });
+      if (created.kind !== 'created') throw new Error('Expected retained delivery custody');
+      expect(invalidate).toHaveBeenCalledTimes(1);
+
+      await state.put(
+        { id: 'connection-3', 'record-kind': 'connection', 'connection-id': 'connection-3' },
+        { expectedRevision: 1 },
+      );
+      expect(invalidate).toHaveBeenCalledTimes(2);
+    } finally {
+      observation.dispose();
+      controller.abort();
+    }
+  });
 });

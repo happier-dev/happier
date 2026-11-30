@@ -9,6 +9,7 @@ import {
 } from '@/api/session/external/leases/createExternalSessionStatusDemandReconciler';
 import {
     loadCanonicalCurrentExternalSessionStatusDemandLink,
+    type CurrentExternalSessionStatusDemandLink,
 } from '@/api/session/external/leases/applyExternalSessionStatusDemandBatch';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
@@ -60,6 +61,21 @@ export function bindExternalSessionStatusDemand(
         throw new Error('External-session status demand requires the current daemon machine id');
     }
 
+    // Pass-scoped reuse of the link already loaded during `isCurrentLink` inside
+    // one serialized reconciler pass. Cleared immediately after `onDemandChanges`
+    // settles so no link state ever survives across passes.
+    const passAdmittedLinks = new Map<string, CurrentLink | null>();
+
+    const loadCurrentLinkForPass = async (input: Readonly<{
+        sessionId: string;
+        machineId: string;
+    }>): Promise<CurrentExternalSessionStatusDemandLink | null> => {
+        if (input.machineId === machineId && passAdmittedLinks.has(input.sessionId)) {
+            return (passAdmittedLinks.get(input.sessionId) ?? null) as CurrentExternalSessionStatusDemandLink | null;
+        }
+        return (await loadCurrentLink(input)) as CurrentExternalSessionStatusDemandLink | null;
+    };
+
     const reconciler = createExternalSessionStatusDemandReconciler({
         isCurrentLink: params.isCurrentLink ?? (async (input) => {
             let current: CurrentLink | null;
@@ -75,10 +91,17 @@ export function bindExternalSessionStatusDemand(
                 // demand backoff instead of silently committing empty demand.
                 return true;
             }
+            passAdmittedLinks.set(input.sessionId, current);
             return current?.machineId === machineId
                 && current.linkGeneration === input.linkGeneration;
         }),
-        onDemandChanges: params.onDemandChanges,
+        onDemandChanges: async (changes) => {
+            try {
+                await params.onDemandChanges(changes);
+            } finally {
+                passAdmittedLinks.clear();
+            }
+        },
     });
     const pending = new Set<Promise<void>>();
     let disposed = false;
@@ -105,17 +128,20 @@ export function bindExternalSessionStatusDemand(
         if (disposed) return;
         if (state.phase === 'online') {
             wasOnline = true;
+            passAdmittedLinks.clear();
             track(reconciler.refreshCurrentDemand());
             return;
         }
         if (!wasOnline) return;
         wasOnline = false;
+        passAdmittedLinks.clear();
         track(reconciler.clear());
     });
     const detachRuntimeReload = (
         params.subscribeRuntimeReload ?? pluginReloadController.subscribe
     )(() => {
         if (disposed) return;
+        passAdmittedLinks.clear();
         track(reconciler.refreshCurrentDemand());
     });
 
@@ -127,8 +153,10 @@ export function bindExternalSessionStatusDemand(
 
     return {
         flush,
+        loadCurrentLink: loadCurrentLinkForPass,
         async reconcileCredentialInvalidation(): Promise<void> {
             if (disposed) return;
+            passAdmittedLinks.clear();
             await reconciler.reconcileCredentialInvalidation();
         },
         async dispose(): Promise<void> {

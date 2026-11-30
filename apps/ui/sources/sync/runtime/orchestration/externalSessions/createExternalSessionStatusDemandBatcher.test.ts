@@ -90,4 +90,24 @@ describe('createExternalSessionStatusDemandBatcher', () => {
         })).toThrow();
         expect(emit).toHaveBeenCalledTimes(2);
     });
+
+    it('emits zero socket events for an initial empty viewport while still emitting transitions back to empty', () => {
+        const emit = vi.fn();
+        const batcher = createExternalSessionStatusDemandBatcher({ emit });
+
+        batcher.replace({ loaded: [], visible: [], open: [] });
+        batcher.resend();
+        expect(emit).toHaveBeenCalledTimes(0);
+
+        batcher.replace({
+            loaded: [],
+            visible: [{ sessionId: 'session-1', machineId: 'machine-1', linkGeneration: 'gen-1' }],
+            open: [],
+        });
+        expect(emit).toHaveBeenCalledTimes(1);
+
+        batcher.replace({ loaded: [], visible: [], open: [] });
+        expect(emit).toHaveBeenCalledTimes(2);
+        expect(emit.mock.calls[1]?.[1]).toMatchObject({ revision: 2, entries: [] });
+    });
 });

@@ -283,4 +283,55 @@ describe('bindExternalSessionStatusDemand', () => {
         expect(onDemandChanges).toHaveBeenCalledTimes(1);
         await binding.dispose();
     });
+
+    it('reuses the pass-admitted current link inside onDemandChanges without a second loadCurrentLink call', async () => {
+        const messageListeners: Array<
+            Parameters<ApiMachineClient['onExternalSessionStatusDemand']>[0]
+        > = [];
+        const loadCurrentLink = vi.fn(async ({ sessionId }: { sessionId: string; machineId: string }) => ({
+            machineId: 'machine-1',
+            linkGeneration: `gen-${sessionId}`,
+        }));
+        const loadedInCallback: Array<unknown> = [];
+        let binding!: ReturnType<typeof bindExternalSessionStatusDemand>;
+        const onDemandChanges = vi.fn(async (
+            changes: readonly { sessionId: string }[],
+        ) => {
+            for (const change of changes) {
+                loadedInCallback.push(await binding.loadCurrentLink({
+                    sessionId: change.sessionId,
+                    machineId: 'machine-1',
+                }));
+            }
+        });
+        binding = bindExternalSessionStatusDemand({
+            channel: {
+                onExternalSessionStatusDemand: (listener) => {
+                    messageListeners.push(listener);
+                    return () => {};
+                },
+                onConnectionStateChange: () => () => {},
+            },
+            machineId: 'machine-1',
+            loadCurrentLink,
+            subscribeRuntimeReload: () => () => {},
+            onDemandChanges,
+        });
+
+        messageListeners[0]?.({
+            v: 1,
+            type: 'replace',
+            clientConnectionId: 'ui-socket-1',
+            revision: 1,
+            entries: [
+                { sessionId: 'session-1', linkGeneration: 'gen-session-1', demand: 'visible' },
+                { sessionId: 'session-2', linkGeneration: 'gen-session-2', demand: 'visible' },
+            ],
+        });
+        await binding.flush();
+
+        expect(loadCurrentLink).toHaveBeenCalledTimes(2);
+        expect(loadedInCallback).toHaveLength(2);
+        await binding.dispose();
+    });
 });

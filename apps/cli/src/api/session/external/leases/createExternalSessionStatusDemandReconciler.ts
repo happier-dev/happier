@@ -324,10 +324,20 @@ export function createExternalSessionStatusDemandReconciler(
             return { state: 'stale-revision' };
         }
 
-        const linksByKey = new Map<string, DemandedLink>();
+        const dedupedEntries = new Map<string, DemandedLink>();
         for (const entry of message.entries) {
-            const key = linkKey(entry);
-            if (!await params.isCurrentLink(entry)) {
+            dedupedEntries.set(linkKey(entry), entry);
+        }
+        const checkedEntries = await Promise.all(
+            [...dedupedEntries.entries()].map(async ([key, entry]) => ({
+                key,
+                entry,
+                current: await params.isCurrentLink(entry),
+            })),
+        );
+        const linksByKey = new Map<string, DemandedLink>();
+        for (const { key, entry, current } of checkedEntries) {
+            if (!current) {
                 continue;
             }
             linksByKey.set(key, entry);

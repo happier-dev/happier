@@ -1145,10 +1145,11 @@ export function useMountedConversationSessionState(
   sessionId: string | undefined,
 ): MountedConversationSessionState | undefined {
   const ctx = React.useContext(MountedConversationSessionsContext);
+  const acquire = ctx?.acquire;
   React.useLayoutEffect(() => {
-    if (ctx === null || sessionId === undefined) return;
-    return ctx.acquire(sessionId);
-  }, [ctx, sessionId]);
+    if (acquire === undefined || sessionId === undefined) return;
+    return acquire(sessionId);
+  }, [acquire, sessionId]);
   return sessionId === undefined ? undefined : ctx?.sessions.get(sessionId);
 }
 

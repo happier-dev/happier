@@ -323,15 +323,17 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
         if (input.index === CHANNEL_STATE_INDEX_ID.byConnectionBindingV2
           || input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention
           || input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt) {
-          const matchesOwner = row.value['connection-id'] === prefix
-            && (bindingPrefix === undefined || (row.value['binding-id'] ?? null) === bindingPrefix);
-          if (input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt) return matchesOwner;
-          if (input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention) {
-            return matchesOwner && (input.prefix?.[2] === undefined || row.value.attention === input.prefix[2]);
-          }
-          return matchesOwner
-            && (input.prefix?.[2] === undefined || row.value['record-kind'] === input.prefix[2])
-            && (input.prefix?.[3] === undefined || row.value.attention === input.prefix[3]);
+          return relationPrefixes.some(([connPrefix, bPrefix, third, fourth]) => {
+            const matchesOwner = (connPrefix === undefined || (row.value['connection-id'] ?? null) === connPrefix)
+              && (bPrefix === undefined || (row.value['binding-id'] ?? null) === bPrefix);
+            if (!matchesOwner) return false;
+            if (input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerUpdatedAt) return true;
+            if (input.index === CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention) {
+              return third === undefined || row.value.attention === third;
+            }
+            return (third === undefined || row.value['record-kind'] === third)
+              && (fourth === undefined || row.value.attention === fourth);
+          });
         }
         if (input.index === CHANNEL_DELIVERIES_INDEX_ID.byRetryDue) {
           return row.value.terminal === prefix;
