@@ -50,45 +50,34 @@ export async function observeTriageSourceSessionLinks(
         const owner = createTriageSourceSessionRelations({ ...context, signal: discovery.signal }, collections);
         const attached: Disposable[] = [];
         try {
-            const scopes = await Promise.all(selections.map(async selection => ({ selection, scopes: await owner.readScopes(selection) })));
+            const scopes = await Promise.all(selections.map(async selection => {
+                const [selectedScopes, hasCorpusDemand] = await Promise.all([
+                    owner.readScopes(selection),
+                    owner.hasCorpusReadDemand(selection),
+                ]);
+                return { selection, scopes: selectedScopes, hasCorpusDemand };
+            }));
             type ReadyScope = Extract<(typeof scopes)[number]['scopes'][number], { kind: 'ready' }>;
             const byInstance = new Map<string, { scope: ReadyScope; sessionIds: Set<string> }>();
             const watchedSessions = new Set<string>();
-            async function observeRole(
-                scope: ReadyScope,
-                demand: { localRef: { kindId: string; collisionScope: string; entryId: string } } | { sessionIds: string[] },
-            ) {
-                if (controller.signal.aborted || disposed) return;
-                const operation = scope.source?.operations?.readSessionLinks;
-                if (operation === undefined || scope.source?.operations?.linkSession === undefined) return;
-                try {
-                    attached.push(await context.services.actions.observeAdmittedTargetedOperation(operation, {
-                        v: 1, instance: scope.row.configured, ...demand,
-                    }, selectedChanged, { signal: controller.signal }));
-                } catch (error) {
-                    // Snapshot-only roles retain manual refresh. A refused
-                    // source watch leaves independent corpus watches attached.
-                    if (!isPluginError(error) || error.code !== 'plugin_action_read_observation_unavailable') {
-                        invalidateAfterRebuild = true;
-                    }
-                }
-            }
-            for (const { selection, scopes: selectedScopes } of scopes) {
-                if (controller.signal.aborted || disposed) break;
-                const sessionId = 'sessionId' in selection ? selection.sessionId : undefined;
-                if ((sessionId === undefined || !watchedSessions.has(sessionId)) && await owner.hasCorpusReadDemand(selection)) {
-                    const relation = 'sessionId' in selection ? { sessionId: selection.sessionId } : { entryRef: selection.entryRef };
-                    const query = await triageSessionLinksSelectionV1(links, relation, { signal: discovery.signal });
-                    if (!controller.signal.aborted && !disposed) {
-                        attached.push(links.watch(query, selectedChanged));
-                        if (sessionId !== undefined) watchedSessions.add(sessionId);
+            const corpusRelations: Array<Parameters<typeof triageSessionLinksSelectionV1>[1]> = [];
+            const entryRoles: Array<{ scope: ReadyScope; localRef: { kindId: string; collisionScope: string; entryId: string } }> = [];
+            for (const { selection, scopes: selectedScopes, hasCorpusDemand } of scopes) {
+                if (hasCorpusDemand) {
+                    if ('sessionId' in selection) {
+                        if (!watchedSessions.has(selection.sessionId)) {
+                            watchedSessions.add(selection.sessionId);
+                            corpusRelations.push({ sessionId: selection.sessionId });
+                        }
+                    } else {
+                        corpusRelations.push({ entryRef: selection.entryRef });
                     }
                 }
                 for (const scope of selectedScopes) {
                     if (scope.kind !== 'ready' || scope.roleKinds.length === 0) continue;
                     if ('entryRef' in selection) {
                         const { kindId, collisionScope, entryId } = selection.entryRef;
-                        await observeRole(scope, { localRef: { kindId, collisionScope, entryId } });
+                        entryRoles.push({ scope, localRef: { kindId, collisionScope, entryId } });
                     } else {
                         const key = scope.lane.sourceInstanceId;
                         const current = byInstance.get(key);
@@ -97,10 +86,48 @@ export async function observeTriageSourceSessionLinks(
                     }
                 }
             }
-            for (const { scope, sessionIds } of byInstance.values()) {
-                await observeRole(scope, { sessionIds: [...sessionIds] });
+            async function observeRole(
+                scope: ReadyScope,
+                demand: { localRef: { kindId: string; collisionScope: string; entryId: string } } | { sessionIds: string[] },
+            ) {
+                if (controller.signal.aborted || disposed) return;
+                const operation = scope.source?.operations?.readSessionLinks;
+                if (operation === undefined || scope.source?.operations?.linkSession === undefined) return;
+                let handle: Disposable;
+                try {
+                    handle = await context.services.actions.observeAdmittedTargetedOperation(operation, {
+                        v: 1, instance: scope.row.configured, ...demand,
+                    }, selectedChanged, { signal: controller.signal });
+                } catch (error) {
+                    // Snapshot-only roles retain manual refresh. A refused
+                    // source watch leaves independent corpus watches attached.
+                    if (!isPluginError(error) || error.code !== 'plugin_action_read_observation_unavailable') {
+                        invalidateAfterRebuild = true;
+                    }
+                    return;
+                }
+                if (controller.signal.aborted || disposed) {
+                    await handle.dispose();
+                } else {
+                    attached.push(handle);
+                }
+            }
+            async function watchCorpus(relation: Parameters<typeof triageSessionLinksSelectionV1>[1]) {
+                if (controller.signal.aborted || disposed) return;
+                const query = await triageSessionLinksSelectionV1(links, relation, { signal: discovery.signal });
+                if (!controller.signal.aborted && !disposed) {
+                    attached.push(links.watch(query, selectedChanged));
+                }
+            }
+            if (!controller.signal.aborted && !disposed) {
+                await Promise.all([
+                    ...corpusRelations.map(relation => watchCorpus(relation)),
+                    ...entryRoles.map(({ scope, localRef }) => observeRole(scope, { localRef })),
+                    ...[...byInstance.values()].map(({ scope, sessionIds }) => observeRole(scope, { sessionIds: [...sessionIds] })),
+                ]);
             }
         } catch (error) {
+            controller.abort();
             await disposeSubscriptions(attached);
             throw error;
         }

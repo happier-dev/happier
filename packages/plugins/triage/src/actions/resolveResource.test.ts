@@ -226,7 +226,7 @@ it('rejects a late provider resolution after cancellation and aborts all in-flig
     });
 });
 
-it('probes active configured connections concurrently while preserving exact resolution priority order and aborting remaining probes', async () => {
+it('probes active configured connections concurrently, settles on the first resolved probe, and aborts remaining probes', async () => {
     await withSource('plain', async ({ plugin, seed, answer }) => {
         for (let index = 1; index <= 4; index++) seed(index);
         const started: string[] = [];
@@ -236,17 +236,47 @@ it('probes active configured connections concurrently while preserving exact res
             const id = input.instance.instance.sourceInstanceId;
             started.push(id);
             signals.set(id, signal);
+            await new Promise<void>(resolve => { gates.set(id, resolve); });
             if (id.endsWith('000004')) {
-                // Lowest-priority connection resolves immediately.
                 return {
                     kind: 'resolved',
                     localRef: fixture.getInput.localRef,
                     locator: fixture.getResult.kind === 'present' ? fixture.getResult.locator : {},
                 };
             }
-            await new Promise<void>(resolve => { gates.set(id, resolve); });
+            return { kind: 'unavailable', failure: { class: 'unsupportedContract', code: 'other_forge' } };
+        });
+        try {
+            const pending = plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource }, { surface: 'mcp' });
+            // All 4 connections must start concurrently before any settles.
+            await vi.waitFor(() => expect(started).toHaveLength(4), { timeout: 500 });
+            // Releasing #4 settles immediately without waiting on #1, #2, or #3, and aborts them.
+            gates.get('00000000-0000-4000-8000-000000000004')?.();
+            await expect(pending).resolves.toMatchObject({
+                kind: 'resolved',
+                sourceInstance: { sourceInstanceId: '00000000-0000-4000-8000-000000000004' },
+            });
+            expect(signals.get('00000000-0000-4000-8000-000000000001')?.aborted).toBe(true);
+            expect(signals.get('00000000-0000-4000-8000-000000000002')?.aborted).toBe(true);
+            expect(signals.get('00000000-0000-4000-8000-000000000003')?.aborted).toBe(true);
+        } finally {
+            for (const release of gates.values()) release();
+        }
+    });
+});
+
+it('settles on the first resolved probe without waiting on slower earlier probes and aborts remaining probes', async () => {
+    await withSource('plain', async ({ plugin, seed, answer }) => {
+        seed(1);
+        seed(2);
+        const signals = new Map<string, AbortSignal>();
+        let releaseSlow: (() => void) | undefined;
+        answer(async (input, signal) => {
+            const id = input.instance.instance.sourceInstanceId;
+            signals.set(id, signal);
             if (id.endsWith('000001')) {
-                return { kind: 'unavailable', failure: { class: 'unsupportedContract', code: 'other_forge' } };
+                await new Promise<void>(resolve => { releaseSlow = resolve; });
+                return { kind: 'unavailable', failure: { class: 'unknown', code: 'slow_source' } };
             }
             return {
                 kind: 'resolved',
@@ -254,16 +284,19 @@ it('probes active configured connections concurrently while preserving exact res
                 locator: fixture.getResult.kind === 'present' ? fixture.getResult.locator : {},
             };
         });
-        const pending = plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource }, { surface: 'mcp' });
-        // All 4 connections must start concurrently before connection #1 settles.
-        await vi.waitFor(() => expect(started).toHaveLength(4), { timeout: 500 });
-        gates.get('00000000-0000-4000-8000-000000000001')?.();
-        gates.get('00000000-0000-4000-8000-000000000002')?.();
-        // Connection #2 wins over already-resolved #4 (priority order preserved), and #3 is aborted.
-        await expect(pending).resolves.toMatchObject({
-            kind: 'resolved',
-            sourceInstance: { sourceInstanceId: '00000000-0000-4000-8000-000000000002' },
-        });
-        expect(signals.get('00000000-0000-4000-8000-000000000003')?.aborted).toBe(true);
+        try {
+            const resolved = await plugin.invokeAction(
+                TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1,
+                { v: 1, resource },
+                { surface: 'mcp' },
+            );
+            expect(resolved).toMatchObject({
+                kind: 'resolved',
+                sourceInstance: { sourceInstanceId: '00000000-0000-4000-8000-000000000002' },
+            });
+            expect(signals.get('00000000-0000-4000-8000-000000000001')?.aborted).toBe(true);
+        } finally {
+            releaseSlow?.();
+        }
     });
 });

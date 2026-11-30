@@ -411,4 +411,53 @@ describe('the source administration Action handler', () => {
         expect(providerCalls).toEqual([GET_HANDLE]);
         expect(unavailableAccess).toEqual([]);
     });
+
+    it('reads targeted contributions and sourceInstances once for host non-create administration', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const handler = createTriageAdministerSourceInstanceActionHandler({
+            mintSourceInstanceId: () => INSTANCE_ID,
+            nowMs: () => 1_000,
+        });
+        expect(await handler(
+            { v: 1, kind: 'create', source: SOURCE, draft: draft() },
+            createContext({ collections, surface: 'agent' }),
+        )).toEqual({ kind: 'active', sourceInstanceId: INSTANCE_ID });
+
+        let snapshotReads = 0;
+        let queryReads = 0;
+        const originalQuery = collections.sourceInstances.query.bind(collections.sourceInstances);
+        const countedCollections: CorpusCollectionsV1 = {
+            ...collections,
+            sourceInstances: {
+                ...collections.sourceInstances,
+                query: (spec, options) => {
+                    queryReads += 1;
+                    return originalQuery(spec, options);
+                },
+            },
+        };
+        const baseContext = createContext({ collections: countedCollections, surface: 'agent' });
+        const countedContext = {
+            ...baseContext,
+            services: {
+                ...baseContext.services,
+                targetedContributions: {
+                    observeForSelf: () => ({
+                        readCurrent: async () => {
+                            snapshotReads += 1;
+                            return { generation: 'generation-1', contributions: ADMITTED };
+                        },
+                        dispose: () => {},
+                    }),
+                },
+            },
+        } as unknown as PluginInvocationContext;
+
+        expect(await handler(
+            { v: 1, kind: 'remove', sourceInstanceId: INSTANCE_ID },
+            countedContext,
+        )).toEqual({ kind: 'removed', sourceInstanceId: INSTANCE_ID });
+        expect(snapshotReads).toBe(1);
+        expect(queryReads).toBe(1);
+    });
 });

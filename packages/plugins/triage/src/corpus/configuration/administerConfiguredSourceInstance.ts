@@ -80,6 +80,8 @@ export type CorpusAdministerConfiguredSourceInstanceInputV1 = Readonly<{
     /** Mints one stable private UUID. Called only when a row is genuinely absent. */
     mintSourceInstanceId: () => string;
     accountDataSources?: AccountDataSourceReadOptionsV1['accountDataSources'];
+    /** Already-read row for non-create requests (`null` when already verified absent). */
+    currentRow?: CorpusRowV1<CorpusSourceInstanceRowV1> | null;
     signal?: AbortSignal;
 }>;
 
@@ -468,11 +470,14 @@ export async function administerConfiguredSourceInstance(
         return await createInstance(input, request.draft, instanceTag, options);
     }
 
-    const current = await findConfiguredSourceInstanceRow(
-        input.collections.sourceInstances,
-        request.sourceInstanceId,
-        options,
-    );
+    const current = input.currentRow !== undefined
+        && (input.currentRow === null || input.currentRow.value.configured.instance.sourceInstanceId === request.sourceInstanceId)
+        ? input.currentRow
+        : await findConfiguredSourceInstanceRow(
+            input.collections.sourceInstances,
+            request.sourceInstanceId,
+            options,
+        );
     // An unknown or another source's instance is a caller failure, not a
     // storage conflict: the caller named something it does not own.
     if (!current || !configuredSourceInstanceIsOwnedBy(current.value, input.source)) return INVALID_CALLER;

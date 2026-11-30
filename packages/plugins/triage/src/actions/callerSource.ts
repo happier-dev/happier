@@ -97,6 +97,21 @@ export async function resolveTriageCallerSources(
 }
 
 /** Write provenance stays bound to the plugin's own admitted contribution. */
+export function resolveTriageCallerSourceFromAdmitted(
+    context: TriageCallerContext,
+    admitted: readonly TriageAdmittedSourceV1[],
+    requestedSource?: PluginContributionIdentity,
+): TriageCallerSourceResolutionV1 {
+    const hostCaller = isTriageHostActionCaller(context);
+    if (hostCaller && requestedSource === undefined) return invalidCaller(context, 0);
+    const resolution = callerSourcesFrom(context, admitted, hostCaller ? requestedSource : undefined);
+    if (resolution.kind !== 'sources') return resolution;
+    const caller = resolution.callers[0];
+    return caller && resolution.callers.length === 1 && (hostCaller || !requestedSource || sameSource(caller.source, requestedSource))
+        ? { kind: 'source', caller } : invalidCaller(context, resolution.callers.length);
+}
+
+/** Write provenance stays bound to the plugin's own admitted contribution. */
 export async function resolveTriageCallerSource(
     context: TriageCallerContext,
     options?: PluginCancellationOptions,

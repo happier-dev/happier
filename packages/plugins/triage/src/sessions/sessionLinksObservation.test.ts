@@ -318,4 +318,52 @@ describe('the composed relation dependency observer', () => {
         await write('selected-session', '4');
         expect(invalidate).toHaveBeenCalledTimes(afterDisposal);
     });
+
+    it('overlaps corpus watch setup and independent role observations and disposes attached handles on abort', async () => {
+        const { collections, control } = createTestkitCorpusCollections();
+        const baseInstance = testkitConfiguredInstance();
+        const instanceA = { ...baseInstance, instance: { ...baseInstance.instance, sourceInstanceId: '00000000-0000-4000-8000-000000000001' } };
+        const instanceB = { ...baseInstance, instance: { ...baseInstance.instance, sourceInstanceId: '00000000-0000-4000-8000-000000000002' } };
+        control.sourceInstances.seed(toCorpusStoredValue({
+            instanceTag: 'a'.repeat(43), lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1,
+            sourceQualifiedId: `${instanceA.instance.source.pluginId}/${instanceA.instance.source.localId}`, configured: instanceA,
+        }));
+        control.sourceInstances.seed(toCorpusStoredValue({
+            instanceTag: 'b'.repeat(43), lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 2,
+            sourceQualifiedId: `${instanceB.instance.source.pluginId}/${instanceB.instance.source.localId}`, configured: instanceB,
+        }));
+        const source = testkitReadOnlySourceSnapshot().contributions[0]!;
+        const role = { role: 'readSessionLinks' };
+        const startedRoleInstances: string[] = [];
+        const roleResolvers: Array<(handle: { dispose: () => void }) => void> = [];
+        const disposedHandles: string[] = [];
+        const observeRole = vi.fn((_op: unknown, input: { instance: { instance: { sourceInstanceId: string } } }) => {
+            startedRoleInstances.push(input.instance.instance.sourceInstanceId);
+            return new Promise<{ dispose: () => void }>(resolve => { roleResolvers.push(resolve); });
+        });
+        let corpusWatchStarted = false;
+        const context = {
+            surface: 'ui', caller: { kind: 'plugin', pluginId: 'happier.triage' }, signal: new AbortController().signal,
+            services: {
+                storage: { account: { collection: (definition: { id: string }) => definition.id === 'session-links'
+                    ? { ...collections.sessionLinks, watch: () => { corpusWatchStarted = true; return { dispose: () => { disposedHandles.push('corpus'); } }; } }
+                    : { ...collections.sourceInstances, watch: () => ({ dispose() {} }) } } },
+                targetedContributions: { observeForSelf: () => ({ readCurrent: async () => ({ contributions: [{ ...source,
+                    descriptor: { ...source.descriptor, sessionRelations: { kindIds: ['pull-request'] } },
+                    operations: { readSessionLinks: role, linkSession: { role: 'linkSession' } },
+                }] }), dispose() {} }) },
+                actions: { observeAdmittedTargetedOperation: observeRole },
+            },
+        } as unknown as TriageDataActionContext;
+
+        const pending = observeTriageSourceSessionLinks({ v: 1, sessionId: 'session-overlap' }, vi.fn(), context);
+        await vi.waitFor(() => expect(startedRoleInstances).toHaveLength(2), { timeout: 500 });
+        expect(corpusWatchStarted).toBe(true);
+        expect(new Set(startedRoleInstances)).toEqual(new Set([instanceA.instance.sourceInstanceId, instanceB.instance.sourceInstanceId]));
+        roleResolvers[0]?.({ dispose: () => { disposedHandles.push('role-0'); } });
+        roleResolvers[1]?.({ dispose: () => { disposedHandles.push('role-1'); } });
+        const observer = await pending;
+        await observer.dispose();
+        expect(disposedHandles).toEqual(expect.arrayContaining(['corpus', 'role-0', 'role-1']));
+    });
 });

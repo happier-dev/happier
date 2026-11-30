@@ -6,14 +6,18 @@ type SourceReadContext = Pick<PluginInvocationContext, 'signal'> & {
     services: Pick<PluginInvocationContext['services'], 'targetedContributions'>;
 };
 
-export async function readTriageAdmittedSourceIndexV1(context: SourceReadContext) {
+export async function readTriageAdmittedSourcesV1(context: SourceReadContext) {
     const observation = context.services.targetedContributions.observeForSelf(
         TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1, { onInvalidated: () => {} },
     );
     try {
         const snapshot = await observation.readCurrent({ signal: context.signal });
-        return indexTriageAdmittedSourcesV1(snapshot.contributions);
+        return snapshot.contributions;
     } finally { observation.dispose(); }
+}
+
+export async function readTriageAdmittedSourceIndexV1(context: SourceReadContext) {
+    return indexTriageAdmittedSourcesV1(await readTriageAdmittedSourcesV1(context));
 }
 
 /** Exact-address readers need the same admitted configuration as catalog reads. */

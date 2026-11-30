@@ -151,19 +151,20 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
         context.signal.addEventListener('abort', abortProbes, { once: true });
         try {
           const probeContext: SourceContext = { ...context, signal: probeController.signal };
-          const probes = configured.rows.map((row) => {
+          const probes = configured.rows.map(async (row) => {
             const instance = row.configured;
             const source = sources.get(renderSourceQualifiedId(instance.instance.source));
-            return resolveConfiguredResource(source, instance, resource, probeContext).catch(() => undefined);
+            const result = await resolveConfiguredResource(source, instance, resource, probeContext);
+            if (result.kind === 'resolved') return result;
+            throw result;
           });
-          for (const probe of probes) {
-            const result = await probe;
-            throwIfAborted(context.signal);
-            if (result?.kind === 'resolved') {
-              probeController.abort();
-              return result;
-            }
-          }
+          const resolved = await Promise.any(probes);
+          throwIfAborted(context.signal);
+          probeController.abort();
+          return resolved;
+        } catch (error) {
+          throwIfAborted(context.signal);
+          if (!(error instanceof AggregateError)) throw error;
         } finally {
           probeController.abort();
           context.signal.removeEventListener('abort', abortProbes);

@@ -61,32 +61,37 @@ describe('the Session relation Resource', () => {
     it('observes the same admitted relation without reacquiring it and disposes a late observer', async () => {
         const readAction = vi.fn(async () => ({ ok: true as const, result: { kind: 'complete', links: [] } }));
         const dispose = vi.fn();
-        let attach: ((value: { dispose(): void }) => void) | undefined;
-        const observeAction = vi.fn(async () => await new Promise<{ dispose(): void }>(resolve => { attach = resolve; }));
+        const attaches: Array<(value: { dispose(): void }) => void> = [];
+        const observeAction = vi.fn(async () => await new Promise<{ dispose(): void }>(resolve => { attaches.push(resolve); }));
         const controller = new AbortController();
         const options = createTestResourceInvocationContext({ context: { kind: 'session' as const, sessionId: 'session-a' }, signal: controller.signal,
             readAction, observeAction,
         }) satisfies PluginDynamicResourceInvocationOptionsV1;
         const invalidate = vi.fn();
         const observation = TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME.observe(invalidate, options);
-        expect(observeAction).toHaveBeenCalledExactlyOnceWith(
+        expect(observeAction).toHaveBeenCalledTimes(2);
+        expect(observeAction).toHaveBeenCalledWith(
             { pluginId: 'happier.triage', localId: 'sessions/read-source-links-v1' },
             { v: 1, sessionId: 'session-a' }, expect.any(Function), { signal: expect.any(AbortSignal) },
         );
+        expect(observeAction).toHaveBeenCalledWith(
+            { pluginId: 'happier.channels', localId: SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1 },
+            { kind: 'readRelations', credentialRef: null, sessionIds: ['session-a'] }, expect.any(Function), { signal: expect.any(AbortSignal) },
+        );
         expect(readAction).not.toHaveBeenCalled();
         controller.abort();
-        attach?.({ dispose });
+        for (const attach of attaches) attach({ dispose });
         (await observation).dispose();
-        expect(dispose).toHaveBeenCalledOnce();
+        expect(dispose).toHaveBeenCalledTimes(2);
         expect(invalidate).not.toHaveBeenCalled();
     });
 
     it('does not admit live observation before attachment or convert refusal into an invalidation', async () => {
         const failure = new PluginError({ code: 'plugin_action_read_observation_unavailable', message: 'Observer unavailable' });
-        let rejectAttachment: ((reason: unknown) => void) | undefined;
+        const rejectAttachments: Array<(reason: unknown) => void> = [];
         const options = createTestResourceInvocationContext({ context: { kind: 'session' as const, sessionId: 'session-a' }, signal: new AbortController().signal,
             readAction: vi.fn(async () => ({ ok: true as const, result: { kind: 'complete', links: [] } })),
-            observeAction: async () => await new Promise<{ dispose(): void }>((_resolve, reject) => { rejectAttachment = reject; }),
+            observeAction: async () => await new Promise<{ dispose(): void }>((_resolve, reject) => { rejectAttachments.push(reject); }),
         }) satisfies PluginDynamicResourceInvocationOptionsV1;
         const invalidate = vi.fn();
         let admitted = false;
@@ -96,7 +101,7 @@ describe('the Session relation Resource', () => {
         });
         await Promise.resolve();
         expect(admitted).toBe(false);
-        rejectAttachment?.(failure);
+        rejectAttachments[0]?.(failure);
         await expect(pending).rejects.toBe(failure);
         expect(invalidate).not.toHaveBeenCalled();
         expect(options.readAction).not.toHaveBeenCalled();
@@ -141,11 +146,11 @@ describe('the Session relation Resource', () => {
         let rejectCleanup: ((reason: unknown) => void) | undefined;
         const cleanupGate = new Promise<void>((_resolve, reject) => { rejectCleanup = reject; });
         const dispose = vi.fn(() => cleanupGate);
-        let attach: ((value: { dispose(): Promise<void> }) => void) | undefined;
+        const attaches: Array<(value: { dispose(): Promise<void> }) => void> = [];
         const controller = new AbortController();
         const options = createTestResourceInvocationContext({ context: { kind: 'session' as const, sessionId: 'session-a' }, signal: controller.signal,
             readAction: async () => ({ ok: true as const, result: { kind: 'complete', links: [] } }),
-            observeAction: async () => await new Promise<{ dispose(): Promise<void> }>(resolve => { attach = resolve; }),
+            observeAction: async () => await new Promise<{ dispose(): Promise<void> }>(resolve => { attaches.push(resolve); }),
         }) satisfies PluginDynamicResourceInvocationOptionsV1;
         let established = false;
         const pending = Promise.resolve(TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME.observe(vi.fn(), options)).then(handle => {
@@ -153,14 +158,14 @@ describe('the Session relation Resource', () => {
             return handle;
         });
         controller.abort();
-        attach?.({ dispose });
+        for (const attach of attaches) attach({ dispose });
         await Promise.resolve();
         await Promise.resolve();
         expect(established).toBe(false);
         const rejected = expect(pending).rejects.toBe(failure);
         rejectCleanup?.(failure);
         await rejected;
-        expect(dispose).toHaveBeenCalledOnce();
+        expect(dispose).toHaveBeenCalledTimes(2);
 
         const activeController = new AbortController();
         const active = await TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME.observe(vi.fn(), createTestResourceInvocationContext({ ...options,
@@ -170,5 +175,48 @@ describe('the Session relation Resource', () => {
         const cleanup = active.dispose();
         expect(active.dispose()).toBe(cleanup);
         await expect(cleanup).rejects.toBe(failure);
+    });
+
+    it('overlaps relation and channels observe calls and disposes attached handle when the sibling rejects', async () => {
+        const started: string[] = [];
+        const resolvers = new Map<string, (handle: { dispose: () => void }) => void>();
+        const rejectors = new Map<string, (reason: unknown) => void>();
+        const disposeRelation = vi.fn();
+        const disposeChannels = vi.fn();
+        const observeAction = vi.fn((action: { localId: string }) => {
+            started.push(action.localId);
+            return new Promise<{ dispose: () => void }>((resolve, reject) => {
+                resolvers.set(action.localId, resolve);
+                rejectors.set(action.localId, reject);
+            });
+        });
+        const options = createTestResourceInvocationContext({
+            context: { kind: 'session' as const, sessionId: 'session-a' },
+            signal: new AbortController().signal,
+            readAction: async () => ({ ok: true as const, result: { kind: 'complete', links: [] } }),
+            observeAction,
+        }) satisfies PluginDynamicResourceInvocationOptionsV1;
+
+        const pending = TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME.observe(vi.fn(), options);
+        expect(started).toEqual(['sessions/read-source-links-v1', SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1]);
+        resolvers.get('sessions/read-source-links-v1')?.({ dispose: disposeRelation });
+        resolvers.get(SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1)?.({ dispose: disposeChannels });
+        const handle = await pending;
+        await handle.dispose();
+        expect(disposeRelation).toHaveBeenCalledOnce();
+        expect(disposeChannels).toHaveBeenCalledOnce();
+
+        started.length = 0;
+        resolvers.clear();
+        rejectors.clear();
+        const disposeFirst = vi.fn();
+        const siblingFailure = new Error('channels observe failed');
+        const failing = TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME.observe(vi.fn(), options);
+        expect(started).toEqual(['sessions/read-source-links-v1', SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1]);
+        resolvers.get('sessions/read-source-links-v1')?.({ dispose: disposeFirst });
+        await Promise.resolve();
+        rejectors.get(SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1)?.(siblingFailure);
+        await expect(failing).rejects.toBe(siblingFailure);
+        expect(disposeFirst).toHaveBeenCalledOnce();
     });
 });

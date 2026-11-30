@@ -119,11 +119,14 @@ export const TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME: PluginDynamicResourceRuntime
                     if (controller.signal.aborted) await handle.dispose();
                     else observations.push(handle);
                 };
-                await observe(relationAction, input);
-                if (!controller.signal.aborted) {
+                const observeChannels = async () => {
                     try { await observe(channelsAction, channelsInput(input.sessionId)); }
                     catch (error) { if (!isPluginError(error) || !channelsUnavailable(error.code)) throw error; }
-                }
+                };
+                await Promise.all([
+                    observe(relationAction, input),
+                    observeChannels(),
+                ]);
                 if (controller.signal.aborted || options.signal.aborted) await dispose();
             } catch (error) {
                 await dispose();

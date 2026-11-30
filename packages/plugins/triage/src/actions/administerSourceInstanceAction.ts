@@ -1,4 +1,4 @@
-import { readTriageAccountDataSourceOptionsV1 } from './accountDataSources.js';
+import { readTriageAdmittedSourcesV1 } from './accountDataSources.js';
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
@@ -8,13 +8,20 @@ import type {
 } from '@happier-dev/triage-protocol/v1';
 
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
+import type { CorpusRowV1 } from '../corpus/collections/rowCodec.js';
+import type { CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import {
     administerConfiguredSourceInstance,
     findConfiguredSourceInstanceRow,
     type CorpusSourceInstanceAdministrationV1,
 } from '../corpus/configuration/administerConfiguredSourceInstance.js';
-import { isTriageHostActionCaller, resolveTriageCallerSource } from './callerSource.js';
+import {
+    isTriageHostActionCaller,
+    resolveTriageCallerSource,
+    resolveTriageCallerSourceFromAdmitted,
+} from './callerSource.js';
+import type { TriageAdmittedSourceV1 } from './listEntries.js';
 
 /**
  * The one public, target-owned source-administration Action.
@@ -65,13 +72,22 @@ export function createTriageAdministerSourceInstanceActionHandler(
             : undefined;
         const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
 
-        const configuredRow = isTriageHostActionCaller(context) && input.kind !== 'create'
-            ? await findConfiguredSourceInstanceRow(sourceInstances, input.sourceInstanceId, await readTriageAccountDataSourceOptionsV1(context))
-            : null;
+        let admitted: readonly TriageAdmittedSourceV1[] | undefined;
+        let configuredRow: CorpusRowV1<CorpusSourceInstanceRowV1> | null | undefined;
+        if (isTriageHostActionCaller(context) && input.kind !== 'create') {
+            admitted = await readTriageAdmittedSourcesV1(context);
+            const accountDataSources = readAccountDataSourceRecordsV1(indexTriageAdmittedSourcesV1(admitted));
+            configuredRow = await findConfiguredSourceInstanceRow(sourceInstances, input.sourceInstanceId, {
+                ...cancellation,
+                accountDataSources,
+            });
+        }
         const selectedSource = configuredRow?.value.configured.instance.source ?? input.source;
         if (configuredRow && input.source && (input.source.pluginId !== selectedSource?.pluginId
             || input.source.localId !== selectedSource?.localId)) return { kind: 'invalidCaller', failure: { class: 'permission', code: 'sourceAdministrationSourceMismatch', detail: 'The selected source does not match the configured instance.' } };
-        const resolution = await resolveTriageCallerSource(context, cancellation, selectedSource);
+        const resolution = admitted !== undefined
+            ? resolveTriageCallerSourceFromAdmitted(context, admitted, selectedSource)
+            : await resolveTriageCallerSource(context, cancellation, selectedSource);
         if (resolution.kind === 'invalidCaller') return { ...resolution, failure: { class: 'permission', code: 'sourceAdministrationCallerNotAdmitted', detail: 'The caller could not be resolved to one admitted source with a declared purpose.' } };
         const caller = resolution.caller;
 
@@ -80,6 +96,7 @@ export function createTriageAdministerSourceInstanceActionHandler(
             source: caller.source,
             declaredPurpose: caller.declaredPurpose,
             accountDataSources: readAccountDataSourceRecordsV1(indexTriageAdmittedSourcesV1([caller.contribution])),
+            ...(configuredRow !== undefined ? { currentRow: configuredRow } : {}),
             request: requestFrom(input),
             nowMs: options.nowMs(),
             mintSourceInstanceId: options.mintSourceInstanceId,
