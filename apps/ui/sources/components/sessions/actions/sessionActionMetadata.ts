@@ -27,11 +27,11 @@ const METADATA_BY_ACTION_ID: Readonly<Record<string, SessionActionMetadata>> = {
     ...SESSION_ACTION_METADATA,
     [SESSION_BULK_ACTION_IDS.tagsAdd]: {
         titleKey: 'sessionsList.selectionAddTags',
-        icon: 'tag', group: 'session',
+        icon: 'plus-circle', group: 'session',
     },
     [SESSION_BULK_ACTION_IDS.tagsRemove]: {
         titleKey: 'sessionsList.selectionRemoveTags',
-        icon: 'tag', group: 'session',
+        icon: 'minus-circle', group: 'session',
     },
     [SESSION_BULK_ACTION_IDS.tagsSet]: {
         titleKey: 'sessionsList.selectionSetTags',

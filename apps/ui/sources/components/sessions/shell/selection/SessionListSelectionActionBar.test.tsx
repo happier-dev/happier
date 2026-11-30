@@ -20,6 +20,7 @@ import {
 } from './SessionListSelectionContext';
 import { SessionListSelectionActionBarHost, type SessionListSelectionActionBarHostProps } from './SessionListSelectionActionBar';
 import { SESSION_BULK_ACTION_IDS, type SessionBulkActionTarget } from '@/components/sessions/actions/sessionBulkActionTypes';
+import { CoreSelectionBarOverflowMenu } from '@/components/ui/selection/selectionBarPresentation';
 
 vi.mock('react-native', async (importOriginal) => {
     const actual = await importOriginal<typeof import('react-native')>();
@@ -260,7 +261,9 @@ describe('SessionListSelectionActionBarHost', () => {
         const screen = await renderScreen(<ActionBarHarness />);
 
         await pressByTestId(screen, 'select-all-sessions');
-        await pressByTestId(screen, 'session-list-selection-action-session-mark-read');
+        const overflow = screen.findByType(CoreSelectionBarOverflowMenu);
+        expect(overflow.props.items.map((item: { id: string }) => item.id)).toContain(SESSION_BULK_ACTION_IDS.markRead);
+        await act(async () => { overflow.props.onSelect(SESSION_BULK_ACTION_IDS.markRead); });
 
         const result = screen.findByProps({ testID: 'session-list-selection-result' });
         expect(result.props['data-action-id']).toBe(SESSION_BULK_ACTION_IDS.markRead);

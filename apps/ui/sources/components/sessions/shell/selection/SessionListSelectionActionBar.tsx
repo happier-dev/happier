@@ -461,6 +461,7 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                             id: descriptor.id,
                             testID: `session-list-selection-action-${safeActionTestId(descriptor.id)}`,
                             label: descriptor.title,
+                            placement: 'kind' in descriptor ? undefined : descriptor.placement,
                             emphasis: 'kind' in descriptor ? 'primary' : descriptor.destructive ? 'destructive' : 'secondary',
                             disabled: selectedTargets.length === 0,
                             renderIcon: (color, size) => <Icon name={descriptor.icon} size={size} color={color} />,

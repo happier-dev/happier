@@ -14,6 +14,7 @@ export type SessionBulkActionDescriptor = Readonly<{
     id: SessionBulkActionId;
     title: string;
     icon: BulkActionIconName;
+    placement?: 'menu';
     requiresConfirmation?: boolean;
     destructive?: boolean;
 }>;
@@ -60,12 +61,6 @@ export function listSessionBulkActionDescriptors(params: Readonly<{
     if (hasUnarchivable) {
         descriptors.push(createBulkDescriptor(SESSION_BULK_ACTION_IDS.unarchive));
     }
-    if (hasUnread) {
-        descriptors.push(createBulkDescriptor(SESSION_BULK_ACTION_IDS.markRead));
-    }
-    if (hasRead) {
-        descriptors.push(createBulkDescriptor(SESSION_BULK_ACTION_IDS.markUnread));
-    }
     if (hasNonStanding) {
         descriptors.push(createBulkDescriptor(SESSION_BULK_ACTION_IDS.setAttentionStanding));
     }
@@ -87,6 +82,15 @@ export function listSessionBulkActionDescriptors(params: Readonly<{
     }
     if (params.moveEnabled && targets.some((target) => target.canMoveToFolder === true)) {
         descriptors.push(createBulkDescriptor(SESSION_BULK_ACTION_IDS.moveToFolder));
+    }
+
+    // Conditional read verbs follow the frequent verbs and default to ⋯. They remain pinnable
+    // through the shared placement owner without displacing Pin when the selection changes.
+    if (hasUnread) {
+        descriptors.push({ ...createBulkDescriptor(SESSION_BULK_ACTION_IDS.markRead), placement: 'menu' });
+    }
+    if (hasRead) {
+        descriptors.push({ ...createBulkDescriptor(SESSION_BULK_ACTION_IDS.markUnread), placement: 'menu' });
     }
 
     return descriptors;
