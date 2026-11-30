@@ -183,7 +183,7 @@ import {
   type TriageSurfaceStateV1,
 } from '../state/surface.js';
 import { useTriageRefreshEligibilityNowV1 } from '../window/refreshEligibilityClock.js';
-import { useTriageListWindow } from '../window/useTriageListWindow.js';
+import { useTriageListWindow, type TriageMountedListWindowV1 } from '../window/useTriageListWindow.js';
 import { useTriageListWindowViewDemand } from '../window/useTriageListWindowViewDemand.js';
 import {
   planTriageConfigureSourceOffersV1,
@@ -423,6 +423,13 @@ export function resolveEffectiveConfiguredSourcesV1(input: Readonly<{
       ? true
       : (input.readSourceDescriptor(source.configured.instance.source)?.kinds.length ?? 0) > 0,
   }));
+}
+
+function TriageListViewDemand(props: Pick<TriageMountedListWindowV1, 'refresh' | 'readiness' | 'readOwner'> & Readonly<{
+  active: boolean;
+}>): null {
+  useTriageListWindowViewDemand(props.active, props.refresh, props.readiness, props.readOwner);
+  return null;
 }
 
 const TriageEntryPublicationContext = React.createContext<Readonly<{
@@ -665,19 +672,12 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     adoptedLaunchRef.current = props.launch;
   }
   const hasPendingLaunch = props.launch !== undefined && adoptedLaunchRef.current !== props.launch;
-  // Direct navigation to a detail route acquires that exact entry without pulling the full
-  // parent list, while keeping an already-mounted warm list active.
-  const directDetailDemandsNoList = window.snapshot.window === undefined && (
+  // A direct route can qualify its connection from the Account roster before the parent window answers.
+  const coldDetailCanQualifyWithoutWindow = window.snapshot.window === undefined && (
     surface.selection !== null
     || hasPendingLaunch
     || (routedEntry !== null && (dataClient !== null || configuredSources.loaded))
   );
-  // The named page-view producers (`core/CORPUS.md` §4.1): mount, then every
-  // host-owned active regain. The window hook itself only reads, so the
-  // Composer picker — which is not a producer — reaches nothing merely by
-  // opening (`REQ-14`). The adapter emits view and readmission demand; the mounted store
-  // remains the one owner of coalescing, pacing and provider work.
-  useTriageListWindowViewDemand(surfaceActivity.active && !directDetailDemandsNoList, window.refresh, window.readiness, window.readOwner);
   const pinHandlers = React.useMemo(() => ({
     busyKey: marks.busyKey,
     unavailableReason: marks.unavailableReason,
@@ -1062,6 +1062,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     })
   ), [configuredSources.loaded, configuredSources.sources, readSourceDescriptor, surfaceContext.targetedContributions, window.snapshot.configuredSources, window.snapshot.configuredSourcesReady]);
   const configuredSourcesReady = window.snapshot.configuredSourcesReady || configuredSources.loaded;
+  // Without Account data, a restored detail gets its connection roster from the list window.
+  const needsRosterFromWindow = dataClient === null && routedEntry !== null && !configuredSourcesReady
+    && !coldDetailCanQualifyWithoutWindow;
   const readRoutedEntryActivation = React.useCallback((entryRef: TriageEntryRefV1, windowSettled: boolean) => {
     if (!configuredSourcesReady) return null;
     // The lens effect can invalidate the rendered roster earlier in this commit.
@@ -2172,7 +2175,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     // row must not be permanently qualified through an unobserved connection
     // before that first pass answers. Consume the store's completion state;
     // an unreadable initial window still cannot answer absence either.
-    windowSettled: directDetailDemandsNoList
+    windowSettled: coldDetailCanQualifyWithoutWindow
       || (window.snapshot.pending !== 'initial'
         && (state.kind === 'window' || state.kind === 'configureSources')),
     applyLensEdit,
@@ -2808,9 +2811,13 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const failureSlot = primaryNext === undefined ? failureLine
     : <Stack gap="small" align="flex-start">{failureLine}{primaryNext}</Stack>;
 
+  const listViewDemand = <TriageListViewDemand active={surfaceActivity.active}
+    refresh={window.refresh} readiness={window.readiness} readOwner={window.readOwner} />;
+
   return (
     <Screen safeArea style={TRIAGE_FILL_STYLE_V1}>
       <Stack gap="small" style={TRIAGE_FILL_STYLE_V1}>
+      {needsRosterFromWindow ? listViewDemand : null}
       {entryOpenFailure === null || entryOpenFailure.routed ? null : <>
         <Banner tone="warning"
           title={text('plugins.triage.surface.detail.noConnection.title', 'No connection to open this through')}
@@ -2893,6 +2900,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           loading={state.kind === 'initial'}
           header={(slots) => (
             <Stack gap="small">
+              {/* Collection mounts this header when it shows the list, including beside an open detail. */}
+              {needsRosterFromWindow ? null : listViewDemand}
           <TriageOrderPlacement>{(orderedByTable) => renderListToolbar(slots, orderedByTable)}</TriageOrderPlacement>
               {/* A linked Session problem is a note under the toolbar: the page's name leads. A read in progress says
                   nothing here: each row's Agent cell already holds its place, so no line appears and goes and moves the list. */}

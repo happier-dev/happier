@@ -3989,6 +3989,29 @@ describe('opening a row into the source detail', () => {
         expect(currentHarness?.readDetailInstanceIds).toEqual([SECOND_INSTANCE]);
     });
 
+    it.each([
+        { placement: 'beside', hostedDetail: true, scansWhileOpen: [INSTANCE], closeLabel: 'Close details' },
+        { placement: 'pushed', hostedDetail: false, scansWhileOpen: [], closeLabel: 'PRs & Issues' },
+    ])('reads the parent list when a cold routed detail leaves it visible ($placement)', async ({ hostedDetail, scansWhileOpen, closeLabel }) => {
+        const subPath = buildTriageRouteSubPathV1({
+            ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
+        });
+        const shell = await mountShell({ subPath, activeSurface: true, automaticDemandOnly: true,
+            accountData: true, deferLinkedEntry: true, hostedDetail });
+        await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        const expectPopulatedList = () => expect(
+            document.querySelector('[data-testid="triage-shell-list-region"]')?.textContent,
+        ).toContain('Earlier change');
+        if (hostedDetail) await vi.waitFor(expectPopulatedList);
+        expect(currentHarness?.initialScanInstanceIds).toEqual(scansWhileOpen);
+        expect(currentHarness?.exactReads).toHaveLength(1);
+
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: closeLabel })); });
+        await vi.waitFor(expectPopulatedList);
+        expect(currentHarness?.initialScanInstanceIds).toEqual([INSTANCE]);
+    });
+
     it('opens an unloaded restored link exactly and leaves further pages to visible Load more', async () => {
         const subPath = buildTriageRouteSubPathV1({
             ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
