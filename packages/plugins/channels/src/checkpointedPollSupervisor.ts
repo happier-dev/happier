@@ -246,6 +246,7 @@ export function createIngressSupervisor(
     // Collection pushes may wake maintenance during recovery; they do not
     // bring a failed due-work attempt forward from the owner's retry time.
     let dueWorkRetryAt = 0;
+    let dueWorkDrain: Promise<number> | undefined;
     // An unset deadline parks the due queue until one of its inputs changes.
     let dueWorkAt: number | undefined = 0;
     const invalidateDueWork = () => {
@@ -274,13 +275,14 @@ export function createIngressSupervisor(
         release();
         invalidateDueWork();
       };
-      // A watch may already have woken the pump. Publish backoff before the
-      // failed attempt becomes eligible to be selected again.
-      void attempt.then(finish, error => {
+      // A watch may have started a sweep before the failure set the backoff.
+      // Keep custody until that sweep stops selecting rows.
+      void attempt.then(finish, async error => {
         try {
           if (supervisorController.signal.aborted) return;
           dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
           logIngressSupervisorFailure(context, 'due-work', error);
+          if (dueWorkDrain !== undefined) await Promise.allSettled([dueWorkDrain]);
         } finally {
           finish();
         }
@@ -456,7 +458,8 @@ export function createIngressSupervisor(
             reconcileHeldBots = false;
             changedHeldBotIds.clear();
             try {
-              await runDueWork({ now, limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, heldBotIds }, workerContext);
+              dueWorkDrain = runDueWork({ now, limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, heldBotIds }, workerContext);
+              await dueWorkDrain;
             } catch (error) {
               if (supervisorController.signal.aborted) break;
               if (heldBotIds === null) reconcileHeldBots = true;
@@ -464,6 +467,8 @@ export function createIngressSupervisor(
               logIngressSupervisorFailure(workerContext, 'due-work', error);
               dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
               dueWorkAt = 0;
+            } finally {
+              dueWorkDrain = undefined;
             }
           }
           for (const [connectionId, schedule] of pollDeadlines) {
