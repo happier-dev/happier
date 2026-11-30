@@ -165,4 +165,53 @@ describe('read-role binding producer', () => {
         await prepared.complete([grant]);
         expect(jobs).toEqual([]);
     });
+
+    it('runs distinct runtime machines concurrently while serializing multiple roles on the same machine', async () => {
+        const { request } = setup();
+        const keysA = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+        const keysB = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+        const instA = { machineId: 'remote-a', installationId: 'inst-a', publicKey: keysA.publicKey };
+        const instB = { machineId: 'remote-b', installationId: 'inst-b', publicKey: keysB.publicKey };
+        const roUse = { purpose: 'dataRole' as const, service: 'database', role: 'readOnlyPassword' as const,
+            source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('ro-secret'), resourceRevision: 1 } };
+        const rwUse = { purpose: 'dataRole' as const, service: 'database', role: 'write' as const,
+            source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('rw-secret'), resourceRevision: 1 } };
+        const grants = [instA, instB].flatMap(inst => [
+            sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: request.input.environmentId,
+                machineId: inst.machineId, installationId: inst.installationId, resourceId: 'ro-secret', resourceRevision: 1 },
+                installationPublicKey: inst.publicKey, content: { kind: 'secret', value: 'ro-pass' } }),
+            sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: request.input.environmentId,
+                machineId: inst.machineId, installationId: inst.installationId, resourceId: 'rw-secret', resourceRevision: 1 },
+                installationPublicKey: inst.publicKey, content: { kind: 'secret', value: 'rw-pass' } }),
+        ]);
+        const activeByMachine = new Map<string, number>();
+        let maxPerMachine = 0;
+        let maxTotal = 0;
+        let activeTotal = 0;
+        const owner = createOwnServerDataRoleBindingsForHost({ serverId: 'home', machineId: 'controller',
+            async assertCurrent() {}, async open() { throw new Error('Unused'); },
+            async readEnvironment() { throw new Error('Unused'); }, async readReceipt() { throw new Error('Unused'); },
+            async sendChild(job) {
+                if (job.kind !== 'dataRole') throw new Error('Expected dataRole');
+                const m = job.machineId;
+                const current = (activeByMachine.get(m) ?? 0) + 1;
+                activeByMachine.set(m, current);
+                maxPerMachine = Math.max(maxPerMachine, current);
+                activeTotal += 1;
+                maxTotal = Math.max(maxTotal, activeTotal);
+                await new Promise<void>(resolve => setTimeout(resolve, 25));
+                activeTotal -= 1;
+                activeByMachine.set(m, (activeByMachine.get(m) ?? 1) - 1);
+                return { ok: true };
+            } });
+        const prepared = await owner.prepare({
+            ...request,
+            input: { ...request.input, set: [roUse, rwUse] },
+            content: { ...request.content, bindings: [roUse, rwUse] },
+            runtimeInstallations: [instA, instB],
+        });
+        await prepared.complete(grants);
+        expect(maxTotal).toBe(2);
+        expect(maxPerMachine).toBe(1);
+    });
 });

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -84,6 +85,7 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
             .map(binding => ({ binding, installations: runtimeInstallations }));
         return { operationalDestinations, dispose() {}, async complete(grants) {
             if (!selected.length || !link?.activeDeploymentId) return;
+            const byMachine = new Map<string, Array<{ installation: (typeof runtimeInstallations)[number]; job: RoleJob }>>();
             for (const use of selected) for (const installation of runtimeInstallations) {
                 const ref = parseSavedSecretRefV1(use.source.ref);
                 if (ref.kind !== 'shared_resource') return refuse('secret_missing');
@@ -95,14 +97,22 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
                 const job = DeploymentDataRoleChildRpcV1Schema.parse({ v: 1, kind: 'dataRole', actionId: 'deployments.bindings.set',
                     input, targetLinkId: link.id, deploymentId: link.activeDeploymentId, service: use.service, use, grant,
                     machineId: installation.machineId, installationId: installation.installationId });
-                const result = installation.machineId === host.machineId
-                    ? await executeChild(job, context, { ...environment, content,
-                        targetLinks: environment.targetLinks.map(targetLink => ({ targetLink })) })
-                    : await host.sendChild(job, context);
-                const failure = ActionExecuteFailureSchema.safeParse(result);
-                if (failure.success) return refuse(failure.data.errorCode, failure.data);
-                if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true) return refuse('invalid_action_transport_output');
+                const group = byMachine.get(installation.machineId) ?? [];
+                group.push({ installation, job });
+                byMachine.set(installation.machineId, group);
             }
+            const preparedEnvironment = { ...environment, content,
+                targetLinks: environment.targetLinks.map(targetLink => ({ targetLink })) };
+            await mapWithConcurrency([...byMachine.values()], 4, async group => {
+                for (const { installation, job } of group) {
+                    const result = installation.machineId === host.machineId
+                        ? await executeChild(job, context, preparedEnvironment)
+                        : await host.sendChild(job, context);
+                    const failure = ActionExecuteFailureSchema.safeParse(result);
+                    if (failure.success) return refuse(failure.data.errorCode, failure.data);
+                    if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true) return refuse('invalid_action_transport_output');
+                }
+            }, { signal: context.signal });
         } };
     };
     return { prepare, executeChild };

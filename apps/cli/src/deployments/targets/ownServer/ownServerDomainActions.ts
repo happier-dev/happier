@@ -156,7 +156,7 @@ async function discoverOwnServerDomainPlacement(request: Readonly<{
         if (parsed.data.machineId !== destination.machineId || parsed.data.installationId !== destination.installationId)
             return { ok: false as const, failure: failure('target_mismatch') };
         return { ok: true as const, data: parsed.data };
-    });
+    }, { signal: context.signal });
     const machines: DeploymentDomainTopologyV1['machines'] = [];
     for (const entry of discovered) {
         if (!entry.ok) return entry.failure;
@@ -229,23 +229,34 @@ export async function prepareOwnServerMembershipDomainReviewedChildren(
     input: DomainMembershipInput, context: ActionExecutorContext,
     host: DomainDiscoveryHost & Readonly<{ serverId: string; storage: NonNullable<ActionExecutorDeps['deploymentAction']>;
         open(id: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null> }>,
+    preparedEnvironment?: DeploymentEnvironmentDetailV1,
 ): Promise<HostReviewedChildrenDomainPreparationV1> {
-    const environment = await host.readEnvironment({ environmentId: input.environmentId, context });
+    const environment = preparedEnvironment ?? await host.readEnvironment({ environmentId: input.environmentId, context });
     const link = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)?.targetLink;
     if (!link) return failure('target_mismatch');
     if (link.targetKind !== 'ownServer' || !input.machines && !link.members.some(member => member.state === 'joining')) return null;
     const membershipMachines = selectDomainMembershipMachines(link.members, input.machines);
     if (!membershipMachines.length) return null;
     const lineage = getDeploymentTargetLinkLineageV1(link, environment.targetLinks.map(item => item.targetLink));
-    const children: HostReviewedChildrenPlanV1['children'][number][] = [];
+    const domains: DeploymentDomainHeaderV1[] = [];
     for await (const domain of readEnvironmentDomainsForHost(input.environmentId, context, host)) {
         if (domain.provider || !lineage.has(domain.targetLinkId)) continue;
-        const plan = await prepareOwnServerDomainReviewedChildren({ actionId: 'deployments.domains.add', context,
-            input: { serverId: host.serverId, environmentId: input.environmentId, domainId: domain.id,
-                targetLinkId: link.id, expectedDomainRevision: domain.revision, expectedTargetLinkRevision: link.revision,
-                expectedRevision: environment.environment.revision, requestKey: input.requestKey,
-                contentArtifactId: domain.contentArtifactId, contentHeaderVersion: domain.contentHeaderVersion,
-                contentBodyVersion: domain.contentBodyVersion } }, host);
+        domains.push(domain);
+    }
+    const plans = await mapWithConcurrency(domains, 4, async domain => {
+        const childInput = { serverId: host.serverId, environmentId: input.environmentId, domainId: domain.id,
+            targetLinkId: link.id, expectedDomainRevision: domain.revision, expectedTargetLinkRevision: link.revision,
+            expectedRevision: environment.environment.revision, requestKey: input.requestKey,
+            contentArtifactId: domain.contentArtifactId, contentHeaderVersion: domain.contentHeaderVersion,
+            contentBodyVersion: domain.contentBodyVersion };
+        return await prepareOwnServerDomainReviewedChildren({ actionId: 'deployments.domains.add', context,
+            input: childInput }, host, {
+            input: DeploymentActionInputSchemasV1['deployments.domains.add'].parse(childInput),
+            environment, domain,
+        });
+    }, { signal: context.signal });
+    const children: HostReviewedChildrenPlanV1['children'][number][] = [];
+    for (const plan of plans) {
         if (plan && 'errorCode' in plan) return plan;
         if (plan) children.push(...plan.children);
     }
@@ -261,25 +272,62 @@ export async function prepareOwnServerTeardownDomainReviewedChildren(
         open(id: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null> }>,
 ): Promise<HostReviewedChildrenDomainPreparationV1> {
     const input = request.input;
+    let environment: DeploymentEnvironmentDetailV1 | undefined;
     if (input.machines) {
-        const environment = await host.readEnvironment({ environmentId: input.environmentId, context: request.context });
+        environment = await host.readEnvironment({ environmentId: input.environmentId, context: request.context });
         const link = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)?.targetLink;
         if (!link) return failure('target_mismatch');
         if (selectDomainMembershipMachines(link.members, input.machines).length) {
-            return prepareOwnServerMembershipDomainReviewedChildren(input, request.context, host);
+            return prepareOwnServerMembershipDomainReviewedChildren(input, request.context, host, environment);
         }
     }
-    const children: HostReviewedChildrenPlanV1['children'][number][] = [];
     const scope = selectDeploymentTeardownDomainScopeV1(input);
+    const domains: DeploymentDomainHeaderV1[] = [];
     for await (const domain of readEnvironmentDomainsForHost(input.environmentId, request.context, host)) {
         if (scope.targetLinkId !== undefined && domain.targetLinkId !== scope.targetLinkId) continue;
+        domains.push(domain);
+    }
+    if (!domains.length) return null;
+    const isContributed = (domain: DeploymentDomainHeaderV1) => Boolean(domain.provider && !domain.providerPlacement?.workload);
+    const firstUnsupportedIndex = !host.prepareProviderDomain ? domains.findIndex(isContributed) : -1;
+    const firstOwnServerIndex = domains.findIndex(domain => !isContributed(domain));
+    if (firstUnsupportedIndex !== -1 && (firstOwnServerIndex === -1 || firstUnsupportedIndex < firstOwnServerIndex)) {
+        return failure('unsupported_action');
+    }
+    if (firstOwnServerIndex !== -1 && !environment) {
+        environment = await host.readEnvironment({ environmentId: input.environmentId, context: request.context });
+    }
+    const selectedEnvironments = new Map<string, Promise<DeploymentEnvironmentDetailV1>>();
+    const teardownHost = {
+        ...host,
+        readEnvironment: (args: Parameters<DomainDiscoveryHost['readEnvironment']>[0]) => {
+            const key = args.targetLinkId ?? '';
+            if (key === '' && environment) return Promise.resolve(environment);
+            if (key !== '' && environment?.targetLinks.some(item => item.targetLink.id === key)) {
+                return Promise.resolve(environment);
+            }
+            const cached = selectedEnvironments.get(key);
+            if (cached) return cached;
+            const pending = host.readEnvironment(args);
+            selectedEnvironments.set(key, pending);
+            return pending;
+        },
+    };
+    const plans = await mapWithConcurrency(domains, 4, async domain => {
         const removal = { ...request, actionId: 'deployments.domains.remove' as const,
             input: { serverId: input.serverId, environmentId: input.environmentId, domainId: domain.id,
                 expectedDomainRevision: domain.revision, expectedRevision: input.expectedRevision, requestKey: input.requestKey } };
-        const contributed = domain.provider && !domain.providerPlacement?.workload;
-        if (contributed && !host.prepareProviderDomain) return failure('unsupported_action');
-        const plan = contributed ? await host.prepareProviderDomain!(removal)
-            : await prepareOwnServerDomainReviewedChildren(removal, host);
+        if (isContributed(domain)) {
+            if (!host.prepareProviderDomain) return failure('unsupported_action');
+            return await host.prepareProviderDomain(removal);
+        }
+        return await prepareOwnServerDomainReviewedChildren(removal, teardownHost, {
+            input: DeploymentActionInputSchemasV1['deployments.domains.remove'].parse(removal.input),
+            environment: environment!, domain,
+        });
+    }, { signal: request.context.signal });
+    const children: HostReviewedChildrenPlanV1['children'][number][] = [];
+    for (const plan of plans) {
         if (isActionExecuteFailure(plan)) return plan;
         // Keeps the pre-existing uncoded failure when a provider settles instead of planning.
         if (plan && !('children' in plan)) throw new TypeError('Provider Domain removal returned no child plan');
@@ -328,8 +376,18 @@ export async function prepareOwnServerDomainReviewedChildren(
         if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
         content = opened.content;
     }
-    const readEnvironment = (targetLinkId: string) => observed?.environment
-        ?? host.readEnvironment({ environmentId: input.environmentId, targetLinkId, targetLinkScope: 'selected', context: request.context });
+    const environmentsByTargetLink = new Map<string, Promise<DeploymentEnvironmentDetailV1>>();
+    const readEnvironment = (targetLinkId: string): Promise<DeploymentEnvironmentDetailV1> => {
+        if (observed?.environment.targetLinks.some(item => item.targetLink.id === targetLinkId)) {
+            return Promise.resolve(observed.environment);
+        }
+        const cached = environmentsByTargetLink.get(targetLinkId);
+        if (cached) return cached;
+        const pending = host.readEnvironment({ environmentId: input.environmentId, targetLinkId,
+            targetLinkScope: 'selected', context: request.context });
+        environmentsByTargetLink.set(targetLinkId, pending);
+        return pending;
+    };
     const environment = add ? await readEnvironment(add.targetLinkId) : undefined;
     if (add && !environment?.targetLinks.some(item => item.targetLink.id === add.targetLinkId)) return failure('target_mismatch');
     const resolved = resolveDomainIngress(content, environment?.content.ingress, add !== undefined);
@@ -381,7 +439,7 @@ export async function prepareOwnServerDomainReviewedChildren(
     const role = isDeploymentDomainAddActionIdV1(actionId) ? 'configure' : 'disable';
     const tunnelOwnership = role === 'disable' && prepared && domain
         ? resolveCloudflareDomainTunnelOwnership(content,
-            (await readEnvironment(domain.targetLinkId)).content.cloudflareTunnels)
+            (observed?.environment ?? await readEnvironment(domain.targetLinkId)).content.cloudflareTunnels)
         : undefined;
     return { ...(approvalPreview ? { approvalPreview } : {}), children: [{ action: { pluginId: credentialRef.service.pluginId, localId: `cloudflare-named/${role}` }, role,
         scopeInput: { credentialRef, accountId, zoneId,
@@ -540,7 +598,7 @@ export function createOwnServerDomainActions(host: Readonly<{
             observation: { v: 1, state: 'active', hostname, dns: [] } });
     }
     const execute = async (actionId: Parameters<Execute>[0], raw: Parameters<Execute>[1], context: ActionExecutorContext,
-        admitted?: Readonly<{ domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1 }>,
+        admitted?: Readonly<{ domain?: DeploymentDomainHeaderV1; content?: DeploymentDomainContentV1; environment?: DeploymentEnvironmentDetailV1 }>,
         reconcileTunnelConnectorsOnly?: true):
         Promise<Awaited<ReturnType<Execute>>> => {
         if (!isDeploymentDomainChildActionIdV1(actionId)) return failure('unsupported_action');
@@ -558,7 +616,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                 if (isDeploymentDomainAddActionIdV1(actionId)) {
                     if (!context.externalActionExecutionAuthorization || !context.originalActionEnvelope) return failure('action_forbidden');
                     const original = DeploymentActionInputSchemasV1[actionId].parse(input);
-                    const environment = await host.readEnvironment({ environmentId: input.environmentId,
+                    const environment = admitted?.environment ?? await host.readEnvironment({ environmentId: input.environmentId,
                         targetLinkId: original.targetLinkId, targetLinkScope: 'selected', context });
                     const link = environment.targetLinks.find(item => item.targetLink.id === original.targetLinkId)?.targetLink;
                     if (!link) return failure('target_mismatch');
@@ -597,6 +655,9 @@ export function createOwnServerDomainActions(host: Readonly<{
                         content = withDeploymentDomainHealthCheckDefaultV1(original.content);
                         const { content: _authored, ...metadata } = original;
                         preparedInput = { ...metadata, ...await host.createContent(content, environment.environment.owner, context) };
+                    } else if (admitted?.content) {
+                        content = admitted.content;
+                        preparedInput = original;
                     } else {
                         const opened = readDeploymentDomainArtifactV1(original, await host.open(original.contentArtifactId, context,
                             original.membershipDeploymentId ? DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 : undefined));
@@ -634,7 +695,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                     }
                 }
                 let domain: DeploymentDomainHeaderV1;
-                if (admitted) domain = admitted.domain;
+                if (admitted?.domain) domain = admitted.domain;
                 else {
                     const accepted = actionId === 'deployments.domains.verify'
                         ? await host.storage('deployments.domains.get', {
@@ -691,7 +752,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                 }
                 const tunnelOwnership = isDeploymentDomainRemoveActionIdV1(actionId) && privateContent?.cloudflarePreparation
                     ? resolveCloudflareDomainTunnelOwnership(privateContent,
-                        (await host.readEnvironment({ environmentId: input.environmentId, context })).content.cloudflareTunnels)
+                        (admitted?.environment ?? await host.readEnvironment({ environmentId: input.environmentId, context })).content.cloudflareTunnels)
                     : undefined;
                 // Retire a changed route before replacing the same exact native id.
                 // Both effects spend the captured admission, not another Action.
@@ -750,7 +811,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                             waveResults[index] = entry;
                             if (!entry.ok) return;
                         }
-                    });
+                    }, { signal: context.signal });
                     for (const entry of waveResults) {
                         if (!entry) continue;
                         if (!entry.ok) return entry.failure;
@@ -825,6 +886,7 @@ export function createOwnServerDomainActions(host: Readonly<{
         for await (const domain of readEnvironmentDomainsForHost(input.environmentId, context, host)) {
             if (domain.provider || !lineage.has(domain.targetLinkId)) continue;
             context.signal?.throwIfAborted();
+            let openedContent: DeploymentDomainContentV1 | undefined;
             if (input.reconcileTunnelConnectorsOnly) {
                 if (domain.provider || domain.state === 'removing') continue;
                 const opened = readDeploymentDomainArtifactV1(domain, await host.open(
@@ -834,6 +896,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                 if (!prepared?.connectors?.length || opened.content.target.kind === 'telemetry') continue;
                 if (domain.state === 'active'
                     && (prepared.connectorsPerMachine ?? DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE) === count) continue;
+                openedContent = opened.content;
             }
             const result = await execute('deployments.domains.add', { serverId: host.serverId,
                 environmentId: input.environmentId, domainId: domain.id, expectedDomainRevision: domain.revision,
@@ -841,7 +904,8 @@ export function createOwnServerDomainActions(host: Readonly<{
                 contentArtifactId: domain.contentArtifactId, contentHeaderVersion: domain.contentHeaderVersion,
                 contentBodyVersion: domain.contentBodyVersion,
                 requestKey: createHash('sha256').update(JSON.stringify([input.requestKey, domain.id])).digest('hex'),
-                membershipDeploymentId: input.deploymentId, membershipMachines }, context, undefined, input.reconcileTunnelConnectorsOnly);
+                membershipDeploymentId: input.deploymentId, membershipMachines }, context,
+                { environment, ...(openedContent ? { content: openedContent } : {}) }, input.reconcileTunnelConnectorsOnly);
             if (isActionExecuteFailure(result)) return result;
             const settled = DeploymentActionOutputSchemasV1['deployments.domains.add'].safeParse(result);
             if (!settled.success) return deploymentOutputValidationFailure('deployments.domains.add', undefined, settled.error);
@@ -857,8 +921,9 @@ export function createOwnServerDomainActions(host: Readonly<{
             & Partial<Pick<DeploymentTeardownInputV1, 'targetLinkId' | 'machines' | 'removeEnvironment'>> & Readonly<{ deploymentId?: string }>,
             context: ActionExecutorContext): Promise<ActionExecuteFailure | null> {
             const { environmentId, expectedRevision, requestKey } = input;
+            let environment: DeploymentEnvironmentDetailV1 | undefined;
             if (input.machines && input.targetLinkId && input.deploymentId) {
-                const environment = await host.readEnvironment({ environmentId, context });
+                environment = await host.readEnvironment({ environmentId, context });
                 const link = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)?.targetLink;
                 if (!link) return failure('target_mismatch');
                 const membershipMachines = selectDomainMembershipMachines(link.members, input.machines);
@@ -876,11 +941,17 @@ export function createOwnServerDomainActions(host: Readonly<{
                     if (!opened.ok) result = failure(opened.error, undefined, opened.failureCause);
                     else {
                         hostname = opened.content.hostname ?? undefined;
-                        result = domain.provider && !domain.providerPlacement?.workload ? host.retireProviderDomain
-                            ? await host.retireProviderDomain({ domain, content: opened.content, context }) : failure('unsupported_action')
-                            : await execute('deployments.domains.remove', { serverId: host.serverId,
-                            environmentId, domainId: domain.id, expectedDomainRevision: domain.revision, expectedRevision, requestKey }, context,
-                            { domain, content: opened.content });
+                        if (domain.provider && !domain.providerPlacement?.workload) {
+                            result = host.retireProviderDomain
+                                ? await host.retireProviderDomain({ domain, content: opened.content, context }) : failure('unsupported_action');
+                        } else {
+                            if (opened.content.cloudflarePreparation && !environment) {
+                                environment = await host.readEnvironment({ environmentId, context });
+                            }
+                            result = await execute('deployments.domains.remove', { serverId: host.serverId,
+                                environmentId, domainId: domain.id, expectedDomainRevision: domain.revision, expectedRevision, requestKey }, context,
+                                { domain, content: opened.content, ...(environment ? { environment } : {}) });
+                        }
                     }
                 } catch (error) {
                     result = projectDeploymentFailure(context.signal?.aborted ? 'cancelled' : 'native_route_unavailable', error,

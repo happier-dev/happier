@@ -21,6 +21,11 @@ import { privateServiceForwardAcquisitionError } from '../../deploymentFailure';
 type ResolveInput = Parameters<NonNullable<OwnServerDeploymentRuntimeAcquisition['secrets']['resolveNonSecret']>>[0];
 const unavailable = (): never => { throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: 'reference_unavailable', error: 'reference_unavailable' }), { failureCause: projectActionFailureCauseV1({ code: 'service_export_unavailable' }, 'deployment.reference.resolve') }); };
 
+export type PrivateServiceReferenceResolutionMemo = Readonly<{
+    machines: WeakMap<object, Map<string, Promise<Awaited<ReturnType<typeof ApiClient.getRequesterMachine>>>>>;
+    remoteServiceRows: WeakMap<object, Map<string, Promise<readonly MachineServiceRowV1[]>>>;
+}>;
+
 /** Resolves only declared service exports, from the retained service owner and
  * P21's current network observations. A scalar endpoint is never a private fact. */
 export type PrivateServiceReferenceHostInput = Readonly<{
@@ -36,6 +41,8 @@ export type PrivateServiceReferenceHostInput = Readonly<{
     targetMachineId?: string;
     /** Cold recovery restores the transport already embedded in the consumer. */
     retainedRoute?: 'iroh' | 'local';
+    /** Call-scoped memoization for batch recovery across multiple exports. */
+    memo?: PrivateServiceReferenceResolutionMemo;
 }>;
 
 export type PrivateServiceExportAdmissionForHost =
@@ -110,10 +117,41 @@ async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceRef
     const link = environment.targetLinks.find(item => item.targetLink.id === environment.environment.runtimeTargetLinkId)?.targetLink;
     if (!link) return unavailable();
     const authorization = input.context.externalActionExecutionAuthorization;
-    const api = authorization ? undefined : await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => ApiClient.create(host.credentials));
-    const readMachine = (machineId: string) => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => authorization
-        ? ApiClient.getRequesterMachine(machineId, { authorization, signal, effectActionId: input.actionId })
-        : api!.getMachine(machineId, { signal }));
+    const principal: object = authorization ?? host.credentials;
+    const principalScope = authorization
+        ? JSON.stringify([
+            host.serverId,
+            source.environmentId,
+            authorization.binding.accountId,
+            authorization.binding.custodianAccountId,
+            authorization.binding.requestId,
+            authorization.binding.environmentId ?? null,
+            authorization.token,
+        ])
+        : JSON.stringify([host.serverId, source.environmentId]);
+    const getMemoMap = <V>(store: WeakMap<object, Map<string, V>> | undefined): Map<string, V> | undefined => {
+        if (!store) return undefined;
+        let map = store.get(principal);
+        if (!map) {
+            map = new Map<string, V>();
+            store.set(principal, map);
+        }
+        return map;
+    };
+    const machineMemo = getMemoMap(input.memo?.machines);
+    const remoteRowsMemo = getMemoMap(input.memo?.remoteServiceRows);
+    let apiPromise: Promise<ApiClient> | undefined;
+    const getApi = () => apiPromise ??= runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => ApiClient.create(host.credentials));
+    const readMachine = (machineId: string) => {
+        const key = `${principalScope}\0${input.actionId}\0${machineId}`;
+        const cached = machineMemo?.get(key);
+        if (cached) return cached;
+        const pending = runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => authorization
+            ? ApiClient.getRequesterMachine(machineId, { authorization, signal, effectActionId: input.actionId })
+            : (await getApi()).getMachine(machineId, { signal }));
+        machineMemo?.set(key, pending);
+        return pending;
+    };
     const consumer = readMachine(host.machineId);
     const selectedMembers = link.members.filter(member => member.state === 'active'
         && (!input.targetMachineId || member.machineId === input.targetMachineId));
@@ -134,15 +172,25 @@ async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceRef
             // fall back to daemon Account authority for an external invocation.
             const credentials = authorization ? readRequesterAccountActionContext(authorization)?.credentials : host.credentials;
             if (!credentials) return unavailable();
-            const reply = readMachineActionRpcResult(await callExactMachineRpc({ credentials,
-                serverUrl: host.serverHttpBaseUrl, machineId: member.machineId, method: RPC_METHODS.MACHINES_SERVICE_LIST,
-                request: { serverId: input.homeServerIdentityId, machineId: member.machineId, environmentId: source.environmentId }, signal, requireCurrentMachine: true,
-                ...(authorization ? { externalAction: { context: input.context, effectActionId: RPC_METHODS.MACHINES_SERVICE_LIST,
-                    installationId: input.installationId, privateKey: input.privateKey } } : {}) }));
-            const failure = readActionFailureEnvelope(reply);
-            if (failure) throw createActionExecuteFailureError(failure);
-            const result = MachineServicesListResultV1Schema.parse(reply);
-            rows = result.kind === 'snapshot' ? result.services : [];
+            const rowsKey = `${principalScope}\0${RPC_METHODS.MACHINES_SERVICE_LIST}\0${member.machineId}`;
+            const cachedRows = remoteRowsMemo?.get(rowsKey);
+            if (cachedRows) {
+                rows = await cachedRows;
+            } else {
+                const pendingRows = (async () => {
+                    const reply = readMachineActionRpcResult(await callExactMachineRpc({ credentials,
+                        serverUrl: host.serverHttpBaseUrl, machineId: member.machineId, method: RPC_METHODS.MACHINES_SERVICE_LIST,
+                        request: { serverId: input.homeServerIdentityId, machineId: member.machineId, environmentId: source.environmentId }, signal, requireCurrentMachine: true,
+                        ...(authorization ? { externalAction: { context: input.context, effectActionId: RPC_METHODS.MACHINES_SERVICE_LIST,
+                            installationId: input.installationId, privateKey: input.privateKey } } : {}) }));
+                    const failure = readActionFailureEnvelope(reply);
+                    if (failure) throw createActionExecuteFailureError(failure);
+                    const result = MachineServicesListResultV1Schema.parse(reply);
+                    return result.kind === 'snapshot' ? result.services : [];
+                })();
+                remoteRowsMemo?.set(rowsKey, pendingRows);
+                rows = await pendingRows;
+            }
         }
         return { member, networks, rows };
     }))]);

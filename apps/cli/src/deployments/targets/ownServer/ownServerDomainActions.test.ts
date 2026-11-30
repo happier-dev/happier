@@ -8,7 +8,7 @@ import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deploy
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentDomainTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { createOwnServerDomainActions, prepareOwnServerTeardownDomainReviewedChildren } from './ownServerDomainActions';
+import { createOwnServerDomainActions, prepareOwnServerMembershipDomainReviewedChildren, prepareOwnServerTeardownDomainReviewedChildren } from './ownServerDomainActions';
 import { createActionExecutor, createDeploymentApprovalScopeResolverV1, DeploymentActionInputSchemasV1, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
@@ -277,4 +277,300 @@ it('publishes only the maintenance toggle and returns a refused Domain body as a
         { domainId: readable.id, ok: true, state: 'active' },
         { domainId: refused.id, ok: false, errorCode: 'credential_scope_denied', failureCause: denial.failure.failureCause },
     ] } });
+});
+
+describe('ownServer domain fan-out cost contracts', () => {
+    function createCloudflareEnvironmentAndDomains(count: number) {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const link = detail.targetLinks[0]!.targetLink;
+        link.members = [
+            { machineId: detail.environment.controllerMachineId, installationId: 'inst-1', state: 'active' },
+            { machineId: 'machine-joining', installationId: 'inst-2', state: 'joining' },
+        ];
+        link.machines = link.members.map(m => m.machineId);
+        const environment = {
+            ...detail,
+            content: {
+                ...detail.content,
+                cloudflareTunnels: [{ tunnelId: 'tunnel-1', name: 'env-tunnel', accountId: 'cf-account-1' }],
+            },
+        };
+        const domains = Array.from({ length: count }, (_, idx) => DeploymentDomainHeaderV1Schema.parse({
+            v: 1, id: `domain-${idx + 1}`, environmentId: detail.environment.id,
+            targetLinkId: link.id, revision: 1, state: 'active',
+            contentArtifactId: `artifact-${idx + 1}`, contentHeaderVersion: 1, contentBodyVersion: 1,
+            createdByAccountId: detail.environment.createdByAccountId, createdAtMs: 1, updatedAtMs: 1,
+        }));
+        const contents = new Map(domains.map((d, idx) => {
+            const hostname = `app-${idx + 1}.example.test`;
+            return [d.contentArtifactId, DeploymentDomainContentV1Schema.parse({
+                hostname,
+                target: { service: 'web', containerPort: 3000 },
+                ingress: {
+                    provider: { kind: 'builtin', id: 'cloudflareNamed' },
+                    config: {
+                        hostname,
+                        controller: {
+                            accountId: 'cf-account-1',
+                            zoneId: 'cf-zone-1',
+                            tunnel: { kind: 'create', name: 'env-tunnel' },
+                            owned: [],
+                            dnsOwnership: [],
+                            connector: { imageRef: 'connector:1', version: '1' },
+                        },
+                    },
+                    credentialRefs: [{
+                        purpose: 'tunnel.manage',
+                        credentialRef: {
+                            kind: 'connectedAccount',
+                            account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'cf-acc' },
+                        },
+                    }],
+                },
+                cloudflarePreparation: {
+                    tunnelId: 'tunnel-1',
+                    owned: [{ hostname, expectedService: 'http://127.0.0.1:8080' }],
+                    dnsOwnership: [],
+                },
+            })];
+        }));
+        return { environment, link, domains, contents };
+    }
+
+    it('reads environment once and prepares membership domain children concurrently in deterministic order', async () => {
+        const { environment, link, domains, contents } = createCloudflareEnvironmentAndDomains(3);
+        let readEnvCalls = 0;
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const result = await prepareOwnServerMembershipDomainReviewedChildren({
+            environmentId: environment.environment.id, targetLinkId: link.id, requestKey: 'membership-req',
+        }, {}, {
+            serverId: environment.environment.serverId,
+            readEnvironment: async () => { readEnvCalls += 1; return environment; },
+            storage: async actionId => actionId === 'deployments.domains.list'
+                ? { ok: true, environmentId: environment.environment.id, revision: 1, domains, nextCursor: null }
+                : unexpected(),
+            open: async id => {
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await new Promise<void>(resolve => setTimeout(resolve, 25));
+                inFlight -= 1;
+                return {
+                    artifactId: id, header: { kind: 'deployment-domain.v1', title: id },
+                    revision: { headerVersion: 1, bodyVersion: 1 }, body: JSON.stringify(contents.get(id)),
+                };
+            },
+            dispatch: unexpected, readReceipt: unexpected, readInstallation: unexpected,
+        });
+        expect(readEnvCalls).toBe(1);
+        expect(maxInFlight).toBeGreaterThanOrEqual(2);
+        expect(result && 'children' in result ? result.children.map(c => (c.scopeInput as { owned: Array<{ hostname: string }> }).owned[0]?.hostname) : [])
+            .toEqual(['app-1.example.test', 'app-2.example.test', 'app-3.example.test']);
+    });
+
+    it('reads environment once, skips per-domain get, and prepares teardown domain children concurrently in order', async () => {
+        const { environment, link, domains, contents } = createCloudflareEnvironmentAndDomains(3);
+        let readEnvCalls = 0;
+        let getDomainCalls = 0;
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const result = await prepareOwnServerTeardownDomainReviewedChildren({
+            actionId: 'deployments.teardown', context: {},
+            input: {
+                serverId: environment.environment.serverId, environmentId: environment.environment.id,
+                targetLinkId: link.id, expectedRevision: 1, expectedTargetLinkRevision: 1,
+                requestKey: 'teardown-req', reason: 'manual',
+                contentArtifactId: 'receipt', contentHeaderVersion: 1, contentBodyVersion: 1,
+            },
+        }, {
+            serverId: environment.environment.serverId,
+            readEnvironment: async () => { readEnvCalls += 1; return environment; },
+            storage: async actionId => {
+                if (actionId === 'deployments.domains.list')
+                    return { ok: true, environmentId: environment.environment.id, revision: 1, domains, nextCursor: null };
+                if (actionId === 'deployments.domains.get') { getDomainCalls += 1; }
+                return unexpected();
+            },
+            open: async id => {
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await new Promise<void>(resolve => setTimeout(resolve, 25));
+                inFlight -= 1;
+                return {
+                    artifactId: id, header: { kind: 'deployment-domain.v1', title: id },
+                    revision: { headerVersion: 1, bodyVersion: 1 }, body: JSON.stringify(contents.get(id)),
+                };
+            },
+            dispatch: unexpected, readReceipt: unexpected, readInstallation: unexpected,
+        });
+        expect(readEnvCalls).toBe(1);
+        expect(getDomainCalls).toBe(0);
+        expect(maxInFlight).toBeGreaterThanOrEqual(2);
+        expect(result && 'children' in result ? result.children.map(c => (c.scopeInput as { owned: Array<{ hostname: string }> }).owned[0]?.hostname) : [])
+            .toEqual(['app-1.example.test', 'app-2.example.test', 'app-3.example.test']);
+    });
+
+    it('reuses loaded environment across multiple Cloudflare domains in retireEnvironment', async () => {
+        const { environment, link, domains, contents } = createCloudflareEnvironmentAndDomains(2);
+        const serverId = environment.environment.serverId;
+        const machineId = environment.environment.controllerMachineId;
+        let readEnvCalls = 0;
+        const domainsWithPlacement = domains.map(d => ({
+            ...d,
+            placements: [{
+                desired: false, listener: 'privateOrigin' as const, dockerEngineId: 'engine',
+                content: { contentArtifactId: d.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
+                placement: {
+                    serverId, accountId: environment.environment.createdByAccountId,
+                    environmentId: environment.environment.id, targetLinkId: link.id, domainId: d.id,
+                    machineId, installationId: 'inst-1', requestId: 'req-1',
+                    actionOperationId: 'op-1', nativeServer: 'privateOrigin',
+                },
+            }],
+        }));
+        const transition = vi.spyOn(axios, 'request').mockImplementation(async () => ({
+            status: 200,
+            data: { ok: true, environmentId: environment.environment.id, revision: 2, domain: { ...domainsWithPlacement[0]!, state: 'active', deletedAtMs: 2 } },
+        }));
+        try {
+            const actions = createOwnServerDomainActions({
+                serverId, machineId, serverHttpBaseUrl: 'https://home.test',
+                credentials: { token: 'fixture', encryption: null },
+                readEnvironment: async () => { readEnvCalls += 1; return environment; },
+                storage: async actionId => actionId === 'deployments.domains.list'
+                    ? { ok: true, environmentId: environment.environment.id, revision: 1, domains: domainsWithPlacement, nextCursor: null }
+                    : unexpected(),
+                open: async id => ({
+                    artifactId: id, header: { kind: 'deployment-domain.v1', title: id },
+                    revision: { headerVersion: 1, bodyVersion: 1 }, body: JSON.stringify(contents.get(id)),
+                }),
+                readReceipt: unexpected, readInstallation: unexpected, createContent: unexpected,
+                persistPreparedContent: unexpected, headers: async () => ({}),
+                async dispatch(job) {
+                    if (job.kind !== 'domain') return unexpected();
+                    const proof = { version: 1 as const, algorithm: 'ed25519' as const, signature: Buffer.alloc(64).toString('base64url') };
+                    return {
+                        capture: job.capture, state: 'removed' as const,
+                        removal: { kind: 'removed' as const, placement: job.capture.placement, routeIds: ['route-1'], proof },
+                        proof,
+                    };
+                },
+            });
+            const res = await actions.retireEnvironment({
+                environmentId: environment.environment.id, expectedRevision: 1, requestKey: 'retire-cf',
+            }, {
+                operationAcceptance: { operationId: 'op-1', accept() {} },
+                hostReviewedChild: {
+                    preparedChildren: domains.map(() => ({
+                        action: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare-named/disable' },
+                        role: 'disable',
+                        input: { tunnelId: 'tunnel-1' },
+                    })),
+                    invoke: async () => ({ ok: true as const, result: { kind: 'verified' } }),
+                },
+            });
+            expect(res).toBeNull();
+            expect(readEnvCalls).toBe(1);
+        } finally { transition.mockRestore(); }
+    });
+
+    it('fetches selected target link during teardown review for non-runtime-lineage unprepared domains without false target_mismatch', async () => {
+        const { environment, link } = createCloudflareEnvironmentAndDomains(1);
+        const nonRuntimeLink = {
+            ...link,
+            id: 'other-link',
+            revision: 2,
+            members: [{ machineId: environment.environment.controllerMachineId, installationId: 'inst-1', state: 'active' as const }],
+            machines: [environment.environment.controllerMachineId],
+        };
+        const environmentWithOtherLink = {
+            ...environment,
+            targetLinks: [...environment.targetLinks, { targetLink: nonRuntimeLink }],
+        };
+        const unpreparedDomain = DeploymentDomainHeaderV1Schema.parse({
+            v: 1, id: 'other-link-domain', environmentId: environment.environment.id,
+            targetLinkId: nonRuntimeLink.id, revision: 1, state: 'active',
+            contentArtifactId: 'other-artifact', contentHeaderVersion: 1, contentBodyVersion: 1,
+            createdByAccountId: environment.environment.createdByAccountId, createdAtMs: 1, updatedAtMs: 1,
+        });
+        const unpreparedContent = DeploymentDomainContentV1Schema.parse({
+            hostname: 'other.example.test',
+            target: { service: 'web', containerPort: 3000 },
+            ingress: {
+                provider: { kind: 'builtin', id: 'cloudflareNamed' },
+                config: {
+                    hostname: 'other.example.test',
+                    controller: {
+                        accountId: 'cf-account-1',
+                        zoneId: 'cf-zone-1',
+                        tunnel: { kind: 'create', name: 'env-tunnel' },
+                        owned: [],
+                        dnsOwnership: [],
+                        connector: { imageRef: 'connector:1', version: '1' },
+                    },
+                },
+                credentialRefs: [{
+                    purpose: 'tunnel.manage',
+                    credentialRef: {
+                        kind: 'connectedAccount',
+                        account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'cf-acc' },
+                    },
+                }],
+            },
+        });
+        const readRequests: Array<{ targetLinkId?: string; targetLinkScope?: string }> = [];
+        const result = await prepareOwnServerTeardownDomainReviewedChildren({
+            actionId: 'deployments.teardown', context: {},
+            input: {
+                serverId: environment.environment.serverId, environmentId: environment.environment.id,
+                targetLinkId: link.id, removeEnvironment: true,
+                expectedRevision: 1, expectedTargetLinkRevision: 1,
+                requestKey: 'teardown-non-runtime', reason: 'manual',
+                contentArtifactId: 'receipt', contentHeaderVersion: 1, contentBodyVersion: 1,
+            },
+        }, {
+            serverId: environment.environment.serverId,
+            readEnvironment: async args => {
+                readRequests.push({ targetLinkId: args.targetLinkId, targetLinkScope: args.targetLinkScope });
+                // Unscoped read only returns runtime lineage (without other-link); selected read returns other-link.
+                return args.targetLinkId === nonRuntimeLink.id ? environmentWithOtherLink : environment;
+            },
+            storage: async actionId => actionId === 'deployments.domains.list'
+                ? { ok: true, environmentId: environment.environment.id, revision: 1, domains: [unpreparedDomain], nextCursor: null }
+                : unexpected(),
+            open: async id => ({
+                artifactId: id, header: { kind: 'deployment-domain.v1', title: id },
+                revision: { headerVersion: 1, bodyVersion: 1 }, body: JSON.stringify(unpreparedContent),
+            }),
+            dispatch: async job => {
+                if (job.kind !== 'domainDiscover') return unexpected();
+                return {
+                    machineId: environment.environment.controllerMachineId,
+                    installationId: 'inst-1',
+                    dockerEngineId: 'engine',
+                    privateNetworks: [],
+                    replicas: [{ containerName: 'web-1', networkNames: ['net'] }],
+                    caddy: {
+                        status: 'ready', containerId: 'caddy', containerName: 'caddy',
+                        adminSocketPath: '/run/caddy.sock', networkNames: ['net'],
+                        servers: [{ serverId: 'privateOrigin', listen: [':8080'], tls: false, automaticHttpsDisabled: true,
+                            endpoints: [{ hostAddress: '127.0.0.1', hostPort: 8080, containerPort: 8080 }] }],
+                        containerOrigins: [{ serverId: 'privateOrigin', service: 'http://caddy:8080', networkName: 'net' }],
+                    },
+                };
+            },
+            readReceipt: unexpected, readInstallation: unexpected,
+        });
+        expect(readRequests).toEqual([
+            { targetLinkId: undefined, targetLinkScope: undefined },
+            { targetLinkId: 'other-link', targetLinkScope: 'selected' },
+        ]);
+        expect(result).toMatchObject({
+            children: [{
+                action: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare-named/disable' },
+                role: 'disable',
+                input: { tunnelName: 'env-tunnel', owned: [{ hostname: 'other.example.test' }] },
+            }],
+        });
+    });
 });

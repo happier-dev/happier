@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { DeploymentChildRpcV1Schema, type DeploymentChildRpcV1, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildDeploymentTeardownInputV1, DeploymentTeardownNothingDeployedInputV1Schema,
@@ -87,17 +88,16 @@ export function createOwnServerTeardownForHost(host: Host) {
             'Run teardown on the recorded controller or a native target Machine.', error,
             `controllerMachineId=${environment.environment.controllerMachineId}`); }
     };
-    const readVolumes = async (input: DeploymentTeardownRequestInputV1, context: ActionExecutorContext,
-        environment: DeploymentEnvironmentDetailV1, localOnly = false): Promise<ReviewedNativeVolume[] | ActionExecuteFailure> => {
-        const targetLinkId = input.targetLinkId ?? environment.environment.runtimeTargetLinkId;
-        const link = targetLinkId ? select(environment, targetLinkId, false) : null;
-        if (!link) return failure('target_mismatch');
-        if ('errorCode' in link) return link;
+    const readVolumeBuildHistory = async (environmentId: string,
+        link: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'],
+        environment: DeploymentEnvironmentDetailV1, context: ActionExecutorContext) => {
         const deployments = new Set<string>();
         const activatedVolumes = new Map<string, Map<string, string>>();
         let deployed = link.activeDeploymentId !== undefined;
-        for await (const receipt of host.readBuildHistory!({ environmentId: input.environmentId,
+        let firstReceipt: Awaited<ReturnType<Host['readReceipt']>> | undefined;
+        for await (const receipt of host.readBuildHistory!({ environmentId,
             targetLinkId: link.id, environment, context })) {
+            firstReceipt ??= receipt;
             if (receipt.deployment.operation === 'teardown') continue;
             deployed = true;
             deployments.add(receipt.deployment.id);
@@ -111,9 +111,20 @@ export function createOwnServerTeardownForHost(host: Host) {
                 activatedVolumes.set(key, names);
             }
         }
+        return { firstReceipt, deployments, activatedVolumes, deployed };
+    };
+    const readVolumes = async (input: DeploymentTeardownRequestInputV1, context: ActionExecutorContext,
+        environment: DeploymentEnvironmentDetailV1, localOnly = false,
+        preloadedHistory?: Awaited<ReturnType<typeof readVolumeBuildHistory>>): Promise<ReviewedNativeVolume[] | ActionExecuteFailure> => {
+        const targetLinkId = input.targetLinkId ?? environment.environment.runtimeTargetLinkId;
+        const link = targetLinkId ? select(environment, targetLinkId, false) : null;
+        if (!link) return failure('target_mismatch');
+        if ('errorCode' in link) return link;
+        const { deployments, activatedVolumes, deployed } = preloadedHistory
+            ?? await readVolumeBuildHistory(input.environmentId, link, environment, context);
         if (!deployed) return [];
-        const resources: ReviewedNativeVolume[] = [];
-        for (const member of selectMembers(input, link).filter(member => !localOnly || member.machineId === host.machineId)) {
+        const selectedMembers = selectMembers(input, link).filter(member => !localOnly || member.machineId === host.machineId);
+        const memberResults = await mapWithConcurrency(selectedMembers, 4, async member => {
             const names = activatedVolumes.get(JSON.stringify([member.machineId, member.installationId]));
             let memberVolumes: DeploymentTeardownResourceV1[];
             if (member.machineId !== host.machineId) {
@@ -123,7 +134,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                         environmentId: input.environmentId, targetLinkId: link.id, reason: input.reason },
                     expectedRevision: environment.environment.revision, expectedTargetLinkRevision: link.revision }), context);
                 const failed = ActionExecuteFailureSchema.safeParse(response);
-                if (failed.success) return failed.data;
+                if (failed.success) return { ok: false as const, failure: failed.data };
                 memberVolumes = DeploymentTeardownPreviewV1Schema.parse(response).volumes.map(volume => ({ id: volume.name,
                     kind: 'data', machineId: volume.machineId, ownership: 'owned', disposition: 'retain' }));
             } else {
@@ -138,10 +149,15 @@ export function createOwnServerTeardownForHost(host: Host) {
                     run: nativeRunner(runtime, context) }); }
                 finally { await runtime.release(); }
             }
-            for (const resource of memberVolumes) {
+            return { ok: true as const, resources: memberVolumes.map(resource => {
                 const displayName = names?.get(resource.id);
-                resources.push(displayName === undefined ? resource : { ...resource, displayName });
-            }
+                return displayName === undefined ? resource : { ...resource, displayName };
+            }) };
+        }, { signal: context.signal });
+        const resources: ReviewedNativeVolume[] = [];
+        for (const entry of memberResults) {
+            if (!entry.ok) return entry.failure;
+            resources.push(...entry.resources);
         }
         return resources;
     };
@@ -436,12 +452,22 @@ export function createOwnServerTeardownForHost(host: Host) {
                 let sourceIntent: DeploymentOwnServerContentV1['sourceIntent'] | undefined =
                     environment.content.definition.kind === 'stored' ? environment.content.definition : undefined;
                 let serving: Awaited<ReturnType<Host['readReceipt']>> | undefined;
+                const willReadVolumes = !prior && Boolean(volumesInput?.length || removeEnvironment === true);
+                let preloadedHistory: Awaited<ReturnType<typeof readVolumeBuildHistory>> | undefined;
                 if (!prior) {
-                    for await (const receipt of host.readBuildHistory!({ environmentId: input.environmentId,
-                        targetLinkId: link.id, environment, context })) {
-                        sourceIntent = receipt.content.sourceIntent;
-                        if (receipt.deployment.id === link.activeDeploymentId) serving = receipt;
-                        break;
+                    if (willReadVolumes) {
+                        preloadedHistory = await readVolumeBuildHistory(input.environmentId, link, environment, context);
+                        if (preloadedHistory.firstReceipt) {
+                            sourceIntent = preloadedHistory.firstReceipt.content.sourceIntent;
+                            if (preloadedHistory.firstReceipt.deployment.id === link.activeDeploymentId) serving = preloadedHistory.firstReceipt;
+                        }
+                    } else {
+                        for await (const receipt of host.readBuildHistory!({ environmentId: input.environmentId,
+                            targetLinkId: link.id, environment, context })) {
+                            sourceIntent = receipt.content.sourceIntent;
+                            if (receipt.deployment.id === link.activeDeploymentId) serving = receipt;
+                            break;
+                        }
                     }
                 }
                 if (!serving && link.activeDeploymentId) {
@@ -452,8 +478,8 @@ export function createOwnServerTeardownForHost(host: Host) {
                 }
                 const volumes: ReviewedNativeVolume[] | ActionExecuteFailure = prior
                     ? prior.content.teardown?.resources.filter(resource => resource.kind === 'data') ?? []
-                    : (volumesInput?.length || removeEnvironment === true) ? await readVolumes({ serverId: input.serverId, environmentId: input.environmentId,
-                        targetLinkId: link.id, reason: input.reason, ...(machines ? { machines } : {}) }, context, environment) : [];
+                    : willReadVolumes ? await readVolumes({ serverId: input.serverId, environmentId: input.environmentId,
+                        targetLinkId: link.id, reason: input.reason, ...(machines ? { machines } : {}) }, context, environment, false, preloadedHistory) : [];
                 if ('errorCode' in volumes) return volumes;
                 const selected = new Map(volumesInput?.map(volume => [volume.name, volume.disposition]));
                 if (volumesInput?.some(volume => !volumes.some(resource => resource.id === volume.name))) return failure('deployment_conflict');

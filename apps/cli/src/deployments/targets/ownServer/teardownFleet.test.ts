@@ -46,3 +46,79 @@ it.each([undefined, ['machine-b']])('prepares exactly the selected fleet members
     missingMember.teardown!.resources.pop();
     expect(await teardown.admit(environment, link.id, missingMember, prepared.input, {})).toMatchObject({ ok: false });
 });
+
+it('scans build history once and inspects fleet member volumes concurrently in deterministic order', async () => {
+    const environment = createDeploymentEnvironmentDetailV1();
+    const link = environment.targetLinks[0].targetLink;
+    link.activeDeploymentId = 'deploy-1';
+    link.members = [
+        { machineId: 'machine-a', installationId: 'installation-a', state: 'active' },
+        { machineId: 'machine-b', installationId: 'installation-b', state: 'active' },
+        { machineId: 'machine-c', installationId: 'installation-c', state: 'active' },
+    ];
+    link.machines = link.members.map(member => member.machineId);
+    const prior = createDeploymentReceiptDetailV1();
+    prior.deployment = { ...prior.deployment, id: 'deploy-1', targetLinkId: link.id };
+    let historyReads = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let candidate: DeploymentOwnServerContentV1 | undefined;
+    const teardown = createOwnServerTeardownForHost({ serverId: 'home', machineId: 'machine-a',
+        credentials: { token: 'test-token', encryption: null }, serverHttpBaseUrl: 'https://unused-home.test',
+        runtime: {
+            async acquire() { throw new Error('No deployment is admitted'); },
+            async acquireTeardown() { throw new Error('Preparation must not remove workloads'); },
+            async acquireTeardownReview() {
+                return {
+                    deploymentRoot: '/tmp',
+                    exec: { systemTools: { resolve: async () => ({ executable: 'docker' }) } },
+                    nativeIo: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
+                    async assertCurrent() {},
+                    async release() {},
+                } as never;
+            },
+        },
+        async readEnvironment() { return environment; },
+        async *readBuildHistory() { historyReads += 1; yield prior; },
+        async *readHistoryHeaders() { yield prior.deployment; },
+        async readReceipt() { return prior; },
+        async writeTransition() { throw new Error('Preparation cannot settle a receipt'); },
+        async findReceipt() { return null; },
+        async sendChild(job) {
+            if (job.kind !== 'prepare') throw new Error(`Unexpected child kind: ${job.kind}`);
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            await new Promise<void>(resolve => setTimeout(resolve, 25));
+            inFlight -= 1;
+            return {
+                ok: true,
+                kind: 'preview',
+                volumes: [{ name: `vol-${job.machineId}`, machineId: job.machineId }],
+            };
+        },
+        async createCandidate(_environment, content) {
+            candidate = DeploymentOwnServerContentV1Schema.parse(content);
+            return { contentArtifactId: 'fleet-teardown-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
+        },
+    });
+    const prepared = await teardown.prepare({
+        readWorkflowInvocation: async () => { throw new Error('No workflow'); },
+        input: {
+            serverId: 'home', environmentId: environment.environment.id,
+            targetLinkId: link.id, reason: 'manual', requestKey: 'fleet-volumes',
+            machines: ['machine-b', 'machine-c'],
+            volumes: [
+                { name: 'vol-machine-b', disposition: 'keep' },
+                { name: 'vol-machine-c', disposition: 'delete', confirmation: 'vol-machine-c' },
+            ],
+        },
+        context: {},
+    });
+    expect(prepared, JSON.stringify(prepared)).toHaveProperty('input');
+    expect(historyReads).toBe(1);
+    expect(maxInFlight).toBe(2);
+    expect(candidate?.teardown?.resources.filter(r => r.kind === 'data')).toEqual([
+        { id: 'vol-machine-b', kind: 'data', machineId: 'machine-b', ownership: 'owned', disposition: 'retain' },
+        { id: 'vol-machine-c', kind: 'data', machineId: 'machine-c', ownership: 'owned', disposition: 'remove' },
+    ]);
+});

@@ -3,7 +3,8 @@ import type { DeploymentReferenceAddressV1 } from '@happier-dev/protocol/deploym
 import type { NativeDockerEngineFacts } from '@happier-dev/cli-common/machineSetup';
 import type { ProjectNativeDockerPort } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { acquirePrivateServiceContainerBridge, readPrivateServiceContainerRelayHost } from './privateServiceContainerBridge';
-import { acquirePrivateServiceReferenceForwardForHost, resolvePrivateServiceExportAdmissionForHost, type PrivateServiceReferenceHostInput } from './privateServiceReference';
+import { acquirePrivateServiceReferenceForwardForHost, resolvePrivateServiceExportAdmissionForHost,
+    type PrivateServiceReferenceHostInput, type PrivateServiceReferenceResolutionMemo } from './privateServiceReference';
 import { privateServiceForwardAcquisitionError } from '../../deploymentFailure';
 import { projectDeploymentFailure } from '../../deploymentFailure';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -36,16 +37,30 @@ export async function restorePrivateServiceReferencesForHost(input: Omit<Private
     if (!addresses.length) return { close };
     const unavailable = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'reference_unavailable', error: 'Retained private service reference is unavailable; retry or redeploy' }); };
     try {
-        const environment = await input.readEnvironment({ environmentId: input.environmentId, context: input.context });
         const restored = new Map<string, ActionExecuteFailure | undefined>();
+        const unique: Array<{ key: string; address: DeploymentReferenceAddressV1;
+            route: Extract<NonNullable<DeploymentReferenceAddressV1['route']>, { kind: 'iroh' }> }> = [];
         for (const address of addresses) {
             const route = address.route;
             if (route?.kind !== 'iroh') continue;
             const key = JSON.stringify([address.source, address.address, route.containerNetworkId]);
             if (restored.has(key)) continue;
             restored.set(key, undefined);
-            const admission = await resolvePrivateServiceExportAdmissionForHost({ ...input, environment,
-                source: address.source, retainedRoute: route.kind, actionId: 'machines.services.list' });
+            unique.push({ key, address, route });
+        }
+        const environments = new Map<string, ReturnType<typeof input.readEnvironment>>();
+        const readEnvironment: typeof input.readEnvironment = request => {
+            const cached = environments.get(request.environmentId);
+            if (cached) return cached;
+            const pending = input.readEnvironment(request);
+            environments.set(request.environmentId, pending);
+            return pending;
+        };
+        const environment = await readEnvironment({ environmentId: input.environmentId, context: input.context });
+        const memo: PrivateServiceReferenceResolutionMemo = { machines: new WeakMap(), remoteServiceRows: new WeakMap() };
+        const settled = await Promise.allSettled(unique.map(async ({ key, address, route }) => {
+            const admission = await resolvePrivateServiceExportAdmissionForHost({ ...input, readEnvironment, environment,
+                source: address.source, retainedRoute: route.kind, actionId: 'machines.services.list', memo });
             if (admission.kind !== 'iroh' || !input.host.acquireServiceExportForward) return unavailable();
             const saved = new URL(address.address);
             const port = Number(saved.port);
@@ -73,7 +88,9 @@ export async function restorePrivateServiceReferencesForHost(input: Omit<Private
                     networkId, forward, route: { restoredHost: relayHost }, signal: input.signal });
                 resources.push(bridge);
             }
-        }
+        }));
+        const rejected = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+        if (rejected) throw rejected.reason;
         return { close };
     } catch (error) { await close(); throw error; }
 }
