@@ -50,6 +50,12 @@ export const NewSessionDraftComposerActions = React.memo(function NewSessionDraf
         fireAndForget(props.onDelete(), { tag: 'NewSessionDraftComposerActions.delete' });
     }, [props.onDelete]);
 
+    const deleteAction = (
+        <IconButton testID="new-session-draft-delete" variant="plain" iconName="trash" size={AGENT_INPUT_QUIET_ICON_SIZE_PX}
+            accessibilityLabel={t('sessionDrafts.delete.action')} tooltip={t('sessionDrafts.delete.action')} tooltipPlacement="top"
+            disabled={props.deleteDisabled} onPress={runDelete} />
+    );
+
     // Unwrapped, so they are the status row's own items: every icon in the row takes the row's one gap.
     if (icons) {
         return (
@@ -57,9 +63,7 @@ export const NewSessionDraftComposerActions = React.memo(function NewSessionDraf
                 <IconButton testID="new-session-draft-start-another" variant="plain" iconName="plus" size={AGENT_INPUT_QUIET_ICON_SIZE_PX}
                     accessibilityLabel={t('sessionDrafts.startAnother')} tooltip={t('sessionDrafts.startAnother')} tooltipPlacement="top"
                     onPress={props.onStartAnother} />
-                <IconButton testID="new-session-draft-delete" variant="plain" iconName="trash" size={AGENT_INPUT_QUIET_ICON_SIZE_PX}
-                    accessibilityLabel={t('sessionDrafts.delete.action')} tooltip={t('sessionDrafts.delete.action')} tooltipPlacement="top"
-                    disabled={props.deleteDisabled} onPress={runDelete} />
+                {deleteAction}
             </>
         );
     }
@@ -79,28 +83,7 @@ export const NewSessionDraftComposerActions = React.memo(function NewSessionDraf
                     {t('sessionDrafts.startAnother')}
                 </Text>
             </HappierPressable>
-            {/* Narrow, Delete keeps its place as the quiet trash icon (named by its accessible name), never an
-                overflow menu holding one item (owner 2026-11-10). */}
-            {compact ? (
-                <IconButton testID="new-session-draft-delete" variant="plain" iconName="trash" size={AGENT_INPUT_QUIET_ICON_SIZE_PX}
-                    accessibilityLabel={t('sessionDrafts.delete.action')} tooltip={t('sessionDrafts.delete.action')} tooltipPlacement="top"
-                    disabled={props.deleteDisabled} onPress={runDelete} />
-            ) : (
-                <HappierPressable
-                hitReach={ACTION_HIT_REACH}
-                    testID="new-session-draft-delete"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('sessionDrafts.delete.action')}
-                    disabled={props.deleteDisabled}
-                    onPress={runDelete}
-                    style={[styles.labeledAction, props.deleteDisabled && styles.disabled]}
-                >
-                    <Icon name="trash" size={ACTION_GLYPH_SIZE} color={theme.colors.text.tertiary} />
-                    <Text variant="body" style={styles.deleteLabel} numberOfLines={1}>
-                        {t('sessionDrafts.delete.action')}
-                    </Text>
-                </HappierPressable>
-            )}
+            {deleteAction}
         </View>
     );
 });
@@ -121,11 +104,5 @@ const styles = StyleSheet.create((theme) => ({
     },
     secondaryLabel: {
         color: theme.colors.text.secondary,
-    },
-    deleteLabel: {
-        color: theme.colors.text.tertiary,
-    },
-    disabled: {
-        opacity: 0.4,
     },
 }));

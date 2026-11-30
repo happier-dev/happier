@@ -56,7 +56,7 @@ describe('NewSessionDraftComposerActions', () => {
     });
     afterEach(() => standardCleanup());
 
-    it('keeps both actions directly reachable on wide layouts with 44-point targets', async () => {
+    it('keeps Start another labelled and Delete a named icon on wide layouts', async () => {
         const onStartAnother = vi.fn();
         const onDelete = vi.fn(async () => undefined);
         const screen = await renderScreen(
@@ -71,7 +71,9 @@ describe('NewSessionDraftComposerActions', () => {
         const deleteAction = screen.findByTestId('new-session-draft-delete');
         if (!startAnother || !deleteAction) throw new Error('Expected both wide draft actions');
         expect(flattenStyle(startAnother.props.style).minHeight).toBe(NEW_SESSION_DRAFT_COMPOSER_ACTION_SIZE);
-        expect(flattenStyle(deleteAction.props.style).minHeight).toBe(NEW_SESSION_DRAFT_COMPOSER_ACTION_SIZE);
+        expect(deleteAction.props.accessibilityLabel).toBe('sessionDrafts.delete.action');
+        expect(screen.getTextContent()).toContain('sessionDrafts.startAnother');
+        expect(screen.getTextContent()).not.toContain('sessionDrafts.delete.action');
         await pressTestInstanceAsync(startAnother);
         await pressTestInstanceAsync(deleteAction);
         expect(onStartAnother).toHaveBeenCalledOnce();
