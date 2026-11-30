@@ -3936,6 +3936,29 @@ describe('render scope', () => {
       expect(headerEnd() - before).toBe(124 + 12);
     } finally { view.unmount(); }
   });
+  it('keeps the figures of a table row without its own control under their titles beside rows that have one', () => {
+    // Database Activity (cut 68, 1440): only active sessions carry "Cancel activity"; the idle-in-a-transaction
+    // holder and an idle session ran their cells into the control's slot, so "2:38" stood under "Waiting on".
+    const { peek: _peek, ...rowWithoutPeek } = anatomy;
+    const view = mount({
+      presentation: 'table', detail: 'none',
+      anatomy: { ...rowWithoutPeek, fields: [{ key: 'age', title: 'Age', render: (entry) => entry.age, minWidth: 64, priority: 1, align: 'end' }] },
+      useRowActions: (entry) => entry.id === 'a' ? { accessory: <Text testID={`cancel:${entry.id}`}>Cancel activity</Text> } : {},
+    });
+    try {
+      view.measure(1200);
+      const row = view.query('row:a:cell')!;
+      let cell: HTMLElement | null = view.query('cancel:a')!;
+      while (cell !== null && cell !== row && Reflect.get(cell, '__reactLayoutHandler') === undefined) cell = cell.parentElement;
+      const layout = cell === null || cell === row ? undefined
+        : Reflect.get(cell, '__reactLayoutHandler') as ((event: HappierLayoutChangeEvent) => void);
+      act(() => layout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 124, height: 28 } } }));
+      // The row without a control holds the same slot after its cells, so its figures end where the others' do.
+      const holdsSlot = [...view.query('row:b:cell')!.querySelectorAll<HTMLElement>('*')]
+        .some((node) => getComputedStyle(node).minWidth === '124px');
+      expect(holdsSlot).toBe(true);
+    } finally { view.unmount(); }
+  });
   it('draws listColumn fields as aligned end columns on a wide page-section list, named once, and leaves them to the byline on a phone', () => {
     const bylineLayouts: Array<boolean | undefined> = [];
     const columnsAnatomy: CollectionAnatomy<Entry> = {

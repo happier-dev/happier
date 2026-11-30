@@ -103,7 +103,7 @@ import { HAPPIER_ITEM_DENSITY_ROW_HEIGHT, HAPPIER_ROW_CONTENT_POINTER_EVENTS, HA
 import { HappierRadioMark } from '../presentation/form/RadioMark.js';
 import { HAPPIER_DISCLOSURE_CHEVRON_METRICS, HappierDisclosureChevron } from '../presentation/collection/DisclosureChevron.js';
 import { ListCollectionControlContext, type ListCollectionControl } from './listCollectionControl.js';
-import { CollectionKeyCap, ListCollectionFilterOpenerContext, ListCollectionHeader, useListCollectionSearch, useListSelectionModeControl } from './listCollectionHeader.js';
+import { CollectionKeyCap, ListCollectionHeader, useListCollectionSearch, useListSelectionModeControl } from './listCollectionHeader.js';
 import type { CollectionFilter } from './CollectionConditionEditor.js';
 import { CollectionDrawsSelectionBarContext, ListDefaultSelectionBar, ListMultiSelectionProvider, useListMultiSelectionStoreSnapshot } from './ListMultiSelection.js';
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
@@ -901,6 +901,8 @@ type CollectionStage<Item> = Readonly<{
   useRowActions: ((item: Item) => CollectionRowActions) | undefined;
   /** A table row reports its own control's laid-out width, so the header keeps that slot after its last title. */
   reportAccessoryWidth: (width: number) => void;
+  /** The widest control a table row has laid out (0 until one does); every table row holds that slot after its cells. */
+  tableAccessorySlotPx: number;
   onColumnFocus: (key: string, focused: boolean) => void;
   tableRuleStartPx: number;
   /** The Collection's own test id, which a kept group's loading rows name themselves by (`<id>:skeleton-row`). */
@@ -2125,8 +2127,11 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   // A resting list (a phone, a narrow page) holds no empty cell: its rows run to the page's margin, and the
   // row's actions overlay its end (`HappierListItem`).
   const holdsNoCell = rowAccessory == null && listAction === null;
-  const accessory = holdsNoCell ? null : (
-    <View style={lineStyle} {...(geometry === 'table' && actions.accessory !== undefined
+  // A table row keeps the widest row control's slot whether or not it has a control of its own, so its figures stay
+  // under their titles (Database Activity: only an active session can be cancelled).
+  const tableSlot = geometry === 'table' && stage.tableAccessorySlotPx > 0 ? { minWidth: stage.tableAccessorySlotPx } : null;
+  const accessory = holdsNoCell ? (tableSlot === null ? null : <View aria-hidden style={[lineStyle, tableSlot]} />) : (
+    <View style={tableSlot === null ? lineStyle : [lineStyle, tableSlot]} {...(geometry === 'table' && actions.accessory !== undefined
       ? { onLayout: (event: HappierLayoutChangeEvent) => { stage.reportAccessoryWidth(event.nativeEvent.layout.width); } } : {})}>
       {listAction === null ? null : <View style={stage.directoryRow !== null
         // A directory's action: the accessory cell's end and the button's own hit padding make up the row's inset.
@@ -3089,6 +3094,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     directoryRow,
     useRowActions: props.useRowActions,
     reportAccessoryWidth,
+    tableAccessorySlotPx: measuredAccessoryWidth,
     onColumnFocus: updateFocusedColumn,
     tableRuleStartPx: TABLE.insetStart + tableGlyphWidth(anatomy) + treeLeadingWidth,
     useRowItem: props.useRowItem,
@@ -3097,7 +3103,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     dividedKeys,
     onPeekHeight,
     onPeekSettled,
-  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, railContentEdges, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
+  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, railContentEdges, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
 
   // ---- the List engine's Collection facts ----
   const authorMultiple: NonNullable<CollectionProps<Item>['selection']>['multiple'] = props.selection?.multiple
@@ -3751,7 +3757,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const toolbarHeader = header == null ? header : (
     <PageColumn maxWidthPx={pageColumnMaxWidthPx}>
       <CollectionToolbarCompactContext.Provider value={compactToolbar}>
-        <ListCollectionFilterOpenerContext.Provider value={search.filterOpenerRef}>
         <CollectionToolbarOverflowContext.Provider value={toolbarFit}>
         <CollectionToolbarStatusOutletContext.Provider value={statusOutlet}>
         <CollectionTitleLineLendContext.Provider value={titleLineLend}>
@@ -3772,7 +3777,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         </CollectionTitleLineLendContext.Provider>
         </CollectionToolbarStatusOutletContext.Provider>
         </CollectionToolbarOverflowContext.Provider>
-        </ListCollectionFilterOpenerContext.Provider>
       </CollectionToolbarCompactContext.Provider>
     </PageColumn>
   );
