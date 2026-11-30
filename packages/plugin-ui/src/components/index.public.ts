@@ -56,6 +56,7 @@ export {
   type CollectionProps, type CollectionLoadingRowsProps,
   type CollectionTableCell, type CollectionTableColumnResize,
 } from './Collection.js';
+export type { CollectionColumnsBinding } from './collectionColumnChoice.js';
 export {
   CaptureList, CaptureMoreButton, CaptureQueries, CaptureTimeMeta,
   type CaptureListDetail, type CapturePageMore,
@@ -1822,7 +1823,15 @@ export {
   type ThemePreviewPaint,
   type ThemeMiniatureForm,
 } from './ThemePalettePreview.js';
-export { CodeEditor, type CodeEditorProps, type CodeEditorHandle } from './CodeEditor.js';
+export {
+  CodeEditor,
+  type CodeEditorProps,
+  type CodeEditorHandle,
+  type CodeEditorSelectionRange,
+  type CodeEditorCompletionSource,
+  type CodeEditorCompletionPosition,
+  type CodeEditorCompletionItem,
+} from './CodeEditor.js';
 export * from './ShareGrantRow.js';
 export * from './shareGrantModels.js';
 export * from './shareSelectionListTypes.js';

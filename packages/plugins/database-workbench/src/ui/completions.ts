@@ -1,4 +1,4 @@
-import type { CodeEditorCompletionSource } from '@happier-dev/plugin-ui/presentation';
+import type { CodeEditorCompletionSource } from '@happier-dev/plugin-ui/components';
 
 export type DatabaseCompletionMetadata = Readonly<{
     schemas?: readonly Readonly<{ name: string }>[];

@@ -9,7 +9,7 @@ import type {
 import type { WorkbenchInstance } from './workbench.js';
 import type { WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation } from './models.js';
 import { projectWorkbenchStatus, useResource, useTargetCatalogue } from './resourceHooks.js';
-import type { CodeEditorProps, CodeEditorSelectionRange } from '@happier-dev/plugin-ui/presentation';
+import type { CodeEditorProps, CodeEditorSelectionRange } from '@happier-dev/plugin-ui/components';
 import { useHostDatabaseWorkbench, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';

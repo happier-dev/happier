@@ -960,6 +960,13 @@ presentation host supplies the editor. Where only the text field fallback is
 available, basic editing still works. If you use `onSelection`, its ranges are
 ordered, zero-based UTF-16 offsets and a collapsed range is a caret.
 
+Import `CodeEditorSelectionRange` and `CodeEditorCompletionSource` from that
+same entry point. To offer domain-specific suggestions, pass a `completionSource`
+with optional `triggerCharacters` and `complete(position, signal)`. Honor the
+signal when the editor retires a request. Completion positions use one-based
+lines and zero-based UTF-16 characters and document offsets. An item can
+specify a `range` to replace, or leave it unset to replace the current word.
+
 For drafts that should survive a reload on the same device, use the negotiated
 `deviceState` method from the bound surface Host API. It accepts a keyed JSON
 read, write or remove request. The host adds the Home, Account, plugin and
@@ -1215,6 +1222,24 @@ subscription dimensions; unchanged selections do not notify consumers.
 Set `enabled: false` for an undemanded body so it opens no read or watch.
 This hook uses the same Resource lifetime, not a separate reader or poller.
 Check the installed Plugin UI inventory before targeting this source addition.
+
+Import the hooks and `PluginUiResourceProjection` from `@happier-dev/plugin-ui`
+or its `/hostApi` entry point. Use `usePluginResource` for a snapshot and
+`useLivePluginResource` for a dynamic Resource that signals changes. Watch
+events invalidate the snapshot and the mounted Resource store re-reads it.
+Multiple consumers of the same reference in a mount share that entry and its
+watch. When the host cannot watch, the hook reports the subscription state
+and still supports a manual refresh. A `defineUiSurface` mount supplies this
+store automatically. See [Resource authoring](/plugins/api/sdk-entrypoints#one-resources-path-three-resource-workflows)
+for the producer side.
+
+For a standalone integration that owns its Resource lifetime,
+`@happier-dev/plugin-ui/advanced` exports `createPluginUiResourceStore` and
+`createPluginUiHostApiResourceClient`. Create one store for the bound client.
+Use `getEntry(reference)` to read its snapshot and `subscribe(listener, true)`
+to request live updates. Call the returned unsubscribe when demand ends, and
+call `store.dispose()` when the integration retires. Ordinary admitted
+surfaces use their mounted hooks, so their watches retire with the surface.
 
 `SceneArt` from `/components` renders a built-in or authored scene through the
 same host renderer used by `EmptyState`. A host without that renderer supplies
@@ -2334,6 +2359,15 @@ sortable `CollectionField` and use `createPluginCollectionTableQuery` from
 `@happier-dev/plugin-ui/data`. It translates the field and direction into the
 declared index query and carries the returned cursor across pages; it resets to
 the first page when sorting changes. Do not reorder a loaded page in the UI.
+
+To have a Collection draw the host's saved column choices, pass
+`columns={{ collectionId: 'com.example.reviews' }}`. Use a stable identifier
+for the table kind and a stable `key` for each `anatomy.fields` entry. The
+primary title stays first and visible. Set `defaultHidden: true` on optional
+fields. `onColumnsFit` reports the field keys that fit, or `null` when the
+current layout draws no columns. The column binding reads preferences. Host
+pages such as Services provide their own Columns menu. To contribute a field
+to the Services menu, use [a service list extension](/plugins/manifest/contributions#common-contribution-families).
 
 Use `Tabs tabList="host"` when an enclosing detail frame already draws the tab
 strip and requests one panel. Use `layout="fill"` inside a bounded region for a

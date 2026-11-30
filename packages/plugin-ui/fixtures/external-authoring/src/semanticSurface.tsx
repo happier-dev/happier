@@ -39,6 +39,8 @@ import {
   CountedDisclosureItem, ItemAddRow, FloatingFrame as AuthorFloatingFrame, TechnicalDetailsDisclosure, HAPPIER_BALANCED_TEXT_WRAP,
   CollectionConditionEditor, conditionModelFromFilter, applyCollectionConditionEdit, compileEntityListFilterV1,
   type TechnicalDetailsLine, type CollectionConditionEditorProps,
+  CodeEditor, type CodeEditorCompletionItem, type CodeEditorCompletionPosition,
+  type CodeEditorCompletionSource, type CodeEditorSelectionRange, type CollectionColumnsBinding,
 } from '@happier-dev/plugin-ui/components';
 import {
   HappierFloatingFrame as FloatingFrame, HappierStack, HappierText, resolveFloatingFrameRect, resolveHappierTreeFocusKey,
@@ -63,6 +65,21 @@ import { WorkflowPatternExample } from './workflowPatternSurface.js';
 import { externalWorkflowStartInput } from './workflowPattern.js';
 
 export type ExternalForbiddenCatalogMark = HostCatalogMark;
+
+export function ExternalAuthorQueryEditor(props: Readonly<{
+  value: string;
+  onChange(value: string): void;
+  onSelection(range: CodeEditorSelectionRange | null): void;
+}>) {
+  return <CodeEditor resetKey="external-query" language="sql" completionSource={externalQueryCompletion} {...props} />;
+}
+
+const externalQueryCompletion: CodeEditorCompletionSource = {
+  async complete(position: CodeEditorCompletionPosition, signal: AbortSignal): Promise<readonly CodeEditorCompletionItem[]> {
+    return !signal.aborted && position.explicit ? [{ label: 'SELECT' }] : [];
+  },
+};
+const externalReviewColumns = { collectionId: 'external.example.reviews' } satisfies CollectionColumnsBinding;
 
 /** Row callbacks may use the optional trigger context or keep accepting only the action id. */
 export function ExternalAuthorRowActions(props: Readonly<{
@@ -407,6 +424,7 @@ function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInpu
         </ItemGroup>}
         <Collection
           model={reviewModel}
+          columns={externalReviewColumns}
           accessibilityLabel="External review choice"
           presentation={isRecord(props.launchInput) && props.launchInput.reviewCards === true ? 'grid' : 'list'}
           detail="none"
@@ -417,6 +435,8 @@ function ExternalAuthoringSemanticSurface(props: Pick<RenderContext, 'launchInpu
           anatomy={{ glyph: () => <BrandMark externallyLabelled />, title: (review) => review.title,
             rowRole: 'catalogRow',
             description: (review) => review.id === 'current' ? 'Review the current release before choosing it.' : null,
+            fields: [{ key: 'review-id', title: 'Review ID', minWidth: 96, priority: 0, defaultHidden: true,
+              render: (review) => <Text value={review.id} variant="meta" /> }],
             card: {
               // A group can show exact package marks beside its independent control;
               // the host owns package identity, artwork and fallback admission.
