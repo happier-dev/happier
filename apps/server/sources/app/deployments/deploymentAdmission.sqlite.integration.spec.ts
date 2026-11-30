@@ -855,13 +855,22 @@ describe('current Source deployment authority', () => {
         expect(await inTx(tx => updateDeploymentEnvironmentInTx(tx, owner.id, { ...update, expectedRevision: created.revision + 1 })))
             .toMatchObject({ ok: true, revision: created.revision + 1 });
         expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq).toBe(sequence);
-        const aggregate = projectDeploymentHealthAggregateV1({ environment: read.environment,
-            targetLink: projectDeploymentTargetHeader(link), observations: machines.slice(0, 2).map(machine => ({
-                environmentId: created.environmentId, targetLinkId: link.id, targetLinkRevision: link.revision,
-                machineId: machine.id, installationId: machine.installationId!, role: 'runtime', status: 'up',
-                observedAtMs: 1, source: { kind: 'native' },
-            })) });
-        expect(aggregate).toMatchObject({ status: 'down', down: 1, unknown: 1, n: 3 });
+        const runtimeObservations = machines.slice(0, 2).map(machine => ({
+            environmentId: created.environmentId, targetLinkId: link.id, targetLinkRevision: link.revision,
+            machineId: machine.id, installationId: machine.installationId!, role: 'runtime' as const, status: 'up' as const,
+            observedAtMs: 1, source: { kind: 'native' as const },
+        }));
+        const unobservedEdge = projectDeploymentHealthAggregateV1({ environment: read.environment,
+            targetLink: projectDeploymentTargetHeader(link), observations: runtimeObservations });
+        expect(unobservedEdge).toMatchObject({ status: 'unknown', down: 0, unknown: 1, n: 3, edgeUnreachable: false, affectedMachineIds: [edge.id] });
+        const downEdge = projectDeploymentHealthAggregateV1({ environment: read.environment,
+            targetLink: projectDeploymentTargetHeader(link), observations: [
+                ...runtimeObservations,
+                { environmentId: created.environmentId, targetLinkId: link.id, targetLinkRevision: link.revision,
+                    machineId: edge.id, role: 'edge', status: 'down', observedAtMs: 1,
+                    source: { kind: 'domain', observerMachineId: machines[0]!.id } },
+            ] });
+        expect(downEdge).toMatchObject({ status: 'down', down: 1, unknown: 0, n: 3, edgeUnreachable: true, affectedMachineIds: [edge.id] });
         const tunnel = await artifact({ ...body, ingress: { kind: 'cloudflareTunnel' } });
         const retainedLink = await db.deploymentTargetLink.create({ data: { environmentId: created.environmentId,
             createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
