@@ -92,6 +92,8 @@ describe('buildLiveActivitySnapshots', () => {
         expect(snapshots).toMatchObject([{ sessionId: null, serverId: null, attentionState: 'action_required',
             item: { kind: 'workflow_run', template: 'status', progress: { completed: 1, total: 4 } }, allowActionButtons: false,
         }]);
+        // The Run owner has no hold-entry time; the Run's age must not read as time waiting on you.
+        expect(snapshots[0]).not.toHaveProperty('item.sinceMs');
         expect(JSON.stringify(snapshots)).not.toMatch(/private-(run|home|account)|PRIVATE-STEP/);
     });
     it('carries the shared safe structural context independently of locked private content', () => {

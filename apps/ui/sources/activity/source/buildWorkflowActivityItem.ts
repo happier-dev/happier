@@ -42,7 +42,8 @@ export function buildWorkflowActivityItem(
         occurrenceKey: hold ? JSON.stringify([sourceKey, hold.invocationId]) : sourceKey,
         activityInstanceKey: activityItemInstanceKey(scope, sourceKey),
         meaningfulActivityAt: row.updatedAt,
-        sinceMs: Date.parse(summary.createdAt),
+        // A hold has no entry time from the Run owner; the Run's age would misread as time waiting on you.
+        ...(hold ? {} : { sinceMs: Date.parse(summary.createdAt) }),
         active, hasAttention: true,
         workStatus: hold ? { ...workStatus, attentionType: holdType } : { ...workStatus, attentionType: 'update' },
         attentionState, priority: readSessionAwarenessPresentationRankV1(attentionState),
