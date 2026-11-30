@@ -14,6 +14,8 @@ export function useDeploymentProviderVariables(input: Readonly<{
     const scope = React.useMemo(() => ({ lifetime: input.lifetime, projectSourceId: input.projectSourceId,
         environmentId: input.environmentId, targetLinkId: input.targetLinkId }),
     [input.lifetime, input.projectSourceId, input.environmentId, input.targetLinkId]);
+    const activeScope = React.useRef(scope);
+    activeScope.current = scope;
     const [read, setRead] = React.useState<Readonly<{ scope: typeof scope; state: State }> | null>(null);
     const flight = React.useRef<AbortController | null>(null);
     const refresh = React.useCallback(async () => {
@@ -39,10 +41,16 @@ export function useDeploymentProviderVariables(input: Readonly<{
                 loading: false, failure: outcome.kind === 'refused' ? outcome.code : 'deployment_unavailable' } }));
         } finally { if (flight.current === controller) flight.current = null; }
     }, [scope, input.active]);
+    const accept = React.useCallback((next: DeploymentTargetVariablesReadResultV1) => {
+        if (activeScope.current !== scope || !scope.lifetime?.isCurrent() || !scope.projectSourceId || !scope.targetLinkId) return;
+        flight.current?.abort();
+        flight.current = null;
+        setRead({ scope, state: { value: next, loading: false, failure: null } });
+    }, [scope]);
     React.useEffect(() => {
         void refresh();
         const retired = scope.lifetime?.onRetire(() => { flight.current?.abort(); setRead(null); });
         return () => { retired?.dispose(); flight.current?.abort(); };
     }, [scope, refresh]);
-    return { ...(read?.scope === scope && scope.lifetime?.isCurrent() ? read.state : IDLE), refresh };
+    return { ...(read?.scope === scope && scope.lifetime?.isCurrent() ? read.state : IDLE), refresh, accept };
 }

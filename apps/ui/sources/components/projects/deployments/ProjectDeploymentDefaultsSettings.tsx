@@ -66,7 +66,7 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
         return () => { cancellation.abort(); retirement.dispose(); stop(); };
     }, [lifetime, presented, sourceId, retry]);
     const ownAccount = value?.owner.kind === 'account' && value.owner.accountId === lifetime?.scope.accountId;
-    const account = useDeploymentAccountDefaults(ownAccount && presented ? lifetime : null);
+    const account = useDeploymentAccountDefaults(presented ? lifetime : null);
     const preferences = draft ?? value?.preferences;
     const resolved = value && preferences ? resolveDeploymentCreationDefaultsV1({
         projectSourceId: sourceId, projectOwner: value.owner,
@@ -110,8 +110,8 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
                 inheritLabel: t(ownAccount ? 'projects.deployments.defaultsEditor.useAccount' : 'projects.deployments.defaultsEditor.useBuiltin'),
                 resetLabel: t(ownAccount ? 'projects.deployments.defaultsEditor.resetAccount' : 'projects.deployments.defaultsEditor.resetBuiltin'),
                 disabled: !value.canManage || !execution.ready || Boolean(error), onChange: next => { void save(next); } })
-            : !error ? <SurfaceStateCard kind={account.error ? 'error' : 'loading'} title={t('projects.deployments.creationDefaults')}
-            {...(account.error ? { action: { label: t('common.retry'), onPress: account.retry } } : {})} /> : null}
+            : !error ? <SurfaceStateCard kind={ownAccount && account.error ? 'error' : 'loading'} title={t('projects.deployments.creationDefaults')}
+            {...(ownAccount && account.error ? { action: { label: t('common.retry'), onPress: account.retry } } : {})} /> : null}
         {ownAccount && lifetime ? <ItemGroup><Item testID="project-deployment-defaults.account" title={t('projects.deployments.defaultsEditor.accountLink')}
             icon={<Icon name="sliders-horizontal" size={18} color={theme.colors.text.secondary} />}
             onPress={() => router.push({ pathname: SETTINGS_ROUTES.deployments, params: { serverId: lifetime.scope.serverId } })} /></ItemGroup> : null}

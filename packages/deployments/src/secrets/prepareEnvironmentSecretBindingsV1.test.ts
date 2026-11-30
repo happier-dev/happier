@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { prepareEnvironmentSecretBindingsV1 } from './prepareEnvironmentSecretBindingsV1.js';
 import { sealMachineSecretGrantEnvelopeV1 } from './sealMachineSecretGrantEnvelopeV1.js';
@@ -126,5 +126,66 @@ describe('managed database login replacement', () => {
         await expect(prepare([login('private-login')], resolved)).rejects.toMatchObject({ code: 'secret_missing',
             failureCause: { phase: 'deployment.bindings.prepare.destination' } });
         expect(resolved).toEqual([]);
+    });
+});
+
+describe('concurrent secret resolution', () => {
+    it('resolves unique unretained secrets concurrently with one post-resolution assertCurrent before sealing', async () => {
+        const sealGrant: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['sealGrant'] = input =>
+            sealMachineSecretGrantEnvelopeV1({ ...input, seal: plaintext => Buffer.from(plaintext).toString('base64') });
+        const installations = [
+            { machineId: 'machine-a', installationId: 'inst-a', publicKey: new Uint8Array(32) },
+            { machineId: 'machine-b', installationId: 'inst-b', publicKey: new Uint8Array(32) },
+        ];
+        const secretBinding = (name: string, resourceId: string, grantRef: string): EnvironmentSecretBindingV1 => ({
+            purpose: 'variable', phase: 'runtime', name, grantRef,
+            source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 },
+        });
+        const retainedBinding = secretBinding('RETAINED', 'retained-secret', '00000000-0000-4000-8000-000000000030');
+        const secretA = secretBinding('SECRET_A', 'secret-a', '00000000-0000-4000-8000-000000000031');
+        const secretB = secretBinding('SECRET_B', 'secret-b', '00000000-0000-4000-8000-000000000032');
+        const secretC = secretBinding('SECRET_C', 'secret-c', '00000000-0000-4000-8000-000000000033');
+        const initial = await prepareEnvironmentSecretBindingsV1({
+            environmentId: 'env-1',
+            bindings: [retainedBinding],
+            previousBindings: [],
+            runtimeInstallations: installations,
+            existingGrants: [],
+            sealGrant,
+            async resolveSecret() { return 'retained-value'; },
+            async assertCurrent() {},
+        });
+        const resolvers = new Map<string, () => void>();
+        const gates = new Map<string, Promise<void>>();
+        for (const id of ['secret-a', 'secret-b', 'secret-c']) {
+            gates.set(formatSharedSavedSecretRefV1(id), new Promise<void>(resolve => { resolvers.set(id, resolve); }));
+        }
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const assertCurrent = vi.fn(async () => {});
+        const resolveSecret = vi.fn(async (source: Extract<EnvironmentSecretBindingV1['source'], { kind: 'secret' }>) => {
+            inFlight++;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            await gates.get(source.ref);
+            inFlight--;
+            return `val:${source.ref}`;
+        });
+        const promise = prepareEnvironmentSecretBindingsV1({
+            environmentId: 'env-1',
+            bindings: [retainedBinding, secretA, secretB, secretC],
+            previousBindings: [retainedBinding],
+            runtimeInstallations: installations,
+            existingGrants: initial.grants,
+            sealGrant,
+            resolveSecret,
+            assertCurrent,
+        });
+        await vi.waitFor(() => expect(maxInFlight).toBe(3));
+        for (const resolve of resolvers.values()) resolve();
+        const prepared = await promise;
+        expect(resolveSecret).toHaveBeenCalledTimes(3);
+        // 1 initial assertCurrent at entry + 1 post-resolution assertCurrent before sealing.
+        expect(assertCurrent).toHaveBeenCalledTimes(2);
+        expect(prepared.grants).toHaveLength(8);
     });
 });

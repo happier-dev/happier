@@ -37,15 +37,20 @@ export async function prepareEnvironmentSecretBindings(input: Destinations & Rea
     assertCurrent: () => Promise<void>;
 }>) {
 
-    let materializer = typeof input.materializer === 'function' ? undefined : input.materializer;
+    const materializerFactory = typeof input.materializer === 'function' ? input.materializer : undefined;
+    let materializer = materializerFactory ? undefined : input.materializer;
+    let materializerPromise: Promise<SavedSecretMaterializerV1> | undefined;
     try { return await prepareEnvironmentSecretBindingsV1({ ...input, sealGrant: sealMachineSecretGrant,
         ...(input.materializer ? { resolveSecret: async (binding) => {
-            if (!materializer && typeof input.materializer === 'function') materializer = await input.materializer();
+            const resolvedMaterializer = materializer ?? (materializerFactory
+                ? await (materializerPromise ??= Promise.resolve().then(() => materializerFactory()))
+                : undefined);
+            if (resolvedMaterializer && !materializer) materializer = resolvedMaterializer;
             await input.assertCurrent();
-            if (!materializer) throw new PluginError({ code: 'client_required', message: 'Environment binding custody is unavailable' });
+            if (!resolvedMaterializer) throw new PluginError({ code: 'client_required', message: 'Environment binding custody is unavailable' });
             try {
                 const value = materializeSavedSecretReferenceBinding({ requirementName: binding.ref,
-                    binding: { ref: binding.ref, revision: binding.resourceRevision }, materializer, exactReference: true });
+                    binding: { ref: binding.ref, revision: binding.resourceRevision }, materializer: resolvedMaterializer, exactReference: true });
                 if (value == null) throw materialMissing();
                 return value;
             } catch (error) {

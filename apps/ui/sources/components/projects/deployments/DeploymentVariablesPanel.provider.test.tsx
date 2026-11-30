@@ -190,8 +190,59 @@ it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choi
     await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.variables.provider.unpersisted')).not.toBeNull());
     expect(screen.findByTestId('project-deployments.environment.variables.save')).not.toBeNull();
   } else {
-    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    // Clean save with providerVariables and zero failures accepts metadata in place without a redundant observation refresh.
+    await act(async () => { await Promise.resolve(); });
+    expect(reads).toHaveLength(1);
   }
+});
+
+it('refreshes provider variables only when save reports partial provider sync failures', async () => {
+  const serverId = await homes.addHome({ name: 'Partial Provider Save', serverUrl: 'https://variables-provider-partial.test',
+    serverIdentityId: `srv_${'e'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+  const base = createDeploymentEnvironmentDetailV1();
+  const detail = { ...base, environment: { ...base.environment, serverId }, content: { ...base.content,
+    bindings: [{ purpose: 'variable' as const, name: 'MODE', phase: 'runtime' as const, source: { kind: 'value' as const, value: 'production' } }] } };
+  const targetLink = detail.targetLinks[0]!.targetLink;
+  const lifetime = { scope: { serverId, accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
+    body: { ok: true, environment: detail.environment, targetLinks: [targetLink] } });
+  const metadata = { v: 1 as const, variables: [{ key: 'MODE', providerId: 'env-mode', present: true,
+    secret: true, owned: true, drift: 'changed' as const, providerRevision: 'provider-revision' }] };
+  const reads: unknown[] = [];
+  await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.observation.get',
+    machineId: detail.environment.controllerMachineId, tokenEpoch: 0, execute: async raw => {
+      reads.push(DeploymentActionInputSchemasV1['deployments.observation.get'].parse(raw));
+      return { ok: true, environment: detail.environment, targetLink, providerVariables: metadata,
+        credentialPrincipal: { kind: 'account', accountId: 'owner',
+          purpose: { consumer: { pluginId: 'happier.deploy-vercel', localId: 'vercel' }, purpose: 'manage' },
+          target: { kind: 'account', account: { service: { pluginId: 'happier.deploy-vercel', localId: 'vercel' }, accountId: 'credential' } } } };
+    } });
+  await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.bindings.set',
+    machineId: detail.environment.controllerMachineId, tokenEpoch: 0, execute: raw => {
+      DeploymentActionInputSchemasV1['deployments.bindings.set'].parse(raw);
+      return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1,
+        providerVariables: { ...metadata, failures: [{ key: 'MODE', code: 'provider_failed' }], persisted: true } };
+    } });
+  const actions = createDeploymentActions(lifetime, detail.environment.projectSourceId);
+  function Page() {
+    const draft = useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id, lifetime,
+      snapshot: { status: 'ready', value: detail, failure: null }, setBindings: actions.setBindings });
+    return <DeploymentVariablesPanel draft={draft} phone environmentName={() => null} sealedOn={null}
+      review={{ pendingId: null, request() {}, open() {} }} environmentId={detail.environment.id}
+      projectSourceId={detail.environment.projectSourceId} providerTargetLinkId={targetLink.id} providerVariablesActive
+      scope={lifetime.scope} lifetime={lifetime} />;
+  }
+  const screen = await renderScreen(<ListPresentationProvider value="page"><Page /></ListPresentationProvider>, {
+    createNodeMock: () => ({ offsetTop: 0, offsetHeight: 44, scrollTo() {}, getBoundingClientRect: () => new DOMRect(0, 0, 320, 44) }),
+  });
+  await measureMountedCollections(screen, { width: 320 });
+  const key = 'project-deployments.environment.variables.provider.MODE';
+  await vi.waitFor(() => expect(screen.findByTestId(key)).not.toBeNull());
+  expect(reads).toHaveLength(1);
+  await screen.pressByTestIdAsync(`${key}.useOurs`);
+  await screen.pressByTestIdAsync('project-deployments.environment.variables.save');
+  await vi.waitFor(() => expect(reads).toHaveLength(2));
+  expect(screen.findByTestId('project-deployments.environment.variables.provider.partial')).not.toBeNull();
 });
 
 

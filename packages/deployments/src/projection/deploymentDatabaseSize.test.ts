@@ -101,4 +101,45 @@ describe('database engine size read', () => {
         expect(missing[0]?.size).toEqual({ status: 'unavailable', reason: 'active_deployment_required' });
         expect(run).not.toHaveBeenCalled();
     });
+    it('reads targets once and runs stats.read concurrently across databases while preserving template order', async () => {
+        const value = detail();
+        const content: DeploymentEnvironmentDetailV1['content'] = {
+            ...value.content,
+            template: {
+                ...value.content.template!,
+                services: ['postgres', 'redis', 'mysql'],
+                data: [
+                    { service: 'postgres', engine: 'postgres' },
+                    { service: 'redis', engine: 'redis' },
+                    { service: 'mysql', engine: 'mysql' },
+                ],
+            },
+        };
+        const readTargets = vi.fn(async () => listed(descriptor(value, 'postgres'), descriptor(value, 'mysql')));
+        let resolvePg!: () => void;
+        let resolveMysql!: () => void;
+        const pgGate = new Promise<void>(resolve => { resolvePg = resolve; });
+        const mysqlGate = new Promise<void>(resolve => { resolveMysql = resolve; });
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const run = vi.fn(async (op: DatabaseStatsOperationInputV1) => {
+            inFlight++;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            const serviceId = op.target.kind === 'deployment_service' ? op.target.serviceId : '';
+            await (serviceId === 'mysql' ? mysqlGate : pgGate);
+            inFlight--;
+            return serviceId === 'mysql' ? statementResult('2048', true) : statementResult('4096', false);
+        });
+        const promise = readDeploymentDatabaseSizesV1({ environment: value.environment, content, readTargets, run, now: () => 1000 });
+        await vi.waitFor(() => expect(maxInFlight).toBe(2));
+        // Resolve mysql before postgres to prove template declaration order is preserved.
+        resolveMysql();
+        resolvePg();
+        const rows = await promise;
+        expect(readTargets).toHaveBeenCalledTimes(1);
+        expect(rows.map(row => row.service)).toEqual(['postgres', 'redis', 'mysql']);
+        expect(rows[0]?.size).toMatchObject({ status: 'available', bytes: 4096 });
+        expect(rows[1]?.size).toEqual({ status: 'unavailable', reason: 'unsupported_engine' });
+        expect(rows[2]?.size).toMatchObject({ status: 'available', bytes: 2048 });
+    });
 });

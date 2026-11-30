@@ -431,8 +431,16 @@ export const DeploymentVariablesPanel = React.memo(
       try {
         const result = await draft.save();
         if (result) {
-          if (result.ok && result.providerVariables) setProviderSave({ lifetime: props.lifetime, environmentId: props.environmentId, result: result.providerVariables });
-          void provider.refresh();
+          if (result.ok && result.providerVariables) {
+            setProviderSave({ lifetime: props.lifetime, environmentId: props.environmentId, result: result.providerVariables });
+            if (result.providerVariables.failures.length === 0) {
+              provider.accept({ v: 1, variables: result.providerVariables.variables });
+            } else {
+              void provider.refresh();
+            }
+          } else {
+            void provider.refresh();
+          }
         }
         if (result && !result.ok) {
           setOutcome(readDeploymentActionResult(result));

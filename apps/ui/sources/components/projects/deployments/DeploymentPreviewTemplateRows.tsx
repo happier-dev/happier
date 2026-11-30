@@ -367,20 +367,29 @@ function PreviewTurnOnRow(props: Readonly<{
     setLoading(true);
     setFailure(false);
     setWatcherFailed(false);
-    let readingWatcher = Boolean(props.prepareWatcher);
     try {
       const initial: PreviewTemplate = { v: 1, enabled: true, forkPreviews: 'off', repository,
         runtimeTargetLinkId: props.runtimeTargetLinkId, domain: null, bindingBlueprints: [], data: [] };
-      if (props.prepareWatcher) {
-        const result = await props.prepareWatcher(props.detail.environment, initial);
-        if (!props.lifetime.isCurrent()) return;
+      const [watcherOutcome, defaultsOutcome] = await Promise.allSettled([
+        props.prepareWatcher ? props.prepareWatcher(props.detail.environment, initial) : Promise.resolve(null),
+        props.prepareDefaults(props.detail.environment, 'previews'),
+      ]);
+      if (!props.lifetime.isCurrent()) return;
+      if (watcherOutcome.status === 'rejected') {
+        setWatcherFailed(true);
+        return;
+      }
+      if (watcherOutcome.value !== null) {
+        const result = watcherOutcome.value;
         setWatcher(result);
         setWatcherAccount(result.options.length === 1 ? result.options[0]?.value : undefined);
         if (result.options.length === 0) return;
       }
-      readingWatcher = false;
-      const resolved = await props.prepareDefaults(props.detail.environment, 'previews');
-      if (!props.lifetime.isCurrent()) return;
+      if (defaultsOutcome.status === 'rejected') {
+        setFailure(true);
+        return;
+      }
+      const resolved = defaultsOutcome.value;
       const runtime = resolved.values.previewMachineId ? props.detail.targetLinks.find(row =>
         row.targetLink.role === 'runtime' && row.targetLink.machines?.includes(resolved.values.previewMachineId!))?.targetLink.id
         : props.runtimeTargetLinkId;
@@ -389,9 +398,6 @@ function PreviewTurnOnRow(props: Readonly<{
       setUnresolvedData(resolved.values.previewDatabase && resolved.values.previewDatabase !== 'none'
         ? resolved.values.previewDatabase : undefined);
       setDraft({ ...initial, runtimeTargetLinkId: runtime ?? initial.runtimeTargetLinkId });
-    } catch {
-      if (readingWatcher) setWatcherFailed(true);
-      else setFailure(true);
     } finally { setLoading(false); }
   };
   const watcherChoice = watcher && watcher.options.length !== 1

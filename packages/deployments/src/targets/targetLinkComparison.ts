@@ -25,7 +25,7 @@ async function* readableTargetLinks(selection: TargetLinkSelection, reads: Targe
             const code = page.ok ? 'deployment_content_unavailable' : page.error;
             throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, ...(page.ok ? {} : { details: page }) });
         }
-        yield* page.items;
+        yield page.items;
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
 }
@@ -36,17 +36,24 @@ type ProviderLinkCandidate = Pick<DeploymentTargetLinkProviderIntentInputV1, 'se
 
 /** Check and admitted Link compare private provider tuples through their host's Artifact reader. */
 export async function findExistingDeploymentTargetLinkV1(input: ProviderLinkCandidate, reads: TargetLinkReads): Promise<DeploymentTargetLinkAlreadyLinkedResultV1 | undefined> {
-    for await (const { environment, targetLink } of readableTargetLinks({ source: input.source, targetKind: input.targetKind }, reads)) {
-        if (environment.id === input.environmentId && targetLink.id === input.replacesLinkId) continue;
-        const opened = readDeploymentTargetLinkArtifactV1(targetLink, await reads.artifact(targetLink));
-        if (!opened.ok || !opened.content.providerIdentity) {
-            const code = opened.ok ? 'deployment_content_unavailable' : opened.error;
-            throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+    for await (const items of readableTargetLinks({ source: input.source, targetKind: input.targetKind }, reads)) {
+        const candidates = items.filter(({ environment, targetLink }) =>
+            !(environment.id === input.environmentId && targetLink.id === input.replacesLinkId));
+        const outcomes = await Promise.allSettled(candidates.map(({ targetLink }) => reads.artifact(targetLink)));
+        for (let index = 0; index < candidates.length; index++) {
+            const { environment, targetLink } = candidates[index]!;
+            const outcome = outcomes[index]!;
+            if (outcome.status === 'rejected') throw outcome.reason;
+            const opened = readDeploymentTargetLinkArtifactV1(targetLink, outcome.value);
+            if (!opened.ok || !opened.content.providerIdentity) {
+                const code = opened.ok ? 'deployment_content_unavailable' : opened.error;
+                throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+            }
+            if (sameStrictJsonValue(opened.content.providerIdentity, input.provider.providerIdentity)) return {
+                ok: false, error: 'provider_scope_already_linked', targetLinkId: targetLink.id,
+                environment: { serverId: input.serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id },
+            };
         }
-        if (sameStrictJsonValue(opened.content.providerIdentity, input.provider.providerIdentity)) return {
-            ok: false, error: 'provider_scope_already_linked', targetLinkId: targetLink.id,
-            environment: { serverId: input.serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id },
-        };
     }
 }
 
@@ -54,15 +61,21 @@ export async function findExistingDeploymentTargetLinkV1(input: ProviderLinkCand
 export async function findExistingNativeComposeTargetLinkV1(input: Readonly<{
     machineId: string; origin: DeploymentNativeComposeOriginV1;
 }>, reads: TargetLinkReads): Promise<Extract<DeploymentTargetLinksListResultV1, { ok: true }>['items'][number] | undefined> {
-    for await (const item of readableTargetLinks({ source: { kind: 'host', id: 'own-server' }, targetKind: 'ownServer' }, reads)) {
-        const { environment, targetLink } = item;
-        if (environment.runtimeTargetLinkId !== targetLink.id
-            || !targetLink.members.some(member => member.machineId === input.machineId && member.state === 'active'
-                && member.installationId === input.origin.capture?.installationId)) continue;
-        const opened = readDeploymentTargetLinkArtifactV1(targetLink, await reads.artifact(targetLink));
-        if (!opened.ok) throw createActionExecuteFailureError({ ok: false, errorCode: opened.error, error: opened.error });
-        const origin = opened.content.nativeOrigin;
-        if (origin?.projectName === input.origin.projectName && origin.dockerEndpoint === input.origin.dockerEndpoint) return item;
+    for await (const items of readableTargetLinks({ source: { kind: 'host', id: 'own-server' }, targetKind: 'ownServer' }, reads)) {
+        const candidates = items.filter(({ environment, targetLink }) =>
+            environment.runtimeTargetLinkId === targetLink.id
+            && targetLink.members.some(member => member.machineId === input.machineId && member.state === 'active'
+                && member.installationId === input.origin.capture?.installationId));
+        const outcomes = await Promise.allSettled(candidates.map(({ targetLink }) => reads.artifact(targetLink)));
+        for (let index = 0; index < candidates.length; index++) {
+            const item = candidates[index]!;
+            const outcome = outcomes[index]!;
+            if (outcome.status === 'rejected') throw outcome.reason;
+            const opened = readDeploymentTargetLinkArtifactV1(item.targetLink, outcome.value);
+            if (!opened.ok) throw createActionExecuteFailureError({ ok: false, errorCode: opened.error, error: opened.error });
+            const origin = opened.content.nativeOrigin;
+            if (origin?.projectName === input.origin.projectName && origin.dockerEndpoint === input.origin.dockerEndpoint) return item;
+        }
     }
 }
 
@@ -92,12 +105,20 @@ export async function checkDeploymentTargetV1(input: DeploymentTargetCheckInputV
 }>): Promise<DeploymentTargetCheckResultV1 | ActionExecuteFailure> {
     const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     await host.assertCurrent();
-    const source = await host.readSource();
+    const [sourceOutcome, environmentOutcome, targetOutcome] = await Promise.allSettled([
+        host.readSource(),
+        input.environmentId === undefined ? Promise.resolve(undefined) : host.readEnvironment(input.environmentId),
+        host.readTarget(),
+    ]);
+    if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
+    const source = sourceOutcome.value;
     if (!source.ok) return failure('deployment_content_unavailable');
-    const environment = input.environmentId === undefined ? undefined : await host.readEnvironment(input.environmentId);
+    if (environmentOutcome.status === 'rejected') throw environmentOutcome.reason;
+    const environment = environmentOutcome.value;
     if (environment && !environment.ok) return 'errorCode' in environment ? environment : failure(environment.error);
     if (environment && environment.environment.projectSourceId !== source.source.id) return failure('deployment_unavailable');
-    const { target, manifests } = await host.readTarget();
+    if (targetOutcome.status === 'rejected') throw targetOutcome.reason;
+    const { target, manifests } = targetOutcome.value;
     if (target?.role !== 'runtime' || target.source.kind !== 'plugin') return failure('target_unavailable');
     const inspect = target.actions.inspect;
     const action = inspect?.kind === 'plugin' ? parseQualifiedPluginActionId(inspect.actionId) : null;

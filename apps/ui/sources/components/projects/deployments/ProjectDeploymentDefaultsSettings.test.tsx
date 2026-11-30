@@ -219,4 +219,71 @@ describe('Project deployment defaults', () => {
         await screen.pressByTestIdAsync('project-deployment-defaults.previews.template');
         expect(opened).toHaveBeenCalledExactlyOnceWith('template');
     });
+
+    it('overlaps account defaults subscription with project defaults read in Wave 1 and ignores account defaults errors for team projects', async () => {
+        const scopedAccountSettings = await import('@/sync/ops/account/scopedAccountSettings');
+        const subscribeSpy = vi.spyOn(scopedAccountSettings, 'subscribeScopedAccountSettings');
+        let releaseSource!: () => void;
+        const sourceGate = new Promise<void>(resolve => { releaseSource = resolve; });
+        let sourceRequested = false;
+        const account = await createSecretSettingsTestHarness({
+            settings: settingsParse({ deploymentDefaultsV1: { retainPreviousDeployments: 7 } }),
+            handleRequest: async path => {
+                if (path.startsWith('/v1/projects/sources/source-wave1')) {
+                    sourceRequested = true;
+                    await sourceGate;
+                    return Response.json({
+                        ok: true, canManage: true,
+                        source: { id: 'source-wave1', revision: 1, name: 'App',
+                            owner: { kind: 'account', accountId: 'account-a' }, audience: [], createdByAccountId: 'account-a' },
+                    });
+                }
+                if (path.startsWith('/v1/projects/source-wave1/deployment-defaults')) {
+                    return Response.json({ ok: true, projectSourceId: 'source-wave1', sourceRevision: 1, revision: 0, content: null });
+                }
+                if (path.startsWith('/v1/projects/sources/source-team-err')) {
+                    return Response.json({
+                        ok: true, canManage: false,
+                        source: { id: 'source-team-err', revision: 1, name: 'Team App',
+                            owner: { kind: 'team', teamId: 'team-a' }, audience: [], createdByAccountId: 'owner' },
+                    });
+                }
+                if (path.startsWith('/v1/projects/source-team-err/deployment-defaults')) {
+                    return Response.json({ ok: true, projectSourceId: 'source-team-err', sourceRevision: 1, revision: 0, content: null });
+                }
+                return null;
+            },
+        });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { ProjectDeploymentDefaultsSettings } = await import('./ProjectDeploymentDefaultsSettings');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ProjectDeploymentDefaultsSettings
+                lifetime={context.accountLifetime} sourceId="source-wave1" demand={{ mounted: true, visible: true, focused: true }} /></InjectedAuthProvider>);
+            await vi.waitFor(() => expect(sourceRequested).toBe(true));
+            // Wave 1 overlap: subscribeScopedAccountSettings must start before readProjectDeploymentDefaults finishes.
+            expect(subscribeSpy).toHaveBeenCalledWith(context.accountLifetime, ['deploymentDefaultsV1'], expect.any(Function));
+            releaseSource();
+            const retention = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention')!;
+            await vi.waitFor(() => expect(retention()?.props.placeholder).toBe('7'));
+            await screen.unmount();
+
+            // Team-owned project ignores account-defaults errors (account.error gated on ownAccount).
+            subscribeSpy.mockImplementationOnce((_lifetime, _keys, listener) => {
+                listener(null);
+                return () => {};
+            });
+            const teamScreen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ProjectDeploymentDefaultsSettings
+                lifetime={context.accountLifetime} sourceId="source-team-err" demand={{ mounted: true, visible: true, focused: true }} /></InjectedAuthProvider>);
+            const teamRetention = () => teamScreen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention');
+            await vi.waitFor(() => expect(teamRetention()?.props.placeholder).toBe('1'));
+            expect(teamScreen.findAllByType(SurfaceStateCard).some(card => card.props.kind === 'error')).toBe(false);
+        } finally {
+            subscribeSpy.mockRestore();
+            standardCleanup();
+            context.dispose();
+            await account.dispose();
+        }
+    });
 });

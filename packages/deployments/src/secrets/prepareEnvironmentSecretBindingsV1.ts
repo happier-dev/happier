@@ -145,6 +145,24 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
     const resolved = new Map<string, string>();
     const grants: MachineSecretGrantV1[] = [];
     try {
+        const toResolve = new Map<string, Extract<EnvironmentSecretBindingV1['source'], { kind: 'secret' }>>();
+        for (const [key, { subject, uses }] of groups) {
+            if (subject.kind !== 'secret' || existing.has(key)) continue;
+            if (!input.resolveSecret) return refuse('client_required');
+            const first = uses[0];
+            if (!first || first.source.kind !== 'secret') return refuse('secret_missing');
+            const resourceKey = JSON.stringify([subject.resourceId, subject.resourceRevision]);
+            if (!toResolve.has(resourceKey)) toResolve.set(resourceKey, first.source);
+        }
+        if (toResolve.size > 0) {
+            const resolveSecret = input.resolveSecret!;
+            const entries = Array.from(toResolve.entries());
+            const values = await Promise.all(entries.map(([, source]) => resolveSecret(source)));
+            for (let index = 0; index < entries.length; index++) {
+                resolved.set(entries[index]![0], values[index]!);
+            }
+            await input.assertCurrent();
+        }
         for (const [key, { subject, installation, uses }] of groups) {
             const retained = existing.get(key);
             const previous = previousUses.get(key) ?? [];
@@ -157,16 +175,9 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
                 continue;
             }
             if (subject.kind === 'secret') {
-                if (!input.resolveSecret) return refuse('client_required');
-                const first = uses[0];
-                if (first.source.kind !== 'secret') return refuse('secret_missing');
                 const resourceKey = JSON.stringify([subject.resourceId, subject.resourceRevision]);
-                let value = resolved.get(resourceKey);
-                if (value === undefined) {
-                    value = await input.resolveSecret(first.source);
-                    await input.assertCurrent();
-                    resolved.set(resourceKey, value);
-                }
+                const value = resolved.get(resourceKey);
+                if (value === undefined) return refuse('secret_missing');
                 grants.push(input.sealGrant({ subject, installationPublicKey: installation.publicKey, content: { kind: 'secret', value } }));
             } else if (subject.kind === 'environmentValues') {
                 const binding = uses[0];
@@ -176,7 +187,6 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
                         name: binding.name, grantRef: binding.grantRef }, definition: binding.source } }));
             }
         }
-        await input.assertCurrent();
         const requiredSecretUses: EnvironmentSecretRequiredUseV1[] = [];
         for (const { subject } of groups.values()) if (subject.kind === 'secret') requiredSecretUses.push({
             resourceId: subject.resourceId, resourceRevision: subject.resourceRevision,
