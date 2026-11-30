@@ -2167,7 +2167,7 @@ test('the worker connection query applies the dispatch pool and exclusions befor
 
 test('AUTO emits one typed exclusion per dropped candidate for fresh and retained probe failures', async t => {
   for (const [failure, expectedReason] of [
-    ['dispatch-ssh', 'unreachable'], ['dispatch-sync', 'prerequisite'], ['admission', 'admission'],
+    ['dispatch-ssh', 'unreachable'], ['dispatch-sync', 'sync'], ['admission', 'admission'],
     ['fresh-unreachable', 'unreachable'], ['fresh-failed-probe', 'prerequisite'],
     ['memory-capacity', 'memory-capacity'],
   ]) await t.test(failure, async t => {
@@ -3116,8 +3116,9 @@ test('AUTO queue selection excludes a worker whose final sync flush fails', asyn
   await executable(join(fixture.binDir, 'mutagen'), [
     '#!/bin/sh',
     'if [ "$2" = list ]; then printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"; exit 0; fi',
-    'if [ "$2" = flush ] && [ "$3" = happier-starved ]; then',
-    '  exit 73',
+    'if [ "$2" = flush ]; then',
+    '  printf "flush:%s\\n" "$3" >> "$FIXTURE_TRACE"',
+    '  [ "$3" != happier-starved ] || exit 73',
     'fi',
     'exit 0', '',
   ].join('\n'));
@@ -3129,6 +3130,10 @@ test('AUTO queue selection excludes a worker whose final sync flush fails', asyn
   assert.equal(result.stdout, 'payload:roomy\n');
   assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['roomy']);
   assert.match(result.stderr, /selected target sync flush failed: starved/);
+  assert.deepEqual(result.stderr.match(/^HSTACK_PLACEMENT_EXCLUDED target=starved reason=\S+ class=validation$/gm),
+    ['HSTACK_PLACEMENT_EXCLUDED target=starved reason=sync class=validation']);
+  const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+  assert.deepEqual(trace.match(/^flush:.*$/gm), ['flush:happier-starved', 'flush:happier-roomy']);
   assert.doesNotMatch(result.stderr, /running locally/);
 });
 

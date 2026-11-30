@@ -1732,7 +1732,7 @@ probe_target() {
       case "$refusal" in
         "$name="*)
           excluded_reason=${refusal#*=}
-          case "$excluded_reason" in dependencies|sync) excluded_reason=prerequisite ;; ssh) excluded_reason=unreachable ;; esac
+          case "$excluded_reason" in dependencies) excluded_reason=prerequisite ;; ssh) excluded_reason=unreachable ;; esac
           break ;;
       esac
     done
@@ -2065,7 +2065,7 @@ for result_path in "$probe_tmp"/[0-9]* "$probe_tmp/local"; do
       HSTACK_EXEC_PRE_DISPATCH_REFUSALS="${HSTACK_EXEC_PRE_DISPATCH_REFUSALS-} $candidate_name=sync"
       HSTACK_EXEC_PRE_DISPATCH_SYNC_FAILED=1
       export HSTACK_EXEC_PRE_DISPATCH_REFUSALS HSTACK_EXEC_PRE_DISPATCH_SYNC_FAILED
-      candidate_cache=prerequisite ;;
+      candidate_cache=sync ;;
   esac
   # A Darwin worker is test overflow only (owner ruling 2026-11-17): light
   # commands never compete for it by load; explicit pins still reach it.
