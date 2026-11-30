@@ -12,6 +12,10 @@ import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createDaemonWorkspaceSyncRuntime, type DaemonWorkspaceSyncRuntimeDependencies } from './createDaemonWorkspaceSyncRuntime';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -420,8 +424,61 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     expect(rpcCalls[0]?.externalAction).toBeUndefined();
   });
 
-  it('admits target bootstrap prepare/release on target daemon via authorizeMachineRpcRequest with member capture and refuses without capture (BL221b)', async () => {
-    const root = makeHandoffRoot();
+  it('BL221e selects the installed relationship owner only for the installed source requester', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bl221-owner-'));
+    onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
+    const prevHome = process.env.HAPPIER_HOME_DIR;
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    onTestFinished(() => {
+      if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
+      else process.env.HAPPIER_HOME_DIR = prevHome;
+    });
+    const { installationId } = readOrCreateInstallationIdentitySync();
+    const ownRoot = makeHandoffRoot({ sourceInstallationId: installationId });
+    const foreignRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
+      ...ownRoot,
+      binding: { ...ownRoot.binding, accountId: 'foreign-requester' },
+    });
+    let selectOwner: DaemonWorkspaceSyncRuntimeDependencies['resolveHandoffRelationshipOwner'];
+    const runtime = await createProductionDaemonWorkspaceSyncRuntime({
+      happyHomeDir,
+      activeServerDir: happyHomeDir,
+      activeServerId: SERVER_ID,
+      localMachineId: 'source-own-local',
+      credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'requester-1' })).toString('base64url')}.fixture`, encryption: null },
+    }, {
+      getProjectSnapshot: () => ({ v: 1, scopeKey: SERVER_ID, version: 1, workspaceRefs: [], relationships: [], projects: [] }),
+      subscribeProjectSnapshot: () => () => undefined,
+      createDaemonRuntime: deps => {
+        selectOwner = deps.resolveHandoffRelationshipOwner;
+        return createDaemonWorkspaceSyncRuntime(deps);
+      },
+    });
+    onTestFinished(() => runtime.stop());
+    const request = {
+      operationId: 'handoff-op-p05', accountServerId: SERVER_ID, sourceSessionId: 'sess-1',
+      sourceMachineId: 'source-own-local', targetMachineId: 'target-guest-1',
+      sourceRootPath: '/source', targetRootPath: '/target',
+      action: { kind: 'create_relationship', mode: 'keep_synced',
+        contentPolicy: createDefaultWorkspaceContentPolicyV1(), flushBeforeCommit: true },
+    } as const;
+    const context = (root: typeof ownRoot): RpcHandlerContext => ({
+      signal: new AbortController().signal,
+      localActionContext: { externalActionExecutionAuthorization: root },
+    });
+    const installedOwner = await selectOwner!(request);
+    await expect(selectOwner!(request, context(foreignRoot))).rejects.toMatchObject({
+      code: 'workspace_sync_requester_link_unavailable',
+    });
+    await expect(selectOwner!(request, context(ownRoot))).resolves.toBe(installedOwner);
+  });
+
+  it('BL221e admits Home-stamped bootstrap prepare and release through target RPC ingress only with requester capture (BL221b)', async () => {
+    const sourceRoot = makeHandoffRoot();
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({
+      ...sourceRoot,
+      binding: { ...sourceRoot.binding, target: { kind: 'session', sessionId: 'sess-1' } },
+    });
     const policy = createDefaultWorkspaceContentPolicyV1();
     const policyDigest = computeWorkspaceSyncPolicyDigest(policy);
     const registry = createWorkspaceSyncExecutionRegistry();
@@ -494,6 +551,25 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       targetBootstrap: 'materialize_from_source_workspace' as const,
     };
 
+    const rpc = new RpcHandlerManager({
+      scopePrefix: machineAdmission.machineId, localMachineId: machineAdmission.machineId,
+      encryptionMode: 'plain', encryptionKey: new Uint8Array(32), encryptionVariant: 'dataKey', logger: () => {},
+      authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, boundary, source),
+    });
+    const prepare = RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE;
+    const release = RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE;
+    for (const method of [prepare, release]) {
+      rpc.registerHandler(method, (_params, context) => ({
+        operationId: context?.workspaceSyncPrivateExecution?.input.operationId,
+      }));
+    }
+    const invoke = (method: string, params: unknown, options?: Partial<Parameters<typeof rpc.handleRequest>[0]>,
+      source: Parameters<typeof rpc.handleRequest>[2] = 'authenticated_home_socket') =>
+      rpc.handleRequest({
+        method: `${machineAdmission.machineId}:${method}`, params,
+        machineAdmission, callerAuthority: 'present_user', callerInputAuthorization: root, ...options,
+      }, undefined, source);
+
     // 1. Negative: without member capture, Can use target MUST fail closed with requesterWorkspaceCaptureRequired()
     const withoutCapture = await authorizeMachineRpcRequest({
       method: `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
@@ -502,6 +578,9 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       callerInputAuthorization: root,
     }, boundary);
     expect(withoutCapture).toMatchObject({ ok: false, errorCode: 'machine_manage_required' });
+    expect(await invoke(prepare, copyPrepareParams)).toMatchObject({
+      errorCode: 'machine_manage_required', effectAttempted: false,
+    });
 
     // 2. Positive (P03 copy_once): with member capture, prepare & release both return ok: true + workspaceSyncPrivateExecution
     retainCapture('handoff-op-p03', { kind: 'copy_once', contentPolicy: policy });
@@ -520,6 +599,32 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       callerInputAuthorization: root,
     }, boundary);
     expect(p03Release).toMatchObject({ ok: true, workspaceSyncPrivateExecution: expect.objectContaining({ input: expect.objectContaining({ operationId: 'handoff-op-p03' }) }) });
+
+    const refused = { errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false };
+    expect(await invoke(prepare, copyPrepareParams, {
+      machineAdmission: { ...machineAdmission, actorAccountId: 'different-requester' },
+    })).toMatchObject(refused);
+    expect(await invoke(prepare, copyPrepareParams, {
+      machineAdmission: { ...machineAdmission, installationId: 'rotated-installation' },
+    })).toMatchObject(refused);
+    expect(await invoke(prepare, copyPrepareParams, {
+      callerInputAuthorization: makeHandoffRoot({ targetMachineId: 'different-target' }),
+    })).toMatchObject(refused);
+    if (!('authentication' in root.binding)) throw new Error('Expected an Account root');
+    const { authentication: _authentication, ...apiBinding } = root.binding;
+    const apiRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
+      ...root, binding: { ...apiBinding, principalId: 'requester-1', credentialId: 'api-token', grant: API_TOKEN_FULL_GRANT_V1 },
+    });
+    expect(await invoke(prepare, copyPrepareParams, {
+      callerAuthority: 'account_automation', callerInputAuthorization: apiRoot,
+    }, 'local_session_channel')).toMatchObject(refused);
+    expect(await invoke(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT, copyPrepareParams, {
+      callerAuthority: 'account_automation', callerInputAuthorization: apiRoot,
+    })).toMatchObject(refused);
+    expect.soft(await invoke(prepare, copyPrepareParams)).toEqual({ operationId: 'handoff-op-p03' });
+    expect.soft(await invoke(release, {
+      v: 1, bootstrapOperationId: 'handoff-op-p03', targetWorkspaceRefId: targetRef.id, reason: 'copy_committed',
+    })).toEqual({ operationId: 'handoff-op-p03' });
 
     // 3. Positive (P05 create_relationship): bootstrapOperationId is derived relationshipId, resolves retained handoff capture
     retainCapture(handoffOpId, { kind: 'create_relationship', mode: 'keep_synced', contentPolicy: policy, flushBeforeCommit: true });

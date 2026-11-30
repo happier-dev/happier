@@ -2277,7 +2277,18 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     resolveHandoffRelationshipOwner: async (request, context) => {
       const retained = findRetainedHandoffExecution(request);
       if (!retained) {
-        if (context && !canUseInstalledRelationshipOwner(context)) {
+        // The coordinator carries an admitted local source root without a
+        // requester bootstrap when the requester already owns this installation.
+        const binding = context?.localActionContext?.externalActionExecutionAuthorization?.binding;
+        const ownLocalHandoff = binding?.actionId === 'session.handoff'
+          && !binding.handoffContinuation && !binding.handoffPreflight
+          && !context?.signal.aborted && !context?.callerInputAuthorization && !context?.requesterSessionBootstrap
+          && binding.accountId === installedAccountId && binding.custodianAccountId === installedAccountId
+          && binding.serverIdentityId === semanticServerId && binding.machineId === input.localMachineId
+          && binding.installationId === installation?.installationId
+          && binding.handoffAdmission?.sourceMachineId === binding.machineId
+          && binding.handoffAdmission.sourceInstallationId === binding.installationId;
+        if (context && !ownLocalHandoff && !canUseInstalledRelationshipOwner(context)) {
           const code = resolveMachineAgentExecutionPlacementV1({ policy: input.agentIsolation?.read() ?? { enabled: false },
             platform: process.platform }) === 'member' ? 'agent_isolation_unavailable' : 'workspace_sync_requester_link_unavailable';
           throw Object.assign(compositionError(code, 'This Workspace Sync link needs the requester\'s own link owner'), {

@@ -780,6 +780,23 @@ export class RpcHandlerManager {
                 && request.callerAuthority === expectedAuthority
                 && isDeepStrictEqual(binding.sessionActionOrigin, request.sessionActionOrigin);
         })();
+        // Home has verified the source signature and the destination admission. The
+        // receiving authorizer still owns capture and execution custody.
+        const handoffTargetInputAuthorizationMatchesRequest = (() => {
+            if (source !== 'authenticated_home_socket' || !parsedInputAuthorization?.success
+                || !machineAdmission?.success || !this.authorizeRequest
+                || workspaceSyncTargetRouting || workspaceSyncSourceWriterTargetRouting
+                || parsedInputAuthorization.data.requesterAccountContext) return false;
+            const authorization = parsedInputAuthorization.data;
+            const admission = machineAdmission.data;
+            return this.scopePrefix === this.localMachineId && admission.machineId === this.scopePrefix
+                && request.method === `${this.scopePrefix}:${targetMethod}`
+                && admission.actorAccountId === authorization.binding.accountId
+                && authorization.binding.actionId === 'session.handoff'
+                && resolveMachineRpcExternalActionEffectV1(targetMethod, authorization.binding, admission) === 'session.handoff.prepare_target'
+                && request.callerAuthority === resolveExternalActionRootInvocationAuthority(authorization)
+                && isDeepStrictEqual(authorization.binding.sessionActionOrigin, request.sessionActionOrigin);
+        })();
         const sessionTransitionInput = parsedInputAuthorization?.success
             && parsedInputAuthorization.data.binding.actionId === 'session.agent.transition'
             && (targetMethod === SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION
@@ -827,7 +844,7 @@ export class RpcHandlerManager {
             || request.callerAuthority !== 'account_automation'
             || isWorkspaceTargetPhase && !workspaceSyncTargetRouting?.success
                 && (!machineAdmission?.success || machineAdmission.data.machineId !== this.scopePrefix || !this.authorizeRequest)
-            || !serviceMoveChild && !machineInputAuthorizationMatchesRequest && !sessionInputAuthorizationMatchesRequest && !sourceInputAuthorizationMatchesRequest
+            || !serviceMoveChild && !machineInputAuthorizationMatchesRequest && !handoffTargetInputAuthorizationMatchesRequest && !sessionInputAuthorizationMatchesRequest && !sourceInputAuthorizationMatchesRequest
                 && !writerTargetInputAuthorizationMatchesRequest && !seedInputAuthorizationMatchesRequest
                 && !sameAccountSessionActionRelay
                 && !isSessionActionRpcMethodV1(this.readUnprefixedMethod(request.method)))) {
@@ -862,7 +879,7 @@ export class RpcHandlerManager {
             ? parsedRequestId.data
             : null;
         if (parsedInputAuthorization) {
-            let matchesRequest = serviceMoveChild || deploymentArchiveChild || machineInputAuthorizationMatchesRequest || sessionInputAuthorizationMatchesRequest || sourceInputAuthorizationMatchesRequest
+            let matchesRequest = serviceMoveChild || deploymentArchiveChild || machineInputAuthorizationMatchesRequest || handoffTargetInputAuthorizationMatchesRequest || sessionInputAuthorizationMatchesRequest || sourceInputAuthorizationMatchesRequest
                 || writerTargetInputAuthorizationMatchesRequest || seedInputAuthorizationMatchesRequest || workflowRoleInputAuthorizationMatchesRequest;
             if (!matchesRequest && parsedInputAuthorization.success && requestId) {
                 const binding = parsedInputAuthorization.data.binding;
@@ -1081,7 +1098,7 @@ export class RpcHandlerManager {
                     ...(workspaceSyncTargetRouting?.success ? { workspaceSyncTargetRouting: markTrustedMachineRpcStruct(workspaceSyncTargetRouting.data, 'workspaceSyncTargetRouting') } : {}),
                     ...(workspaceSyncSourceWriterTargetRouting?.success ? { workspaceSyncSourceWriterTargetRouting: markTrustedMachineRpcStruct(workspaceSyncSourceWriterTargetRouting.data, 'workspaceSyncSourceWriterTargetRouting') } : {}),
                     ...(workspaceSyncSeedRouting?.success ? { workspaceSyncSeedRouting: markTrustedMachineRpcStruct(workspaceSyncSeedRouting.data, 'workspaceSyncSeedRouting') } : {}),
-                    ...((serviceMoveChild || deploymentArchiveChild || sessionInputAuthorizationMatchesRequest || sourceInputAuthorizationMatchesRequest || writerTargetInputAuthorizationMatchesRequest || seedInputAuthorizationMatchesRequest || workflowRoleInputAuthorizationMatchesRequest) && parsedInputAuthorization?.success
+                    ...((serviceMoveChild || deploymentArchiveChild || handoffTargetInputAuthorizationMatchesRequest || sessionInputAuthorizationMatchesRequest || sourceInputAuthorizationMatchesRequest || writerTargetInputAuthorizationMatchesRequest || seedInputAuthorizationMatchesRequest || workflowRoleInputAuthorizationMatchesRequest) && parsedInputAuthorization?.success
                         ? { callerInputAuthorization: markTrustedMachineRpcStruct(parsedInputAuthorization.data, 'callerInputAuthorization') } : {}),
                     signal: controller.signal,
             });
