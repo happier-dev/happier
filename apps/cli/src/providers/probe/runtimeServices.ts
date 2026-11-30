@@ -1762,7 +1762,7 @@ export function createRuntimeProviderServices(input: Readonly<{
             registry: input.registry,
             dnsEvidenceByEndpointUrl: input.dnsEvidence,
             lifetime: input.lifetime,
-          }, await runtimeStore.read());
+          }, await (input.readRuntimeState?.(runtimeStore.read) ?? runtimeStore.read()));
         })()
       : await (async () => {
           const admitted = await resolveConnectionContext(identity, operationScope);
@@ -1775,7 +1775,9 @@ export function createRuntimeProviderServices(input: Readonly<{
     if (!authorization.authorized) return { status: 'error' as const,
       error: createProviderErrorV1(authorization.errorCode, identity) };
     if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
-    if (context.catalogFingerprint !== null) void scheduleDemandRefresh(identity, 'detail_open', operationScope);
+    if (context.catalogFingerprint !== null && (!('resolution' in input) || input.refreshOnDetailOpen !== false)) {
+      void scheduleDemandRefresh(identity, 'detail_open', operationScope);
+    }
     const probeObservationIdentity = createProviderProbeObservationIdentityV1({
       ...identity,
       catalogFingerprint: context.catalogFingerprint,

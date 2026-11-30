@@ -6,10 +6,11 @@ import { providerEndpointPolicySecurityFactsV1 } from '@happier-dev/protocol/pro
 import { resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
 import { projectAvailableProviderContributionsV1, readProviderAdditionalCredentialSlotsV1, projectProviderManagedConnectedAccountPurposeV1 as projectManagedConnectedAccountPurpose } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
 import { describeAccountProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
-import type { ProviderErrorV1 } from '@happier-dev/protocol';
+import type { ProviderErrorV1, ProviderRuntimeStateFileV1 } from '@happier-dev/protocol';
 
 import {
   getProviderContribution,
+  resolveProviderContributionRegistryEntry,
 } from '@/providers/registry/lookup';
 import { parseProviderError, redactProviderSettingsDiagnostic } from './settings';
 import type {
@@ -91,6 +92,8 @@ export async function describeProviderConnections(
   const selected = input.connectionId
     ? settings.connections.filter((connection) => connection.id === input.connectionId)
     : settings.connections;
+  let runtimeState: Promise<ProviderRuntimeStateFileV1> | undefined;
+  const readRuntimeState = (read: () => Promise<ProviderRuntimeStateFileV1>) => runtimeState ??= read();
   // Compatibility is advisory presentation data. A broken plugin runtime must
   // not block Provider connection reads or mutations; resolution and
   // authorization below remain independently fail-closed.
@@ -213,6 +216,8 @@ export async function describeProviderConnections(
             registry: snapshot.registry,
             dnsEvidence,
             resolution: resolved,
+            readRuntimeState,
+            refreshOnDetailOpen: Boolean(input.connectionId && input.admitSavedSecrets),
             lifetime,
           });
         } catch (error) {
@@ -367,25 +372,33 @@ export async function describeProviderConnections(
       contributionKey, definition: entry.definition, provenance: entry.provenance,
     })),
   });
+  const selectedSource = input.connectionId ? selected[0]?.source : undefined;
+  const selectedDiscovery = selectedSource?.kind === 'contribution'
+    ? resolveProviderContributionRegistryEntry(snapshot.registry, selectedSource.contributionKey)
+    : null;
+  const discoveryRegistry = !input.connectionId ? snapshot.registry
+    : selectedDiscovery?.contribution.definition.discovery
+      ? { ...snapshot.registry, providersByContributionKey: new Map([[selectedDiscovery.contributionKey, selectedDiscovery.contribution]]) }
+      : null;
+  const discoveryEnabled = discoveryRegistry !== null && deps.featureGate.isEnabled('providers.localDiscovery');
   const discoveryCandidatesReader = deps.discoveryCandidates;
-  const allDiscoveryCandidates = deps.featureGate.isEnabled('providers.localDiscovery') && discoveryCandidatesReader
+  const discoveryCandidates = discoveryEnabled && discoveryCandidatesReader
     ? await readAdvisoryProjection(() => discoveryCandidatesReader({
         machineId: input.machineId,
-        registry: snapshot.registry,
+        registry: discoveryRegistry,
         connections: views,
       }))
     : [];
-  const discoveryCandidates = allDiscoveryCandidates;
   const localInstallationsReader = deps.localInstallations;
   let installationRead: ProviderLocalInstallationReadResult = {
-    status: deps.featureGate.isEnabled('providers.localDiscovery') ? 'incomplete' : 'complete', installations: [],
+    status: discoveryEnabled ? 'incomplete' : 'complete', installations: [],
   };
-  if (deps.featureGate.isEnabled('providers.localDiscovery') && localInstallationsReader) {
+  if (discoveryEnabled && localInstallationsReader) {
     try {
       installationRead = await localInstallationsReader({
         machineId: input.machineId,
-        registry: snapshot.registry,
-        candidates: allDiscoveryCandidates,
+        registry: discoveryRegistry,
+        candidates: discoveryCandidates,
         signal: lifetime.signal,
       });
     } catch {

@@ -1901,6 +1901,8 @@ describe('provider connection service', () => {
           endpoints: [{ defaultBaseUrl: 'https://gateway.example/v1' }],
         }],
       });
+    expect(h.discoveryCandidates).not.toHaveBeenCalled();
+    expect(h.localInstallations).not.toHaveBeenCalled();
   });
 
   it('projects the probe runtime owner identity without deriving it from connection revision or display fields', async () => {

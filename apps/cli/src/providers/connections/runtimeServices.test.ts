@@ -350,8 +350,11 @@ describe('runtime Provider connection composition', () => {
     });
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }))));
     const { createProviderProbeHttpClient } = await import('@/providers/probe/client');
+    const { createProviderRuntimeStateStore } = await import('@/providers/runtimeState/store');
+    const runtimeStore = createProviderRuntimeStateStore({ happyHomeDir: configuration.happyHomeDir, machineId: 'machine-a' });
+    const readRuntimeState = vi.spyOn(runtimeStore, 'read');
     const runtime = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir: configuration.happyHomeDir,
-      registry, featureGate: { isEnabled: () => true }, client: createProviderProbeHttpClient({
+      runtimeStore, registry, featureGate: { isEnabled: () => true }, client: createProviderProbeHttpClient({
         resolveAddresses: async () => ['1.1.1.1'], transport: async () => ({ status: 200,
           headers: { 'content-type': 'application/json' }, body: Buffer.from('{"data":[{"id":"dummy-model"}]}') }),
       }) });
@@ -366,6 +369,7 @@ describe('runtime Provider connection composition', () => {
       status: 'success', connections: [expected,
         { connectionId: healthyConnection.id, authorized: true, authorizationError: null }],
     });
+    expect(readRuntimeState).toHaveBeenCalledTimes(1);
     await expect(services.describeConnections({ machineId: 'machine-a', connectionId: connection.id })).resolves.toMatchObject({
       status: 'success', connections: [expected],
     });

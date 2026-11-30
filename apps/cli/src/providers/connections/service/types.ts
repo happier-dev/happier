@@ -4,6 +4,7 @@ import type {
   PluginContributionIdentityV1,
   ProviderDiscoveryCandidateV1,
   ProviderErrorV1,
+  ProviderRuntimeStateFileV1,
   QualifiedConnectedAccountPurposeBindingsV1,
   SavedSecret,
   ProviderSettingsV1,
@@ -119,6 +120,9 @@ export type ProviderConnectionRuntimeSummaryInput = Readonly<{
   registry: ProviderConnectionServiceSnapshot['registry'];
   dnsEvidence: ProviderEndpointDnsEvidence;
   resolution: Extract<ProviderConnectionResolution, { status: 'resolved' }>;
+  /** Share one runtime-state observation across the connections in this description. */
+  readRuntimeState?(read: () => Promise<ProviderRuntimeStateFileV1>): Promise<ProviderRuntimeStateFileV1>;
+  refreshOnDetailOpen?: boolean;
   /** The public description/mutation budget that admitted this runtime read. */
   lifetime: ProviderOperationLifetime;
 }>;
