@@ -1043,7 +1043,8 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
     }>) {
       assertChannelsTestCollectionQueryLimit(request.limit);
       options.beforeCollectionQuery?.(request);
-      if (request.index === CHANNEL_STATE_INDEX_ID.bySessionKindBindingUpdateV1
+      if (request.index === CHANNEL_STATE_INDEX_ID.byKind
+        || request.index === CHANNEL_STATE_INDEX_ID.bySessionKindBindingUpdateV1
         || request.index === CHANNEL_STATE_INDEX_ID.byHeldBot
         || request.index === CHANNEL_STATE_INDEX_ID.byConnectionKindV1
         || request.index === CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1) {
@@ -1058,7 +1059,6 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
       const prefix = request.prefix ?? [];
       const matched = [...rows.values()].filter((row) => {
         if (row.deleted === true) return false;
-        if (request.index === 'by-kind') return row.value['record-kind'] === prefix[0];
         if (request.index === 'by-connection') return row.value['connection-id'] === prefix[0];
         if (request.index === 'by-binding') return row.value['binding-id'] === prefix[0];
         if (request.index === 'by-attention') return row.value.attention === prefix[0];
