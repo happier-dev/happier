@@ -296,11 +296,12 @@ it('shows the Action refusal when Create task is selected from a pushed finding'
       node.props.items.some((item: { testID?: string }) => item.testID === taskTestID));
     expect(menu).toBeDefined();
     const item = menu!.props.items.find((entry: { testID?: string }) => entry.testID === taskTestID);
+    expect(item).toBeDefined();
     const { act } = await import('react-test-renderer');
     // No Triage installation is advertised through the Account transport fixture.
     // Select the actual menu item and let the mounted host dispatch and settle.
     const before = screen.getTextContent();
-    await act(async () => { menu!.props.onSelect(item.id); });
+    await act(async () => { menu!.props.onSelect(item!.id); });
     await vi.waitFor(() => {
       const text = screen.getTextContent();
       expect(text).not.toBe(before);

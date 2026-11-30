@@ -1,6 +1,6 @@
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { openReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
-import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { openReviewArtifactV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
@@ -59,7 +59,9 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         // Account cannot open leaves the already-admitted aggregate available.
         const includeRecord = options?.includeRecord() === true;
         const content = includeRecord || value.review.state === 'partial' ? await readArtifact().catch(() => null) : undefined;
-        const record = content ? (() => { try { return openReviewArtifactV1(content); } catch { return null; } })() : content;
+        const record: ReviewArtifactV1 | null | undefined = content
+            ? (() => { try { return openReviewArtifactV1(content); } catch { return null; } })()
+            : (content === null ? null : undefined);
         const partialRound = record?.rounds.find(round => round.ordinal === value.review.currentRoundOrdinal
             && round.state === 'partial');
         return { kind: 'completed', value: { ...value, human, ...(partialRound ? { partialRound } : {}),

@@ -25,7 +25,7 @@ const TURN_COMPLETED = 'parentTurnCompleted' as const;
 /** "A turn ends with changes": the lifecycle producer's changed-files fact (P03 U7), never recomputed here. */
 const CHANGED_FILES: AutomationEventFilterV1 = Object.freeze({
   v: 1,
-  all: [{ op: 'eq', field: '/changedFiles', value: true }],
+  all: [{ op: 'eq' as const, field: '/changedFiles', value: true }],
 });
 
 export type ReviewHabitScope =

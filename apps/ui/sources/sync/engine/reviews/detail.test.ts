@@ -86,7 +86,7 @@ describe('demanded Review detail through the real Action and Account transport',
         const response = detail('round-record');
         const pullRequestResponse = { ...response, review: { ...response.review, subjectKind: 'pull_request' as const } };
         const artifact = createPlainArtifactHttpFixture({
-            id: 'round-record', title: 'Round evidence', header: { kind: 'review.v1', v: 1, reviewId: 'round-record', title: 'Round evidence' },
+            id: 'round-record', title: 'Round evidence', isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId: 'round-record', title: 'Round evidence' },
             body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
                 reviewerIds: ['reviewer'], runs: [], reviewerQuality: [{ reviewerId: 'reviewer', displayName: 'Reviewer', score: 4, rationale: 'Ready' }] }] }), ownerAccountId: 'alice', access: 'owner', storageMode: 'plain',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
@@ -120,7 +120,7 @@ describe('demanded Review detail through the real Action and Account transport',
             return { body: detail('record') };
         } });
         const artifact = createPlainArtifactHttpFixture({
-            id: 'record', title: 'Code review · Changes',
+            id: 'record', title: 'Code review · Changes', isDecrypted: true,
             header: { kind: 'review.v1', v: 1, reviewId: 'record', title: 'Code review · Changes' },
             body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
                 reviewerIds: [], runs: [{ kind: 'workflow', runId: 'original-run' }] }] }),

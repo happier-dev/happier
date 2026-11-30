@@ -198,10 +198,16 @@ export function ReviewFindingsList(
         kind="empty" size="line" title={t('reviewWalkthrough.collection.filteredWithinLoaded')} /> : null}
       {props.before ?? null}
       <CorePluginUiPresentationScope>
-      <List sections={sections} keyForItem={findingRowKey} pageLayout={FINDING_PAGE_LAYOUT}
-        accessibilityLabel={t('runPage.review.findings')} accessibilityPattern="grid" density="flush"
-        selection={listSelection}
-        renderItem={renderItem} />
+      {listSelection ? (
+        <List sections={sections} keyForItem={findingRowKey} pageLayout={FINDING_PAGE_LAYOUT}
+          accessibilityLabel={t('runPage.review.findings')} accessibilityPattern="grid" density="flush"
+          selection={listSelection}
+          renderItem={renderItem} />
+      ) : (
+        <List sections={sections} keyForItem={findingRowKey} pageLayout={FINDING_PAGE_LAYOUT}
+          accessibilityLabel={t('runPage.review.findings')} density="flush"
+          renderItem={renderItem} />
+      )}
       </CorePluginUiPresentationScope>
       {props.after ?? null}
     </View>

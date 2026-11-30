@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ScmComparisonSchema } from '@happier-dev/protocol/scm';
+import { ScmComparisonSchema, type ScmComparisonSource } from '@happier-dev/protocol/scm';
 import { buildScmFileReviewUnits, buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
 import { decodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
@@ -89,10 +89,10 @@ it.each([
     if (sessionId) capturedSession = { ...fixture.session, id: sessionId };
     const { ReviewChangesHost } = await import('./ReviewChangesHost');
     const { getScmDiffSummaryState } = await import('@/sync/ops/scmDiffSummary/generate');
-    const capture = { target: { kind: 'machine', machineId: 'm1' }, input: {
+    const capture: ReviewRoundComparisonCaptureV1 = { target: { kind: 'machine', machineId: 'm1' }, input: {
         cwd: '/repo', comparisonId, source: sourceSession ? { kind: 'session', sessionId: sessionId! } : { kind: 'workingTree' },
         ...(!sourceSession && sessionId ? { sessionId } : {}),
-    } } satisfies ReviewRoundComparisonCaptureV1;
+    } };
     // A real SCM destination on this same Home/Machine must reach generation before the Review host is tested.
     const { SessionWalkthroughView } = await import('@/components/sessions/files/walkthrough/SessionWalkthroughView');
     const { ScmWalkthroughView } = await import('@/components/sessions/files/walkthrough/ScmWalkthroughView');
@@ -136,17 +136,19 @@ it.each([
 });
 
 
-it.each([
+const pinnedComparisonSources: readonly Readonly<{ source: ScmComparisonSource }>[] = [
     { source: { kind: 'workingTree' } },
     { source: { kind: 'session', sessionId: 'source-session' } },
-] as const)(
+];
+
+it.each(pinnedComparisonSources)(
     'reads only the opened pinned $source.kind comparison without Session metadata, preserves its failure, and does no hidden Machine work', async ({ source }) => {
     fixture = await createSessionFilesViewFixture({ rootPath: '/repo',
         rpc: request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
         ? { success: false, error: 'Captured comparison no longer available', errorCode: 'DIFF_UNAVAILABLE' } satisfies ScmComparisonCaptureOutput : undefined });
     const { ReviewChangesHost } = await import('./ReviewChangesHost');
     const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-    const capture = { target: { kind: 'machine', machineId: 'm1' }, input: { cwd: '/repo', comparisonId: 'a'.repeat(64), source } } satisfies ReviewRoundComparisonCaptureV1;
+    const capture: ReviewRoundComparisonCaptureV1 = { target: { kind: 'machine', machineId: 'm1' }, input: { cwd: '/repo', comparisonId: 'a'.repeat(64), source } };
     const props = { reviewId: 'review-1', roundOrdinal: 1, scope: { serverId: fixture.scope.serverId, accountId: 'alice' },
         capture, comments: [], view: 'files', onSelectView() {}, onOpenComment() {} } as const;
     const screen = await fixture.render(<ReviewChangesHost {...props} active={false} />);

@@ -724,10 +724,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         disabled: findings.implement.destinationDisabled, onSelect: async () => { await findings.implement.copyPrompt(selectionStore.getSnapshot().selectedKeys.size > 0
           ? [...selectionStore.getSnapshot().selectedKeys] : undefined); } },
         ...(operations.canShare ? [{ id: 'share', testID: 'review-detail:share', title: t('artifacts.browser.actions.share'),
-          onSelect: () => operations.share() }] : []),
+          onSelect: async () => { await operations.share(); } }] : []),
         ...menu,
         ...(operations.canManage ? [{ id: 'delete', testID: 'review-detail:delete', title: t('artifacts.delete'), destructive: true,
-          loading: operations.deleting, onSelect: operations.remove }] : [])];
+          loading: operations.deleting, onSelect: async () => { await operations.remove(); } }] : [])];
     return (
     <View style={{ flex: 1 }}>
     {canEdit && scope && activeTab === 'findings' && openFinding != null

@@ -434,7 +434,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const dockMembers = React.useMemo(() => replyToQuestion ? [replyToQuestion.member] : members, [members, replyToQuestion]);
     const followUp = React.useMemo(() => followUpOf(dockMembers), [dockMembers]);
     const dockRecipient = React.useMemo(() => recipientOf(dockMembers), [dockMembers]);
-    const baseRowViews = React.useMemo(() => record ? sealedRows.map(row => {
+    const baseRowViews = React.useMemo(() => {
+        const noOriginal: (typeof rows)[number]['sources'][number]['member']['originalByFindingId'][string] | null = null;
+        const noFixCommit: ReturnType<typeof readReviewFindingFixCommitV1> = null;
+        const noAppearance: ReturnType<typeof projectReviewFindingRoundStatusV1> = null;
+        const noCurrentBodyMarkdown: ReturnType<typeof readReviewFindingRevisedBodyV1> = undefined;
+        return record ? sealedRows.map(row => {
         const rowMembers = nativeSourcesByRowId.get(row.rowId)?.map(source => source.member) ?? [];
         const rowSessionId = rowMembers[0]?.sessionId ?? null;
         const appearances = row.comment.appearances?.filter(appearance => appearance.roundOrdinal === record.round.roundOrdinal) ?? [];
@@ -455,7 +460,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             decidable: true, reviewers,
             attribution: reviewers.length > 1 ? { label: formatReviewerSet(reviewers.map(reviewer => reviewer.label)),
                 backendIds: reviewers.map(reviewer => reviewer.backendId).filter(Boolean) } : null,
-            original: null, followUp: rowMembers.length > 0 ? followUpOf(rowMembers) : null,
+            original: noOriginal, followUp: rowMembers.length > 0 ? followUpOf(rowMembers) : null,
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
             askContext: canAct && rowSessionId ? {
                 sessionId: rowSessionId, serverId, accountLifetime, draftRunId: rowMembers[0]!.runId,
@@ -469,11 +474,11 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         return {
             rowId: row.rowId,
             finding: row.finding,
-            currentBodyMarkdown: undefined,
+            currentBodyMarkdown: noCurrentBodyMarkdown,
             taskOrigin: taskOriginOf(row.sources.flatMap(source => source.comment ? [source.comment] : [])),
             decision: rowDecision(row, NO_PENDING),
             fixed: rowFixed(row, NO_PENDING),
-            fixCommit: null,
+            fixCommit: noFixCommit,
             decisionEditable: canAct && !rowFixed(row, NO_PENDING),
             decidable: row.sources.some(source => source.comment !== null),
             reviewers: rowMembers.map(member => ({ label: member.reviewerLabel, backendId: member.backendId })),
@@ -492,9 +497,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 recipient: recipientOf(rowMembers),
                 waitingLabel: waitingLabelOf(rowMembers),
             } satisfies ReviewFindingAskContext : null,
-            appearance: null,
+            appearance: noAppearance,
         };
-    }), [accountLifetime, canAct, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, sealedRows, serverId, threadEntriesByRowId]);
+    });
+    }, [accountLifetime, canAct, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, sealedRows, serverId, threadEntriesByRowId]);
 
     const previousRows = React.useRef<readonly (typeof baseRowViews)[number][]>([]);
     const rowViews = React.useMemo(() => {

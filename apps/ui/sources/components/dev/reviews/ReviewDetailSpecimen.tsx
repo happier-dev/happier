@@ -301,7 +301,8 @@ function sealedExcerpt(input: Readonly<{ id: string; title: string; severity: Re
     finding: { id: input.id, title: input.title, summary: input.title, severity: input.severity, category: 'correctness' },
     anchor: { kind: 'range', filePath: input.filePath, startLine: input.line, endLine: input.line },
     snapshot: { kind: 'text', selectedLines: input.selected, beforeContext: input.before, afterContext: input.after,
-      selectedLinesHash: 'h', contextWindowHash: 'h', capturedAt: 1, fileLength: 200, source: 'committed', isUncommitted: false },
+      selectedLinesHash: 'h', contextWindowHash: 'h', capturedAt: 1, fileLength: 200, source: 'committed',
+      isUncommitted: false, isUntracked: false, truncated: false, hasBidiControls: false, likelyMinified: false },
   });
 }
 

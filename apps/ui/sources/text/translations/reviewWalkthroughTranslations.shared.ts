@@ -229,6 +229,7 @@ export type ReviewWalkthroughTranslations = {
         continuesSession: string;
         startsFresh: string;
         askedAgain: string;
+        needsAccess: string;
         noRuns: string;
         workflowRun: string;
         reviewerRun: (params: Count) => string;
@@ -531,6 +532,7 @@ export const en: ReviewWalkthroughTranslations = {
         continuesSession: 'continues its session',
         startsFresh: 'starts fresh',
         askedAgain: 'asked again',
+        needsAccess: 'Needs access',
         noRuns: 'No runs in this round yet',
         workflowRun: 'Workflow run',
         reviewerRun: ({ count }) => `Reviewer ${count}`,

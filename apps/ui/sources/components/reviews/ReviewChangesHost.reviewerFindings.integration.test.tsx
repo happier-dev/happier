@@ -132,7 +132,7 @@ it.each([
         const plan = ReviewCommentPublicationPlanV1Schema.parse({ target: { providerId: 'github', configuredAccountId: 'forge',
             entryRef: { sourceId: 'github', kindId: 'pull-request', collisionScope: 'qa/review', entryId: '1' }, subtarget: null },
             baseRevision: comparison.endpoints.before, headRevision: comparison.endpoints.after,
-            entries: saved.map(buildReviewCommentPublicationEntryV1), verdict: null });
+            entries: saved.map(comment => buildReviewCommentPublicationEntryV1(comment)), verdict: null });
         expect(preflightReviewCommentPublicationRoutingV1(plan)).toMatchObject({ kind: 'ready', inlineEntryIndexes: [0], verdictSummaryEntryIndexes: [] });
         }
 

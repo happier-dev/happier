@@ -169,7 +169,7 @@ export function recordReviewCommentReads(comments: readonly ReviewCommentV1[], s
             const { target } = entry;
             if (!areServerAccountScopesEqual(target.scope, scope) || entry.snapshot.status === 'idle') continue;
             const held = entry.snapshot.comments.find(item => item.id === comment.id);
-            if (!held && !matchesReviewCommentListFilters(comment, { ...queryOf(target), includeHistory: true })) continue;
+            if (!held && !matchesReviewCommentListFilters(comment, { ...queryOf(target), states: [], includeHistory: true, limit: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 })) continue;
             holding.push(entry);
             if (held && held.serverRevision > latest.serverRevision) latest = held;
         }

@@ -10,14 +10,14 @@ await prepareSessionFilesViewTestkit();
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); fixture = undefined; });
 
-function reviewArtifact(id: string): DecryptedArtifact {
+function reviewArtifact(id: string): Extract<DecryptedArtifact, { isDecrypted: true }> {
     return { id, title: 'Captured review', isDecrypted: true, ownerAccountId: 'alice', access: 'owner', storageMode: 'plain',
         header: { kind: 'review.v1', v: 1, reviewId: id, title: 'Captured review' },
         body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
 }
 
-function detailResponse(artifact: DecryptedArtifact) {
+function detailResponse(artifact: Extract<DecryptedArtifact, { isDecrypted: true }>) {
     const reviewId = artifact.id;
     return { review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
         state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,

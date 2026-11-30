@@ -15,7 +15,7 @@ describe('Review human answering-client transport', () => {
         let resourceReads = 0;
         const execute = createReviewHumanHttpActionExecutor({ accountId: 'person', assertCurrent: () => {},
             resolveReviewResourceContext: async () => { resourceReads += 1; throw new Error('Unexpected content demand'); },
-            request: async (path, options) => {
+            request: async (path: string, options?: RequestInit) => {
                 expect(path).toBe('/v1/reviews/review/verdicts');
                 expect(options?.method).toBe('POST');
                 expect(JSON.parse(String(options?.body))).toEqual({ roundOrdinal: 1, verdict: 'request_changes' });
