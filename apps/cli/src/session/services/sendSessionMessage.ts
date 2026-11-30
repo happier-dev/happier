@@ -390,6 +390,7 @@ async function waitForCurrentPromptDelivery(params: Readonly<{
       sessionId: params.sessionId,
       localId: params.localId,
       maxWaitMs: Math.max(1, Math.min(CURRENT_PROMPT_DELIVERY_POLL_MS, remainingMs)),
+      onError: (error) => params.reportReadFailure('exact_lookup', error),
     });
     if (materialized) {
       return { kind: 'delivered', message: { ...materialized, localId: params.localId } };

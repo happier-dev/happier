@@ -262,7 +262,7 @@ describe('sendSessionMessage', () => {
             return row(seq, localId, { role: 'user', content: { type: 'text', text }, meta: { providerObservedUserPrompt: true } });
         }
 
-        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number; lateDuplicate?: boolean; scanErrors?: unknown[]; exactResults?: unknown[]; timeoutMs?: number } = {}) {
+        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number; lateDuplicate?: boolean; scanErrors?: unknown[]; exactResults?: unknown[]; timeoutMs?: number; lookupError?: unknown } = {}) {
             const scanErrors = [...(options.scanErrors ?? [])];
             const exactResults = [...(options.exactResults ?? [])];
             const exactRow = row(16, localId, { role: 'user' });
@@ -283,7 +283,10 @@ describe('sendSessionMessage', () => {
                 return rows.filter((row) => row.seq > afterSeq);
             });
             const readPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => options.pending ? { status: 'queued' } : null);
-            const waitForTranscriptEncryptedMessageByLocalId = vi.fn(async () => null);
+            const waitForTranscriptEncryptedMessageByLocalId = vi.fn(async (params: { onError?: (error: unknown) => void }) => {
+                if (options.lookupError !== undefined) params.onError?.(options.lookupError);
+                return null;
+            });
             const findTranscriptEncryptedMessageByLocalIdV2 = vi.fn(async () => exactResults.length > 0
                 ? exactResults.shift()
                 : options.commitRace
@@ -322,8 +325,17 @@ describe('sendSessionMessage', () => {
                 timeoutMs: options.timeoutMs ?? (options.pending || options.noMatch || options.unknownSeq || options.noCompletion ? 80 : 1_000),
                 localId,
             });
-            return { result, fetchEncryptedTranscriptPageAfterSeq, readPendingQueueV2DeliveryByLocalIdFromServer, findTranscriptEncryptedMessageByLocalIdV2, waitForIdleViaSocket, infoFile };
+            return { result, fetchEncryptedTranscriptPageAfterSeq, readPendingQueueV2DeliveryByLocalIdFromServer, waitForTranscriptEncryptedMessageByLocalId, findTranscriptEncryptedMessageByLocalIdV2, waitForIdleViaSocket, infoFile };
         }
+
+        it('logs the first exact lookup failure once and keeps waiting', async () => {
+            const lookupError = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+            const { result, waitForTranscriptEncryptedMessageByLocalId, infoFile } = await send({ pending: true, lookupError });
+            expect(result).toEqual({ ok: false, code: 'timeout' });
+            expect(waitForTranscriptEncryptedMessageByLocalId.mock.calls.length).toBeGreaterThan(1);
+            expect(infoFile).toHaveBeenCalledOnce();
+            expect(infoFile).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ source: 'exact_lookup' }));
+        });
 
         it('logs a failing observed-prompt scan read once and keeps retrying', async () => {
             const readError = () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
