@@ -17650,9 +17650,20 @@ describe('installed Session widget through the mounted plugin controller', () =>
 
     it('recovers database discovery in the mounted Session rail when its Machine returns', async () => {
         const { DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol');
+        const { createDatabaseDescriptorV1Fixture } = await import('@happier-dev/database-protocol/testing/v1');
         const { action, render } = await mountedCiReadFixture('session', databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1));
         const { renderSurface } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/DatabaseRailTab');
         const machineId = 'machine_1';
+        const scope = {
+            kind: 'worktree' as const, accountId: 'account-a', installationId: 'installation-a', projectKey: 'project-a',
+            workspace: { serverId: 'server-a', machineId, workspaceId: 'workspace-a', rootPath: '/checkout' },
+        };
+        const database = {
+            ...createDatabaseDescriptorV1Fixture(),
+            label: 'Checkout database',
+            target: { ...scope, source: { kind: 'service' as const, serviceId: 'api', variable: 'DATABASE_URL' } },
+            placement: { serverId: scope.workspace.serverId, machineId, accountId: scope.accountId, installationId: scope.installationId },
+        };
         const respond = realResourceTransport.request!;
         const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjection');
         let online = true;
@@ -17669,7 +17680,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
         onTestFinished(() => firstList.resolve({ supported: false, reason: 'unavailable' }));
         declarativeActionExecuteMock.mockImplementation(async () => recovered
             ? { supported: true, result: { ok: true,
-                result: { targets: [], dotenvFilesRead: ['.env.local'], completeness: { complete: true } } } }
+                result: { targets: [database], dotenvFilesRead: ['.env.local'], completeness: { complete: true } } } }
             : firstList.promise);
         const mounts: AbortSignal[] = [];
         reactNativeSurfaceRuntime.enabled = true;
@@ -17678,10 +17689,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
             return renderSurface(context);
         }
         reactNativeSurfaceRuntime.module = { renderSurface: (context: RenderContext) => <MountedRail context={context} /> };
-        const screen = await renderScreen(render(machineId, 'database-rail', undefined, true, { scope: {
-            kind: 'worktree', accountId: 'account-a', installationId: 'installation-a', projectKey: 'project-a',
-            workspace: { serverId: 'server-a', machineId, workspaceId: 'workspace-a', rootPath: '/checkout' },
-        } }));
+        const screen = await renderScreen(render(machineId, 'database-rail', undefined, true, { scope }));
         const button = (label: string) => screen.findAll(node => node.props.accessibilityLabel === label
             && typeof node.props.onPress === 'function')[0];
         try {
@@ -17705,7 +17713,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
             const retry = button('Try again');
             expect(retry).toBeDefined();
             await act(async () => { retry!.props.onPress(); });
-            await vi.waitFor(() => expect(button('Where Happier looked'), screen.getTextContent()).toBeDefined());
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(database.label));
+            expect(button('Choose a database')).toBeDefined();
             expect(mounts).toHaveLength(1);
             expect(mounts[0]!.aborted).toBe(false);
             expect(exactReads).toHaveBeenCalledExactlyOnceWith(true);
