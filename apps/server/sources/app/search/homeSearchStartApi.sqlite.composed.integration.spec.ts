@@ -1,3 +1,4 @@
+import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -398,23 +399,16 @@ describe('startApi Home search production composition', () => {
                 encryptionMode: 'plain',
                 currentStorageState: 'hosted',
             })) });
-            const { boundary, nativeRequest } = getNativePrismaRequestBoundary();
             let returnedSessionRows = 0;
-            // Pass through the genuine database adapter: the production resolver,
-            // Session access rules and publication-ceiling projection remain real.
-            Reflect.set(boundary, '_request', new Proxy(nativeRequest, { async apply(target, receiver, args) {
-                const result: unknown = await Reflect.apply(target, receiver, args);
-                const request: unknown = args[0];
-                const queryArgs: unknown = request && typeof request === 'object' ? Reflect.get(request, 'args') : null;
-                const select: unknown = queryArgs && typeof queryArgs === 'object' ? Reflect.get(queryArgs, 'select') : null;
-                if (request && typeof request === 'object' && Reflect.get(request, 'model') === 'Session'
-                    && Reflect.get(request, 'action') === 'findMany' && Array.isArray(result)
+            const stopObserving = observeSqliteRequests({ after(request, result) {
+                const select: unknown = request.args && typeof request.args === 'object'
+                    ? Reflect.get(request.args, 'select') : null;
+                if (request.model === 'Session' && request.action === 'findMany' && Array.isArray(result)
                     && select && typeof select === 'object' && Reflect.get(select, 'id') === true
                     && Object.entries(SESSION_TRANSCRIPT_PUBLICATION_SELECT).every(([key, value]) => Reflect.get(select, key) === value)) {
                     returnedSessionRows += result.length;
                 }
-                return result;
-            } }));
+            } });
             try {
                 const scopedSearch = () => app.inject({
                     method: 'POST', url: '/v1/home/search',
@@ -422,7 +416,9 @@ describe('startApi Home search production composition', () => {
                     payload: { v: 1, query: 'marmot', scope: { type: 'session', sessionId: session.id },
                         mode: 'auto', maxResults: 1 },
                 });
-                const selected = await scopedSearch();
+                const { result: selected, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("Session", () =>
+                    scopedSearch());
+                expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
                 expect(selected.statusCode).toBe(200);
                 expect(selected.json()).toMatchObject({ ok: true, hits: [expect.objectContaining({
                     sessionId: session.id, seqFrom: published.message.seq, seqTo: published.message.seq,
@@ -436,7 +432,7 @@ describe('startApi Home search production composition', () => {
                 const revokedRows = returnedSessionRows;
                 console.info('PERF_D4_SCOPED_HOME_SEARCH', { authorizedSessions: 1000, selectedRows, revokedRows });
                 expect({ selectedRows, revokedRows }).toEqual({ selectedRows: 1, revokedRows: 0 });
-            } finally { Reflect.set(boundary, '_request', nativeRequest); }
+            } finally { stopObserving(); }
         } finally {
             await stopHomeSearch();
             await app.close();

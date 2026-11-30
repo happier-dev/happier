@@ -9,7 +9,7 @@ import {
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { parsePersistedSessionOwnerMetadataEnvelopeV1 } from "@/app/session/metadata/sessionOwnerMetadataPersistence";
 import { readSessionOrganizationPlacementInTx } from "@/app/session/organization/organizationMutations";
-import { inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
 import { acquireLayout1SessionCreatePublicationAdmissionInTx, prepareLayout1SessionCreatePublicationAdmission } from "./sessionCreationPublicationAudience";
 
@@ -369,7 +369,7 @@ export async function createOrRejoinLayout1SessionByTag(
         if (rejoined === null) {
             // A final id never changes ordinary tag-rejoin semantics. A holder
             // under another tag/Account is a conflicting birth, not its winner.
-            if (prepared.preparedFinalSessionId && await inTx(tx => tx.session.findUnique({
+            if (prepared.preparedFinalSessionId && await inReadSnapshot(tx => tx.session.findUnique({
                 where: { id: prepared.preparedFinalSessionId }, select: { id: true },
             }))) return { kind: "rejected", rejection: { reason: "invalid-params" } };
             throw error;

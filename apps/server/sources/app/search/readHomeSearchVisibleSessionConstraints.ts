@@ -7,7 +7,7 @@ import {
     resolveSessionTranscriptPublicationConstraints,
     type SessionTranscriptPublicationConstraint,
 } from '@/app/session/sessionTranscriptPublicationPolicy';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 
 /** Resolve current access and publication ceilings, narrowing Session scope at the query owner. */
 export async function readHomeSearchVisibleSessionConstraints(input: Readonly<{
@@ -15,7 +15,7 @@ export async function readHomeSearchVisibleSessionConstraints(input: Readonly<{
     authentication: SessionAccessAuthentication;
     scope: MemorySearchScope;
 }>): Promise<readonly SessionTranscriptPublicationConstraint[]> {
-    return resolveSessionTranscriptPublicationConstraints(await inTx(async tx => {
+    return resolveSessionTranscriptPublicationConstraints(await inReadSnapshot(async tx => {
         const accessWhere = await buildSessionAccessWhere({
             tx,
             accountId: input.accountId,

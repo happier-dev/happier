@@ -93,6 +93,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
                     && event.query.includes('FROM "public"."Session"'));
                 observations.push({ name, rows: constraints.length, statements: statements.length, sessionSelects: sessionSelects.length });
                 expect(sessionSelects).toHaveLength(1);
+                expect(statements.filter(({ query }) => /^SET TRANSACTION READ ONLY\b/i.test(query))).toHaveLength(1);
                 return constraints;
             };
             const scope = { type: 'session' as const, sessionId: selected.id };
