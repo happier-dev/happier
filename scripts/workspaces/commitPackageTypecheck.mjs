@@ -1055,13 +1055,21 @@ export function readRollingRuntimeEntryVerdict({ repo, env = process.env }) {
 
 /** Verify the newest exact tree. On red, probe the introducing commit against its own parent. */
 export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, log = console.error,
-  post = entry => postBoardEntry(repo, entry), onAttribution, probe }) {
+  post = entry => postBoardEntry(repo, entry), onAttribution, isCurrent = () => true, probe }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   const git = gitAt(repo);
   const prior = readRollingRuntimeEntryVerdict({ repo, env });
   const base = rollingBase(repo, prior?.status === 'RED' ? prior.base : prior?.revision, head);
   const headTree = git(['rev-parse', `${head}^{tree}`]).trim();
   const run = probe ?? runtimeEntryLoadWorker({ repo, state, env, log, toolingTree: headTree });
+  const record = verdict => {
+    mkdirSync(state, { recursive: true });
+    const path = runtimeEntryVerdictPath(state);
+    writeFileSync(`${path}.tmp`, JSON.stringify(verdict));
+    renameSync(`${path}.tmp`, path);
+    log(`[rolling-entry-loads] ${verdict.status} ${head}${verdict.culprit ? ` introduced by ${verdict.culprit}` : ''}`);
+  };
+  let exactRed = false;
   try {
     // A first run has no verified base. While red, recheck the full graph set
     // so an unrelated commit cannot skip an inherited failure.
@@ -1072,6 +1080,8 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
       if (!failure) throw new Error('an incomplete diagnostic cannot be attributed');
       const graph = current.results.find(row => row.status === 'failed' && failure.startsWith(`${row.graph}:`))?.graph;
       if (!graph) throw new Error(`could not match a failed graph to ${failure}`);
+      record({ revision: head, base, status: 'RED' });
+      exactRed = true;
       let exact = current;
       let parent;
       const judged = new Map([[headTree, current]]);
@@ -1079,6 +1089,7 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
       // Replay this graph even across commits that would not select it from
       // their changed paths. The first clear parent proves the transition.
       for (culprit = head; ; culprit = parent) {
+        if (!isCurrent()) return 10;
         [, parent] = git(['rev-list', '--first-parent', '--max-count=2', culprit]).trim().split('\n');
         if (!parent) break;
         const parentTree = git(['rev-parse', `${parent}^{tree}`]).trim();
@@ -1094,6 +1105,7 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
         if (![...previous.findings, ...(previous.preexisting ?? [])].includes(failure)) break;
         exact = previous;
       }
+      if (!isCurrent()) return 10;
       if (prior?.culprit !== culprit) {
         const lane = commitLane(git, culprit) ?? 'P03 ORCH';
         const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
@@ -1103,16 +1115,11 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
           + [...exact.findings, ...(exact.preexisting ?? [])].map(finding => `- ${finding.replace(/\s+/gu, ' ').slice(0, 350)}\n`).join('') + '\n');
       }
     }
-    const verdict = { revision: head, base, status: culprit ? 'RED' : 'GREEN', ...(culprit ? { culprit } : {}) };
-    mkdirSync(state, { recursive: true });
-    const path = runtimeEntryVerdictPath(state);
-    writeFileSync(`${path}.tmp`, JSON.stringify(verdict));
-    renameSync(`${path}.tmp`, path);
-    log(`[rolling-entry-loads] ${verdict.status} ${head}${culprit ? ` introduced by ${culprit}` : ''}`);
+    record({ revision: head, base, ...(culprit ? { status: 'RED', culprit } : { status: 'GREEN' }) });
     return culprit ? 10 : 0;
   } catch (error) {
-    log(`[rolling-entry-loads] incomplete ${head}: ${error.message}`);
-    return 75;
+    log(`[rolling-entry-loads] ${exactRed ? 'attribution incomplete' : 'incomplete'} ${head}: ${error.message}`);
+    return exactRed ? 10 : 75;
   }
 }
 
@@ -1979,9 +1986,10 @@ async function rollingEntryLoads(repo) {
     try {
       await withWorkspaceBundleLock(async () => {
         attempted = head();
-        if (readRollingRuntimeEntryVerdict({ repo })?.revision === attempted) return;
+        const verdict = readRollingRuntimeEntryVerdict({ repo });
+        if (verdict?.revision === attempted && (verdict.status === 'GREEN' || verdict.culprit)) return;
         const status = await rollingRuntimeEntryLoads({
-          repo, head: attempted,
+          repo, head: attempted, isCurrent: () => head() === attempted,
           onAttribution: graph => {
             if (announced) return;
             announced = true;

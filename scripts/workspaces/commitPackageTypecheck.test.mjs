@@ -557,8 +557,10 @@ test('a pending runtime attribution cannot hold the UI verdict for a newer HEAD'
   const newer = await commit('docs/new-head.md', 'next HEAD');
   const { promise: blocked, resolve: release } = Promise.withResolvers();
   const { promise: started, resolve: attributionStarted } = Promise.withResolvers();
+  let head = failed;
+  const posts = [];
   const attribution = rollingRuntimeEntryLoads({
-    repo, env, head: failed, log: () => {}, post: () => {},
+    repo, env, head: failed, log: () => {}, post: entry => posts.push(entry), isCurrent: () => head === failed,
     probe: async (_base, revision) => {
       if (revision === parent) {
         attributionStarted();
@@ -570,7 +572,6 @@ test('a pending runtime attribution cannot hold the UI verdict for a newer HEAD'
   });
   await started;
   const checkpoints = new Map();
-  let head = failed;
   const compiler = runRollingVerdictRound({
     scopes: ['packages', 'entry-loads', 'apps/ui'],
     head: () => head, recorded: scope => checkpoints.get(scope), log: () => {},
@@ -584,11 +585,15 @@ test('a pending runtime attribution cannot hold the UI verdict for a newer HEAD'
   try {
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(checkpoints.get('apps/ui'), newer, 'UI must publish while first-parent attribution is pending');
-    assert.equal(readRollingRuntimeEntryVerdict({ repo, env }), null, 'the pending graph has no certified verdict');
+    assert.deepEqual(readRollingRuntimeEntryVerdict({ repo, env }), {
+      revision: failed, base: parent, status: 'RED',
+    }, 'the exact runtime verdict must also publish before attribution finishes');
   } finally {
     release();
     await Promise.all([compiler, attribution]);
   }
+  assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).culprit, undefined);
+  assert.deepEqual(posts, [], 'superseded attribution cannot page the old author');
 });
 
 // P03-GATE-TC 2026-11-18: 5f6edbb072d (Protocol TS4104) and e3f191e6bc4 (scm-gitlab TS2322) passed the commit gate and

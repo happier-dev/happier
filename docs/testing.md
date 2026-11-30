@@ -817,6 +817,8 @@ Findings reach the author when an exact parent replay verifies the introducing
 commit. Historical broad probes appear as `BROAD-PROBE` rows. If a probe cannot
 verify attribution, the rolling verifier records the checked HEAD verdict
 and alerts P03 ORCH and Systemic with the current failure and comparison base.
+The runtime entry-load pass publishes an exact failed HEAD before replaying
+its ancestors. If HEAD moves, attribution yields to the newer runtime pass.
 Before and after the ref update are separate verdicts.
 
 For Protocol and Plugin SDK declarations, the controller admits the original
