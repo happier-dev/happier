@@ -43,9 +43,9 @@ describe('native Codex app-server boundary fixture', () => {
     const testDir = await mkdtemp(join(tmpdir(), 'cx-socket-'));
     const scriptPath = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: join(testDir, 'requests.jsonl') });
     const socketPath = join(testDir, 'private', 'app-server.sock');
-    const overrides = buildCodexAppServerConfigOverrides({}, { unlistedTools: 'deny', allowedTools: [] });
+    const { processOverrides } = buildCodexAppServerConfigOverrides({}, { unlistedTools: 'deny', allowedTools: [] });
     const server = spawnChild(process.execPath, [scriptPath, 'app-server', '--listen', `unix://${socketPath}`,
-      ...overrides.flatMap(override => ['-c', override])], { cwd: testDir, stdio: ['ignore', 'pipe', 'pipe'] });
+      ...processOverrides.flatMap(override => ['-c', override])], { cwd: testDir, stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '';
     server.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
     try {
@@ -65,8 +65,37 @@ describe('native Codex app-server boundary fixture', () => {
             config: { features: { code_mode: { excluded_tool_namespaces: ['functions'] } }, mcp_servers: {} },
           });
           expect(await connection.client.request('thread/start', {})).toMatchObject({ threadId: 'thread-started' });
-          expect(await connection.client.request('turn/start', { threadId: 'thread-started', input: [{ type: 'text', text: 'explain' }] }))
-            .toMatchObject({ turn: { id: expect.stringMatching(/^turn-/) } });
+          const completed: unknown[] = [];
+          const subscription = connection.client.onNotification(message => {
+            if (message.method === 'turn/completed') completed.push(message.params);
+          });
+          try {
+            const started = await connection.client.request('turn/start', { threadId: 'thread-started',
+              input: [{ type: 'text', text: 'explain' }] });
+            expect(started).toMatchObject({ turn: { id: expect.stringMatching(/^turn-/), status: 'inProgress', itemsView: 'notLoaded' } });
+            await waitFor(() => completed.length > 0, { context: 'native turn completion' });
+            expect(completed).toContainEqual({
+              threadId: 'thread-started',
+              turn: expect.objectContaining({ id: expect.stringMatching(/^turn-/), status: 'completed', items: [
+                expect.objectContaining({ type: 'agentMessage', text: 'reply:explain:done' }),
+              ], itemsView: 'summary', rootTurnId: expect.stringMatching(/^turn-/), error: null }),
+            });
+            const review = await connection.client.request('review/start', {
+              threadId: 'thread-started', target: { type: 'uncommittedChanges' },
+            });
+            expect(review).toMatchObject({ reviewThreadId: 'thread-started',
+              turn: { id: expect.stringMatching(/^review-turn-/), status: 'inProgress', items: [
+                expect.objectContaining({ type: 'userMessage', content: [
+                  expect.objectContaining({ type: 'text', text: 'current changes' }),
+                ] }),
+              ] } });
+            await waitFor(() => completed.length > 1, { context: 'native review completion' });
+            expect(completed[1]).toMatchObject({ threadId: 'thread-started',
+              turn: { id: expect.stringMatching(/^review-turn-/), status: 'completed', itemsView: 'summary',
+                items: [expect.objectContaining({ type: 'exitedReviewMode' })] } });
+          } finally {
+            await subscription.dispose();
+          }
         } finally { await connection.dispose(); }
       }
     } finally {
@@ -279,7 +308,7 @@ describe('native Codex app-server boundary fixture', () => {
         threadId: 'thread-started',
         input: [{ type: 'text', text: 'first prompt' }],
       })).toMatchObject({
-        result: { turn: { id: 'turn-1' }, threadId: 'thread-started' },
+        result: { turn: { id: 'turn-1', rootTurnId: 'turn-1', status: 'inProgress' } },
       });
       expect(await send(3, 'turn/steer', {
         threadId: 'thread-started',
@@ -293,7 +322,7 @@ describe('native Codex app-server boundary fixture', () => {
         threadId: 'thread-started',
         input: [{ type: 'text', text: 'second prompt' }],
       })).toMatchObject({
-        result: { turn: { id: 'turn-2' }, threadId: 'thread-started' },
+        result: { turn: { id: 'turn-2', rootTurnId: 'turn-2', status: 'inProgress' } },
       });
       await new Promise((resolve) => setTimeout(resolve, 160));
 
