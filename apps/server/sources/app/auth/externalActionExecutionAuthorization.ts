@@ -1184,16 +1184,20 @@ async function readCurrentExternalActionPrincipal(
         if (!await readAdmittedExternalActionHandoffMachineInTx(reader, binding)) return null;
         return projectAdmittedHandoffPrincipal(binding);
     }
-    if (binding.accountEncryptionMode !== undefined) {
+    const hasCurrentAccountMode = async () => {
+        if (binding.accountEncryptionMode === undefined) return true;
         const account = await reader.account.findUnique({ where: { id: binding.accountId }, select: { encryptionMode: true } });
-        if (account?.encryptionMode !== binding.accountEncryptionMode) return null;
-    }
+        return account?.encryptionMode === binding.accountEncryptionMode;
+    };
     if (binding.managedContinuation) {
+        if (!await hasCurrentAccountMode()) return null;
         return await readAdmittedManagedCreationChildInTx(reader, binding) ? projectAcceptedDeploymentPrincipal(binding) : null;
     }
     const retainedCreation = retainedCreationAdmission === undefined
         ? await hasAdmittedManagedCreationRootInTx(reader, binding) : retainedCreationAdmission;
-    if (retainedCreation !== null) return retainedCreation ? projectAcceptedDeploymentPrincipal(binding) : null;
+    if (retainedCreation !== null) {
+        return retainedCreation && await hasCurrentAccountMode() ? projectAcceptedDeploymentPrincipal(binding) : null;
+    }
     if (binding.sessionActionOrigin) {
         const nativeReleaseSourceCurrent = await readNativeCredentialReleaseSourceCurrentInTx(reader, binding);
         if (!('authentication' in binding) || !binding.sessionActionSource
@@ -1213,7 +1217,11 @@ async function readCurrentExternalActionPrincipal(
             && !(binding.actionId === 'session.spawn_new' && binding.handoffContinuation)
             && !(binding.handoffContinuation && isOriginalAccountHandoffAction(binding.actionId))) return null;
         if (!await hasCurrentOriginalSessionActionTargetInTx(reader, binding)) return null;
-        if (!await auth.isSignedCredentialCurrent(reader, { accountId: binding.accountId, tokenEpoch: binding.authentication.tokenEpoch })) return null;
+        if (!await auth.isSignedCredentialCurrent(reader, {
+            accountId: binding.accountId,
+            tokenEpoch: binding.authentication.tokenEpoch,
+            expectedAccountMode: binding.accountEncryptionMode,
+        })) return null;
         const authority = readExternalActionBindingAuthority(binding);
         const base = { accountId: binding.accountId, authentication: binding.authentication,
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) };
@@ -1227,6 +1235,7 @@ async function readCurrentExternalActionPrincipal(
             ? { ...base, authority, sessionActionOrigin: binding.sessionActionOrigin }
             : { ...base, authentication: binding.authentication, authority: 'present_user' };
     }
+    if (!await hasCurrentAccountMode()) return null;
     const principal = await auth.verifyCurrentApiTokenPrincipal(binding, undefined, reader);
     if (!principal || !isApiTokenGrantWithinV1(binding.grant, principal.grant)) return null;
     const qualifiedAction = parseQualifiedPluginActionId(binding.actionId);

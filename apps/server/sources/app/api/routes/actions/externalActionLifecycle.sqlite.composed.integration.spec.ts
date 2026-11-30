@@ -18,7 +18,7 @@ import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/session
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { auth } from '@/app/auth/auth';
-import { verifyExternalActionDomainExecutionRequest, verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
+import { verifyCurrentExternalActionPrincipal, verifyExternalActionDomainExecutionRequest, verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -26,6 +26,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 describe('installed Session signed lifecycle scope', () => {
     let harness: LightSqliteHarness;
@@ -122,6 +123,32 @@ describe('installed Session signed lifecycle scope', () => {
             expect(await f.verifyRequest('GET', '/v1/features/authenticated')).not.toBeNull();
             expect(await f.verifyRequest('GET', '/v1/features/authenticated?extra=1')).toBeNull();
         });
+
+    it('checks Account mode, epoch and status in one Account read for a signed Action', async () => {
+        const f = await fixture('session.stop');
+        const { binding } = f.authorization;
+        expect(binding.accountEncryptionMode).toBe('plain');
+        let accountReads = 0;
+        const stop = observeSqliteRequests({
+            before({ model, action, args }) {
+                if (model !== 'Account' || action !== 'findUnique' || !args || typeof args !== 'object'
+                    || !('select' in args) || !args.select || typeof args.select !== 'object') return;
+                if ('encryptionMode' in args.select || 'tokenEpoch' in args.select) accountReads++;
+            },
+        });
+        try {
+            expect(await verifyCurrentExternalActionPrincipal(binding)).toMatchObject({ accountId: f.account.id });
+            expect(accountReads).toBe(1);
+        } finally {
+            stop();
+        }
+        await db.account.update({ where: { id: f.account.id }, data: { encryptionMode: 'e2ee' } });
+        expect(await verifyCurrentExternalActionPrincipal(binding)).toBeNull();
+        await db.account.update({ where: { id: f.account.id }, data: { encryptionMode: 'plain', status: 'suspended' } });
+        expect(await verifyCurrentExternalActionPrincipal(binding)).toBeNull();
+        await db.account.update({ where: { id: f.account.id }, data: { status: 'active', tokenEpoch: { increment: 1 } } });
+        expect(await verifyCurrentExternalActionPrincipal(binding)).toBeNull();
+    });
 
     it.each(['session.stop', 'session.archive', 'session.unarchive'] as const)(
         'admits a recursive descendant for %s and rejects removed or reparented membership', async actionId => {
