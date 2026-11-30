@@ -5,14 +5,13 @@ import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import { isDeepStrictEqual } from "node:util";
 import type { UsageEventIngestRefusalCode, UsageEventIngestRequest, UsageNativeAccountingSubject, UsageNativeHistoryDeleteRequest, UsageObservationCost, UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { UsageEventIngestRequestSchema, UsageNativeAccountingSubjectSchema, readUsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageNativeAccountingSubjectSchema, readUsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { Prisma, UsageEvent } from "@prisma/client";
 import { buildUsageEphemeral, eventRouter } from "@/app/events/eventRouter";
 import { publishTeamCredentialUsageChangedInTx } from "./teamCredentialUsageInvalidation";
 import { usageReportWritesCounter } from "@/app/monitoring/metrics/index";
 import { afterTx, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { db } from "@/storage/db";
-import { requireDbProviderFromEnv } from "@/storage/prisma";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AsyncLock } from "@/utils/runtime/lock";
@@ -124,7 +123,10 @@ type SessionUsageAttribution = Readonly<{
     sourceCredentialId: string | null;
     brokerMachineId: string | null;
     executionRunId: string | null;
+    admittedGroupIds: ReadonlySet<string>;
 }>;
+
+const noAdmittedGroupIds: ReadonlySet<string> = new Set();
 
 const emptySessionUsageAttribution = (): SessionUsageAttribution => ({
     resourceId: null,
@@ -133,39 +135,8 @@ const emptySessionUsageAttribution = (): SessionUsageAttribution => ({
     sourceCredentialId: null,
     brokerMachineId: null,
     executionRunId: null,
+    admittedGroupIds: noAdmittedGroupIds,
 });
-
-// Lane 10 intentionally changes source schema/migration bytes without regenerating Prisma outputs.
-// Keep temporary generated-client field access confined to this one provider-aware persistence seam.
-async function accessUsageEventExecutionRunIdInTx(
-    tx: Tx,
-    operation: Readonly<
-        | { kind: "read"; eventId: string }
-        | { kind: "writeOnce"; eventId: string; executionRunId: string | null }
-    >,
-): Promise<string | null> {
-    if (operation.kind === "writeOnce" && operation.executionRunId === null) return null;
-    if (operation.kind === "writeOnce" && operation.executionRunId !== null) {
-        const provider = requireDbProviderFromEnv(process.env, "postgres");
-        const changed = provider === "mysql"
-            ? await tx.$executeRaw`UPDATE UsageEvent SET executionRunId = ${operation.executionRunId} WHERE id = ${operation.eventId} AND executionRunId IS NULL`
-            : await tx.$executeRaw`UPDATE "UsageEvent" SET "executionRunId" = ${operation.executionRunId} WHERE "id" = ${operation.eventId} AND "executionRunId" IS NULL`;
-        if (changed === 1) return operation.executionRunId;
-    }
-    const provider = requireDbProviderFromEnv(process.env, "postgres");
-    const rows = provider === "mysql"
-        ? await tx.$queryRaw<Array<{ executionRunId: string | null }>>`
-            SELECT executionRunId FROM UsageEvent WHERE id = ${operation.eventId}
-        `
-        : await tx.$queryRaw<Array<{ executionRunId: string | null }>>`
-            SELECT "executionRunId" FROM "UsageEvent" WHERE "id" = ${operation.eventId}
-        `;
-    const currentExecutionRunId = rows[0]?.executionRunId ?? null;
-    if (operation.kind === "writeOnce" && currentExecutionRunId !== operation.executionRunId) {
-        throw new Error("usage event execution run attribution changed during write");
-    }
-    return currentExecutionRunId;
-}
 
 async function resolveSessionUsageAttributionInTx(
     tx: Tx,
@@ -194,7 +165,7 @@ async function resolveSessionUsageAttributionInTx(
     // admission row is written with a resource and actor, so no admission could
     // agree with it. Reading them would only re-derive the same nulls.
     if (turnAttribution && turnAttribution.resourceId === null) {
-        return { ...turnAttribution, sourceCredentialId: null, brokerMachineId: null };
+        return { ...emptySessionUsageAttribution(), ...turnAttribution };
     }
     const admissions = await tx.usageEvent.findMany({
         where: {
@@ -215,14 +186,15 @@ async function resolveSessionUsageAttributionInTx(
             teamCredentialSourceCredentialId: true,
             brokerMachineId: true,
             executionRunId: true,
+            teamCredentialGroupAttributions: { select: { teamGroupId: true } },
         },
     });
     const first = admissions[0];
     if (!first) {
-        return turnAttribution
-            ? { ...turnAttribution, sourceCredentialId: null, brokerMachineId: null }
-            : emptySessionUsageAttribution();
+        return { ...emptySessionUsageAttribution(), ...turnAttribution };
     }
+    const admittedGroupIds = new Set(admissions.flatMap(admission =>
+        admission.teamCredentialGroupAttributions.map(({ teamGroupId }) => teamGroupId)));
     const admissionAttributionAgrees = admissions.every((candidate) => (
         candidate.teamCredentialResourceId === first.teamCredentialResourceId
         && candidate.teamCredentialActorAccountId === first.teamCredentialActorAccountId
@@ -246,6 +218,7 @@ async function resolveSessionUsageAttributionInTx(
                 sourceCredentialId: sourceCredentialAgrees ? first.teamCredentialSourceCredentialId : null,
                 brokerMachineId: brokerMachineAgrees ? first.brokerMachineId : null,
                 executionRunId,
+                admittedGroupIds,
             }
             : emptySessionUsageAttribution();
     }
@@ -259,29 +232,14 @@ async function resolveSessionUsageAttributionInTx(
             : null,
         brokerMachineId: matchingAdmissionsAgree && brokerMachineAgrees ? first.brokerMachineId : null,
         executionRunId: matchingAdmissionsAgree ? executionRunId : null,
+        admittedGroupIds,
     };
 }
 
 async function copyAdmissionGroupAttributionInTx(
     tx: Tx,
-    params: Readonly<{ accountId: string; sessionId: string; turnId: string; resourceId: string; usageEventId: string }>,
+    params: Readonly<{ admittedGroupIds: ReadonlySet<string>; usageEventId: string }>,
 ): Promise<void> {
-    const admissions = await tx.usageEvent.findMany({
-        where: {
-            accountId: params.accountId,
-            sessionId: params.sessionId,
-            turnId: params.turnId,
-            teamCredentialResourceId: params.resourceId,
-            source: "team_credential_admission",
-            requestCount: { gt: 0 },
-        },
-        select: { teamCredentialGroupAttributions: { select: { teamGroupId: true } } },
-    });
-    const admittedGroupIds = new Set(
-        admissions.flatMap((admission) =>
-            admission.teamCredentialGroupAttributions.map(({ teamGroupId }) => teamGroupId),
-        ),
-    );
     // One idempotent write per admitted Group, deliberately. The external-key
     // writer reaches this function with a `usageEvent.upsert` result, so two
     // concurrent reports carrying the same idempotency key arrive here with the
@@ -291,7 +249,7 @@ async function copyAdmissionGroupAttributionInTx(
     // which SQLite does not support, and a caught P2002 cannot be swallowed
     // inside a PostgreSQL transaction. N is the Groups containing the requester
     // on that resource.
-    for (const teamGroupId of admittedGroupIds) {
+    for (const teamGroupId of params.admittedGroupIds) {
         await tx.usageEventTeamCredentialGroupAttribution.upsert({
             where: { usageEventId_teamGroupId: { usageEventId: params.usageEventId, teamGroupId } },
             create: { usageEventId: params.usageEventId, teamGroupId },
@@ -404,15 +362,12 @@ export async function resolveExistingTeamCredentialAdmissionUsageEventInTx(
             teamCredentialExternalApiKeyId: true,
             teamCredentialSourceCredentialId: true,
             credentialDeliveryMode: true,
+            executionRunId: true,
             teamCredentialGroupAttributions: { select: { teamGroupId: true } },
         },
     });
     if (!event) return null;
-    const eventWithExecutionRunId = {
-        ...event,
-        executionRunId: await accessUsageEventExecutionRunIdInTx(tx, { kind: "read", eventId: event.id }),
-    };
-    if (!isSameTeamCredentialAdmissionUsageIdentity(eventWithExecutionRunId, params)) {
+    if (!isSameTeamCredentialAdmissionUsageIdentity(event, params)) {
         throw new Error("conflicting team credential usage admission fact");
     }
     return {
@@ -817,7 +772,6 @@ export async function recordUsageEvent(
     accountId: string,
     incoming: UsageEventIngestRequest,
 ): Promise<RecordUsageEventResult> {
-    if (!UsageEventIngestRequestSchema.safeParse(incoming).success) return { ok: false, error: 'invalid-params' };
     const { nativeSessionLink, ...event } = incoming;
     return await inTx(async (tx) => {
         let request = event;
@@ -913,24 +867,31 @@ export async function recordUsageEvent(
                     idempotencyKey: idempotencyKey ?? "",
                 },
                 update: request.subject ? next : {},
-                create: next,
+                create: { ...next, executionRunId: attribution.executionRunId },
             });
             if (!request.subject) await reconcileRuntimeUsageReplayInTx(tx, created, request, attribution,
                 replay || runtimeOverlap ? subject ?? undefined : undefined, runtimeOverlap);
-            await accessUsageEventExecutionRunIdInTx(tx, {
-                kind: "writeOnce",
-                eventId: created.id,
-                executionRunId: attribution.executionRunId,
-            });
-            if (created && attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) {
-                await copyAdmissionGroupAttributionInTx(tx, {
-                    accountId,
-                    sessionId: request.sessionId,
-                    turnId: request.turnId,
-                    resourceId: attribution.resourceId,
-                    usageEventId: created.id,
+            // A competing first insert can win the upsert. Preserve write-once
+            // attribution for its row just as for a fresh insert.
+            if (attribution.executionRunId !== null && created.executionRunId !== attribution.executionRunId) {
+                if (created.executionRunId !== null) throw new Error("usage event execution run attribution changed during write");
+                const updated = await tx.usageEvent.updateMany({
+                    where: { id: created.id, executionRunId: null },
+                    data: { executionRunId: attribution.executionRunId },
                 });
+                if (updated.count !== 1) {
+                    const current = await tx.usageEvent.findUnique({
+                        where: { id: created.id },
+                        select: { executionRunId: true },
+                    });
+                    if (current?.executionRunId !== attribution.executionRunId) {
+                        throw new Error("usage event execution run attribution changed during write");
+                    }
+                }
             }
+            if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(tx, {
+                admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
+            });
             emitUsageEventAfterTransaction(tx, accountId, request, overlap);
             await refreshCounters();
             await publishAttributedUsageChangedInTx(tx, attribution);
@@ -938,23 +899,15 @@ export async function recordUsageEvent(
         }
 
         const created = await tx.usageEvent.create({
-            data: toUsageEventCreateInput(accountId, request, attribution, undefined, overlap),
+            data: {
+                ...toUsageEventCreateInput(accountId, request, attribution, undefined, overlap),
+                executionRunId: attribution.executionRunId,
+            },
             select: { id: true, createdAt: true },
         });
-        await accessUsageEventExecutionRunIdInTx(tx, {
-            kind: "writeOnce",
-            eventId: created.id,
-            executionRunId: attribution.executionRunId,
+        if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) await copyAdmissionGroupAttributionInTx(tx, {
+            admittedGroupIds: attribution.admittedGroupIds, usageEventId: created.id,
         });
-        if (attribution.resourceId && attribution.actorAccountId && request.turnId && request.sessionId) {
-            await copyAdmissionGroupAttributionInTx(tx, {
-                accountId,
-                sessionId: request.sessionId,
-                turnId: request.turnId,
-                resourceId: attribution.resourceId,
-                usageEventId: created.id,
-            });
-        }
         emitUsageEventAfterTransaction(tx, accountId, request, overlap);
         await refreshCounters();
         await publishAttributedUsageChangedInTx(tx, attribution);
@@ -1017,6 +970,7 @@ export async function recordTeamCredentialAdmissionUsageEventInTx(
             teamCredentialExternalApiKeyId: params.authority.externalApiKeyId,
             teamCredentialSourceCredentialId: params.authority.sourceCredentialId,
             brokerMachineId: params.authority.brokerMachineId,
+            executionRunId: params.authority.executionRunId,
             credentialDeliveryMode: params.authority.deliveryMode,
             requestCount: 1,
             isCumulative: false,
@@ -1048,6 +1002,7 @@ export async function recordTeamCredentialAdmissionUsageEventInTx(
             modelId: true,
             machineId: true,
             brokerMachineId: true,
+            executionRunId: true,
             teamCredentialResourceId: true,
             teamCredentialActorAccountId: true,
             teamCredentialExternalApiKeyId: true,
@@ -1056,19 +1011,8 @@ export async function recordTeamCredentialAdmissionUsageEventInTx(
         },
     });
     const created = event.id === candidateId;
-    if (created) {
-        await accessUsageEventExecutionRunIdInTx(tx, {
-            kind: "writeOnce",
-            eventId: event.id,
-            executionRunId: params.authority.executionRunId,
-        });
-    }
     if (!created) {
-        const eventWithExecutionRunId = {
-            ...event,
-            executionRunId: await accessUsageEventExecutionRunIdInTx(tx, { kind: "read", eventId: event.id }),
-        };
-        if (!isSameTeamCredentialAdmissionUsageIdentity(eventWithExecutionRunId, params)) {
+        if (!isSameTeamCredentialAdmissionUsageIdentity(event, params)) {
             throw new Error("conflicting team credential usage admission fact");
         }
         return { id: event.id, created: false };

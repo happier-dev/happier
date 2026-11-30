@@ -82,25 +82,24 @@ function aggregate(rows: readonly ScopedUsageContribution[], costMode: UsageCost
     };
 }
 
-function hasExternalTerminalObservationForAdmission(
-    admission: ScopedUsageEventRow,
-    rows: readonly ScopedUsageEventRow[],
-): boolean {
-    return rows.some((row) => row.source === 'team_credential_external_terminal'
-        && row.externalKey === admission.externalKey
-        && row.teamCredentialExternalApiKeyId === admission.teamCredentialExternalApiKeyId
-        && row.teamCredentialActorAccountId === admission.teamCredentialActorAccountId);
+function externalCoverageKey(row: ScopedUsageEventRow): string {
+    // JSON arrays collapse undefined to null. The matching fields distinguish
+    // absent and stored null values, and none of them can be a boolean.
+    const { externalKey, teamCredentialExternalApiKeyId, teamCredentialActorAccountId } = row;
+    return JSON.stringify([
+        externalKey === undefined ? false : externalKey,
+        teamCredentialExternalApiKeyId === undefined ? false : teamCredentialExternalApiKeyId,
+        teamCredentialActorAccountId === undefined ? false : teamCredentialActorAccountId,
+    ]);
 }
 
-function hasAgentObservationForAdmission(
-    admission: ScopedUsageEventRow,
-    agentObservations: readonly ScopedUsageEventRow[],
-): boolean {
-    if (!admission.sessionId || !admission.turnId) return false;
-    return agentObservations.some((row) => row.sessionId === admission.sessionId
-        && row.turnId === admission.turnId
-        && row.teamCredentialResourceId === admission.teamCredentialResourceId
-        && row.teamCredentialActorAccountId === admission.teamCredentialActorAccountId);
+function agentCoverageKey(row: ScopedUsageEventRow): string {
+    const { sessionId, turnId, teamCredentialResourceId, teamCredentialActorAccountId } = row;
+    return JSON.stringify([
+        sessionId, turnId,
+        teamCredentialResourceId === undefined ? false : teamCredentialResourceId,
+        teamCredentialActorAccountId === undefined ? false : teamCredentialActorAccountId,
+    ]);
 }
 
 function externalTerminalMeasurement(row: ScopedUsageEventRow): 'reported' | 'unavailable' {
@@ -120,80 +119,79 @@ export function projectTeamCredentialUsageCoverage(
     rows: readonly ScopedUsageEventRow[],
     input: Readonly<{ directUsePossible: boolean }>,
 ) {
-    const classified = rows.map((row) => ({
-        row,
-        observationClass: classifyTeamCredentialUsageObservationSource(row.source),
-    }));
-    const admissions = classified
-        .filter((entry) => entry.observationClass === 'request_admission')
-        .map((entry) => entry.row);
-    const agentObservations = classified
-        .filter((entry) => entry.observationClass === 'agent_observed')
-        .map((entry) => entry.row);
-    const externalTerminalObservations = classified
-        .filter((entry) => entry.observationClass === 'external_terminal')
-        .map((entry) => entry.row);
-    const externalAdmissions = admissions.filter((row) => row.credentialDeliveryMode === 'external_api');
-    const unobservedExternalRequestCount = externalAdmissions
-        .filter((admission) => !hasExternalTerminalObservationForAdmission(admission, rows))
-        .reduce((sum, admission) => sum + (admission.requestCount ?? 0), 0);
-    const directRecordedUseOnly = input.directUsePossible
-        || rows.some((row) => row.credentialDeliveryMode === 'direct');
-    const measuredExternalTerminalObservations = externalTerminalObservations.filter(
-        (row) => externalTerminalMeasurement(row) === 'reported',
-    );
-    const tokenObservationCount = agentObservations.length + measuredExternalTerminalObservations.length;
-    const uncoveredAdmissionCount = admissions.reduce((sum, admission) => {
-        const correlatedExternalTerminal = admission.credentialDeliveryMode === 'external_api'
-            ? externalTerminalObservations.find((terminal) => (
-                terminal.externalKey === admission.externalKey
-                && terminal.teamCredentialExternalApiKeyId === admission.teamCredentialExternalApiKeyId
-                && terminal.teamCredentialActorAccountId === admission.teamCredentialActorAccountId
-            ))
-            : undefined;
-        const covered = correlatedExternalTerminal !== undefined
-            ? externalTerminalMeasurement(correlatedExternalTerminal) === 'reported'
-            : admission.credentialDeliveryMode !== 'external_api'
-                && hasAgentObservationForAdmission(admission, agentObservations);
-        return covered ? sum : sum + (admission.requestCount ?? 0);
-    }, 0);
+    const admissions: ScopedUsageEventRow[] = [];
+    const externalCoverage = new Map<string, { tokenCovered: boolean; priced: boolean }>();
+    const agentCoverage = new Map<string, boolean>();
+    let directRecordedUseOnly = input.directUsePossible;
+    let agentObservationCount = 0;
+    let externalTerminalObservationCount = 0;
+    let tokenObservationCount = 0;
+    let pricedObservationCount = 0;
+    for (const row of rows) {
+        directRecordedUseOnly ||= row.credentialDeliveryMode === 'direct';
+        const kind = classifyTeamCredentialUsageObservationSource(row.source);
+        if (kind === 'request_admission') {
+            admissions.push(row);
+            continue;
+        }
+        const priced = row.cost.costSource !== null && row.cost.costSource !== 'none';
+        if (priced) pricedObservationCount += 1;
+        if (kind === 'external_terminal') {
+            externalTerminalObservationCount += 1;
+            const tokenCovered = externalTerminalMeasurement(row) === 'reported';
+            if (tokenCovered) tokenObservationCount += 1;
+            const key = externalCoverageKey(row);
+            const existing = externalCoverage.get(key);
+            // Token coverage uses the first report. Any matching price covers cost.
+            if (existing) existing.priced ||= priced;
+            else externalCoverage.set(key, { tokenCovered, priced });
+        } else {
+            agentObservationCount += 1;
+            tokenObservationCount += 1;
+            if (row.sessionId !== null && row.turnId !== null) {
+                const key = agentCoverageKey(row);
+                agentCoverage.set(key, priced || agentCoverage.get(key) === true);
+            }
+        }
+    }
+
+    let requestAdmissionCount = 0;
+    let unobservedExternalRequestCount = 0;
+    let uncoveredAdmissionCount = 0;
+    let uncoveredCostAdmissionCount = 0;
+    for (const admission of admissions) {
+        const count = admission.requestCount ?? 0;
+        requestAdmissionCount += count;
+        if (admission.credentialDeliveryMode === 'external_api') {
+            const observation = externalCoverage.get(externalCoverageKey(admission));
+            if (!observation) unobservedExternalRequestCount += count;
+            if (!observation?.tokenCovered) uncoveredAdmissionCount += count;
+            if (!observation?.priced) uncoveredCostAdmissionCount += count;
+        } else {
+            const observation = admission.sessionId !== null && admission.turnId !== null
+                ? agentCoverage.get(agentCoverageKey(admission))
+                : undefined;
+            if (!admission.sessionId || !admission.turnId || observation === undefined) uncoveredAdmissionCount += count;
+            if (!observation) uncoveredCostAdmissionCount += count;
+        }
+    }
     const tokenCoverage = tokenObservationCount === 0
         ? 'unavailable' as const
         : directRecordedUseOnly || uncoveredAdmissionCount > 0
             ? 'partial' as const
             : 'complete' as const;
-    const observedUsage = [...agentObservations, ...externalTerminalObservations];
-    const pricedObservationCount = observedUsage.filter((row) => row.cost.costSource !== null
-        && row.cost.costSource !== 'none').length;
-    const uncoveredCostAdmissionCount = admissions.reduce((sum, admission) => {
-        const correlatedObservations = admission.credentialDeliveryMode === 'external_api'
-            ? externalTerminalObservations.filter((terminal) => (
-                terminal.externalKey === admission.externalKey
-                && terminal.teamCredentialExternalApiKeyId === admission.teamCredentialExternalApiKeyId
-                && terminal.teamCredentialActorAccountId === admission.teamCredentialActorAccountId
-            ))
-            : agentObservations.filter((row) => admission.sessionId !== null
-                && admission.turnId !== null
-                && row.sessionId === admission.sessionId
-                && row.turnId === admission.turnId
-                && row.teamCredentialResourceId === admission.teamCredentialResourceId
-                && row.teamCredentialActorAccountId === admission.teamCredentialActorAccountId);
-        const covered = correlatedObservations.some((row) => row.cost.costSource !== null
-            && row.cost.costSource !== 'none');
-        return covered ? sum : sum + (admission.requestCount ?? 0);
-    }, 0);
     const costCoverage = pricedObservationCount === 0
         ? 'unavailable' as const
         : directRecordedUseOnly
             || uncoveredCostAdmissionCount > 0
-            || pricedObservationCount < observedUsage.length
+            || pricedObservationCount < agentObservationCount + externalTerminalObservationCount
             ? 'partial' as const
             : 'complete' as const;
 
     return {
-        requestAdmissionCount: admissions.reduce((sum, row) => sum + (row.requestCount ?? 0), 0),
-        agentObservationCount: agentObservations.length,
-        externalTerminalObservationCount: externalTerminalObservations.length,
+        requestAdmissionCount,
+        agentObservationCount,
+        externalTerminalObservationCount,
         directRecordedUseOnly,
         requestCountCoverage: directRecordedUseOnly ? 'brokered_only' as const : 'complete' as const,
         tokenCoverage,
@@ -299,9 +297,9 @@ export async function queryTeamCredentialUsage(
         const resourceIds = auth.resourceIds === null ? null : new Set(auth.resourceIds);
         const inSubject = (id: ScopedUsageEventRow['teamCredentialResourceId']) => id != null
             && (resourceIds === null || resourceIds.has(id));
-        // Read the range through its resource index, then history through the
-        // Session index. Keeping these as separate reads avoids a correlated OR
-        // that scans unrelated usage and duplicates history during ORM batching.
+        // Read sessionless events through the resource index. The Session
+        // relation below already provides each session-bound event in range
+        // and its earlier history for cumulative accounting.
         const scopes: Array<{ in: string[] } | { not: null }> = [];
         if (auth.resourceIds === null) scopes.push({ not: null });
         else {
@@ -318,7 +316,8 @@ export async function queryTeamCredentialUsage(
             ...(auth.manager ? {} : { teamCredentialActorAccountId: accountId }),
         } satisfies Prisma.UsageEventWhereInput));
         const rangeRows = (await Promise.all(resourceWheres.map(where => tx.usageEvent.findMany({
-            where, orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+            where: { ...where, sessionId: null },
+            orderBy: [{ observedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
         })))).flat();
         // Relational Session selection keeps the parameter set independent of
         // the number of Sessions. Its own read has no competing range OR arm.
@@ -334,10 +333,10 @@ export async function queryTeamCredentialUsage(
             'teamCredentialResourceId' | 'observedAt' | 'teamCredentialActorAccountId'>) => inSubject(row.teamCredentialResourceId)
             && row.observedAt.getTime() >= input.startMs && row.observedAt.getTime() <= input.endMs
             && (auth.manager || row.teamCredentialActorAccountId === accountId);
-        const resourceRows = corridorRows.filter(inRange);
-        const { bucketAttributions } = resolveScopedUsageContributions(corridorRows.map(toScopedUsageEventRow));
+        const scopedRows = corridorRows.map(toScopedUsageEventRow);
+        const rows = scopedRows.filter(inRange);
+        const { bucketAttributions } = resolveScopedUsageContributions(scopedRows);
         const totalContributions = bucketAttributions.filter(inRange);
-        const rows = resourceRows;
         const costMode = input.costMode as UsageCostMode;
         // Source-member and broker-Machine identities are administration
         // knowledge. Normal resource detail hides the broker from members, so
@@ -408,7 +407,7 @@ export async function queryTeamCredentialUsage(
                 recipientAccountId: accountId,
             })
             : null;
-        const coverage = projectTeamCredentialUsageCoverage(rows.map(toScopedUsageEventRow), {
+        const coverage = projectTeamCredentialUsageCoverage(rows, {
             directUsePossible: auth.directUsePossible,
         });
         const resourceId = input.resourceId;

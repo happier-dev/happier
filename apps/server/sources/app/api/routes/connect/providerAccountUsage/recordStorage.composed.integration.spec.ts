@@ -28,7 +28,6 @@ import {
     createUsageSnapshot,
 } from "../providerAccountUsageTestkit";
 import {
-    createProviderAccountUsageRecord,
     readProviderAccountUsageRecord,
     readProviderAccountUsageRecordWithCurrentGuard,
     readProviderAccountUsageHistory,
@@ -36,7 +35,7 @@ import {
     hasProviderAccountUsageHistory,
     projectProviderAccountUsageRecordV4,
     requestProviderAccountUsageRefresh,
-    updateProviderAccountUsageRecordIfCurrent,
+    persistProviderAccountUsageObservation,
     upsertProviderAccountUsageRecord,
     writeProviderAccountUsageRecord,
 } from "./recordStorage";
@@ -250,14 +249,17 @@ describe("provider account usage record storage (integration)", () => {
                         return Reflect.get(target, property, receiver);
                     },
                 }),
+                providerAccountUsageHistory: tx.providerAccountUsageHistory,
+                $executeRaw: tx.$executeRaw.bind(tx),
             };
-            await expect(createProviderAccountUsageRecord(write(first), client)).resolves.toBeUndefined();
-            await expect(updateProviderAccountUsageRecordIfCurrent(write(next), {
+            await expect(persistProviderAccountUsageObservation(write(first), null, client))
+                .resolves.toEqual({ historyChanged: true });
+            await expect(persistProviderAccountUsageObservation(write(next), {
                 fetchedAt: first.fetchedAtMs,
-            }, client)).resolves.toBe(true);
-            await expect(updateProviderAccountUsageRecordIfCurrent(write(first), {
+            }, client)).resolves.toEqual({ historyChanged: true });
+            await expect(persistProviderAccountUsageObservation(write(first), {
                 fetchedAt: first.fetchedAtMs,
-            }, client)).resolves.toBe(false);
+            }, client)).resolves.toBeNull();
         });
         await expect(readProviderAccountUsageRecord({ accountId: account.id, recordId: first.recordId }))
             .resolves.toMatchObject({ fetchedAt: next.fetchedAtMs, snapshot: { planLabel: 'changed' } });
@@ -1000,7 +1002,7 @@ describe("provider account usage record storage (integration)", () => {
             recordKey: snapshot.recordKey,
             planLabel: "guarded-current-newer",
         });
-        await expect(updateProviderAccountUsageRecordIfCurrent({
+        await expect(inTx(tx => persistProviderAccountUsageObservation({
             accountId: account.id,
             recordId: replacement.recordId,
             recordKey: replacement.recordKey,
@@ -1011,7 +1013,7 @@ describe("provider account usage record storage (integration)", () => {
             staleAfterMs: replacement.staleAfterMs,
         }, {
             fetchedAt: fetchedAt - 1,
-        })).resolves.toBe(false);
+        }, tx))).resolves.toBeNull();
         await expect(readProviderAccountUsageRecord({
             accountId: account.id,
             recordId: snapshot.recordId,

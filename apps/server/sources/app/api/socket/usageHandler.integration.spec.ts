@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { UsageEventIngestRequestSchema } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createFakeSocket, getSocketHandler } from "../testkit/socketHarness";
@@ -74,11 +75,19 @@ describe("usageHandler", () => {
         });
 
         const callback = vi.fn();
-        await getSocketHandler(socket, "usage-event")(usageEvent(session.id, "turn-1"), callback);
+        const parse = vi.spyOn(UsageEventIngestRequestSchema, "safeParse");
+        let parseCount: number;
+        try {
+            await getSocketHandler(socket, "usage-event")(usageEvent(session.id, "turn-1"), callback);
+            parseCount = parse.mock.calls.length;
+        } finally {
+            parse.mockRestore();
+        }
 
         expect(callback).toHaveBeenCalledWith(expect.objectContaining({ success: true, eventId: expect.any(String) }));
         const rows = await db.usageEvent.findMany({ select: { sessionId: true, projectKey: true, workspaceId: true } });
         expect(rows).toEqual([{ sessionId: session.id, projectKey: "project-1", workspaceId: "workspace-1" }]);
+        expect(parseCount).toBe(1);
     });
 
     it("refuses a Session-socket usage event naming another Session", async () => {

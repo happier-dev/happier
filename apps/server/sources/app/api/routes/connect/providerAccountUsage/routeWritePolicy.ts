@@ -11,10 +11,8 @@ import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/
 import { inTx } from "@/storage/inTx";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import {
-    createProviderAccountUsageRecordIfAbsent,
+    persistProviderAccountUsageObservation,
     readProviderAccountUsageRecordWithCurrentGuard,
-    updateProviderAccountUsageRecordIfCurrent,
-    retainProviderAccountUsageHistory,
 } from "./recordStorage";
 import type {
     LegacyQuotaCompatibilityProjection,
@@ -207,8 +205,9 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
                             : {}),
                     },
                 );
-                if (!await createProviderAccountUsageRecordIfAbsent(initialWrite, params.client)) continue;
-                const historyChanged = await retainProviderAccountUsageHistory(initialWrite, params.client);
+                const written = await persistProviderAccountUsageObservation(initialWrite, null, params.client);
+                if (!written) continue;
+                const { historyChanged } = written;
                 publishUsageRecordChange(params.client, { accountId: params.accountId, recordId: params.recordId,
                     ...(historyChanged ? {
                         dayStartAtMs: Math.floor(initialWrite.fetchedAt / PROVIDER_ACCOUNT_USAGE_DAY_MS) * PROVIDER_ACCOUNT_USAGE_DAY_MS,
@@ -313,9 +312,9 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
         nextWrite = { ...nextWrite, metadata: { ...nextWrite.metadata, daySummaryPendingDays,
             ...(existing.metadata?.pageProjection ? { pageProjection: existing.metadata.pageProjection } : {}) } };
         await params.beforeWrite?.();
-        const updated = await updateProviderAccountUsageRecordIfCurrent(nextWrite, captured.guard, params.client);
-        if (updated) {
-            const historyChanged = await retainProviderAccountUsageHistory(nextWrite, params.client);
+        const written = await persistProviderAccountUsageObservation(nextWrite, captured.guard, params.client);
+        if (written) {
+            const { historyChanged } = written;
             // An accepted observation or independently changed subscription
             // must wake the record's readers even when no history row was needed.
             if (historyChanged || isNewer || subscriptionAdvanced || clearsRefreshRequest || advancesFailure) {

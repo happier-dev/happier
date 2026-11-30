@@ -13,7 +13,6 @@ import { hasConnectedServiceQuotaObservationTime } from '@happier-dev/protocol/c
 import {
     ProviderAccountUsageRecordMetadataSchema,
     UpsertProviderAccountUsageRecordSchema,
-    validateProviderAccountUsageRecordWrite,
 } from "./schemas";
 import type {
     StoredProviderAccountUsageRecord,
@@ -26,7 +25,7 @@ import { usageSqlName as name, usageSqlTimestamp, usageObservedAtMs } from './st
 type ProviderAccountUsageRecordClient = Pick<typeof db, "providerAccountUsageRecord">
     | Pick<TransactionClient, "providerAccountUsageRecord">;
 
-type ParsedProviderAccountUsageRecordWrite = ReturnType<typeof validateProviderAccountUsageRecordWrite>;
+type ParsedProviderAccountUsageRecordWrite = ReturnType<typeof UpsertProviderAccountUsageRecordSchema.parse>;
 
 export function projectSealedProviderAccountUsageContentV4(sealedPayload: SealedProviderAccountUsageSnapshotV1) {
     return {
@@ -122,11 +121,10 @@ function sameProviderAccountUsageHistoryMaterial(next: UsageHistoryMaterial, pre
 }
 
 /** Only the accepted-write policy invokes this inside the same transaction as its CAS. */
-export async function retainProviderAccountUsageHistory(
-    raw: UpsertProviderAccountUsageRecordParams,
+async function retainParsedProviderAccountUsageHistory(
+    parsed: ParsedProviderAccountUsageRecordWrite,
     client: Pick<TransactionClient, "providerAccountUsageHistory" | '$executeRaw'>,
 ): Promise<boolean> {
-    const parsed = parseProviderAccountUsageRecordWrite(raw);
     if (!hasConnectedServiceQuotaObservationTime(parsed.fetchedAt) || (!parsed.snapshot && !parsed.sealedPayload)) return false;
     const observedAt = new Date(parsed.fetchedAt);
     // The accepted current-record CAS serializes equal-clock checks. A new
@@ -206,7 +204,7 @@ function zodProviderAccountUsageMetadata(raw: unknown) {
 
 function parseProviderAccountUsageRecordWrite(raw: unknown): ParsedProviderAccountUsageRecordWrite {
     try {
-        return validateProviderAccountUsageRecordWrite(raw);
+        return UpsertProviderAccountUsageRecordSchema.parse(raw);
     } catch (error) {
         throw new ProviderAccountUsagePayloadInvariantError(
             error instanceof Error ? error.message : "Invalid provider account usage payload",
@@ -377,16 +375,15 @@ export async function createProviderAccountUsageRecord(
 }
 
 /** An insert race must not abort PostgreSQL before the policy can reread its winner. */
-export async function createProviderAccountUsageRecordIfAbsent(
-    raw: UpsertProviderAccountUsageRecordParams,
+async function createParsedProviderAccountUsageRecordIfAbsent(
+    parsed: ParsedProviderAccountUsageRecordWrite,
     client: ProviderAccountUsageRecordClient,
 ): Promise<boolean> {
     if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") {
         // SQLite serializes these writers; preserve its existing unique-error recovery.
-        await createProviderAccountUsageRecord(raw, client);
+        await client.providerAccountUsageRecord.create({ data: buildProviderAccountUsageRecordCreateData(parsed) });
         return true;
     }
-    const parsed = parseProviderAccountUsageRecordWrite(raw);
     const created = await client.providerAccountUsageRecord.createMany({
         data: buildProviderAccountUsageRecordCreateData(parsed),
         skipDuplicates: true,
@@ -394,12 +391,11 @@ export async function createProviderAccountUsageRecordIfAbsent(
     return created.count === 1;
 }
 
-export async function updateProviderAccountUsageRecordIfCurrent(
-    raw: UpsertProviderAccountUsageRecordParams,
+async function updateParsedProviderAccountUsageRecordIfCurrent(
+    parsed: ParsedProviderAccountUsageRecordWrite,
     guard: ProviderAccountUsageRecordCurrentGuard,
-    client: ProviderAccountUsageRecordClient = db,
+    client: ProviderAccountUsageRecordClient,
 ): Promise<boolean> {
-    const parsed = parseProviderAccountUsageRecordWrite(raw);
     const { metadata, ...data } = buildProviderAccountUsageRecordUpdateData(parsed);
     // Keep the captured metadata in the CAS, while letting storage reuse its
     // current value when the observation only changes other columns.
@@ -408,10 +404,21 @@ export async function updateProviderAccountUsageRecordIfCurrent(
         where: buildProviderAccountUsageRecordCurrentWhere(parsed, guard),
         data: metadataUnchanged ? data : { ...data, metadata },
     });
-    // The write policy consumes only this acknowledgement. Its qualified
-    // caller reads the final record after history/source settlement; reading
-    // and decoding it here extends the credential lock for a discarded value.
     return updated.count > 0;
+}
+
+/** One validated observation drives both the current-record CAS and retained history. */
+export async function persistProviderAccountUsageObservation(
+    raw: UpsertProviderAccountUsageRecordParams,
+    guard: ProviderAccountUsageRecordCurrentGuard | null,
+    client: ProviderAccountUsageRecordClient & Pick<TransactionClient, "providerAccountUsageHistory" | '$executeRaw'>,
+): Promise<{ historyChanged: boolean } | null> {
+    const parsed = parseProviderAccountUsageRecordWrite(raw);
+    const written = guard
+        ? await updateParsedProviderAccountUsageRecordIfCurrent(parsed, guard, client)
+        : await createParsedProviderAccountUsageRecordIfAbsent(parsed, client);
+    if (!written) return null;
+    return { historyChanged: await retainParsedProviderAccountUsageHistory(parsed, client) };
 }
 
 /** Derived metadata shares the observation owner's complete persisted-parent CAS. */
@@ -437,14 +444,17 @@ export async function writeProviderAccountUsageRecord(
 export async function readProviderAccountUsageRecord(params: Readonly<{
     accountId: string;
     recordId: string;
-}>, client: Pick<TransactionClient, '$queryRaw'> = db): Promise<StoredProviderAccountUsageRecord | null> {
+}>, client: Pick<TransactionClient, '$queryRaw'> = db,
+options: Readonly<{ includePageProjection: boolean }> = { includePageProjection: false },
+): Promise<StoredProviderAccountUsageRecord | null> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const metadata = name('metadata');
-    // Current records and admission need supplemental metadata, but never the
-    // retained history document. Remove it in SQL before any driver transfer.
-    const currentMetadata = provider === 'sqlite' ? prismaRuntime.sql`json_remove(${metadata}, '$.pageProjection')`
-        : provider === 'mysql' ? prismaRuntime.sql`JSON_REMOVE(${metadata}, '$.pageProjection')`
-            : prismaRuntime.sql`CASE WHEN jsonb_typeof(${metadata}) = 'object' THEN ${metadata} - 'pageProjection' ELSE ${metadata} END`;
+    // Only history projection readers need the retained document. Strip it
+    // before transfer for every other reader.
+    const selectedMetadata = options.includePageProjection ? metadata
+        : provider === 'sqlite' ? prismaRuntime.sql`json_remove(${metadata}, '$.pageProjection')`
+            : provider === 'mysql' ? prismaRuntime.sql`JSON_REMOVE(${metadata}, '$.pageProjection')`
+                : prismaRuntime.sql`CASE WHEN jsonb_typeof(${metadata}) = 'object' THEN ${metadata} - 'pageProjection' ELSE ${metadata} END`;
     // A JSON scalar string and a driver-serialized object must stay distinct.
     // Normalize every engine to JSON text, then decode exactly once below.
     const jsonText = (value: Prisma.Sql) => provider === 'mysql'
@@ -461,7 +471,7 @@ export async function readProviderAccountUsageRecord(params: Readonly<{
         ${jsonText(name('sealedPayload'))} AS ${name('sealedPayload')},
         ${usageObservedAtMs(name('fetchedAt'))} AS ${name('fetchedAt')},
         ${usageObservedAtMs(name('refreshRequestedAt'))} AS ${name('refreshRequestedAt')},
-        ${jsonText(currentMetadata)} AS ${metadata}
+        ${jsonText(selectedMetadata)} AS ${metadata}
         FROM ${name('ProviderAccountUsageRecord')}
         WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${params.recordId}`);
     const row = rows[0];

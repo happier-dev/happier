@@ -366,7 +366,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                                 expectedCredentialRevision: credential.credentialRevision, expectedConfigurationRevision: null,
                                 recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1', status: 'ok',
                                 snapshot, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs });
-                            expect(result.record).toMatchObject({ recordId: snapshot.recordId });
+                            expect(result.sourceOutcome).toEqual({ status: 'linked' });
                         });
                         await measured('artifact-update', async () => {
                             expect(await updateArtifact({ actorUserId: account.id, artifactId: artifacts[index].id,
@@ -384,6 +384,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             }
             db.$transaction = originalTransaction;
             expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(24);
+            expect(await db.providerAccountUsageRecord.count({ where: { accountId: account.id } })).toBe(sessions.length);
             expect(await db.sessionFollowEdge.count({ where: { sourceSessionId: { in: sessions.map(row => row.id) } } })).toBe(12);
             for (const artifact of artifacts) expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).bodyVersion).toBe(3);
             await runWithServerHttpBaseUrl(origin, async () => {

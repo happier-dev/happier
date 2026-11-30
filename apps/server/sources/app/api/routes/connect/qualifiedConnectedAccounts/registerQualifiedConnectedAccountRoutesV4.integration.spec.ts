@@ -5,6 +5,7 @@ import {
     describe,
     expect,
     it,
+    vi,
 } from "vitest";
 import {
     QualifiedConnectedAccountGroupMemberDeleteV4Schema,
@@ -18,13 +19,16 @@ import {
 } from "@happier-dev/protocol";
 import { buildProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { sealProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
+import { ProviderAccountUsageRecordWriteV1Schema } from '@happier-dev/protocol/connect/accountUsage';
 import { readProviderAccountUsageHistory } from '../providerAccountUsage/recordStorage';
+import { UpsertProviderAccountUsageRecordSchema } from '../providerAccountUsage/schemas';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { QualifiedConnectedAccountGroupResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 
 import { db } from "@/storage/db";
-import { prismaRuntime } from "@/storage/prisma";
+import { onDbClientQuery, prismaRuntime } from "@/storage/prisma";
+import * as prismaClientConstruction from "@/storage/prismaClientConstruction";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import {
     createLightSqliteHarness,
@@ -168,7 +172,21 @@ describe("qualified Connected Account V4 route family (integration)", () => {
         });
     });
 
+    let capturedSql: string[] | undefined;
+    const createGeneratedClient = prismaClientConstruction.createGeneratedPrismaClient;
+    let restoreClientObservation: (() => void) | undefined;
+
     beforeAll(async () => {
+        // Observe both the real SQLite writer and the lazily opened read snapshot.
+        const observeClient = vi.spyOn(prismaClientConstruction, 'createGeneratedPrismaClient')
+            .mockImplementation(async (provider, databaseUrl, options) => {
+                const connected = await createGeneratedClient(provider, databaseUrl, {
+                    ...options, log: [{ emit: 'event', level: 'query' }],
+                });
+                onDbClientQuery(connected.client, ({ query }) => capturedSql?.push(query.replace(/["`]/g, '')));
+                return connected;
+            });
+        restoreClientObservation = () => observeClient.mockRestore();
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-qualified-connected-account-v4-routes-",
             initAuth: true,
@@ -177,7 +195,11 @@ describe("qualified Connected Account V4 route family (integration)", () => {
     }, 120_000);
 
     afterAll(async () => {
-        await harness.close();
+        try {
+            await harness?.close();
+        } finally {
+            restoreClientObservation?.();
+        }
     });
 
     afterEach(async () => {
@@ -231,7 +253,23 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 } });
                 expect(result.statusCode, result.body).toBe(200);
             };
-            await write(first);
+            const countReads = (sql: readonly string[], table: string, column?: string) =>
+                sql.filter(query => /^\s*SELECT\b/i.test(query)
+                    && (query.includes(`FROM main.${table}`) || query.includes(`FROM ${table}`))
+                    && (!column || query.includes(column))).length;
+            const writeSql: string[] = [];
+            const parseWrite = vi.spyOn(UpsertProviderAccountUsageRecordSchema, 'parse');
+            const parseCanonicalWrite = vi.spyOn(ProviderAccountUsageRecordWriteV1Schema, 'parse');
+            let writeParses: number;
+            try {
+                capturedSql = writeSql;
+                await write(first);
+                writeParses = parseWrite.mock.calls.length + parseCanonicalWrite.mock.calls.length;
+            } finally {
+                capturedSql = undefined;
+                parseWrite.mockRestore();
+                parseCanonicalWrite.mockRestore();
+            }
             // Credentials remain physically untouched on idle observations.
             // Account encryption admission uses a no-op settingsVersion fence
             // (3c8b82b6e1); forbid publication writes without rejecting that lock.
@@ -279,7 +317,13 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             expect(written.statusCode, written.body).toBe(200);
             expect(written.json()).toEqual({ success: true });
             const documentUrl = route + '?query=' + encodeURIComponent(JSON.stringify({ recordId: first.recordId, projection: demand }));
-            const heldDocument = await app.inject({ method: 'GET', url: documentUrl, headers });
+            const projectionSql: string[] = [];
+            const heldDocument = await (async () => {
+                try {
+                    capturedSql = projectionSql;
+                    return await app.inject({ method: 'GET', url: documentUrl, headers });
+                } finally { capturedSql = undefined; }
+            })();
             expect(heldDocument.statusCode, heldDocument.body).toBe(200);
             expect(heldDocument.json().projection).toEqual(projection);
             expect(written.headers.etag).toBeDefined();
@@ -380,6 +424,14 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             expect((await read()).statusCode).toBe(404);
             expect((await app.inject({ method: 'GET', url: documentUrl,
                 headers: { ...headers, 'if-none-match': String(changed.headers.etag) } })).statusCode).toBe(404);
+            const counts = {
+                credentialReads: countReads(writeSql, 'ServiceAccountToken'),
+                recordReads: countReads(writeSql, 'ProviderAccountUsageRecord', 'snapshot'),
+                writeParses,
+                projectionRecordReads: countReads(projectionSql, 'ProviderAccountUsageRecord', 'snapshot'),
+            };
+            console.info('QUOTA_V4_SQL', JSON.stringify(counts));
+            expect(counts).toEqual({ credentialReads: 3, recordReads: 1, writeParses: 1, projectionRecordReads: 1 });
         });
     });
 

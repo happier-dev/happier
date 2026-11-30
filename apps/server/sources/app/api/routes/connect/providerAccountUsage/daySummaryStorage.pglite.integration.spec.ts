@@ -12,7 +12,7 @@ import { inTx } from '@/storage/inTx';
 import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createUsageSnapshot } from '../providerAccountUsageTestkit';
 import { setProviderAccountUsagePendingDays } from './daySummaryPendingStorage';
-import { createProviderAccountUsageRecord, retainProviderAccountUsageHistory } from './recordStorage';
+import { createProviderAccountUsageRecord, persistProviderAccountUsageObservation } from './recordStorage';
 import { readProviderAccountUsageDaySummaries, writeProviderAccountUsageDaySummary,
     readExpiredProviderAccountUsageSummaryDays, pruneProviderAccountUsageSummaryDetail } from './daySummaryStorage';
 import { buildProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -50,8 +50,8 @@ describe('usage day summaries PostgreSQL storage', () => {
         const write = (snapshot: typeof first) => ({ accountId: account.id, recordId: first.recordId, recordKey: first.recordKey,
             payloadMode: 'plain_json_v1' as const, status: 'ok' as const, snapshot,
             fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs });
-        await createProviderAccountUsageRecord(write(first));
-        await inTx(tx => retainProviderAccountUsageHistory(write(first), tx));
+        await expect(inTx(tx => persistProviderAccountUsageObservation(write(first), null, tx)))
+            .resolves.toEqual({ historyChanged: true });
         const query = { accountId: account.id, recordId: first.recordId,
             range: { startAtMs: dayStartAtMs, endAtMs: dayStartAtMs + 86_400_000 }, includeMissingDays: true };
         await inTx(async tx => {
@@ -73,7 +73,8 @@ describe('usage day summaries PostgreSQL storage', () => {
                     content: { t: 'plain', v: packProviderAccountUsageDaySummaryV1(payload.content.v) } } } }, tx)).toBe('written');
             expect(await readProviderAccountUsageDaySummaries({ ...query, requireCompact: true }, tx)).toEqual({ summaries: [], missingDays: [] });
         });
-        await inTx(tx => retainProviderAccountUsageHistory(write(later), tx));
+        await expect(inTx(tx => persistProviderAccountUsageObservation(write(later), { fetchedAt: first.fetchedAtMs }, tx)))
+            .resolves.toEqual({ historyChanged: true });
         await inTx(async tx => {
             await tx.$executeRawUnsafe("SET LOCAL TIME ZONE 'Pacific/Auckland'");
             const missing = await readProviderAccountUsageDaySummaries(query, tx);

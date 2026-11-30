@@ -2,25 +2,11 @@ import { z } from "zod/mini";
 
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ConnectedServiceQuotaRecoveryCreditDetailsByIdV1Schema, ConnectedServiceUsageSourceV1Schema, SealedConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { ProviderAccountUsageRecordIdSchema, ProviderAccountUsageRecordKeyV1Schema, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
-import { ProviderAccountUsageRecordWriteV1Schema, SealedProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/accountUsage';
+import { ProviderAccountUsageRecordIdSchema } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { ProviderAccountUsageRecordWriteV1Schema } from '@happier-dev/protocol/connect/accountUsage';
 import { ProviderAccountSubscriptionV1Schema } from '@happier-dev/protocol/connect/accountSubscription';
 import { ProviderAccountUsagePageProjectionMetadataV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
-import type { ProviderAccountUsagePayloadMode, ProviderAccountUsageStatus } from "./types";
-
-export const ProviderAccountUsagePayloadModeSchema = z.enum([
-    "plain_json_v1",
-    "sealed_account_scoped_v1",
-]) satisfies z.ZodMiniType<ProviderAccountUsagePayloadMode>;
-
-export const ProviderAccountUsageStatusSchema = z.enum([
-    "ok",
-    "unavailable",
-    "estimated",
-    "error",
-    "refresh_requested",
-]) satisfies z.ZodMiniType<ProviderAccountUsageStatus>;
 
 export const ProviderAccountUsageRecordMetadataSchema = z.strictObject({
     daySummaryPendingDays: z.optional(z.array(ProviderAccountUsageDaySummaryWriteV1Schema.shape.dayStartAtMs)),
@@ -40,17 +26,8 @@ export const ProviderAccountUsageRecordMetadataSchema = z.strictObject({
     }))),
 });
 
-export const UpsertProviderAccountUsageRecordSchema = z.strictObject({
+export const UpsertProviderAccountUsageRecordSchema = z.safeExtend(ProviderAccountUsageRecordWriteV1Schema, {
     accountId: z.string().check(z.trim(), z.minLength(1)),
-    recordId: ProviderAccountUsageRecordIdSchema,
-    recordKey: ProviderAccountUsageRecordKeyV1Schema,
-    payloadMode: ProviderAccountUsagePayloadModeSchema,
-    status: ProviderAccountUsageStatusSchema,
-    snapshot: z.optional(ProviderAccountUsageSnapshotV1Schema),
-    sealedPayload: z.optional(SealedProviderAccountUsageSnapshotV1Schema),
-    fetchedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
-    staleAfterMs: z.optional(z.number().check(z.int(), z.nonnegative())),
-    refreshRequestedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
     metadata: z.optional(ProviderAccountUsageRecordMetadataSchema),
 });
 
@@ -96,25 +73,3 @@ export const UpsertConnectedServiceUsageSourceSchema = z.intersection(z.strictOb
     accountId: z.string().check(z.trim(), z.minLength(1)),
     providerAccountUsageRecordId: ProviderAccountUsageRecordIdSchema,
 }), ConnectedServiceUsageSourceV1Schema);
-
-export function validateProviderAccountUsageRecordWrite(raw: unknown) {
-    const parsed = UpsertProviderAccountUsageRecordSchema.parse(raw);
-    const { accountId, metadata, ...recordWrite } = parsed;
-    const canonicalRecordWrite =
-        ProviderAccountUsageRecordWriteV1Schema.parse({
-            ...recordWrite,
-            ...(metadata?.materialFingerprint
-                ? {
-                    metadata: {
-                        materialFingerprint:
-                            metadata.materialFingerprint,
-                    },
-                }
-                : {}),
-        });
-    return {
-        accountId,
-        ...canonicalRecordWrite,
-        metadata,
-    };
-}

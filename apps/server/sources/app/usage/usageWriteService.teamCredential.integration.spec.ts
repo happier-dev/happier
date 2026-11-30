@@ -1,10 +1,15 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import type { UsageEventIngestRequest } from "@happier-dev/protocol";
+import { UsageEventIngestRequestSchema } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 import { EphemeralUpdateSchema } from "@happier-dev/protocol/updates";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eventRouter, type ClientConnection } from "@/app/events/eventRouter";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerAccountUsageRoutes } from "@/app/api/routes/account/registerAccountUsageRoutes";
+import { accountUsageRoutePaths } from "@/app/api/routes/account/accountUsageRoutePaths";
+import { inTx, type Tx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { recordTeamCredentialExternalProviderTerminalUsageInTx } from "@/app/teams/credentials/externalProviderBrokerAdmission";
 import {
@@ -329,7 +334,14 @@ describe("usageWriteService Team credential attribution", () => {
             teamCredentialActorAccountId: fixture.actorB.id,
             teamCredentialGroups: [currentOnlyGroup.id],
         };
-        await expect(recordUsageEvent(fixture.storageAccount.id, forgedRequest)).resolves.toMatchObject({ ok: false, error: "invalid-params" });
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const response = await app.inject({
+                method: "POST", url: accountUsageRoutePaths.analyticsEventsIngest,
+                headers: { "x-test-user-id": fixture.storageAccount.id }, payload: forgedRequest,
+            });
+            expect(response.statusCode).toBe(400);
+            expect(response.json()).toMatchObject({ error: "invalid-params" });
+        });
         expect(await db.usageEvent.count({ where: { source: "claude_sdk", externalKey: request.externalKey } })).toBe(0);
 
         await expect(recordUsageEvent(fixture.storageAccount.id, request)).resolves.toMatchObject({ ok: true });
@@ -454,9 +466,97 @@ describe("usageWriteService Team credential attribution", () => {
         ]);
     });
 
+    it("sets Execution Run attribution once on the winning row of an idempotent upsert", async () => {
+        const fixture = await createTeamFixture();
+        const accountId = fixture.storageAccount.id;
+        const session = await db.session.create({
+            data: { accountId, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}", active: true },
+        });
+        const observedAt = Date.parse("2026-09-08T12:01:00.000Z");
+        const turnId = "colliding-turn";
+        const request = (externalKey: string): UsageEventIngestRequest => ({
+            sessionId: session.id,
+            observedAt,
+            agentId: "codex",
+            source: "codex_sdk",
+            scope: "turn_delta",
+            externalKey,
+            turnId,
+            isCumulative: false,
+            tokens: { input: 9, output: 3, reasoning: 1, cacheRead: 0, cacheWrite: 0, total: 13 },
+            cost: { reportedUsd: 0.2, estimatedUsd: 0, currency: "USD" },
+        });
+        const occupied = request("winner-with-run");
+        const vacant = request("winner-without-run");
+        const occupiedWrite = await recordUsageEvent(accountId, occupied);
+        const vacantWrite = await recordUsageEvent(accountId, vacant);
+        if (!occupiedWrite.ok || !vacantWrite.ok) throw new Error("Expected both collision fixtures to be persisted");
+        const occupiedId = occupiedWrite.event.id;
+        const vacantId = vacantWrite.event.id;
+        await db.usageEvent.update({ where: { id: occupiedId }, data: { executionRunId: "other-run" } });
+
+        const readRun = async (id: string) => (await db.usageEvent.findUniqueOrThrow({
+            where: { id },
+            select: { executionRunId: true },
+        })).executionRunId;
+        expect(await readRun(vacantId)).toBeNull();
+
+        const collide = async (incoming: UsageEventIngestRequest) => {
+            const originalTransaction = db.$transaction;
+            // Model the pre-upsert lookup missing a concurrent winner. Every
+            // subsequent query, including the upsert and CAS, hits SQLite.
+            db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, [callback, ...options]) {
+                const withMissedWinner = async (tx: Tx) => {
+                    const lookup = vi.spyOn(tx.usageEvent, "findFirst").mockResolvedValueOnce(null);
+                    try {
+                        return await callback(tx);
+                    } finally {
+                        lookup.mockRestore();
+                    }
+                };
+                return Reflect.apply(target, receiver, [withMissedWinner, ...options]);
+            } });
+            try {
+                return await recordUsageEvent(accountId, incoming);
+            } finally {
+                db.$transaction = originalTransaction;
+            }
+        };
+
+        await expect(collide(occupied)).resolves.toEqual(occupiedWrite);
+        expect(await readRun(occupiedId)).toBe("other-run");
+
+        await inTx(tx => recordTeamCredentialAdmissionUsageEventInTx(tx, {
+            accountId,
+            sessionId: session.id,
+            turnId,
+            observedAt: new Date(observedAt - 1_000),
+            externalKey: "admitted-run-request",
+            authority: admissionAuthority({
+                actorAccountId: fixture.actorA.id,
+                resourceId: fixture.resourceA.id,
+                executionRunId: "admitted-run",
+            }),
+        }));
+        await expect(collide(vacant)).resolves.toEqual(vacantWrite);
+        expect(await readRun(vacantId)).toBe("admitted-run");
+        await expect(collide(vacant)).resolves.toEqual(vacantWrite);
+        await expect(collide(occupied)).rejects.toThrow("usage event execution run attribution changed during write");
+        expect(await readRun(occupiedId)).toBe("other-run");
+    });
+
     it("resolves one Execution Run attribution across several admissions and none for a personal turn", async () => {
         const fixture = await createTeamFixture();
         const session = await db.session.create({
+            data: {
+                accountId: fixture.storageAccount.id,
+                tag: crypto.randomUUID(),
+                encryptionMode: "plain",
+                metadata: "{}",
+                active: true,
+            },
+        });
+        const personalSession = await db.session.create({
             data: {
                 accountId: fixture.storageAccount.id,
                 tag: crypto.randomUUID(),
@@ -483,8 +583,8 @@ describe("usageWriteService Team credential attribution", () => {
                 }),
             }));
         }
-        const terminal = (externalKey: string, requestTurnId: string) => ({
-            sessionId: session.id,
+        const terminal = (externalKey: string, requestTurnId: string, sessionId: string) => ({
+            sessionId,
             observedAt: Date.parse("2026-09-08T12:01:00.000Z"),
             agentId: "codex",
             backendMode: "remote",
@@ -504,8 +604,49 @@ describe("usageWriteService Team credential attribution", () => {
             },
         } satisfies UsageEventIngestRequest);
 
-        expect(await recordUsageEvent(fixture.storageAccount.id, terminal("multi-observation", turnId)))
-            .toMatchObject({ ok: true });
+        const queries: Array<{ query: string; params: string }> = [];
+        const client = await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
+        onDbClientQuery(client, ({ query, params }) => queries.push({ query: query.replace(/["\x60]/g, ""), params }));
+        const transaction = db.$transaction;
+        // Both the Fastify parser and a direct safeParse run the same schema.
+        const parse = vi.spyOn(UsageEventIngestRequestSchema._zod, "run");
+        const counts: Record<string, { total: number; admissionReads: number; usageEventWrites: number; teamScans: number; parses: number }> = {};
+        try {
+            // Trace SQL at the storage boundary while exercising the real request handler.
+            db.$transaction = new Proxy(transaction, { apply(_target, _receiver, args) {
+                return Reflect.apply(client.$transaction, client, args);
+            } });
+            await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                for (const [key, requestTurn, sessionId] of [
+                    ["multi-observation", turnId, session.id],
+                    ["personal-observation", "personal-turn", session.id],
+                    ["personal-session-observation", "personal-turn", personalSession.id],
+                ] as const) {
+                    const start = queries.length;
+                    const validationStart = parse.mock.calls.length;
+                    const response = await app.inject({
+                        method: "POST", url: accountUsageRoutePaths.analyticsEventsIngest,
+                        headers: { "x-test-user-id": fixture.storageAccount.id }, payload: terminal(key, requestTurn, sessionId),
+                    });
+                    expect(response.statusCode).toBe(200);
+                    expect(response.json()).toMatchObject({ success: true, eventId: expect.any(String), createdAt: expect.any(Number) });
+                    const sql = queries.slice(start).filter(({ query }) => /^\s*(?:SELECT|WITH|INSERT|UPDATE|DELETE)\b/i.test(query));
+                    counts[key] = {
+                        total: sql.length,
+                        parses: parse.mock.calls.length - validationStart,
+                        admissionReads: sql.filter(({ query, params }) => /^\s*SELECT\b/i.test(query)
+                            && /\bFROM (?:main\.)?UsageEvent\b/i.test(query)
+                            && params.includes("team_credential_admission")).length,
+                        usageEventWrites: sql.filter(({ query }) => /^\s*UPDATE (?:main\.)?UsageEvent\b/i.test(query)).length,
+                        teamScans: sql.filter(({ query }) => /GROUP BY .*teamCredentialResourceId/i.test(query)).length,
+                    };
+                }
+            });
+        } finally {
+            parse.mockRestore();
+            db.$transaction = transaction;
+            await client.$disconnect();
+        }
         const attributed = await db.usageEvent.findFirstOrThrow({
             where: { source: "codex_sdk", externalKey: "multi-observation" },
         });
@@ -521,8 +662,6 @@ describe("usageWriteService Team credential attribution", () => {
 
         // A personal turn carries no Team attribution, and the admissions of a
         // different turn never leak into it.
-        expect(await recordUsageEvent(fixture.storageAccount.id, terminal("personal-observation", "personal-turn")))
-            .toMatchObject({ ok: true });
         const personal = await db.usageEvent.findFirstOrThrow({
             where: { source: "codex_sdk", externalKey: "personal-observation" },
         });
@@ -535,6 +674,15 @@ describe("usageWriteService Team credential attribution", () => {
         expect(await db.$queryRaw<Array<{ executionRunId: string | null }>>`
             SELECT executionRunId FROM UsageEvent WHERE id = ${personal.id}
         `).toEqual([{ executionRunId: null }]);
+        await expect(db.usageEvent.findFirstOrThrow({
+            where: { source: "codex_sdk", externalKey: "personal-session-observation" },
+        })).resolves.toMatchObject({ sessionId: personalSession.id, teamCredentialResourceId: null, executionRunId: null });
+        console.info("USAGE_INGEST_SQL", JSON.stringify(counts));
+        expect(counts, JSON.stringify(counts)).toEqual({
+            "multi-observation": { total: 18, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1 },
+            "personal-observation": { total: 12, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1 },
+            "personal-session-observation": { total: 8, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1 },
+        });
     });
 
     it("attributes two broker Machines independently and refuses to move a recorded request between them", async () => {

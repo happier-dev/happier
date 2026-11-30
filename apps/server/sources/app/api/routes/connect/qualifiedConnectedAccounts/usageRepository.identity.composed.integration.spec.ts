@@ -134,7 +134,11 @@ describe("qualified Connected Account usage stored identity", () => {
             ...(encrypted ? { payloadMode: 'sealed_account_scoped_v1' as const,
                 sealedPayload: sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }) }
                 : { snapshot }),
-        })).toMatchObject({ record: { fetchedAt: 0, status: 'unavailable' }, sourceOutcome: { status: 'linked' } });
+        })).toMatchObject({ sourceOutcome: { status: 'linked' } });
+        expect(await db.providerAccountUsageRecord.findUnique({
+            where: { accountId_recordId: { accountId: account.id, recordId: base.recordId } },
+            select: { fetchedAt: true, status: true },
+        })).toEqual({ fetchedAt: new Date(0), status: 'unavailable' });
         await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
             const response = await app.inject({ method: 'POST', url: '/v4/connect/qualified/quotas/refresh',
                 headers: { 'x-test-user-id': account.id }, payload: { ref } });

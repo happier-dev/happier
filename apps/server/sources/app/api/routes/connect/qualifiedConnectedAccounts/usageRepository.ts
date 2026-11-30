@@ -25,7 +25,6 @@ import {
     deleteProviderAccountUsageRecord,
     deleteProviderAccountUsageRecordsForAccount,
     readProviderAccountUsageRecord,
-    readProviderAccountUsageRecordWithCurrentGuard,
     readProviderAccountUsageHistoryWitness,
     readProviderAccountUsageHistoryPageRows,
     readProviderAccountUsageHistoryWitnessRow,
@@ -821,7 +820,6 @@ async function upsertQualifiedSourceInTx(
 }
 
 type QualifiedProviderAccountUsageWriteResult = Readonly<{
-    record: StoredProviderAccountUsageRecord | null;
     sourceOutcome: ProviderAccountUsageSourceLinkOutcome;
 }>;
 
@@ -874,7 +872,7 @@ async function writeQualifiedProviderAccountUsageRecordInTx(
         });
     } catch (error) {
         if (error instanceof ConnectedServiceUsageSourceBindingError && error.kind === "unavailable") {
-            return { record: null, sourceOutcome: { status: "skipped", reason: "binding_unavailable" } };
+            return { sourceOutcome: { status: "skipped", reason: "binding_unavailable" } };
         }
         if (!(error instanceof ConnectedServiceUsageSourceOwnershipError) || error.kind !== "unproven") {
             throw error;
@@ -886,7 +884,7 @@ async function writeQualifiedProviderAccountUsageRecordInTx(
                 ...buildConnectedServicesAccountChangeV1(source.ref.service),
             });
         }
-        return { record: null, sourceOutcome: { status: "skipped", reason: "ownership_unproven" } };
+        return { sourceOutcome: { status: "skipped", reason: "ownership_unproven" } };
     }
     const sourceReplaced = await upsertQualifiedSourceInTx(tx, {
         accountId: params.accountId,
@@ -901,16 +899,7 @@ async function writeQualifiedProviderAccountUsageRecordInTx(
             ...buildConnectedServicesAccountChangeV1(source.ref.service),
         });
     }
-    const record = (await readProviderAccountUsageRecordWithCurrentGuard({
-        accountId: params.accountId,
-        recordId: params.recordId,
-    }, tx))?.record;
-    if (!record) {
-        throw new Error(
-            "Provider usage record disappeared during qualified write",
-        );
-    }
-    return { record, sourceOutcome: { status: "linked" } };
+    return { sourceOutcome: { status: "linked" } };
 }
 
 export async function writeQualifiedProviderAccountUsageRecordFromLegacyBoundary(
@@ -1363,7 +1352,7 @@ export async function readQualifiedProviderAccountUsageHistory(params: Readonly<
 > {
     const captured = await inReadSnapshot(async tx => {
         let admitted;
-        try { admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params); }
+        try { admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params, { includePageProjection: 'projection' in params }); }
         catch (error) {
             if ('projection' in params && error instanceof ProviderAccountUsagePayloadInvariantError) return { status: 'storage_mode_mismatch' as const };
             throw error;
@@ -1371,13 +1360,10 @@ export async function readQualifiedProviderAccountUsageHistory(params: Readonly<
         if (admitted.status !== 'resolved') return admitted;
         if ('projection' in params) {
             try {
-                // Only explicit projection consumers read the complete document.
-                // Reuse its validated metadata before range/prefix admission so
-                // incompatible stored content keeps the same refusal semantics.
-                const captured = await readProviderAccountUsageRecordWithCurrentGuard(params, tx);
-                const stored = captured?.record.metadata?.pageProjection;
+                const metadata = admitted.record.metadata;
+                const stored = metadata?.pageProjection;
                 if (stored && !projectionMatchesMode(stored, admitted.record)) return { status: 'storage_mode_mismatch' as const };
-                return { status: 'resolved' as const, ...await readProviderAccountUsagePageProjection(params, tx, { metadata: captured?.record.metadata }) };
+                return { status: 'resolved' as const, ...await readProviderAccountUsagePageProjection(params, tx, { metadata }) };
             }
             catch (error) {
                 if (error instanceof ProviderAccountUsagePayloadInvariantError) return { status: 'storage_mode_mismatch' as const };
@@ -1973,6 +1959,7 @@ type QualifiedProviderAccountUsageAdmission =
 async function admitQualifiedProviderAccountUsageRecordInTx(
     tx: QualifiedUsageStorage,
     params: Readonly<{ accountId: string; recordId: string }>,
+    options?: Readonly<{ includePageProjection: boolean }>,
 ): Promise<QualifiedProviderAccountUsageAdmission> {
     const account = await tx.account.findUnique({
         where: { id: params.accountId },
@@ -1994,7 +1981,7 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
         params,
     );
     if (sources.length === 0) return { status: "not_found" };
-    const record = await readProviderAccountUsageRecord(params, tx);
+    const record = await readProviderAccountUsageRecord(params, tx, options);
     if (!record) return { status: "not_found" };
     const expectedPayloadMode =
         currentness.currentness.encryptionMode === "plain"

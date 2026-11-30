@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import { db } from '@/storage/db';
-import { queryTeamCredentialUsage } from './resourceUsage';
+import { projectTeamCredentialUsageCoverage, queryTeamCredentialUsage } from './resourceUsage';
+import type { ScopedUsageEventRow } from '@/app/usage/query/resolveScopedUsageContributions';
 import { TeamCredentialUsageQueryInputV1Schema } from '@happier-dev/protocol/teams';
 
 const authentication = { env: process.env, authenticationAuthority: 'present_user', authenticationEvidence: [] } as const;
@@ -12,6 +13,45 @@ export function defineResourceUsagePerformanceContract(input: Readonly<{
     provider: 'sqlite' | 'postgres';
     queries: Prisma.QueryEvent[];
 }>) {
+    it('correlates external coverage with work proportional to observations', () => {
+        const keyReads: number[] = [];
+        for (const pairs of [20, 40]) {
+            let reads = 0;
+            const observedAt = new Date(0);
+            const rows = Array.from({ length: pairs }, (_, index) => {
+                const externalKey = String(index);
+                const row = {
+                    id: externalKey, sessionId: null, observedAt, createdAt: observedAt,
+                    agentId: null, backendMode: null, modelId: null, projectKey: null,
+                    workspaceId: null, machineId: null, source: 'team_credential_admission',
+                    scope: 'turn_delta', isCumulative: false, turnId: null, requestCount: 1,
+                    teamCredentialResourceId: 'resource', teamCredentialActorAccountId: 'account',
+                    teamCredentialExternalApiKeyId: 'key', teamCredentialSourceCredentialId: null,
+                    brokerMachineId: null, credentialDeliveryMode: 'external_api',
+                    contextUsedTokens: null, contextWindowTokens: null,
+                    tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+                    cost: { reportedUsd: null, estimatedUsd: null, invoiceUsd: null, currency: 'USD', costSource: 'none' },
+                } satisfies ScopedUsageEventRow;
+                return [
+                    { ...row, get externalKey() { reads += 1; return externalKey; } },
+                    { ...row, id: 'terminal-' + externalKey, source: 'team_credential_external_terminal', requestCount: 0,
+                        metadata: { measurement: 'reported' },
+                        cost: { ...row.cost, reportedUsd: 1, costSource: 'provider_reported' },
+                        get externalKey() { reads += 1; return externalKey; } },
+                ] satisfies ScopedUsageEventRow[];
+            }).flat();
+            expect(projectTeamCredentialUsageCoverage(rows, { directUsePossible: false })).toEqual({
+                requestAdmissionCount: pairs, agentObservationCount: 0, externalTerminalObservationCount: pairs,
+                directRecordedUseOnly: false, requestCountCoverage: 'complete', tokenCoverage: 'complete',
+                costCoverage: 'complete', unobservedExternalRequestCount: 0,
+            });
+            keyReads.push(reads);
+        }
+        console.info('TEAMSPERF_COVERAGE', JSON.stringify({ provider: input.provider, keyReads }));
+        expect(keyReads[0]).toBeGreaterThan(0);
+        expect(keyReads[1]!, JSON.stringify({ keyReads })).toBeLessThanOrEqual(2 * keyReads[0]!);
+    });
+
     it('reads a Team aggregate in sets rather than multiplying SQL statements by its credentials', async () => {
         const statements: number[] = [];
         // The last sample exercises Prisma batching, including the repeated
@@ -113,6 +153,13 @@ export function defineResourceUsagePerformanceContract(input: Readonly<{
             expect(result.breakdown?.[0]?.totals.tokens.total).toBe(20 * sessionCount);
             expect(result.breakdown?.slice(1).every(row => row.totals.tokens.total === 40)).toBe(true);
             expect(result.nextCursor !== null).toBe(sessionCount === 300);
+            // The bounded range and Session-history branches must not both return the
+            // fixture's six in-range observations for every Session.
+            const overlappingRangeReads = selects.filter(({ query }) =>
+                /FROM\s+(?:["`](?:public|main)["`]\.)?["`]UsageEvent["`]\s+WHERE/i.test(query)
+                && /["`]observedAt["`]\s*>=/.test(query)
+                && !/["`]sessionId["`]\s+IS NULL/i.test(query)).length;
+            expect(overlappingRangeReads, `duplicated fixture rows: ${overlappingRangeReads * sessionCount * 6}`).toBe(0);
         }
         console.info('TEAMSPERF_USAGE_SQL', JSON.stringify({ provider: input.provider, samples }));
         expect(samples[1]!.sessionReads).toBeLessThanOrEqual(samples[0]!.sessionReads);
