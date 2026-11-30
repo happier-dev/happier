@@ -59,6 +59,7 @@ import {
     buildWorkflowDefinitionCandidate,
     buildWorkflowEditorDraftFromDefinition,
     validateWorkflowEditorDraft,
+    type WorkflowDraftValidation,
 } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowTriggerIncompleteSeed, EMPTY_WORKFLOW_TRIGGER_INCOMPLETE,
     type WorkflowTriggerIncomplete } from '../triggers/workflowTriggerStarts';
@@ -2208,12 +2209,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         router.push({ pathname: '/workflows/new', params: { definitionDraftSeedId,
             ...(props.accountLifetime ? { serverId: props.accountLifetime.scope.serverId } : {}) } } as never);
     }, [accountLifetime, accessResolved, description, draftStore, router, savePending]);
-    // Duplicate needs a valid definition; the menu reads that fact, not every keystroke.
-    const canEvaluateDuplicable = saved !== null && accessResolved;
-    const selectDraftDuplicable = React.useCallback((value: WorkflowEditorDraft | null) => canEvaluateDuplicable
-        && value !== null
-        && validateWorkflowEditorDraft(value).normalizedDefinition !== undefined, [canEvaluateDuplicable]);
-    const draftDuplicable = useWorkflowEditorSelector(draftStore, selectDraftDuplicable);
+    // Duplicate needs a valid normalized definition; consume WorkflowEditorBody's cached validation
+    // publication instead of re-running validateWorkflowEditorDraft on every keystroke.
+    const [draftDuplicable, setDraftDuplicable] = React.useState(false);
+    const handleValidationChange = React.useCallback((validation: WorkflowDraftValidation) => {
+        setDraftDuplicable(validation.normalizedDefinition !== undefined);
+    }, []);
     const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
         const actions: PageHeaderMenuAction[] = [];
         if (saved !== null && activeAccountScope) actions.push({ id: 'mentionInComposer', title: t('entityDragDrop.composer.mentionInComposer'),
@@ -2599,6 +2600,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 } } : {})}
                 saveConflict={canEditDefinition ? saveConflict : null}
                 menuActions={menuActions}
+                {...(saved === null ? {} : { onValidationChange: handleValidationChange })}
                 {...(canEditDefinition ? { onSaveAsCopy: handleSaveAsCopy, onImportJson: handleImportJson } : {})}
                 onExportJson={handleExportJson}
             />

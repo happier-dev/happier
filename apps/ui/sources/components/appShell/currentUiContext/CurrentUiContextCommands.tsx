@@ -329,7 +329,7 @@ type LocalCommandInvocationState = Readonly<{
     composition: CommandComposition | null;
     reader: ReturnType<typeof useOptionalCurrentUiContextReader>;
     definitions: ReturnType<typeof useCurrentUiContextLocalCommandDefinitions>;
-    commands: readonly CurrentUiContextLocalCommand[];
+    commandsRef: React.RefObject<readonly CurrentUiContextLocalCommand[]>;
     unbound: 'local' | undefined;
 }>;
 
@@ -342,7 +342,7 @@ function createLocalCommandInvoker(binding: { current: LocalCommandInvocationSta
         if (!state) return false;
         const { composition, reader, definitions } = state;
         if (!composition) {
-            const local = state.unbound === 'local' ? state.commands.find(candidate => candidate.key === key) : undefined;
+            const local = state.unbound === 'local' ? state.commandsRef.current.find(candidate => candidate.key === key) : undefined;
             if (!local) return false;
             const caller = callerContext ?? { surface: 'ui' as const, authority: 'present_user' as const,
                 actionCaller: { kind: 'host' as const } };
@@ -378,6 +378,8 @@ export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiCon
     const layoutEligibility = usePluginSurfaceFocusEligibilityStore();
     const foregroundModalIdRef = React.useRef(options?.foregroundModalId);
     foregroundModalIdRef.current = options?.foregroundModalId;
+    const latestCommands = React.useRef(commands);
+    React.useLayoutEffect(() => { latestCommands.current = commands; }, [commands]);
     // Modal commands already retain their addresses behind another modal; the
     // current-context composer selects them by modalId when that modal returns.
     // Eligibility is followed by subscription, so a layout focus move does not render the command's owner.
@@ -395,8 +397,8 @@ export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiCon
     const binding = React.useMemo<{ current: LocalCommandInvocationState | null }>(() => ({ current: null }),
         [composition, isCurrent, options?.contextKey, options?.unbound, reader]);
     React.useLayoutEffect(() => followSignal(eligible, (on) => {
-        binding.current = on ? { composition, reader, definitions, commands, unbound: options?.unbound } : null;
+        binding.current = on ? { composition, reader, definitions, commandsRef: latestCommands, unbound: options?.unbound } : null;
         return () => { binding.current = null; };
-    }), [binding, composition, reader, definitions, commands, options?.unbound, eligible]);
+    }), [binding, composition, reader, definitions, options?.unbound, eligible]);
     return React.useMemo(() => ({ invoke: createLocalCommandInvoker(binding) }), [binding]);
 }

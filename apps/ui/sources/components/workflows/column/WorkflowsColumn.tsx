@@ -187,11 +187,12 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
                     <WorkflowsPhonePage view={view} onSelectView={selectViewFromControl} ownsCreation={ownsCreation}
                         phone={headsPage && phone}
                         definitionsContent={props.definitionsContent} pageHeader={pageHeader}
-                        runsContent={!pageChrome
-                            ? (hasShownRunsRef.current ? <React.Suspense fallback={<CollectionSkeletonRows count={3} />}><LazyWorkflowRunsHome /></React.Suspense> : null)
-                            : headsPage
-                                ? <PageFrame column="wide" content="column" style={styles.pageRuns}><WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} /></PageFrame>
-                                : <WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} />}
+                        runsContent={!hasShownRunsRef.current ? null
+                            : !pageChrome
+                                ? <React.Suspense fallback={<CollectionSkeletonRows count={3} />}><LazyWorkflowRunsHome /></React.Suspense>
+                                : headsPage
+                                    ? <PageFrame column="wide" content="column" style={styles.pageRuns}><WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} /></PageFrame>
+                                    : <WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} />}
                         eventsContent={hasShownEventsRef.current
                             ? <React.Suspense fallback={<CollectionSkeletonRows count={3} />}><LazyWorkflowsColumnEventsPage active={view === 'events'} /></React.Suspense>
                             : null} />
@@ -327,6 +328,9 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
 }>) {
     const definitions = props.view === 'definitions';
     const runsShown = props.view === 'runs';
+    const hasShownRunsRef = React.useRef(runsShown);
+    if (runsShown) hasShownRunsRef.current = true;
+    const hasShownRuns = hasShownRunsRef.current;
     const eventsShown = props.view === 'events';
     const hasShownEventsRef = React.useRef(eventsShown);
     if (eventsShown) hasShownEventsRef.current = true;
@@ -342,8 +346,8 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
     );
     const runsPathname = runsShown ? props.pathname : '';
     const runsPanel = React.useMemo(
-        () => <WorkflowsColumnRunsPanel active={runsShown} pathname={runsPathname} onChrome={updateTabChrome} />,
-        [runsPathname, runsShown, updateTabChrome],
+        () => hasShownRuns ? <WorkflowsColumnRunsPanel active={runsShown} pathname={runsPathname} onChrome={updateTabChrome} /> : null,
+        [hasShownRuns, runsPathname, runsShown, updateTabChrome],
     );
     const eventsPanel = React.useMemo(
         () => hasShownEvents ? (

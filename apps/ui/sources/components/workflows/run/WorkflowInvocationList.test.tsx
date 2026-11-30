@@ -287,4 +287,117 @@ describe('Activity arrival cost', () => {
         expect(screen.findByTestId('workflow-invocations-row-sel-1')?.props['aria-current']).toBeUndefined();
         expect(screen.findByTestId('workflow-invocations-row-sel-2')?.props['aria-current']).toBe('page');
     });
+
+    it('R6a: does not re-run InvocationAncestry structure or frame-label selectors on unrelated store updates, while reflecting real ancestor updates', async () => {
+        const definition = createWorkflowDefinitionFixture({
+            blocks: [{
+                kind: 'loop',
+                id: 'files',
+                repetition: { kind: 'items', items: { kind: 'literal', value: [] }, execution: 'parallel', failurePolicy: 'collect_outcomes' },
+                body: [{ kind: 'wait', id: 'inspect', document: { text: 'Inspect', references: [], attachments: [] } }],
+            }],
+        });
+        const root = createWorkflowInvocationIndexFixture({ id: 'anc-root', runId: 'run-r6a' });
+        const frame = createWorkflowInvocationIndexFixture({ id: 'anc-frame', runId: 'run-r6a', parentRecordId: root.id });
+        const leaf = createWorkflowInvocationIndexFixture({ id: 'anc-leaf', runId: 'run-r6a', parentRecordId: frame.id });
+        const unopenedLeaf = createWorkflowInvocationIndexFixture({ id: 'anc-unopened', runId: 'run-r6a', parentRecordId: frame.id });
+        const scope = [{ kind: 'iteration' as const, blockId: 'files', index: 0 }];
+        const leafOpened = {
+            ...leaf,
+            opened: {
+                index: leaf,
+                parentRevision: 1,
+                progress: {
+                    kind: 'happier.workflow-progress.v1' as const,
+                    blockKind: 'wait' as const,
+                    attempt: '0',
+                    logicalInvocationRecordId: leaf.id,
+                    invocationPath: { blockId: 'inspect', scope },
+                },
+            },
+        };
+        const makeFrame = (revision: string, displayLabel: string) => ({
+            ...frame,
+            contentRevision: revision,
+            opened: {
+                index: { ...frame, contentRevision: revision },
+                parentRevision: 1,
+                progress: {
+                    kind: 'happier.workflow-progress.v1' as const,
+                    blockKind: 'loop' as const,
+                    attempt: '0',
+                    logicalInvocationRecordId: frame.id,
+                    invocationPath: { blockId: 'files', scope },
+                    frame: { ownerBlockId: 'files', source: { kind: 'item' as const, index: '0', displayLabel } },
+                    loopProgress: { completed: Number(revision), total: 5 },
+                },
+            },
+        });
+        getStorage().getState().applyWorkflowRunInvocationPage({
+            runId: 'run-r6a',
+            scope: null,
+            parentRevision: 1,
+            invocations: [root, frame, leaf, unopenedLeaf],
+            mode: 'replace',
+            nextCursor: null,
+        });
+        getStorage().getState().upsertWorkflowRunInvocation({ runId: 'run-r6a', scope: null, parentRevision: 1, invocation: makeFrame('1', 'Alpha file') });
+        getStorage().getState().upsertWorkflowRunInvocation({ runId: 'run-r6a', scope: null, parentRevision: 1, invocation: leafOpened });
+
+        const project = createWorkflowInvocationStructureProjector({ definition });
+        const structureSpy = vi.spyOn(project, 'ancestorStructureInput');
+        const labelSpy = vi.spyOn(project, 'itemFrameLabel');
+        const { WorkflowActivityInvocation } = await import('./WorkflowActivityInvocation');
+        const presentation = {
+            scope: null,
+            definition,
+            projection: projectWorkflowFlow(definition),
+            project,
+        };
+        const screen = await renderScreen(
+            <PluginSurfaceFocusEligibilityProvider active>
+                <>
+                    <WorkflowActivityInvocation invocation={leaf} presentation={presentation}>
+                        {row => React.createElement('InvocationProbe', { testID: 'ancestry-probe', occurrence: row.occurrence })}
+                    </WorkflowActivityInvocation>
+                    <WorkflowActivityInvocation invocation={unopenedLeaf} presentation={presentation}>
+                        {row => React.createElement('InvocationProbe', { testID: 'ancestry-unopened-probe', occurrence: row.occurrence })}
+                    </WorkflowActivityInvocation>
+                </>
+            </PluginSurfaceFocusEligibilityProvider>,
+        );
+        expect(screen.findByTestId('ancestry-probe')?.props.occurrence).toContain('Alpha file');
+
+        structureSpy.mockClear();
+        labelSpy.mockClear();
+        for (let tick = 0; tick < 8; tick += 1) {
+            await act(async () => {
+                getStorage().setState({ endpointStatus: tick % 2 === 0 ? 'connecting' : 'online' });
+            });
+        }
+        expect(structureSpy).not.toHaveBeenCalled();
+        expect(labelSpy).not.toHaveBeenCalled();
+
+        // Parent re-renders with unchanged invocation & presentation keep labelScopes stable too.
+        await screen.update(
+            <PluginSurfaceFocusEligibilityProvider active>
+                <>
+                    <WorkflowActivityInvocation invocation={leaf} presentation={presentation}>
+                        {row => React.createElement('InvocationProbe', { testID: 'ancestry-probe', occurrence: row.occurrence })}
+                    </WorkflowActivityInvocation>
+                    <WorkflowActivityInvocation invocation={unopenedLeaf} presentation={presentation}>
+                        {row => React.createElement('InvocationProbe', { testID: 'ancestry-unopened-probe', occurrence: row.occurrence })}
+                    </WorkflowActivityInvocation>
+                </>
+            </PluginSurfaceFocusEligibilityProvider>,
+        );
+        expect(structureSpy).not.toHaveBeenCalled();
+        expect(labelSpy).not.toHaveBeenCalled();
+
+        await act(async () => {
+            getStorage().getState().upsertWorkflowRunInvocation({ runId: 'run-r6a', scope: null, parentRevision: 2, invocation: makeFrame('2', 'Beta file') });
+        });
+        expect(screen.findByTestId('ancestry-probe')?.props.occurrence).toContain('Beta file');
+        await screen.unmount();
+    });
 });

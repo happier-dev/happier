@@ -35,6 +35,75 @@ const LazyWorkflowsPhoneEventsHost = retryableLazy(() =>
 
 export type WorkflowsColumnView = 'definitions' | 'runs' | 'events';
 
+type WorkflowsPhonePageProps = Readonly<{
+  view: WorkflowsColumnView;
+  onSelectView: (view: WorkflowsColumnView) => void;
+  ownsCreation: boolean;
+  phone: boolean;
+  definitionsContent: React.ReactNode;
+  pageHeader: React.ReactNode;
+  runsContent: React.ReactNode;
+  eventsContent: React.ReactNode;
+}>;
+
+type WorkflowsPhoneRunsChrome = Readonly<{
+  titleControl: React.ReactNode;
+  search: React.ComponentProps<typeof MainScreenHeader>['search'];
+  viewMenu: React.ReactNode;
+  strip: React.ReactNode;
+  conditionRow: React.ReactNode;
+  overlays: React.ReactNode;
+}>;
+
+const WorkflowsPhoneRunsHost = React.memo(function WorkflowsPhoneRunsHost(props: Readonly<{
+  active: boolean;
+  presented: boolean;
+  onChrome: (chrome: WorkflowsPhoneRunsChrome) => void;
+}>) {
+  const runs = useWorkflowRunCollection(props.presented && props.active);
+  const runHeader = useWorkflowRunCollectionHeader(runs, 'workflows-column-runs-space');
+  const runSearchQuery = runs.binding.searchQuery;
+  const setRunSearchQuery = runs.setSearchQuery;
+  const search = React.useMemo(
+    () => ({
+      value: runSearchQuery,
+      onChangeText: setRunSearchQuery,
+      placeholder: t('workflows.destination.display.searchRuns'),
+      testID: 'workflows-runs-search',
+      trailing: runHeader.filterButton,
+    }),
+    [runSearchQuery, setRunSearchQuery, runHeader.filterButton],
+  );
+  const viewMenu = React.useMemo(
+    () => (
+      <WorkflowRunsViewMenu groupBy={runs.display.groupBy} onGroupBy={runs.display.setGroupBy} trigger="icon"
+        rows={{ lines: runs.display.lines, onLines: runs.display.setLines,
+          details: workflowRunRowDetailChoices(runs.display.details, runs.extensions.details), onDetail: runs.display.setDetail }}
+        onFilters={runHeader.openFilters} testID="workflows-phone:runs-view" />
+    ),
+    [runs.display.details, runs.display.groupBy, runs.display.lines, runs.display.setDetail, runs.display.setGroupBy, runs.display.setLines, runs.extensions.details, runHeader.openFilters],
+  );
+  const chrome = React.useMemo<WorkflowsPhoneRunsChrome>(
+    () => ({
+      titleControl: runHeader.titleControl,
+      search,
+      viewMenu,
+      strip: runHeader.strip,
+      conditionRow: runHeader.conditionRow,
+      overlays: runHeader.overlays,
+    }),
+    [runHeader.conditionRow, runHeader.overlays, runHeader.strip, runHeader.titleControl, search, viewMenu],
+  );
+  React.useLayoutEffect(() => {
+    if (props.active) props.onChrome(chrome);
+  }, [chrome, props.active, props.onChrome]);
+  return (
+    <React.Suspense fallback={<CollectionSkeletonRows count={3} />}>
+      <LazyWorkflowRunsPage model={runs} />
+    </React.Suspense>
+  );
+});
+
 /**
  * Workflows as a phone's main screen (owner 11-11): the shell's Home line, then the main-screen head — the library's
  * space as the title ("All workflows ⌄", its spaces and filters), the magnifier that opens the library search, the
@@ -42,24 +111,35 @@ export type WorkflowsColumnView = 'definitions' | 'runs' | 'events';
  * it. The home below reads the same library controller, so it adds no second scope line or search.
  * The page keeps its tabs and Definitions body in the same positions when wider chrome replaces this head.
  */
-export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
-  props: Readonly<{
-    view: WorkflowsColumnView;
-    onSelectView: (view: WorkflowsColumnView) => void;
-    ownsCreation: boolean;
-    phone: boolean;
-    definitionsContent: React.ReactNode;
-    pageHeader: React.ReactNode;
-    runsContent: React.ReactNode;
-    eventsContent: React.ReactNode;
-  }>,
-) {
+export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(props: WorkflowsPhonePageProps) {
+  if (!props.phone) {
+    return (
+      <View testID="workflows-column" style={styles.column}>
+        {props.pageHeader}
+        {/* Both views stay built once shown and the switch only presents one: a switch never rebuilds a list. */}
+        <RetainedPanelSurface isActive={props.view === 'definitions'} hiddenMode="activity" testID="workflows-column:definitions">
+          <WorkflowsColumnLibraryContext.Provider value={null}>
+            {props.definitionsContent}
+          </WorkflowsColumnLibraryContext.Provider>
+        </RetainedPanelSurface>
+        <RetainedPanelSurface isActive={props.view === 'runs'} hiddenMode="activity" testID="workflows-column:runs">
+          {props.runsContent}
+        </RetainedPanelSurface>
+        <RetainedPanelSurface isActive={props.view === 'events'} hiddenMode="activity" testID="workflows-column:events">
+          {props.eventsContent}
+        </RetainedPanelSurface>
+      </View>
+    );
+  }
+  return <WorkflowsPhoneLayout {...props} />;
+});
+
+const WorkflowsPhoneLayout = React.memo(function WorkflowsPhoneLayout(props: WorkflowsPhonePageProps) {
   const presented = useLayoutPresentationActive();
-  const phone = props.phone;
   const definitions = props.view === 'definitions';
   const display = useCollectionDisplayOptions('workflow', true);
-  const libraryView = useWorkflowLibraryView(presented && phone && definitions, phone, {
-    enabled: phone,
+  const libraryView = useWorkflowLibraryView(presented && definitions, true, {
+    enabled: true,
     projectGrouping: display.groupBy === 'project',
   });
   const eventsShown = props.view === 'events';
@@ -74,6 +154,7 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
   const runsShown = props.view === 'runs';
   const hasShownRunsRef = React.useRef(runsShown);
   if (runsShown) hasShownRunsRef.current = true;
+  const [runsChrome, setRunsChrome] = React.useState<WorkflowsPhoneRunsChrome | null>(null);
   const workflowGroupTabs = useWorkflowGroupTabs();
   const createSection = libraryView.workflowSections.create;
   // The same Row details the page and the sidebar offer: the built-ins, then the plugin details the list admits.
@@ -82,10 +163,6 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
     lines: display.lines, onLines: display.setLines, details: workflowRowDetailChoices(display.details, extensions.details),
     onDetail: display.setDetail, onNewSection: createSection,
   }), [createSection, display.details, display.lines, display.setDetail, display.setLines, extensions.details]);
-  const runs = useWorkflowRunCollection(presented && phone && runsShown);
-  const runHeader = useWorkflowRunCollectionHeader(runs, 'workflows-column-runs-space');
-  const runSearchQuery = runs.binding.searchQuery;
-  const setRunSearchQuery = runs.setSearchQuery;
   const safeAreaTop = useChromeSafeAreaInsets().top;
   const openAddRef = React.useRef<(() => void) | null>(null);
   const addLabel = t('workflows.destination.addAccessibility');
@@ -105,6 +182,7 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
     [libraryView],
   );
   const { setSearchQuery } = libraryView;
+  const runsSearch = runsChrome?.search ?? null;
   const search = React.useMemo(
     () =>
       definitions
@@ -117,26 +195,20 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
             trailing: spaceHeader.filterButton,
           }
         : runsShown
-          ? {
-              value: runSearchQuery,
-              onChangeText: setRunSearchQuery,
-              placeholder: t('workflows.destination.display.searchRuns'),
-              testID: 'workflows-runs-search',
-              trailing: runHeader.filterButton,
-            }
+          ? runsSearch
           : null,
-    [definitions, libraryView.searchQuery, setSearchQuery, spaceHeader.filterButton, runsShown, runSearchQuery, setRunSearchQuery, runHeader.filterButton],
+    [definitions, libraryView.searchQuery, setSearchQuery, spaceHeader.filterButton, runsShown, runsSearch],
   );
   return (
     <View testID="workflows-column" style={styles.column}>
-      {phone ? <View
+      <View
         testID="workflows-column:header"
         style={{ paddingTop: safeAreaTop }}
       >
         <MainScreenHeader
           testID="workflows-header"
           title={t('workflows.title')}
-          titleControl={definitions ? spaceHeader.titleControl : runsShown ? runHeader.titleControl : undefined}
+          titleControl={definitions ? spaceHeader.titleControl : runsShown ? runsChrome?.titleControl : undefined}
           search={search}
           actions={
             <>
@@ -147,12 +219,7 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
                   <WorkflowsViewSheetBody onFilters={spaceHeader.openFilters} groupTabs={workflowGroupTabs} groupBy={display.groupBy}
                     onGroupBy={display.setGroupBy} rows={sheetRows} testIDPrefix="workflows-phone:view" />
                 </CollectionColumnsMenuTrigger>
-              ) : runsShown ? (
-                <WorkflowRunsViewMenu groupBy={runs.display.groupBy} onGroupBy={runs.display.setGroupBy} trigger="icon"
-                  rows={{ lines: runs.display.lines, onLines: runs.display.setLines,
-                    details: workflowRunRowDetailChoices(runs.display.details, runs.extensions.details), onDetail: runs.display.setDetail }}
-                  onFilters={runHeader.openFilters} testID="workflows-phone:runs-view" />
-              ) : null}
+              ) : runsShown ? (runsChrome?.viewMenu ?? null) : null}
               <WorkflowsColumnActions
                 canCreate={props.ownsCreation}
                 addOpenerRef={openAddRef}
@@ -177,39 +244,33 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
                 segmentSizing="equal"
               />
               {definitions ? spaceHeader.strip : null}
-              {runsShown ? runHeader.strip : null}
+              {runsShown ? (runsChrome?.strip ?? null) : null}
               {eventsShown ? eventsHead : null}
             </>
           }
-          conditions={definitions ? spaceHeader.conditionRow : runsShown ? runHeader.conditionRow : null}
+          conditions={definitions ? spaceHeader.conditionRow : runsShown ? (runsChrome?.conditionRow ?? null) : null}
         />
         {spaceHeader.overlays}
-        {runHeader.overlays}
-      </View> : props.pageHeader}
+        {runsShown ? (runsChrome?.overlays ?? null) : null}
+      </View>
       {/* Both views stay built once shown and the switch only presents one: a switch never rebuilds a list. */}
       <RetainedPanelSurface isActive={definitions} hiddenMode="activity" testID="workflows-column:definitions">
-        <WorkflowsColumnLibraryContext.Provider value={phone ? lent : null}>
+        <WorkflowsColumnLibraryContext.Provider value={lent}>
           {props.definitionsContent}
         </WorkflowsColumnLibraryContext.Provider>
       </RetainedPanelSurface>
       {/* Runs are a page: the page list's rows and group labels, as the index (UI refinements 21:44Z, item 4). */}
-      <RetainedPanelSurface isActive={props.view === 'runs'} hiddenMode="activity" testID="workflows-column:runs">
-        {phone ? (
-          hasShownRunsRef.current ? (
-            <React.Suspense fallback={<CollectionSkeletonRows count={3} />}>
-              <LazyWorkflowRunsPage model={runs} />
-            </React.Suspense>
-          ) : null
-        ) : props.runsContent}
+      <RetainedPanelSurface isActive={runsShown} hiddenMode="activity" testID="workflows-column:runs">
+        {hasShownRunsRef.current ? (
+          <WorkflowsPhoneRunsHost active={runsShown} presented={presented} onChrome={setRunsChrome} />
+        ) : null}
       </RetainedPanelSurface>
       <RetainedPanelSurface isActive={eventsShown} hiddenMode="activity" testID="workflows-column:events">
-        {phone ? (
-          hasShownEventsRef.current ? (
-            <React.Suspense fallback={<CollectionSkeletonRows count={3} />}>
-              <LazyWorkflowsPhoneEventsHost active={eventsShown} onHead={setEventsHead} />
-            </React.Suspense>
-          ) : null
-        ) : props.eventsContent}
+        {hasShownEventsRef.current ? (
+          <React.Suspense fallback={<CollectionSkeletonRows count={3} />}>
+            <LazyWorkflowsPhoneEventsHost active={eventsShown} onHead={setEventsHead} />
+          </React.Suspense>
+        ) : null}
       </RetainedPanelSurface>
     </View>
   );

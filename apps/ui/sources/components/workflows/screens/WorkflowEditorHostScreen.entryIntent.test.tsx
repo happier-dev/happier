@@ -593,4 +593,64 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(whenItRunsOpen(screen)).toBe(true);
         expect(pushSpy()).not.toHaveBeenCalled();
     });
+
+    it('R6b: skips per-keystroke validateWorkflowEditorDraft for saved duplicate menu disabled state while keeping disabled & duplicate action accurate', async () => {
+        const authoringMod = await import('@/sync/domains/workflows/workflowAuthoring');
+        const validateSpy = vi.spyOn(authoringMod, 'validateWorkflowEditorDraft');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: DEFINITION_ID }} />,
+            { wrapper: EditorPaneWrapper });
+        await act(async () => {});
+
+        const duplicateAction = () => screen.findByType(WorkflowEditorBody).props.menuActions
+            .find((action: { id: string; disabled?: boolean }) => action.id === 'duplicate') as { disabled?: boolean; onSelect: () => void };
+        expect(duplicateAction().disabled).toBe(false);
+
+        const hostValidations = () => validateSpy.mock.calls.filter(([, options]) => options === undefined).length;
+        validateSpy.mockClear();
+        for (const nextName of ['Release check a', 'Release check ab', 'Release check abc', 'Release check abcd']) {
+            await act(async () => { screen.changeTextByTestId('workflow-editor-name', nextName); });
+        }
+        // Keystrokes in the saved workflow do NOT run WorkflowEditorHostScreen's uncached validateWorkflowEditorDraft (1x total in WorkflowEditorBody, 0x extra host validations).
+        expect(hostValidations()).toBe(0);
+        expect(validateSpy).toHaveBeenCalledTimes(4);
+        expect(duplicateAction().disabled).toBe(false);
+
+        // Clearing the step prompt makes normalizedDefinition undefined -> duplicate becomes disabled; restoring text re-enables it.
+        const bodyProps = screen.findByType(WorkflowEditorBody).props;
+        const step = savedDefinition().definition.blocks[0]!;
+        if (step.kind !== 'step') throw new Error('Expected step');
+        await act(async () => {
+            bodyProps.onChange({
+                draftId: DEFINITION_ID,
+                name: 'Release check abcd',
+                inputs: [{ name: 'topic', valueType: 'string', required: true }],
+                defaults: savedDefinition().definition.defaults,
+                blocks: [{ ...step, document: { text: '', references: [], attachments: [] } }],
+            }, 'clear prompt', true);
+        });
+        expect(hostValidations()).toBe(0);
+        expect(duplicateAction().disabled).toBe(true);
+
+        await act(async () => {
+            screen.findByType(WorkflowEditorBody).props.onChange({
+                draftId: DEFINITION_ID,
+                name: 'Release check abcd',
+                inputs: [{ name: 'topic', valueType: 'string', required: true }],
+                defaults: savedDefinition().definition.defaults,
+                blocks: [{ ...step, document: { text: 'Review restored', references: [], attachments: [] } }],
+            }, 'restore prompt', true);
+        });
+        expect(hostValidations()).toBe(0);
+        expect(duplicateAction().disabled).toBe(false);
+
+        // Pressing Duplicate validates once on demand and routes with the draft seed.
+        await act(async () => { duplicateAction().onSelect(); });
+        expect(hostValidations()).toBe(1);
+        expect(pushSpy()).toHaveBeenLastCalledWith(expect.objectContaining({
+            pathname: '/workflows/new',
+            params: expect.objectContaining({ definitionDraftSeedId: expect.any(String) }),
+        }));
+        validateSpy.mockRestore();
+    });
 });

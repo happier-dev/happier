@@ -1948,6 +1948,57 @@ describe('WorkflowsColumn', () => {
         }
     });
 
+    it('R4: does not mount WorkflowsColumnRunsPage or phone hooks on initial tablet/phone Definitions view', async () => {
+        answerLists();
+        const runCollectionMod = await import('../library/useWorkflowRunCollection');
+        const libraryViewMod = await import('../library/useWorkflowLibraryView');
+        const spaceHeaderMod = await import('../library/useWorkflowLibrarySpaceHeader');
+        const runsHookSpy = vi.spyOn(runCollectionMod, 'useWorkflowRunCollection');
+        const runsHeaderSpy = vi.spyOn(runCollectionMod, 'useWorkflowRunCollectionHeader');
+        const libraryViewSpy = vi.spyOn(libraryViewMod, 'useWorkflowLibraryView');
+        const spaceHeaderSpy = vi.spyOn(spaceHeaderMod, 'useWorkflowLibrarySpaceHeader');
+        try {
+            // 1. Tablet (`!phone`) with `surface="page"`: 0 Runs hooks, 0 phone-only `useWorkflowLibraryView` / `useWorkflowLibrarySpaceHeader` from WorkflowsPhonePage.
+            phoneWindow.on = false;
+            runsHookSpy.mockClear();
+            runsHeaderSpy.mockClear();
+            libraryViewSpy.mockClear();
+            spaceHeaderSpy.mockClear();
+            const tabletBare = await renderScreen(<WorkflowsColumn surface="page" definitionsContent={<View testID="tablet-defs" />} />, { wrapper: TestAuth });
+            expect(runsHookSpy).not.toHaveBeenCalled();
+            expect(runsHeaderSpy).not.toHaveBeenCalled();
+            expect(libraryViewSpy).not.toHaveBeenCalled();
+            expect(spaceHeaderSpy).not.toHaveBeenCalled();
+
+            // Switching to Runs mounts Runs page & collection once.
+            await pressView(tabletBare, 'runs');
+            expect(runsHookSpy).toHaveBeenCalled();
+            expect(runsHeaderSpy).toHaveBeenCalled();
+            await tabletBare.unmount();
+
+            // 2. Phone (`phone === true`) with `surface="page"`: 0 Runs hooks on initial Definitions view, then mounts Runs collection & header chrome on demand.
+            phoneWindow.on = true;
+            runsHookSpy.mockClear();
+            runsHeaderSpy.mockClear();
+            libraryViewSpy.mockClear();
+            const phoneScreen = await renderScreen(<WorkflowsColumn surface="page" definitionsContent={<View testID="phone-defs" />} />, { wrapper: TestAuth });
+            expect(runsHookSpy).not.toHaveBeenCalled();
+            expect(runsHeaderSpy).not.toHaveBeenCalled();
+            expect(libraryViewSpy.mock.calls.some(([, , options]) => options?.enabled === false)).toBe(false);
+
+            await pressView(phoneScreen, 'runs');
+            expect(runsHookSpy).toHaveBeenCalled();
+            expect(runsHeaderSpy).toHaveBeenCalled();
+            await phoneScreen.unmount();
+        } finally {
+            phoneWindow.on = false;
+            runsHookSpy.mockRestore();
+            runsHeaderSpy.mockRestore();
+            libraryViewSpy.mockRestore();
+            spaceHeaderSpy.mockRestore();
+        }
+    });
+
 });
 // Third-party rendering boundary; the collection does not render Markdown.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));

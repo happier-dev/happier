@@ -834,7 +834,9 @@ function WorkflowEditorSaveStatus(props: Omit<React.ComponentProps<typeof Workfl
 /** The Step companion's header names the selected step, reading only that step's label. */
 function sameWorkflowValidation(left: WorkflowDraftValidation, right: WorkflowDraftValidation): boolean {
     if (left === right) return true;
-    if (left.valid !== right.valid || left.targetValidation !== right.targetValidation
+    if (left.valid !== right.valid
+        || (left.normalizedDefinition !== undefined) !== (right.normalizedDefinition !== undefined)
+        || left.targetValidation !== right.targetValidation
         || left.issues.length !== right.issues.length) return false;
     for (let i = 0; i < left.issues.length; i += 1) {
         const a = left.issues[i]!;
