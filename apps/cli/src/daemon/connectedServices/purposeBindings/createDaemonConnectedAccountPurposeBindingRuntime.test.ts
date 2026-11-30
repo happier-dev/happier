@@ -822,6 +822,13 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     const full = new URL(String(reads.mock.calls[0][0]));
     expect(JSON.parse(full.searchParams.get('services')!)).toContainEqual(openAiService);
     expect(JSON.parse(full.searchParams.get('services')!).length).toBeGreaterThan(1);
+    for (let demand = 0; demand < 25; demand++) {
+      await runtime.listCoordinatorAccounts();
+      await runtime.listCoordinatorAccounts(undefined, openAiService);
+    }
+    // Current observation reuses the first HTTP acquisition. With no observer,
+    // each demand may be the first opportunity to see an Account change.
+    expect(reads).toHaveBeenCalledTimes(observed ? 1 : 51);
     runtime.invalidate({ services: [openAiService] });
     reads.mockClear();
     expect(await runtime.listCoordinatorAccounts(undefined, openAiService)).toEqual([profile]);

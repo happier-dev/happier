@@ -273,7 +273,7 @@ describe('qualified Connected Account deadline composition', () => {
         // reacquire material or poll the provider before its real deadline.
         for (let tick = 0; tick < 25; tick++) {
           vi.setSystemTime(clock++);
-          expect((await runtime!.connectedServiceQuotasCoordinator!.tickOnce()).nextAutomaticRunAfterMs).toBeGreaterThan(60_000);
+          expect((await runtime!.connectedServiceQuotasCoordinator!.tickOnce()).nextAutomaticRunAfterMs).toBeNull();
         }
         expect(reads).toHaveBeenCalledTimes(idleReads);
         expect(fixture.readCredential).toHaveBeenCalledTimes(idleCredentialReads);

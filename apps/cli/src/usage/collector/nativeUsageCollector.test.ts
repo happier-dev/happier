@@ -177,7 +177,8 @@ describe('consented native accounting collector', () => {
             { sourceId: 'codex', sourceKey: 'codex-root', agent: codex,
                 source: { kind: 'codexHome', home: 'user', homePath: directory }, root: directory,
                 supported: true, consented: true, pending: [pending('unresolved', 5), pending('linked', 11), pending('absent', 13)],
-                threadLinks: { [keyFor('linked')]: linked, [keyFor('absent')]: null } },
+                threadLinks: { [keyFor('linked')]: linked, [keyFor('absent')]: null,
+                    ...(sibling === 'replay' ? { [keyFor('legacy')]: linked } : {}) } },
             { sourceId: 'pi', sourceKey: 'pi-root', agent: pi, source: { kind: 'piAgentDir', agentDir: directory },
                 root: directory, supported: true, consented: true, pending: [pending('other-agent', 7)] },
         ] });
@@ -186,7 +187,19 @@ describe('consented native accounting collector', () => {
         const published: number[] = [];
         let lookups = 0;
         let settledSources = 0;
-        const collector = createNativeUsageCollector({ authority, storage, store, budgetRegistry: new ExecutionBudgetRegistry(),
+        let refuseCleanup = sibling === 'replay';
+        const collector = createNativeUsageCollector({ authority, storage, store: {
+            load: store.load,
+            async save(next) {
+                const savedCodex = next.sources.find(source => source.sourceId === 'codex');
+                if (refuseCleanup && savedCodex?.pending.length === 3 && next.sources.find(source => source.sourceId === 'pi')?.pending.length === 1
+                    && !Object.hasOwn(savedCodex.threadLinks ?? {}, keyFor('legacy'))) {
+                    refuseCleanup = false;
+                    throw new Error('Failed cleanup-only write');
+                }
+                await store.save(next);
+            },
+        }, budgetRegistry: new ExecutionBudgetRegistry(),
             discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },
             readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
             subscribeSource: async () => ({ dispose() {} }),
@@ -247,6 +260,8 @@ describe('consented native accounting collector', () => {
             expect(published.at(-1)).toBe(5);
             expect(lookups).toBe(1);
             expect((await collector.get('codex'))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
+            const sealed = await store.load();
+            expect(Object.keys(sealed.sources.find(source => source.sourceId === 'codex')?.threadLinks ?? {})).toHaveLength(0);
         } finally {
             settle(false);
             await collector.dispose();

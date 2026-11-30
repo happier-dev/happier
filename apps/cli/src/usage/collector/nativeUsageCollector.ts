@@ -85,6 +85,14 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     const checkSignal = (signal?: AbortSignal) => {
         if (lifetime.signal.aborted || signal?.aborted) throw new Error('usage_source_cancelled');
     };
+    function retainPendingThreadLinks(source: NativeUsageCaptureSource): void {
+        if (!source.threadLinks) return;
+        const pendingIds = new Map(source.pending.map(row => [row.nativeSessionId, row]));
+        const keys = new Set([...pendingIds.values()].map(row => identity(source, row).nativeSessionKey));
+        for (const key of Object.keys(source.threadLinks)) {
+            if (!keys.has(key)) delete source.threadLinks[key];
+        }
+    }
     async function commit(mutate: (next: NativeUsageCaptureSource[]) => void, retireAfterSave?: readonly string[]) {
         const retirements = await stateLock.inLock(async () => {
             const next = structuredClone(sources);
@@ -108,6 +116,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     function discardAcknowledged(source: NativeUsageCaptureSource, acknowledged: ReadonlySet<string>) {
         if (acknowledged.size) {
             source.pending = source.pending.filter(row => !acknowledged.has(identity(source, row).externalKey ?? ''));
+            retainPendingThreadLinks(source);
         }
     }
     async function settlePublication(
@@ -179,7 +188,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         let linked: Publication | undefined;
         if (resolvedCount) {
             await commit(next => {
-                if (isActive(life)) next.find(candidate => candidate.sourceId === life.sourceId)!.threadLinks = threadLinks;
+                if (!isActive(life)) return;
+                const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
+                current.threadLinks = threadLinks;
+                retainPendingThreadLinks(current);
             });
             if (!isActive(life)) return;
             linked = await publishRows(life, row => {
@@ -404,6 +416,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         checkSignal(signal);
         initialization ??= (async () => {
             sources = (await input.store.load()).sources;
+            // These links are a lookup for pending rows. Persist the prune when custody next changes.
+            for (const source of sources) retainPendingThreadLinks(source);
             await Promise.all(sources.filter(source => source.consented).map(source => activate(source.sourceId)));
         })();
         await waitForSourceRead(initialization, sourceReadSignal(signal));
@@ -509,6 +523,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     current.consented = false;
                     current.pending = current.pending.filter(row => (range?.startMs !== undefined && row.observedAt < range.startMs)
                         || (range?.endMs !== undefined && row.observedAt > range.endMs));
+                    retainPendingThreadLinks(current);
                 }, [sourceId]);
                 const current = requireSource(sourceId);
                 if (previous.consented || previous.pending.length !== current.pending.length) input.onSourceSettled?.();

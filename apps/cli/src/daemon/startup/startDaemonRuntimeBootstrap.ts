@@ -935,6 +935,7 @@ export async function startDaemonConnectedServiceRuntime(
           transition,
         });
       },
+      readUsageQuotaNotifications: () => readAccountSettingsSnapshot()?.settings.usageQuotaNotificationsV1,
       onAccountUsageSnapshotAccepted: async (transition, signal) => {
         const settingsSnapshot = readAccountSettingsSnapshot();
         await dispatchConnectedServiceQuotaLifecycleNotificationAsync({
