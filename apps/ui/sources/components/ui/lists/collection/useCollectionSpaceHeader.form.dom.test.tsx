@@ -26,7 +26,7 @@ const { useCollectionSpaceHeader } = await import('./useCollectionSpaceHeader');
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); viewport.width = 1440; viewport.height = 1000; });
 
-it('authors a historical Review Updated range through the shared condition editor', async () => {
+it('authors a historical Review Updated range through the shared filter menu', async () => {
     vi.useFakeTimers();
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(100, 120, 340, 250));
     const base = createDefaultCollectionSpaceV1('review');
@@ -57,14 +57,21 @@ it('authors a historical Review Updated range through the shared condition edito
         await act(async () => root.render(<HappierUiPlatformProvider platform={{ platform: 'web', colorScheme: 'light' }}><Header /></HappierUiPlatformProvider>));
         await click('review-time-filter-open');
         await act(async () => { await vi.advanceTimersByTimeAsync(400); });
-        await click('collection-filter-field:updated');
+        // The menu's Updated property row (`collection-filter:["field","updated"]`) opens its time form beside it.
+        await click('dropdown-option-collection-filter___field___updated__');
+        await act(async () => { await vi.advanceTimersByTimeAsync(400); });
         await click('collection-filter-time:updated:operator:between');
+        expect(button('collection-filter-time:updated:operator:between')?.getAttribute('aria-checked')).toBe('true');
         await type('collection-filter-time:updated:from-date-input', '2020-01-02');
         await type('collection-filter-time:updated:from-time-input', '09:00');
         await type('collection-filter-time:updated:to-date-input', '2020-01-03');
         await type('collection-filter-time:updated:to-time-input', '10:00');
         await click('collection-filter-time:updated:apply');
         expect(current).toEqual({ updated: { op: 'between', fromMs: new Date(2020, 0, 2, 9).getTime(), toMs: new Date(2020, 0, 3, 10).getTime() } });
+        // Applying closes the value submenu; the token line now says the range.
+        expect(button('collection-filter-values:updated')).toBeNull();
+        expect(button('review-time-filter-token:updated:value')?.textContent).toContain('2020-01-02');
+        expect(button('review-time-filter-token:updated')?.textContent).toContain('2020-01-03');
     } finally {
         await act(async () => root.unmount());
         container.remove();
