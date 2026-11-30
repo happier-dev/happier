@@ -236,6 +236,11 @@ export function DeploymentPlatformTargetEditor(
      * the rows stand bare inside it and Check closes them.
      */
     presentation?: 'section' | 'card';
+    /**
+     * Host-held delivery (Git integration or Upload): Deploy an app's Setup draws the choice on its "Your code" card
+     * (lab dt11/dt12), so the editor neither draws nor asks for it and every draft it builds carries this method.
+     */
+    sourceMethod?: DeploymentSourceMethodV1;
     onWaitingForChange?: (waitingFor: string | null) => void;
   }>,
 ) {
@@ -343,7 +348,8 @@ export function DeploymentPlatformTargetEditor(
   const form = React.useMemo(() => create && target
     ? { ...target, ...create, inspectLocalId: create.localId, inspectActionId: create.actionId } : target, [target, create]);
   const [selectedMethod, setSourceMethod] = React.useState<DeploymentSourceMethodV1>('gitIntegration');
-  const sourceMethod = target?.sourceMethods.includes(selectedMethod) ? selectedMethod : target?.sourceMethods[0];
+  const hostMethod = props.sourceMethod !== undefined && target?.sourceMethods.includes(props.sourceMethod) ? props.sourceMethod : undefined;
+  const sourceMethod = hostMethod ?? (target?.sourceMethods.includes(selectedMethod) ? selectedMethod : target?.sourceMethods[0]);
   const [platformMenuOpen, setPlatformMenuOpen] = React.useState(false);
   const [account, setAccount] =
     React.useState<QualifiedConnectedAccountRef | null>(null);
@@ -387,7 +393,8 @@ export function DeploymentPlatformTargetEditor(
     ...(suggestedName && enteredValues.resourceName === undefined ? { resourceName: suggestedName } : {}),
     ...(takesRepositoryBranch && (usesDraftBranch || enteredValues.productionBranch === undefined)
       ? { productionBranch: draftBranch } : {}),
-  }, repository), [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch]);
+    ...(hostMethod && form?.fields.some(field => field.path === 'sourceMethod') ? { sourceMethod: hostMethod } : {}),
+  }, repository), [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch, hostMethod]);
 
   const draft = React.useMemo(
     () =>
@@ -457,7 +464,8 @@ export function DeploymentPlatformTargetEditor(
   // One failed read is said once, at the sheet; an optional choice this target has nothing for is not drawn.
   const drawn = drawPlatformFields(fields, values, (field) => options.state(field),
     (field) => (cursors[field.path]?.length ?? 0) > 0, (field) => fieldCreation.choiceAction(field) !== undefined);
-  const visibleFields = usesDraftBranch ? drawn.fields.filter(field => field.path !== 'productionBranch') : drawn.fields;
+  const visibleFields = drawn.fields.filter(field => !(usesDraftBranch && field.path === 'productionBranch')
+    && !(hostMethod && field.path === 'sourceMethod'));
   const optionRefusal = drawn.failure;
   const optionRecovery = optionRefusal && readDeploymentRefusalRecovery(optionRefusal.code, optionRefusal);
   const missingField = fields.find(field => {
@@ -475,6 +483,13 @@ export function DeploymentPlatformTargetEditor(
     if (!provisioned && !outcomeUnknown) setRequestKey(null);
     props.onPrepared?.(null);
   }, [props.onPrepared, provisioned, outcomeUnknown]);
+  // A new delivery from the host is a new answer: what was checked or prepared for the other method goes.
+  const hostMethodSeen = React.useRef(hostMethod);
+  React.useEffect(() => {
+    if (hostMethodSeen.current === hostMethod) return;
+    hostMethodSeen.current = hostMethod;
+    resetFrom();
+  }, [hostMethod, resetFrom]);
   const choosePlatform = (id: string) => {
     setPlatformMenuOpen(false);
     if (id === target?.key) return;
@@ -933,7 +948,7 @@ export function DeploymentPlatformTargetEditor(
                 // The only eligible connection is chosen for the person, as Add domain does (PAGE-ACCEPT-176 R7-D2).
                 onSelectSingleEligible={selectSoleConnection}
               />}
-              {!create && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
+              {!create && !hostMethod && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
                 methods={target.sourceMethods}
                 value={sourceMethod}
                 disabled={busy !== null || reviewingCreate}

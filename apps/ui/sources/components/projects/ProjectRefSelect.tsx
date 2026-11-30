@@ -1,9 +1,11 @@
 import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
 
 import {
   DropdownMenu,
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -39,16 +41,20 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
   }>,
 ) {
   const { onChange, placeholder, title, value } = props;
+  const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
+  // Every ref is a branch or revision: the value and each ref choice carry the branch mark (lab deploy-target dt9 #6).
+  const branchMark = React.useMemo(() => <Icon name="git-branch" color={theme.colors.text.secondary} />, [theme.colors.text.secondary]);
   const items = React.useMemo(
     (): DropdownMenuItem[] => [
-      { id: DEFAULT_ID, title: props.defaultLabel, checked: value === null, ...(props.defaultIsPrompt ? { prompt: true } : {}) },
+      { id: DEFAULT_ID, title: props.defaultLabel, checked: value === null,
+        ...(props.defaultIsPrompt ? { prompt: true } : { icon: branchMark }) },
       ...(value !== null
-        ? [{ id: `ref:${value}`, title: value, checked: true }]
+        ? [{ id: `ref:${value}`, title: value, checked: true, icon: branchMark }]
         : []),
       { id: OTHER_ID, title: t('projects.open.otherRef') },
     ],
-    [props.defaultIsPrompt, props.defaultLabel, value],
+    [branchMark, props.defaultIsPrompt, props.defaultLabel, value],
   );
   const select = React.useCallback(
     (id: string) => {
@@ -95,6 +101,7 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
             itemTrigger: {
               title,
               showSelectedSubtitle: false,
+              ...(value === null && props.defaultIsPrompt ? {} : { field: { leading: branchMark } }),
               itemProps: { disabled: props.disabled },
             },
           })}

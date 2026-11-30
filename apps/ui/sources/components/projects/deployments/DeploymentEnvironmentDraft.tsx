@@ -31,6 +31,9 @@ import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
 import { rememberDeployTargetLastUsed, useDeployTargetLastUsed } from '@/sync/domains/state/deployTargetUiState';
 import { DeployWhereMachineFooter, DeployWherePlatformFooter } from './DeployWherePlaceFooter';
+import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
+import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
+import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { DeploymentFirstDeployCard, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
 import { projectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
@@ -263,6 +266,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [moreOpen, setMoreOpen] = React.useState(false);
     const [detailsOpen, setDetailsOpen] = React.useState(false);
     const [placeMenuOpen, setPlaceMenuOpen] = React.useState(false);
+    const [pickedDelivery, setDelivery] = React.useState<DeploymentSourceMethodV1 | null>(null);
     const [handoff, setHandoff] = React.useState<Readonly<{ environmentId: string; projectSourceId: string }> | null>(null);
     const [handoffPhase, setHandoffPhase] = React.useState<Readonly<{ phase: DeploymentFirstDeployPhase; address: string | null }>>(
       HANDOFF_DEPLOYING);
@@ -1087,10 +1091,19 @@ export const DeploymentEnvironmentDraft = React.memo(
             </BareSectionContent>
           </ItemGroup>
     </> : null;
+    // Delivery is the code's: chosen on "Your code" (a GitHub repository defaults to Git integration, as the platform
+    // create owner seeds it; other code is uploaded), offered only among the place's own methods.
+    const deliveryMethods = onPlatform && platformTarget ? platformTarget.sourceMethods : NO_SOURCE_METHODS;
+    const defaultDelivery: DeploymentSourceMethodV1 = resolveDeploymentCreateSourceMethod({
+      repository: readProjectRepositoryIdentityV1({ source }) ?? undefined });
+    const delivery = deliveryMethods.length === 0 ? undefined
+      : [pickedDelivery, defaultDelivery].find((method): method is DeploymentSourceMethodV1 => method != null && deliveryMethods.includes(method))
+        ?? deliveryMethods[0];
     const platformEditor = platformTarget && platformDefinitionAccepted && platformEnvironment && props.lifetime && actions ? (
             <DeploymentPlatformTargetEditor key={`${platformTarget.key}:${chosen?.id ?? ''}:${source?.revision ?? ''}`}
               name={name} environment={platformEnvironment} ownerAccountId={props.lifetime.scope.accountId}
-              lifetime={props.lifetime} actions={actions} {...(stepped ? { presentation: 'card' as const } : {})}
+              lifetime={props.lifetime} actions={actions}
+              {...(stepped ? { presentation: 'card' as const, ...(delivery ? { sourceMethod: delivery } : {}) } : {})}
               initialTargetKey={platformTarget.key} onPrepared={setPlatformProvider}
               onWaitingForChange={stepped ? setPlatformWaitingFor : undefined}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
@@ -1423,8 +1436,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // upload is sent from) beside the place it lands, whose header switches place among Where's shortlist. The Machine a
     // platform reaches through is plumbing under Git integration (More settings names it); with no answering Machine
     // the place's card asks for one in place. Both are cards of one section, so they share its edges and gap.
-    const preparedSourceMethod = onPlatform ? readPreparedPlatformSourceMethod(platformProvider) : undefined;
-    const codeMachine = onPlatform && preparedSourceMethod === 'upload' && !setupWaitsForMachine;
+    const codeMachine = onPlatform && delivery === 'upload' && !setupWaitsForMachine;
     const placeMachine = !onPlatform || setupWaitsForMachine;
     const placeItems = [...offeredPlatformTargets.map(target => ({ id: target.key, title: target.title,
       icon: <PluginMark title={target.title} pluginId={target.pluginId} size="glyph" /> })),
@@ -1432,9 +1444,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         icon: <Icon name="hard-drives" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }]
       .map(item => ({ ...item, checked: item.id === targetKey }));
     const placeTitle = onPlatform && platformTarget ? platformTarget.title : t('projects.deployments.platformLink.onMachine');
-    const setupMap = stepped && platformDefinitionAccepted ? (
-      <View style={styles.map}>
-        <ItemGroup columns={props.phone ? 1 : 2} testID="project-deployments.draft.map">
+    const codeCard = (
           <View key="code" testID="project-deployments.draft.map.code" style={styles.mapCard}>
             <View style={styles.mapHeader}>
               <Icon name={sourceIsRepository ? 'git-branch' : 'code'} size={ICON_SIZE.sm} color={theme.colors.text.primary} />
@@ -1448,11 +1458,15 @@ export const DeploymentEnvironmentDraft = React.memo(
               </View>
             ) : null}
             {catalogDomains?.length === 0 ? null : whatRunsRows}
+            {delivery ? <DeploymentSourceMethodChoice methods={deliveryMethods} value={delivery} onChange={setDelivery}
+              disabled={saving} testID="project-deployments.draft.delivery" /> : null}
             {codeMachine ? <SessionMachineField testID="project-deployments.draft.machine"
               serverId={props.lifetime?.scope.serverId ?? ''} machines={machines} machineId={machineId ?? chosen?.id ?? null}
               machineName={t('approvals.machineNotKnown')} title={t('newApp.deploy.uploadsFrom')}
               awayMachinesChoosable={false} onSelectMachine={(machine) => setMachineId(machine.id)} /> : null}
           </View>
+    );
+    const placeCard = (
           <View key="place" testID="project-deployments.draft.map.place" style={styles.mapCard}>
             <DropdownMenu testID="project-deployments.draft.map.switcher" open={placeMenuOpen} onOpenChange={setPlaceMenuOpen}
               items={placeItems} selectedId={targetKey} matchTriggerWidth={false}
@@ -1468,18 +1482,32 @@ export const DeploymentEnvironmentDraft = React.memo(
             {placeMachine ? (machineEmpty ?? controllerField) : null}
             {onPlatform ? platformEditor : null}
           </View>
-        </ItemGroup>
-        {props.phone ? null : (
-          // The bridge between the two cards: a hairline and a small chevron in secondary ink, at the cards' centre.
-          <View pointerEvents="none" style={styles.bridge}>
-            <View style={[styles.bridgeLine, { backgroundColor: theme.colors.border.subtle }]} />
-            <View style={[styles.bridgeNode, { backgroundColor: theme.colors.surface.base }]}>
-              <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-            </View>
-          </View>
-        )}
+    );
+    // Wide: the two cards share a row (equal height) with the bridge at their centre. Phone: two stacked cards with the
+    // bridge turned down between them (lab dt12p), never one shared sheet.
+    const setupMap = !(stepped && platformDefinitionAccepted) ? null : props.phone ? (
+      <View testID="project-deployments.draft.map">
+        <ItemGroup>{codeCard}</ItemGroup>
+        <View pointerEvents="none" style={styles.bridgeDown}>
+          <Icon name="caret-down" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+        </View>
+        <ItemGroup>{placeCard}</ItemGroup>
       </View>
-    ) : null;
+    ) : (
+      <View style={styles.map}>
+        <ItemGroup columns={2} testID="project-deployments.draft.map">
+          {codeCard}
+          {placeCard}
+        </ItemGroup>
+        {/* The bridge between the two cards: a hairline and a small chevron in secondary ink, at the cards' centre. */}
+        <View pointerEvents="none" style={styles.bridge}>
+          <View style={[styles.bridgeLine, { backgroundColor: theme.colors.border.subtle }]} />
+          <View style={[styles.bridgeNode, { backgroundColor: theme.colors.surface.base }]}>
+            <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+          </View>
+        </View>
+      </View>
+    );
 
     if (stepped) {
       // One instance for every step: a visited step stays mounted while another shows, so its choices (the platform
@@ -1619,6 +1647,7 @@ function targetTileColumns(count: number): number {
 
 const HOST_APPLY_IDLE = Object.freeze({ pending: false, error: null });
 const HANDOFF_DEPLOYING = Object.freeze({ phase: 'deploying' as const, address: null });
+const NO_SOURCE_METHODS: readonly DeploymentSourceMethodV1[] = [];
 const hostSetupExecute = createFrontDoorActionExecute();
 
 const NO_PLATFORM_TARGETS: ReturnType<typeof readDeploymentPlatformTargets> = [];
@@ -1658,6 +1687,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center', justifyContent: 'center' },
   bridgeLine: { position: 'absolute', left: 0, right: 0, top: '50%', height: StyleSheet.hairlineWidth },
   bridgeNode: { borderRadius: theme.space.s8, padding: theme.space.s2 },
+  bridgeDown: { alignItems: 'center', marginVertical: -theme.space.s8 },
   route: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
   routeText: { flexShrink: 1, minWidth: 0 },
   resultText: { flex: 1, minWidth: 0 },

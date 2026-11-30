@@ -240,7 +240,8 @@ const stylesheet = StyleSheet.create((theme) => {
         columnCell: {
             minWidth: 0,
         },
-        columnCardOuter: cardChrome,
+        // Cards of one grid row share its height (as SelectionTiles' cards do), so a row of cards reads as one band.
+        columnCardOuter: { ...cardChrome, flexGrow: 1 },
         virtualizedSurfaceSegment: {
             boxShadow: 'none',
             shadowOpacity: 0,

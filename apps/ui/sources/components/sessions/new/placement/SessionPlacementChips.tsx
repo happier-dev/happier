@@ -499,7 +499,7 @@ export function SessionMachineField(props: Readonly<{
   const close = React.useCallback(() => setOpen(false), [setOpen]);
   const openPicker = React.useCallback(() => setOpen(true), [setOpen]);
   const presence = useMachinePresenceSummary(props.serverId, props.presentation === 'chip'
-    ? (props.presenceMachineId ?? props.machineId) : null);
+    ? (props.presenceMachineId ?? props.machineId) : props.machineId);
   const managedPlace = props.managedName && props.machineId ? describeManagedCheckoutPlace({
     controllerMachineId: props.machineId, managedName: props.managedName,
     machineNameParts: () => (machineLabel ? { name: machineLabel, hint: null } : null),
@@ -550,11 +550,26 @@ export function SessionMachineField(props: Readonly<{
         <>
           <PlacementField anchorRef={anchor} testID={`${props.testID ?? 'session-machine-field'}.field`}
             label={props.title} value={value} placeholder={props.placeholder ?? t('agentInput.runOn')}
-            open={open} disabled={!choosable} span="column" />
+            open={open} disabled={!choosable} span="column"
+            // The value names its Machine with the chip's mark and presence (lab deploy-target dt9 #6).
+            {...(value === null ? {} : { leading: <MachineFieldMark reachability={presence.reachability} /> })} />
           {open ? <PlacementPopover config={machinePopover} anchorRef={anchor} onClose={close} anchor="field" /> : null}
         </>
       }
     />
+  );
+}
+
+/** A Machine value's mark: the chip's Machine glyph with its presence dot once presence is known. */
+function MachineFieldMark(props: Readonly<{ reachability: string }>): React.ReactElement {
+  const { theme } = useUnistyles();
+  const known = props.reachability === 'reachable' || props.reachability === 'unreachable';
+  return (
+    <View style={styles.machineMark}>
+      <PlacementIcon name="desktop" />
+      {known ? <View style={[styles.machineDot, { backgroundColor: props.reachability === 'reachable'
+        ? theme.colors.status.connected : theme.colors.status.disconnected }]} /> : null}
+    </View>
   );
 }
 
@@ -587,10 +602,13 @@ function PlacementField(props: Readonly<{
   onPress?: () => void;
   /** `row` beneath its label (the placement row); `column` beside it in an adaptive form row. */
   span?: 'row' | 'column';
+  /** A mark before the value (the Machine with its presence). */
+  leading?: React.ReactNode;
 }>): React.ReactElement {
   const { theme } = useUnistyles();
   const fieldColors = React.useMemo(() => resolveFieldBoxColors(theme), [theme]);
   const box = renderDropdownItemTriggerRightElement({
+    leading: props.leading,
     detail: props.value,
     open: props.open,
     detailColor: props.disabled ? theme.colors.text.tertiary : theme.colors.text.secondary,
@@ -677,4 +695,6 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   withOutcome: { flexShrink: 1, minWidth: 0 },
+  machineMark: { position: 'relative' },
+  machineDot: { position: 'absolute', right: -2, bottom: -1, width: 6, height: 6, borderRadius: 3 },
 }));
