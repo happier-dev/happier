@@ -653,7 +653,7 @@ export function readDeploymentRefusalRecovery(
   const detailsCause = isRecord(details) ? details.failureCause : undefined;
   const cause = context?.failureCause ?? (detailsCause === undefined ? undefined : ActionFailureCauseV1Schema.safeParse(detailsCause).data);
   const recovery = readDeploymentRefusalRecoveryV1(cause?.errorCode === 'deployment_image_rate_limited'
-    ? cause.errorCode : errorCode, details, request);
+    ? cause.errorCode : errorCode, details, request, cause);
   if (recovery?.nextAction.destination === 'registryCredentials') {
     const registry = cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'docker_hub'
       ? 'Docker Hub' : t('projects.deployments.settingsSections.registryGenericName');

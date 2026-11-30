@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { isRecord } from '../common/records.js';
 import { ActionRefusalDiagnosticV1Schema } from '../actions/actionRefusalDiagnostic.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { projectActionFailureRecoveryV1 } from '../actions/actionExecutionResult.js';
+import { projectActionFailureRecoveryV1, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, type OpenProjectInputV1 } from '../projects/openProjectV1.js';
 import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
@@ -283,11 +283,14 @@ const transactionRollbackRecovery = recovery('The Home could not record this cha
 const nativeConflictRecovery = recovery('Happier could not identify one running service generation for this change. Check the services on the serving machine before trying again.', 'machines', 'Check running services');
 // The daemon's file boundary names the Compose file the selected revision lacks; the generic Source setup would send
 // the person to fix a Repository that is fine.
-function sourceFileRecovery(details: Record<string, unknown>) {
-    if (details.kind !== 'deploymentSourceFileUnavailable' || typeof details.path !== 'string') return null;
-    return details.reason === 'absent'
-        ? recovery(`This revision has no ${details.path}. Add it to the branch, or choose a revision that contains it.`, 'source', 'Choose a revision')
-        : recovery(`Happier could not read ${details.path} in this revision. Check the file in the repository, or choose another revision.`, 'source', 'Choose a revision');
+function sourceFileRecovery(details: Record<string, unknown>, phase: unknown) {
+    const file = details.kind === 'deploymentSourceFileUnavailable';
+    const composeCause = typeof phase === 'string' && phase.startsWith('deployment.source.compose_file.');
+    if (!file && !composeCause) return null;
+    const path = file && typeof details.path === 'string' ? details.path : 'the selected Compose file';
+    return details.reason === 'absent' || phase === 'deployment.source.compose_file.absent'
+        ? recovery(`This revision is missing ${path}. Add it to the branch, or choose a revision that contains it.`, 'source', 'Choose a revision')
+        : recovery(`Happier could not read ${path} in this revision. Check the file in the repository, or choose another revision.`, 'source', 'Choose a revision');
 }
 
 /** What the press asked for, supplied by the caller that made the request; never inferred from the refusal. */
@@ -368,7 +371,8 @@ export const deploymentDomainIdInUseV1 = {
     remedy: 'This Domain ID is already in use. Use a new Domain ID, then review the Domain again.',
 } as const;
 
-function recoveryFor(details: Record<string, unknown>, errorCode?: string, request?: DeploymentRefusalRequestV1) {
+function recoveryFor(details: Record<string, unknown>, errorCode?: string, request?: DeploymentRefusalRequestV1,
+    actionCause?: ActionFailureCauseV1) {
     details = recoveryDetails(details);
     const image = DeploymentImageResolutionFailureV1Schema.safeParse(details).data;
     if (image) {
@@ -405,8 +409,8 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     const sourceAdmission = isRecord(details.sourceAdmission) ? details.sourceAdmission
         : isRecord(failure?.sourceAdmission) ? failure.sourceAdmission : undefined;
     // A recorded typed cause (an unconfirmed transition's Home refusal) is more specific than the outcome code it settled as.
-    const failureCause = isRecord(details.failureCause) ? details.failureCause
-        : isRecord(failure?.failureCause) ? failure.failureCause : undefined;
+    const failureCause = actionCause ?? (isRecord(details.failureCause) ? details.failureCause
+        : isRecord(failure?.failureCause) ? failure.failureCause : undefined);
     if (errorCode === 'deployment_source_unavailable'
         && failureCause?.phase === DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1) return pullRequestHeadRecovery;
     const diagnostic = ActionRefusalDiagnosticV1Schema.safeParse(details.diagnostic).data;
@@ -437,7 +441,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
         || failureCause?.phase === 'deployment.domain.native_execution')) return nativeConflictRecovery;
     // A recorded build failure already passed review. Its generic request code cannot send the person back to admission.
     if (code === 'invalid_request' && (failure?.phase ?? details.phase) === 'build') return recoveries.native_build_failed;
-    const sourceFile = code === 'deployment_source_unavailable' ? sourceFileRecovery(failure ?? details) : null;
+    const sourceFile = code === 'deployment_source_unavailable' ? sourceFileRecovery(failure ?? details, failureCause?.phase) : null;
     if (sourceFile) return sourceFile;
     if (code === 'deployment_source_unavailable' && request?.pullRequestHead) return pullRequestHeadRecovery;
     const fact = failure?.requiredFact ?? details.requiredFact;
@@ -455,15 +459,16 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
 }
 
 /** Existing storage projection stays closed: navigation belongs only to the read projection below. */
-export function projectDeploymentFailureRecoveryV1(details: Record<string, never>, errorCode?: string): z.infer<typeof DeploymentFailureRecoveryV1Schema>;
-export function projectDeploymentFailureRecoveryV1<T extends Record<string, unknown>>(details: T, errorCode?: string): T & {
+export function projectDeploymentFailureRecoveryV1(details: Record<string, never>, errorCode?: string,
+    cause?: ActionFailureCauseV1): z.infer<typeof DeploymentFailureRecoveryV1Schema>;
+export function projectDeploymentFailureRecoveryV1<T extends Record<string, unknown>>(details: T, errorCode?: string, cause?: ActionFailureCauseV1): T & {
     requiredFact: string; remedy: string;
 };
-export function projectDeploymentFailureRecoveryV1<T extends Record<string, unknown>>(details: T, errorCode?: string): T & {
+export function projectDeploymentFailureRecoveryV1<T extends Record<string, unknown>>(details: T, errorCode?: string, cause?: ActionFailureCauseV1): T & {
     requiredFact: string; remedy: string;
 } {
     const facts = recoveryDetails(details);
-    const recovery = recoveryFor(facts, errorCode);
+    const recovery = recoveryFor(facts, errorCode, undefined, cause);
     const failure = isRecord(facts.failure) ? facts.failure : undefined;
     const sourceAdmission = isRecord(facts.sourceAdmission) ? facts.sourceAdmission
         : isRecord(failure?.sourceAdmission) ? failure.sourceAdmission : undefined;
@@ -472,6 +477,8 @@ export function projectDeploymentFailureRecoveryV1<T extends Record<string, unkn
             : typeof sourceAdmission?.remedy === 'string' ? sourceAdmission.remedy : undefined;
     const supersededRemedy = recovery === nativeConflictRecovery && authoredRemedy === recoveries.deployment_conflict.remedy
         || recovery === recoveries.native_build_failed && authoredRemedy === recoveries.invalid_request.remedy
+        || authoredRemedy === recoveries.deployment_source_unavailable.remedy
+            && recovery !== recoveries.deployment_source_unavailable && recovery !== fallback
         || recovery.nextAction.destination === 'machineAdminAccess' && authoredRemedy === recoveries.admin_access_unavailable.remedy;
     return projectActionFailureRecoveryV1({ ...details,
         requiredFact: typeof facts.requiredFact === 'string'
@@ -520,10 +527,10 @@ export function projectDeploymentCheckoutDestinationOccupiedV1(
 
 /** Receipt, review and Store render this result; callers supply their existing navigation context. */
 export function readDeploymentFailureRecoveryV1(errorCode: string, details?: unknown,
-    request?: DeploymentRefusalRequestV1): DeploymentFailureRecoveryPresentationV1 {
+    request?: DeploymentRefusalRequestV1, cause?: ActionFailureCauseV1): DeploymentFailureRecoveryPresentationV1 {
     const record = isRecord(details) ? details : {};
-    const projected = projectDeploymentFailureRecoveryV1(record, errorCode);
-    const selected = recoveryFor(record, errorCode, request);
+    const projected = projectDeploymentFailureRecoveryV1(record, errorCode, cause);
+    const selected = recoveryFor(record, errorCode, request, cause);
     const authored = projected.remedy;
     return { requiredFact: projected.requiredFact,
         remedy: authored === 'retry_original_request' ? 'The requester could not be confirmed. Reconnect the original session and submit the request again.'
@@ -540,7 +547,7 @@ export function readDeploymentFailureRecoveryV1(errorCode: string, details?: unk
  * platform target sheet). Null when this owner has no recovery for the code, so the caller keeps its own sentence.
  */
 export function readDeploymentRefusalRecoveryV1(errorCode: string, details?: unknown,
-    request?: DeploymentRefusalRequestV1): DeploymentFailureRecoveryPresentationV1 | null {
-    return recoveryFor(isRecord(details) ? details : {}, errorCode, request) === fallback ? null
-        : readDeploymentFailureRecoveryV1(errorCode, details, request);
+    request?: DeploymentRefusalRequestV1, cause?: ActionFailureCauseV1): DeploymentFailureRecoveryPresentationV1 | null {
+    return recoveryFor(isRecord(details) ? details : {}, errorCode, request, cause) === fallback ? null
+        : readDeploymentFailureRecoveryV1(errorCode, details, request, cause);
 }

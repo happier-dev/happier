@@ -8,6 +8,8 @@ import type { DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protoc
 import type { DeploymentPartialResult } from './deploymentActionOutcome';
 import { deploymentStateLabel, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { buildProjectOpenRoute } from '../activation/projectOpenRoute.mjs';
+import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
 
 /** A producer's acknowledged effects beside the one failed step; no step is inferred or retried. */
 export function DeploymentPartialProgress(props: Readonly<{
@@ -18,10 +20,12 @@ export function DeploymentPartialProgress(props: Readonly<{
   onOpenRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
 }>) {
   const { progress, testID } = props;
+  const navigateToProjectOpen = useNavigateToProjectOpen();
   const outcome = presentActionFailureOutcome(props.failure, 'deployment');
   const recovery = readDeploymentRefusalRecovery(props.failure.errorCode, props.failure.details, undefined, undefined,
     { failureCause: props.failure.failureCause, machine: props.machine });
   const registry = recovery?.nextAction.destination === 'registryCredentials' ? recovery : null;
+  const openProject = recovery?.nextAction.openProject;
   const stepLabel = {
     generation: t('projects.deployments.variablesTitle'),
     repository: t('projects.deployments.settingsSections.moveToRepository.review'),
@@ -51,6 +55,10 @@ export function DeploymentPartialProgress(props: Readonly<{
         title={t(progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
           : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle' : 'projects.deployments.settingChangeFailedTitle')}
         description={registry?.remedy ?? outcome.reason ?? undefined}
+        action={recovery && openProject ? {
+          label: recovery.nextAction.label,
+          onPress: () => navigateToProjectOpen(buildProjectOpenRoute(openProject, 'clone')),
+        } : undefined}
         details={outcome.technicalDetails.map(line => `${line.label}: ${line.value}`)} />
       {registry && props.onOpenRecovery ? <Item testID={`${testID}.recovery`} title={registry.nextAction.label}
         onPress={() => props.onOpenRecovery?.(registry.nextAction.destination)} /> : null}

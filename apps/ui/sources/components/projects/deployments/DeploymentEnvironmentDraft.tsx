@@ -888,7 +888,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     ) : null;
     const draftRefusal = refusal?.kind === 'refused' ? refusal : null;
     const refusalRecovery = draftRefusal ? readDeploymentRefusalRecovery(draftRefusal.code,
-      draftRefusal.failure?.details, draftRefusal.request, draftRefusal.failure?.failureCause?.errorCode) : null;
+      draftRefusal.failure?.details, draftRefusal.request, draftRefusal.failure?.failureCause?.errorCode,
+      { failureCause: draftRefusal.failure?.failureCause }) : null;
     // The recovery owner names where a refusal is fixed: a Machine cause, or the unavailable target, is that Machine.
     const machineCausedRefusal = awayMachine !== null && draftRefusal !== null && (draftRefusal.code === 'target_unavailable'
       || refusalRecovery?.nextAction.destination === 'machines');

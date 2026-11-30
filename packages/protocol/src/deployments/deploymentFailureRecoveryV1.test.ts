@@ -7,6 +7,17 @@ import { DeploymentDomainFailureDetailsV1Schema } from './deploymentDomainFailur
 import { DeploymentTemplateInstantiationPartialV1Schema } from './deploymentTemplateInstantiationV1.js';
 import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
 
+it('recovers the missing Compose file from the typed cause retained on a failed deploy', () => {
+    const outcome = 'deployment_source_unavailable';
+    const broad = readDeploymentFailureRecoveryV1(outcome);
+    const failureCause = { phase: 'deployment.source.compose_file.absent', errorCode: 'ENOENT', errorClass: 'Error', httpStatus: null };
+    const receipt = { code: outcome, requiredFact: broad.requiredFact, remedy: broad.remedy, failureCause };
+    const recovery = readDeploymentRefusalRecoveryV1('deployment_failed', receipt);
+    expect(recovery?.nextAction).toMatchObject({ destination: 'source', label: 'Choose a revision' });
+    expect(recovery?.remedy).toContain('Compose file');
+    expect(recovery?.remedy).not.toBe(broad.remedy);
+});
+
 it('names and opens the Machine whose native Domain setup was refused', () => {
     const details = { step: 'native_execution', machineId: 'origin-machine' };
     const code = 'machine_admin_access_required';

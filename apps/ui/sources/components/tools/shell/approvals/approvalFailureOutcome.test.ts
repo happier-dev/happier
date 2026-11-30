@@ -33,6 +33,19 @@ it('shows the registry cause on a failed deployment review without a Receipt', (
     expect(reason).toContain('could not find');
 });
 
+it('shows the missing Compose file in both the immediate refusal and its technical remedy', () => {
+    const code = 'deployment_source_unavailable';
+    const failure = ActionExecuteFailureSchema.parse({
+        ok: false, errorCode: code, error: code,
+        details: projectDeploymentFailureRecoveryV1({}, code),
+        failureCause: projectActionFailureCauseV1({ code: 'ENOENT' }, 'deployment.source.compose_file.absent'),
+    });
+    const outcome = presentActionFailureOutcome(failure, 'deployment');
+    expect(outcome.reason).toContain('Compose file');
+    expect(outcome.recoveryAction?.destination).toBe('source');
+    expect(outcome.technicalDetails).toContainEqual(expect.objectContaining({ key: 'failure-remedy', value: outcome.reason }));
+});
+
 const response = DaemonLocalServiceLauncherStartResponseV1Schema.parse({
     protocolVersion: 1, machineId: 'machine', targetId: 'declared:lumen', status: 'failed',
     reasonCode: 'plugin_managed_service_establishment_failed',
