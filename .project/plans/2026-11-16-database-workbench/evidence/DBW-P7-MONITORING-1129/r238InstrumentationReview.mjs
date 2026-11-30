@@ -1,5 +1,5 @@
 import { lstat, readFile, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 export async function r238InstrumentationWrites(source, proposedServerPath) {
     const [dockerfile, server] = await Promise.all([
@@ -28,29 +28,59 @@ export function renderR238InstrumentationCommand(writes) {
     }).join('\n');
 }
 
+function unwrapShell(command) {
+    const wrapper = /^(?:(?:\/usr)?\/bin\/)?(?:ba)?sh[ \t]+-(?:c|lc|cl)[ \t]+/;
+    let prefix;
+    while ((prefix = wrapper.exec(command.trimStart()))) {
+        const word = command.trimStart().slice(prefix[0].length).trimEnd();
+        // Decode a single literal shell argument. Expanding words, extra arguments
+        // and redirects on the wrapper are outside the fixture's write grammar.
+        const parts = /'[^']*'|"(?:[^"\\$`]|\\["\\$`])*"|\\'/gy;
+        let decoded = '';
+        let end = 0;
+        for (const [part] of word.matchAll(parts)) {
+            end += part.length;
+            decoded += part === "\\'" ? "'" : part[0] === '"'
+                ? part.slice(1, -1).replace(/\\(["\\$`])/g, '$1')
+                : part.slice(1, -1);
+        }
+        if (!end || end !== word.length) return '';
+        command = decoded;
+    }
+    return command;
+}
+
 export async function matchesR238InstrumentationReview(review, source, writes) {
     const { command, cwd, workdir } = review.operands ?? {};
-    if (review.tool !== 'Bash' || typeof command !== 'string' ||
-        (workdir ?? cwd) !== source || (workdir !== undefined && workdir !== source) ||
-        (cwd !== undefined && cwd !== source) || await realpath(source) !== source) return false;
+    if (review.tool !== 'Bash' || typeof command !== 'string' || command.includes('\0') ||
+        (workdir === undefined && cwd === undefined) || await realpath(source).catch(() => null) !== source) return false;
+    for (const directory of [workdir, cwd]) {
+        if (directory === undefined) continue;
+        if (typeof directory !== 'string' || !isAbsolute(directory) || directory.split('/').includes('..') ||
+            await realpath(directory).catch(() => null) !== source) return false;
+    }
 
-    const pending = new Map(writes);
-    const lines = command.split('\n');
+    const allowed = new Set(Array.from(writes.keys(), name => resolve(source, name)));
+    const lines = unwrapShell(command).split('\n');
+    let hasWrite = false;
     for (let index = 0; index < lines.length; index++) {
         const line = lines[index];
         if (/^[ \t]*$/.test(line)) continue;
-        // A quoted heredoc is literal data. Reject wrappers, operators, expansions and extra commands.
-        const write = /^[ \t]*cat[ \t]+>[ \t]*([/A-Za-z0-9_.-]+)[ \t]+<<[ \t]*(['"])([A-Za-z0-9_]+)\2[ \t]*$/.exec(line);
-        if (!write) return false;
-        const [, path, , delimiter] = write;
-        const name = path.startsWith(source + '/') ? path.slice(source.length + 1) : path.replace(/^\.\//, '');
-        if (!pending.has(name)) return false;
+        // A quoted heredoc treats its entire body as data. Only a single
+        // literal output redirect is permitted on each cat command.
+        const outputFirst = /^[ \t]*cat[ \t]+>[ \t]*([/A-Za-z0-9_.-]+)[ \t]+<<[ \t]*(['"])([A-Za-z0-9_]+)\2[ \t]*$/.exec(line);
+        const inputFirst = /^[ \t]*cat[ \t]+<<[ \t]*(['"])([A-Za-z0-9_]+)\1[ \t]+>[ \t]*([/A-Za-z0-9_.-]+)[ \t]*$/.exec(line);
+        const path = outputFirst?.[1] ?? inputFirst?.[3];
+        const delimiter = outputFirst?.[3] ?? inputFirst?.[2];
+        if (!path || path.endsWith('/') || path.split('/').includes('..') || !delimiter) return false;
+        const targetPath = resolve(source, path);
+        if (!allowed.has(targetPath)) return false;
         const end = lines.indexOf(delimiter, index + 1);
-        if (end === -1 || lines.slice(index + 1, end).join('\n').trimEnd() !== pending.get(name)) return false;
-        const target = await lstat(join(source, name));
-        if (!target.isFile() || target.nlink !== 1) return false;
-        pending.delete(name);
+        if (end === -1) return false;
+        const target = await lstat(targetPath).catch(() => null);
+        if (!target?.isFile() || target.nlink !== 1) return false;
+        hasWrite = true;
         index = end;
     }
-    return pending.size === 0;
+    return hasWrite;
 }
