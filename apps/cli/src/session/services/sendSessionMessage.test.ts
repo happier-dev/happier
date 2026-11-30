@@ -262,8 +262,9 @@ describe('sendSessionMessage', () => {
             return row(seq, localId, { role: 'user', content: { type: 'text', text }, meta: { providerObservedUserPrompt: true } });
         }
 
-        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number | null; lateDuplicate?: boolean; scanErrors?: unknown[]; exactResults?: unknown[]; timeoutMs?: number; lookupError?: unknown } = {}) {
+        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number | null; lateDuplicate?: boolean; scanErrors?: unknown[]; exactResults?: unknown[]; timeoutMs?: number; lookupError?: unknown; pendingErrors?: unknown[] } = {}) {
             const scanErrors = [...(options.scanErrors ?? [])];
+            const pendingErrors = [...(options.pendingErrors ?? [])];
             const exactResults = [...(options.exactResults ?? [])];
             const exactRow = row(16, localId, { role: 'user' });
             const rows = [
@@ -282,7 +283,10 @@ describe('sendSessionMessage', () => {
                 if (afterSeq === 10 && limit === 100 && scanErrors.length > 0) throw scanErrors.shift();
                 return rows.filter((row) => row.seq > afterSeq);
             });
-            const readPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => options.pending ? { status: 'queued' } : null);
+            const readPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => {
+                if (pendingErrors.length > 0) throw pendingErrors.shift();
+                return options.pending ? { status: 'queued' } : null;
+            });
             const waitForTranscriptEncryptedMessageByLocalId = vi.fn(async (params: { onError?: (error: unknown) => void }) => {
                 if (options.lookupError !== undefined) params.onError?.(options.lookupError);
                 return null;
@@ -336,6 +340,28 @@ describe('sendSessionMessage', () => {
             expect(waitForTranscriptEncryptedMessageByLocalId.mock.calls.length).toBeGreaterThan(1);
             expect(infoFile).toHaveBeenCalledOnce();
             expect(infoFile).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ source: 'exact_lookup' }));
+        });
+
+        it('logs a failing Pending projection read once and keeps waiting', async () => {
+            const { AxiosError } = await import('axios');
+            const unavailable = () => new AxiosError('Request failed for "hello world"', 'ERR_BAD_RESPONSE', undefined, undefined, {
+                status: 503, statusText: 'Service Unavailable', headers: {}, config: {} as never, data: { error: 'unavailable' },
+            });
+            const { result, readPendingQueueV2DeliveryByLocalIdFromServer, infoFile } = await send({ pendingErrors: [unavailable(), unavailable()] });
+            expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
+            expect(readPendingQueueV2DeliveryByLocalIdFromServer).toHaveBeenCalledTimes(3);
+            expect(infoFile).toHaveBeenCalledOnce();
+            expect(infoFile).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ source: 'pending_projection', httpStatus: 503 }));
+            const logged = JSON.stringify(infoFile.mock.calls);
+            expect(logged).not.toContain('hello');
+        });
+
+        it('ends the wait on an authentication failure from the Pending projection without logging it', async () => {
+            const { HttpStatusError } = await import('@/api/client/httpStatusError');
+            const { result, infoFile, findTranscriptEncryptedMessageByLocalIdV2 } = await send({ pendingErrors: [new HttpStatusError(401, 'Unauthorized (401)')] });
+            expect(result).toEqual({ ok: false, code: 'wait_failed', message: 'Unauthorized (401)' });
+            expect(infoFile).not.toHaveBeenCalled();
+            expect(findTranscriptEncryptedMessageByLocalIdV2).not.toHaveBeenCalled();
         });
 
         it('logs a failing observed-prompt scan read once and keeps retrying', async () => {

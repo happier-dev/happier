@@ -283,18 +283,25 @@ async function readCurrentPromptPendingProjection(params: Readonly<{
   token: string;
   sessionId: string;
   localId: string;
+  reportReadFailure: ReportWaitReadFailure;
 }>): Promise<
   | Readonly<{ kind: 'available'; status: Awaited<ReturnType<typeof readPendingQueueV2DeliveryByLocalIdFromServer>> }>
   | Readonly<{ kind: 'unavailable' }>
 > {
   try {
-    return { kind: 'available', status: await readPendingQueueV2DeliveryByLocalIdFromServer(params) };
-  } catch {
+    return {
+      kind: 'available',
+      status: await readPendingQueueV2DeliveryByLocalIdFromServer({ token: params.token, sessionId: params.sessionId, localId: params.localId }),
+    };
+  } catch (error) {
+    // Authentication failures cannot recover within this wait; the caller reports them as wait_failed.
+    if (readAuthenticationStatus(error) !== null) throw error;
+    params.reportReadFailure('pending_projection', error);
     return { kind: 'unavailable' };
   }
 }
 
-type WaitReadFailureSource = 'observed_prompt_scan' | 'exact_lookup' | 'turns_projection' | 'outcome_read';
+type WaitReadFailureSource = 'pending_projection' | 'observed_prompt_scan' | 'exact_lookup' | 'turns_projection' | 'outcome_read';
 type ReportWaitReadFailure = (source: WaitReadFailureSource, error: unknown, outcome?: string) => void;
 
 /**
