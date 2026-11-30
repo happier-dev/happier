@@ -9,6 +9,7 @@ import { Slot, Stack } from 'expo-router';
 import { useCurrentRoutePathname, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { ctx } from 'expo-router/_ctx';
 import { registerWorkspaceRouteContext } from '@/components/appShell/workspace/workspaceRouteContext';
+import { preloadWorkspaceDestinationBody } from '@/components/appShell/workspace/WorkspaceDestinationBody';
 import {
     PUSH_NOTIFICATION_BUNDLED_SOUND_FILES, PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS, resolveAndroidNotificationSoundName, } from '@happier-dev/protocol/push/pushNotificationActions';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -126,6 +127,11 @@ const browserAppWindow = desktopWindowContext.role === 'secondary' && !nativeSec
 // its exact context here keeps optional workspace graphs free of the app tree
 // and preserves Router's existing entry and React Fast Refresh boundary.
 registerWorkspaceRouteContext(ctx);
+// Web splits each page into its own chunk: start the addressed page's now, beside the layouts,
+// rather than after the shell's first ready mount (native ships one bundle).
+if (Platform.OS === 'web' && typeof window !== 'undefined' && !embedWindowContext) {
+    preloadWorkspaceDestinationBody(window.location.pathname);
+}
 
 if (!embedWindowContext) {
     initializeSentryOnce();
