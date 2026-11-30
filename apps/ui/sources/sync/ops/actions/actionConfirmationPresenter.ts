@@ -83,9 +83,8 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
         summaryPlacement: 'host',
         presetSubject: nativeConfirmationSubject,
         title: actionId === 'account.delete' ? t('settingsAccount.deleteAccountConfirmTitle') : title ?? t('approvals.untitled'),
-        // Deleting the Account says what goes before anything else on the card, above its Technical details.
-        summary: reviewRecovery ? null : actionId === 'account.delete' ? t('settingsAccount.deleteAccountConsequence')
-          : confirmationSummary || null,
+        // Deleting the Account says what goes (including any shared Environments from preview.accountErasure) above Technical details.
+        summary: reviewRecovery ? null : confirmationSummary || null,
         ...(reviewRecovery ? { reviewRecovery: {
           notice: presentReviewFailure(reviewRecovery.failure),
           retry: async () => {

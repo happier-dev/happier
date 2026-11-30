@@ -343,6 +343,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.logoutConsequence')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.legacyConsequence')
+        : spec.id === 'account.delete' ? t('settingsAccount.deleteAccountConsequence')
         : teamMember && !distinctAuthoredSummary ? null
         : !distinctAuthoredSummary && summarySource === `${spec.title}.`
         && (summary === titleSource || summary === `${titleSource}.`) ? null : summary;

@@ -11,6 +11,7 @@ import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
 const { ApprovalReviewFacts } = await import('./ApprovalReviewFacts');
+const { presentActionApproval } = await import('./actionApprovalPresentation');
 
 beforeEach(async () => {
     await preloadTranslations('fr');
@@ -56,4 +57,20 @@ it('shows the named shared environments and affected member counts in a Home Acc
             expect(text).not.toContain(environment.environmentId);
         }
     } finally { await screen.unmount(); }
+});
+
+it('keeps delete-account consequence alongside named shared environments on account.delete confirmation', () => {
+    const spec = getActionSpec('account.delete');
+    const actionArgs = spec.inputSchema.parse({ serverId: 'home-1', accountId: 'account-1' });
+    const accountErasure = AccountErasureReviewV1Schema.parse({ sharedEnvironments: [
+        { environmentId: 'env-prod', name: 'Production', memberCount: 1 },
+    ] });
+    const presentation = presentActionApproval({
+        kind: 'confirmation',
+        actionId: 'account.delete',
+        actionArgs,
+        preview: { summary: buildApprovalPreviewSummary(spec, actionArgs), accountErasure },
+    });
+    expect(presentation.summary).toContain(t('settingsAccount.deleteAccountConsequence'));
+    expect(presentation.summary).toContain(t('homeGovernance.erasureSharedEnvironment', accountErasure.sharedEnvironments[0]!));
 });
