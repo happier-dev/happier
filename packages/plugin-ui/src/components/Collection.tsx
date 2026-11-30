@@ -900,6 +900,8 @@ type CollectionStage<Item> = Readonly<{
   /** A directory row's facts: its fill reaching the page row's inset past the section's text edges (else null). */
   directoryRow: HappierCollectionTableRowFacts | null;
   useRowActions: ((item: Item) => CollectionRowActions) | undefined;
+  /** A table row reports its own control's laid-out width, so the header keeps that slot after its last title. */
+  reportAccessoryWidth: (width: number) => void;
   /** The Collection's own test id, which a kept group's loading rows name themselves by (`<id>:skeleton-row`). */
   collectionTestID: string | undefined;
   useRowItem: ((item: Item) => Item) | undefined;
@@ -2089,7 +2091,8 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   const holdsNoCell = (own: ReactNode) => (own === undefined && anatomy.peek === undefined && anatomy.action === undefined)
     || (stage.wrapTitles && own === undefined && chevron === null && listAction === null);
   const accessory = holdsNoCell(rowAccessory) ? null : (
-    <View style={lineStyle}>
+    <View style={lineStyle} {...(geometry === 'table' && actions.accessory !== undefined
+      ? { onLayout: (event: HappierLayoutChangeEvent) => { stage.reportAccessoryWidth(event.nativeEvent.layout.width); } } : {})}>
       {listAction === null ? null : <View style={stage.directoryRow !== null
         // A directory's action: the accessory cell's end and the button's own hit padding make up the row's inset.
         ? { marginRight: DIRECTORY_ROW_INSET - theme.spacing.medium - HAPPIER_ICON_BUTTON_HIT_PAD }
@@ -2554,11 +2557,18 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // The table fits where it clears the list minimum AND can still show a column beside the title: a table that
   // is a title column alone is the list with less in it, so there the rows recompose (COLLECTION.md "Phones").
   // Everything a row draws after its cells, the row's own end inset included, so a header and a skeleton keep the rows' columns.
-  const rowAccessoryWidth = anatomy.peek === undefined && props.useRowActions === undefined ? 0
+  // A row's own control can be wider than the ⋯ (Database Activity's "Cancel activity"): the widest one a table row
+  // lays out sets the slot, so every title stays over its figures. It only grows, so a scroll never shifts the columns.
+  const [measuredAccessoryWidth, setMeasuredAccessoryWidth] = useState(0);
+  const reportAccessoryWidth = useCallback((width: number) => {
+    setMeasuredAccessoryWidth((held) => (width > held ? width : held));
+  }, []);
+  const rowAccessoryWidth = Math.max(anatomy.peek === undefined && props.useRowActions === undefined ? 0
     // A row's own control (its ⋯) is a chevron-sized slot, with the accessory gap only when the peek chevron stands beside it.
     : (anatomy.peek === undefined ? 0 : TABLE.chevronWidth)
       + (props.useRowActions === undefined ? 0 : TABLE.chevronWidth + (anatomy.peek === undefined ? 0 : ROW_ACCESSORY_GAP))
-      + LIST_ACTION_INSET;
+      + LIST_ACTION_INSET,
+    measuredAccessoryWidth === 0 ? 0 : measuredAccessoryWidth + LIST_ACTION_INSET);
   // A nested table leads every row with the disclosure slot (an owner's depth); the list draws owners only.
   const tree = presentation === 'table' || presentation === 'list' ? model.tree : null;
   const treeLeadingWidth = tree !== null && presentation === 'table' ? TABLE.treeIndent + TABLE.gap : 0;
@@ -3047,13 +3057,14 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     catalogDirectory,
     directoryRow,
     useRowActions: props.useRowActions,
+    reportAccessoryWidth,
     useRowItem: props.useRowItem,
     collectionTestID: props.testID,
     expandable,
     dividedKeys,
     onPeekHeight,
     onPeekSettled,
-  }), [anatomy, rowRole, columns, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, rowGeometry, transition]);
+  }), [anatomy, rowRole, columns, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, rowGeometry, transition]);
 
   // ---- the List engine's Collection facts ----
   const authorMultiple: NonNullable<CollectionProps<Item>['selection']>['multiple'] = props.selection?.multiple

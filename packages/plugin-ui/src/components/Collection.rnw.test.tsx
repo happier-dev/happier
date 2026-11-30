@@ -3882,6 +3882,37 @@ describe('render scope', () => {
     // slot is the action's 28 pt cell plus its 12 pt end inset; the bar keeps the same slot after its last head.
     expect(barEnd(true) - barEnd(false)).toBe(40);
   });
+  it("keeps a table's column titles over their figures when rows end in a wider control than the ⋯", () => {
+    // Database Activity (cut 65, 1440): every row ends in "Cancel activity"; the header reserved only the ⋯'s slot,
+    // so "Running for" and "Waiting on" stood about 90 px right of their figures.
+    const { peek: _peek, ...rowWithoutPeek } = anatomy;
+    const view = mount({
+      presentation: 'table', detail: 'none',
+      anatomy: { ...rowWithoutPeek, fields: [{ key: 'age', title: 'Age', render: (entry) => entry.age, minWidth: 64, priority: 1, align: 'end' }] },
+      useRowActions: (entry) => ({ accessory: <Text testID={`cancel:${entry.id}`}>Cancel activity</Text> }),
+    });
+    try {
+      view.measure(1200);
+      const headerEnd = () => {
+        const title = [...view.container.querySelectorAll<HTMLElement>('[aria-hidden="true"] *')]
+          .find((node) => node.textContent === 'Age' && node.children.length === 0)!;
+        for (let node: HTMLElement | null = title; node !== null; node = node.parentElement) {
+          const inset = getComputedStyle(node).paddingRight;
+          if (inset !== '' && inset !== '0px') return Number.parseFloat(inset);
+        }
+        return 0;
+      };
+      const before = headerEnd();
+      const row = view.query('row:a:cell')!;
+      let cell: HTMLElement | null = view.query('cancel:a')!;
+      while (cell !== null && cell !== row && Reflect.get(cell, '__reactLayoutHandler') === undefined) cell = cell.parentElement;
+      const layout = cell === null || cell === row ? undefined
+        : Reflect.get(cell, '__reactLayoutHandler') as ((event: HappierLayoutChangeEvent) => void);
+      act(() => layout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 124, height: 28 } } }));
+      // The header's end slot grows from the ⋯'s 28 pt to the control's measured width.
+      expect(headerEnd() - before).toBe(124 - 28);
+    } finally { view.unmount(); }
+  });
   it('draws listColumn fields as aligned end columns on a wide page-section list, named once, and leaves them to the byline on a phone', () => {
     const bylineLayouts: Array<boolean | undefined> = [];
     const columnsAnatomy: CollectionAnatomy<Entry> = {
