@@ -269,6 +269,10 @@ a kept workspace tab, like Alt-click or middle-click, even during selection.
 which is why sending has its own explicitly editable-safe binding rather than
 relying on you leaving the field first.
 
+On web and desktop you don't need a shortcut to start writing: typing a
+character outside a text field moves into the composer. See
+[Type anywhere to write](/sessions/session-settings#type-anywhere-to-write).
+
 ## Rails and panel destinations (0.3 development)
 
 In unreleased 0.3 development, each app destination and built-in panel tab can
