@@ -387,7 +387,7 @@ describe('Database workbench surfaces', () => {
       if (request.action !== databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1)) return daemon(request);
       const result = await navigate(request.input ?? null, actionContext('ui', mountedContext.signal));
       expect(result).toEqual(accepted);
-      return result;
+      return result ?? null;
     });
     const commits = vi.fn();
     const mounted: { instance: ReturnType<typeof useWorkbenchMount> } = { instance: null };
@@ -736,7 +736,7 @@ describe('Database workbench surfaces', () => {
     };
     const daemon = daemonAnswers([descriptor]);
     const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => (
-      request.action === action ? await invoke(request.input ?? null, 'ui') : daemon(request)
+      request.action === action ? (await invoke(request.input ?? null, 'ui')) ?? null : daemon(request)
     ));
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: mountId, mountNonce: mountId },
