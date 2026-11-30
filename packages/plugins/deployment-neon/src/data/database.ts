@@ -1,4 +1,3 @@
-import { addAbortListener } from 'node:events';
 import { PluginError, type DeploymentTargetDatabaseRuntimeV1 } from '@happier-dev/plugin-sdk';
 import type { DatabaseDescriptorV1, DatabaseFailureV1 } from '@happier-dev/plugin-sdk/database';
 import {
@@ -90,12 +89,14 @@ export const neonDatabaseRuntime: DeploymentTargetDatabaseRuntimeV1 = {
         throw error;
       });
       if (signal === context.signal) return facts;
-      let subscription: ReturnType<typeof addAbortListener> | undefined;
+      let onAbort!: () => void;
       const cancelled = new Promise<never>((_resolve, reject) => {
-        subscription = addAbortListener(signal, () => reject(signal.reason));
+        onAbort = () => reject(signal.reason);
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
       });
       try { return await Promise.race([facts, cancelled]); }
-      finally { subscription?.[Symbol.dispose](); }
+      finally { signal.removeEventListener('abort', onAbort); }
     };
     return { descriptor: description, connection: {
       engine: 'postgresql',
