@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SessionInputAdmissionResultV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
+import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '../../automations/automationApiV3.js';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { getWorkflowStarterExamplesV1 } from '../../workflows/builtins/examples.js';
@@ -1484,6 +1485,45 @@ describe('Account source watcher assignment', () => {
     const updated = f.rows.get(stored.id)!;
     expect(updated.triggers[0]).toMatchObject({ eventRef: { pluginId, localId: 'health-status' } });
     expect(open(updated)).toMatchObject({ kind: 'available', definition: { sourceConfig: event.sourceConfig } });
+  });
+
+  it('saves a Canary check with retained checks on the Home and reports an invalid retained definition', async () => {
+    const f = fixture();
+    let invalidRetainedDefinition = false;
+    const host = createAccountWorkflowTriggerActions({
+      automations: {
+        ...f.deps.automations,
+        listDetails: async input => {
+          const query = AutomationDefinitionDetailsRequestSchema.parse({ ...input, details: true });
+          const automations = [...f.rows.values()].filter(row => query.automationIds?.includes(row.id));
+          return AutomationDefinitionDetailsResponseSchema.parse({
+            automations: invalidRetainedDefinition ? automations.map(row => ({ ...row, name: null })) : automations,
+            nextCursor: null,
+          });
+        },
+      },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      randomBytes: length => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow,
+      newId: () => crypto.randomUUID(),
+    });
+    const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
+    const request = (environmentId: string) => ({
+      observationOnly: { kind: 'observationOnly' as const, deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId } },
+      trigger: { ...deploymentEventTrigger, eventRef, sourceInstanceId: `health:${environmentId}`,
+        sourceConfig: { v: 1, subject: { kind: 'environment', environmentId },
+          checks: [{ checkId: 'checkout', kind: { pluginId: eventRef.pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
+            config: { endpoint: 'https://billing.example/checkout', expectStatus: 200 }, periodMs: 60000, consecutiveFailuresBeforeAlerting: 1 }] },
+        observationTransport: { kind: 'checkpointedPull' as const,
+          watcherMaterializationRef: { pluginId: eventRef.pluginId, machineId: project.machineId, materializationId: 'services' } } },
+    });
+    await host.add(request('production'));
+    await expect(host.add(request('canary'))).resolves.toMatchObject({
+      set: { observationOnly: { deploymentEnvironment: { environmentId: 'canary' } } },
+    });
+    invalidRetainedDefinition = true;
+    await expect(host.add(request('another-environment')).catch(error => normalizeWorkflowActionThrownError(error, undefined, false, 'workflow.trigger.add')))
+      .resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable', error: expect.any(String) });
+    expect(f.rows.size).toBe(2);
   });
 
   it('keeps an existing Environment check and identifies a conflicting Add check in the Action refusal', async () => {

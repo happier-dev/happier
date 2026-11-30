@@ -90,6 +90,7 @@ import { AutomationActionTriggerSchema, AutomationActionTriggerDefinitionEnvelop
 import { unavailableActionAutomationMatchingV1, type ActionAutomationSelectionV1 } from './actionAutomationAdmission.js';
 import { actionAutomationTriggerKeyV1 } from '../../approvals/approvalAutomaticChecks.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
+import { actionInputValidationFailure } from './actionInputValidation.js';
 import type { AutomationStoredContentEnvelopeV1 } from '../../automations/automationStoredContentEnvelopeV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 
@@ -565,6 +566,14 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   // A declaration's localId must not give it a competing source configuration.
   const sameSourcePlugin = (left: ConfiguredEvent['eventRef'], right: ConfiguredEvent['eventRef']) =>
     left.pluginId === right.pluginId;
+  const listDefinitionDetails: WorkflowTriggerAutomationOperations['listDetails'] = async input => {
+    try {
+      return await params.automations.listDetails(input);
+    } catch (error) {
+      if (error instanceof z.core.$ZodError) unavailable();
+      throw error;
+    }
+  };
   const assertSourceConfigurations = async (automationId: string, candidates: readonly ConfiguredEvent[],
     current: AvailableAutomationAccountEncryptionV1, reuse?: (row: AutomationDefinitionDetail) => boolean) => {
     if (!candidates.length) return [];
@@ -585,7 +594,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       for (let offset = 0; offset < matchingIds.length; offset += AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) {
         const batch = matchingIds.slice(offset, offset + AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS);
         const batchSet = new Set(batch);
-        const detailsPage = await params.automations.listDetails({ automationIds: batch });
+        const detailsPage = await listDefinitionDetails({ automationIds: batch });
         for (const raw of detailsPage.automations) {
           if (!batchSet.has(raw.id)) continue;
           // Current rows intentionally retain only a neutral display marker.
@@ -888,7 +897,7 @@ if (trigger.kind === 'sessionLifecycle') {
       // List consumers read structural facts. Private display is opened on detail reads.
       list: (input) => params.automations.list(input),
       listDetails: async (input) => {
-        const page = await params.automations.listDetails(input);
+        const page = await listDefinitionDetails(input);
         return { ...page, automations: await Promise.all(page.automations.map(materializePrivateDetail)) };
       },
       get: async (automationId) => {
@@ -953,6 +962,8 @@ if (trigger.kind === 'sessionLifecycle') {
           try {
             committed = await params.automations.create(sealed, beforeWrite, signal);
           } catch (error) {
+            // An invalid response after sending the request is already classified by the transport.
+            if (error instanceof z.core.$ZodError) throw actionInputValidationFailure(error);
             if (!savedHealthCheck || readActionErrorCodeV1(error) !== 'workflow_outcome_unresolved') throw error;
             // The generated ID belongs to this Save alone. Keep an unresolved outcome
             // if the Home also cannot confirm deletion, including a too-early 404.

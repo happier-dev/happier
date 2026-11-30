@@ -92,7 +92,9 @@ export function requestRouteOf(
 export function requestLabelOf(summary: DatabaseCaptureSummaryV1): string {
   if (summary.endpointMethod && summary.endpointRoute)
     return `${summary.endpointMethod} ${summary.endpointRoute}`;
-  return summary.shape ?? summary.kind;
+  return summary.kind === 'query' && summary.shape != null
+    ? displayDatabaseStatementShape(summary.shape)
+    : summary.shape ?? summary.kind;
 }
 
 export function formatCaptureShare(value: number | null, locale?: string): string {

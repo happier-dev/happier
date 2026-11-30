@@ -260,14 +260,15 @@ describe('LocalServiceCaptureView', () => {
     const screen = await renderScreen(view(finite.invoke, 'logs', transport));
     try {
       await settle();
-      expect(screen.findByTestId('capture-waiting')).not.toBeNull();
+      expect(screen.findByTestId('capture-waiting')).toBeNull();
+      expect(screen.findByTestId('telemetry.capture.logs.empty')).not.toBeNull();
       expect(capture.calls).toHaveLength(1);
 
       await act(async () => transport.invalidate());
       await act(async () => transport.invalidate());
       expect(capture.calls).toHaveLength(2);
-      expect(screen.findByTestId('capture-waiting')).not.toBeNull();
-      expect(screen.findByTestId('telemetry.capture.logs.empty')).toBeNull();
+      expect(screen.findByTestId('capture-waiting')).toBeNull();
+      expect(screen.findByTestId('telemetry.capture.logs.empty')).not.toBeNull();
 
       await act(async () => refresh.resolve({ ok: true, source, items: [log] }));
       await settle();
@@ -352,7 +353,7 @@ describe('LocalServiceCaptureView', () => {
         enabled: true,
       });
       expect(screen.findByTestId('capture-off')).toBeNull();
-      expect(screen.findByTestId('capture-waiting')).not.toBeNull();
+      expect(screen.findByTestId('telemetry.capture.logs.empty')).not.toBeNull();
       await screen.pressByTestIdAsync('capture-menu');
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
       await screen.pressByTestIdAsync('capture-menu.restart');

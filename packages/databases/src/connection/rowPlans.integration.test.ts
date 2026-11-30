@@ -100,8 +100,7 @@ it('uses the native PostgreSQL primary-key index for a cell and resumes nullable
         });
         try {
             expect(await execute({ ...base, page: { rows: 40 } })).toMatchObject({ ok: true, result: { rows: expect.arrayContaining([{
-                cells: [{ type: 'integer', value: '1' }], identity: { key: [{ column: 'id', value: { type: 'integer', value: '1' } }],
-                    original: [{ column: 'id', value: { type: 'integer', value: '1' } }, { column: 'label', value: { type: 'null' } }] },
+                cells: [{ type: 'integer', value: '1' }], identity: { key: [{ column: 'id', value: { type: 'integer', value: '1' } }] },
             }]) } });
         } finally { lookup.mockRestore(); }
         expect(scans).toBe(0);

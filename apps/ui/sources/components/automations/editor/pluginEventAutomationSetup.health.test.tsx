@@ -1384,7 +1384,7 @@ it.each(['configured', 'refused'] as const)('settles native Add check while its 
 
 // The alternate Machine can finish its first origin read after the native form opens.
 // R17-D3 (refusedInDraft): the open form keeps its draft until the write settles, and a refused write comes back to it.
-it.each(['submitted', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite'] as const)('Add check writes once on Save and nothing on Cancel (%s)', async (outcome) => {
+it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite'] as const)('Add check writes once on Save and nothing on Cancel (%s)', async (outcome) => {
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const { AddCheckSetup } = await import('@/components/projects/deployments/AddCheckSetup');
     const { Modal } = await import('@/modal');
@@ -1427,6 +1427,9 @@ it.each(['submitted', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelle
             if (watcherOwnershipChanged && path === '/v3/automations' && init?.method === 'POST') {
                 refusedByHome++;
                 return Response.json({ error: 'event_watcher_not_owned' }, { status: 400 });
+            }
+            if (outcome === 'invalidDefinition' && path === '/v3/automations' && init?.method === 'POST') {
+                return Response.json({ error: 'invalid_input' }, { status: 400 });
             }
             if (watcherRefreshedDuringWrite && refusedByHome === 0 && path === '/v3/automations' && init?.method === 'POST') {
                 refusedByHome++;
@@ -1891,6 +1894,15 @@ it.each(['submitted', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelle
             await act(async () => {
                 formReply = settle(outcome === 'cancelled' ? { kind: 'cancelled' } : { kind: 'completed', input: setupInput });
             });
+        }
+        if (outcome === 'invalidDefinition') {
+            const { describeWorkflowOperationProblem } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+            await expect(formReply).resolves.toMatchObject({
+                code: 'invalid_input', message: describeWorkflowOperationProblem('invalid_input').message,
+            });
+            expect(workflows.rows.size).toBe(0);
+            expect(onClose).not.toHaveBeenCalled();
+            return;
         }
         if (outcome === 'replyLostAndCompensated') {
             // Nothing was saved: the open form takes the typed failure back for another Save.

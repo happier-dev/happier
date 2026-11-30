@@ -501,6 +501,14 @@ describe('Automation versioned API schemas', () => {
     expect(Api.AutomationDefinitionListRequestSchema.safeParse({ scope: 'account_inline', workflowDefinitionIds: ['builtin:keep-going'] }).success).toBe(false);
   });
 
+  it('allows exact automationIds selection for summary and detail queries without combining unrelated filters', () => {
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ automationIds: ['automation-1'] }).success).toBe(true);
+    expect(Api.AutomationDefinitionDetailsRequestSchema.safeParse({ automationIds: ['automation-1'], details: true }).success).toBe(true);
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ automationIds: ['automation-1'], details: true }).success).toBe(false);
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ automationIds: ['automation-1'], scope: 'account_inline' }).success).toBe(false);
+    expect(Api.AutomationDefinitionDetailsRequestSchema.safeParse({ automationIds: ['automation-1'], workflowDefinitionId: 'builtin:keep-going', details: true }).success).toBe(false);
+  });
+
   it('projects plural trigger identity while keeping private definitions detail-only', () => {
     const detail = {
       ...listDefinition,

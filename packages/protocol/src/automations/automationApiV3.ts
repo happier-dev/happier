@@ -530,8 +530,8 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
   legacySessionLifecycleSelections: z.optional(z.literal(true)),
   healthCheckSources: z.optional(AutomationHealthCheckSourcesSelectionSchema),
 }).check(z.superRefine((value, context) => {
-  if (value.automationIds !== undefined && Object.keys(value).some(key => !['automationIds', 'limit', 'cursor'].includes(key))) {
-    context.addIssue({ code: 'custom', path: ['automationIds'], message: 'Automation ID selection requires a summary page' });
+  if (value.automationIds !== undefined && Object.keys(value).some(key => !['automationIds', 'limit', 'cursor', 'details'].includes(key))) {
+    context.addIssue({ code: 'custom', path: ['automationIds'], message: 'Automation ID selection cannot be combined with another definition selection' });
   }
   if (value.actionId === undefined && value.phase !== undefined) {
     context.addIssue({ code: 'custom', path: ['actionId'], message: 'Phase selection requires an Action' });

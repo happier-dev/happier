@@ -271,7 +271,7 @@ export function LocalServiceCaptureView(
         ? 'off'
         : failed && data === null
           ? 'unavailable'
-          : data && data.items.length === 0 && !state.reading
+          : data && data.list !== 'logs' && data.items.length === 0 && !state.reading
             ? 'waiting'
             : data
               ? 'list'

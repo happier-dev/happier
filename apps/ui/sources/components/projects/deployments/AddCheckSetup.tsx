@@ -10,6 +10,7 @@ import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol
 import { PluginEventAutomationEditor } from '@/components/automations/editor/PluginEventAutomationEditor';
 import type { PluginEventAutomationSetupSurfaceRefusal } from '@/components/automations/editor/presentPluginEventAutomationSetupSurface';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { describeWorkflowOperationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readAddCheckRefusalRemedyTarget } from './addCheckRefusalRemedy';
 import { buildServiceCheckHref } from './deploymentNavigation';
@@ -59,7 +60,9 @@ function presentAddCheckWriteFailure(failure: PluginUiActionFailureV1) {
     ? t('projects.deployments.monitoring.addCheckCollectorOwnership')
     : failure.errorCode === AUTOMATION_EVENT_WATCHER_NOT_CURRENT
       ? t('workflows.problem.targetUnavailable')
-      : presentation.reason;
+      : failure.errorCode === 'invalid_input' || failure.errorCode === 'content_unavailable'
+        ? describeWorkflowOperationProblem(failure.errorCode).message
+        : presentation.reason;
   return { unconfirmed, presentation, reason };
 }
 

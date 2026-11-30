@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { DatabaseCaptureEndpointV1, DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
-import { CaptureEndpoints, CaptureLogs, CaptureQueries, CaptureTraces } from '@happier-dev/plugin-ui/components';
+import { CaptureEndpoints, CaptureLogs, CaptureQueries, CaptureTraces, requestLabelOf } from '@happier-dev/plugin-ui/components';
 
 import { PluginUiProvider } from '../PluginUiProvider.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
@@ -26,6 +26,14 @@ describe('the public capture renderers', () => {
     } finally {
       view.unmount();
     }
+  });
+
+  it.each([
+    ['select ? : : integer as id , count ( * )', 'select ?::integer as id, count(*)'],
+    ['select ? : : integer where id in ( ? : : integer , ? : : integer )', 'select ?::integer where id in (?::integer, ?::integer)'],
+  ])('formats the retained database span shape in waterfall labels', (shape, label) => {
+    expect(requestLabelOf({ id: 'database-span', worktree: 'worktree', kind: 'query', source: 'otlp', at: 0, shape }))
+      .toBe(label);
   });
 
   it('renders selected endpoint and trace evidence and reads a truncated log body on demand', async () => {
