@@ -5,10 +5,12 @@ import { readCurrentAppShellPluginUiProjection, subscribeCommittedAppShellPlugin
 import { listPluginWidgetMetricActions } from '@/sync/domains/plugins/ui/widgetMetrics';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
-import { useActiveServerAccountScope, useProfile } from '@/sync/store/hooks';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { useActiveServerAccountScope, useMachineListForServer, useProfile } from '@/sync/store/hooks';
 
 import type { HomeWidgetSubject } from './homeWidgetData';
-import { readHomeWidgetMetricSnapshot, type HomeWidgetMetricPin, type HomeWidgetReadAction } from './homeWidgetMetricData';
+import { projectHomeWidgetDatabaseProjectReads, readHomeWidgetMetricSnapshot, type HomeWidgetMetricPin,
+    type HomeWidgetReadAction } from './homeWidgetMetricData';
 import { readHomeWidgetMetricInventory } from './homeWidgetMetricSources';
 
 const emptyPins: readonly HomeWidgetMetricPin[] = [];
@@ -37,8 +39,14 @@ export function useHomeWidgetMetricSubjects(lifetime: ServerAccountScopeLifetime
         ? readCurrentAppShellPluginUiProjection({ scope: lifetime.scope, declarationsOnly: true })?.actionsById ?? emptyActions
         : emptyActions, [lifetime]);
     const actionsById = React.useSyncExternalStore(subscribeCommittedAppShellPluginUiProjection, readActions, readActions);
-    const inventory = React.useMemo(() => lifetime ? { lifetime, privacy, accounts,
-        actions: listPluginWidgetMetricActions(actionsById) } : null, [lifetime, privacy, accounts, actionsById]);
+    const projectRows = useProjectAccountRows(rows => rows?.status === 'ready' && areServerAccountScopesEqual(rows.scope, lifetime?.scope)
+        ? rows.workspaceRefs : null, lifetime !== null);
+    const machines = useMachineListForServer(lifetime?.scope.serverId ?? '', lifetime !== null && projectRows !== null);
+    const workbenchProjects = React.useMemo(() => lifetime && projectRows && machines ? projectHomeWidgetDatabaseProjectReads(
+        lifetime.scope, projectRows, new Map(machines.flatMap(machine => machine.installationId
+            ? [[machine.id, machine.installationId] as const] : []))) : [], [lifetime, projectRows, machines]);
+    const inventory = React.useMemo(() => lifetime ? { lifetime, privacy, accounts, workbenchProjects,
+        actions: listPluginWidgetMetricActions(actionsById) } : null, [lifetime, privacy, accounts, actionsById, workbenchProjects]);
     const [catalog, setCatalog] = React.useState<Readonly<{
         inventory: typeof inventory; pins: readonly HomeWidgetMetricPin[];
     }> | null>(null);

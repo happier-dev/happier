@@ -9,7 +9,8 @@ import { createDeploymentReadTransport, readDeploymentDatabaseTargets } from '@/
 import { connectedAccountPurposeServiceTargets } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
-import { projectHomeWidgetMetricPin, type HomeWidgetMetricAction, type HomeWidgetMetricPin, type HomeWidgetReadAction } from './homeWidgetMetricData';
+import { projectHomeWidgetMetricPin, type HomeWidgetMetricAction, type HomeWidgetMetricPin, type HomeWidgetReadAction,
+    type WorkbenchProjectRead } from './homeWidgetMetricData';
 import type { HomeWidgetSubject } from './homeWidgetData';
 
 const telemetry = parseQualifiedPluginActionId(TELEMETRY_METRICS_READ_ACTION_ID_V1)!;
@@ -21,6 +22,7 @@ type Inventory = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     actions: readonly HomeWidgetMetricAction[];
     accounts: readonly QualifiedConnectedAccountProfileV4[];
+    workbenchProjects: readonly WorkbenchProjectRead[];
     privacy: HomeWidgetSubject['privacy'];
     invoke: HomeWidgetReadAction;
     signal: AbortSignal;
@@ -34,7 +36,7 @@ function findAction(actions: Inventory['actions'], identity: { pluginId: string;
 type Environment = Awaited<ReturnType<ReturnType<typeof createDeploymentReadTransport>['readEnvironmentNames']>>;
 type EnvironmentRow = Extract<Environment, { ok: true }>['value']['items'][number];
 
-async function readEnvironmentMetrics(input: Inventory): Promise<HomeWidgetMetricPin[]> {
+async function readTelemetryAndWorkbenchMetrics(input: Inventory): Promise<HomeWidgetMetricPin[]> {
     const { lifetime, privacy, signal, invoke, now } = input;
     const scope = lifetime.scope;
     const telemetryAction = findAction(input.actions, telemetry);
@@ -50,7 +52,15 @@ async function readEnvironmentMetrics(input: Inventory): Promise<HomeWidgetMetri
         environments.push(...page.value.items);
         cursor = page.value.nextCursor ?? undefined;
     } while (cursor !== undefined);
-    const pins = await Promise.allSettled(environments.flatMap(environment => {
+    const readDatabases = async ({ machineId, input: targetInput }: WorkbenchProjectRead) => {
+        if (!databaseAction) return [];
+        const page = await readDeploymentDatabaseTargets(lifetime, machineId, targetInput, signal);
+        return page.targets.map(({ target, label, placement }) => projectHomeWidgetMetricPin({
+            scope, action: databaseAction, privacy, key: [target], title: label, source: 'Database',
+            machineId: placement.machineId, readInput: () => ({ target, request: { kind: 'stats.read', group: 'size' } }),
+        }));
+    };
+    const deploymentReads = environments.flatMap(environment => {
         const pending: Promise<HomeWidgetMetricPin[]>[] = [];
         if (telemetryAction && environment.telemetryMachineId) {
             const machineId = environment.telemetryMachineId;
@@ -68,16 +78,14 @@ async function readEnvironmentMetrics(input: Inventory): Promise<HomeWidgetMetri
                 }));
         }
         if (databaseAction && environment.controllerMachineId) {
-            pending.push(readDeploymentDatabaseTargets(lifetime, environment.controllerMachineId, {
+            pending.push(readDatabases({ machineId: environment.controllerMachineId, input: {
                 scope: { kind: 'environment', environment: { serverId: environment.serverId,
                     projectSourceId: environment.projectSourceId, environmentId: environment.id } },
-            }, signal).then(page => page.targets.map(({ target, label, placement }) => projectHomeWidgetMetricPin({
-                scope, action: databaseAction, privacy, key: [target], title: label, source: 'Database',
-                machineId: placement.machineId, readInput: () => ({ target, request: { kind: 'stats.read', group: 'size' } }),
-            }))));
+            } }));
         }
         return pending;
-    }));
+    });
+    const pins = await Promise.allSettled([...deploymentReads, ...input.workbenchProjects.map(readDatabases)]);
     return pins.flatMap(result => result.status === 'fulfilled' ? result.value : []);
 }
 
@@ -144,7 +152,7 @@ async function readPosthogMetrics({ lifetime, privacy, accounts, actions, invoke
 }
 
 export async function readHomeWidgetMetricInventory(input: Inventory): Promise<readonly HomeWidgetMetricPin[]> {
-    const results = await Promise.allSettled([readEnvironmentMetrics(input), readPosthogMetrics(input)]);
+    const results = await Promise.allSettled([readTelemetryAndWorkbenchMetrics(input), readPosthogMetrics(input)]);
     return [...new Map(results.flatMap(result => result.status === 'fulfilled' ? result.value : [])
         .map(pin => [pin.subject.id, pin])).values()];
 }
