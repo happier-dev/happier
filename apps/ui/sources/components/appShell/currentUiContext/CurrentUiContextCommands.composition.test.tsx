@@ -851,12 +851,13 @@ describe('mounted current-context descendant commands', () => {
         expect(reader!.readCurrentUiContext()!.commands).toEqual([]);
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, { surface: 'agent' })).toMatchObject({ ok: false });
         await act(async () => { Modal.hide(foregroundId); });
+        router.navigate.mockClear();
         await act(async () => { expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, { surface: 'agent' })).toMatchObject({ ok: true }); });
-        expect(router.navigate).toHaveBeenLastCalledWith('/plugins/bots');
+        expect(router.navigate.mock.calls.map(([href]) => href)).toEqual(['/plugins/bots']);
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, { surface: 'agent' })).toMatchObject({ ok: false });
         await act(async () => { show!(); });
         await screen.pressByTestIdAsync('phone-from-template');
-        expect(router.navigate).toHaveBeenLastCalledWith('/plugins/bots');
+        expect(router.navigate.mock.calls.map(([href]) => href)).toEqual(['/plugins/bots', '/plugins/bots']);
         await act(async () => { Modal.hideAll(); });
         expect(reader!.readCurrentUiContext()!.commands.map(candidate => candidate.title)).toContain('background details');
     });
