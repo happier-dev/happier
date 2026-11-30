@@ -11,6 +11,7 @@ import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnec
 import { TriageGetInputV1Schema, TriageGetResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -40,7 +41,8 @@ import { createCliActionExecutorHarness } from './createCliActionExecutorHarness
 import { executeAccountPluginAction } from './executeAccountPluginAction';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -152,7 +154,7 @@ it('preserves the admitted request identity on a real public Account provider re
   }
 });
 
-it.each(['ui', 'rpc', 'review', 'agent-review', 'foreign-account', 'changed-home'] as const)(
+it.each(['ui', 'rpc', 'review', 'agent-review', 'guest-ask', 'agent-guest-ask', 'foreign-account', 'changed-home'] as const)(
   'captures Files through the source-owned Account Action from the Machine SCM %s ingress', async ingress => {
   const home = await mkdtemp(join(tmpdir(), 'scm-account-source-'));
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
@@ -165,17 +167,34 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'foreign-account', 'changed-home
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
   const app = fastify();
   const reviewed = ingress !== 'ui' && ingress !== 'rpc';
+  const asks = ingress === 'guest-ask' || ingress === 'agent-guest-ask';
+  const agent = ingress === 'agent-review' || ingress === 'agent-guest-ask';
   const hostAccountId = reviewed ? 'installed-account' : accountId;
   const hostToken = reviewed ? `e30.${Buffer.from(JSON.stringify({ sub: hostAccountId })).toString('base64url')}.signature` : token;
   const credentialReads: string[] = [];
-  app.addHook('preHandler', async request => {
-    if (request.url.startsWith('/v4/connect/qualified/')) {
-      credentialReads.push(request.headers.authorization === `Bearer ${token}` ? 'requester' : 'other');
-    }
-  });
+  let approvalBearer: string | undefined;
+  let approvalId: string | undefined;
   let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
   let restore: (() => void) | undefined;
   try {
+    app.addHook('preHandler', async (request, reply) => {
+      if (request.url.startsWith('/v4/connect/qualified/')) {
+        credentialReads.push(request.headers.authorization === `Bearer ${token}` ? 'requester' : 'other');
+      }
+      if (asks && request.url.startsWith('/v1/artifacts')) {
+        if (request.method === 'POST' && request.url === '/v1/artifacts' && !approvalId) {
+          approvalId = (request.body as { id?: string }).id;
+          approvalBearer = request.headers.authorization;
+        }
+        if (approvalId && request.headers.authorization !== approvalBearer) {
+          if (request.url === '/v1/artifacts/read') return reply.send(artifactReadResponse(request.body,
+            id => id === approvalId ? null : artifacts.read(id) ?? null).data);
+          if (request.url.startsWith(`/v1/artifacts/${approvalId}`)) {
+            return reply.code(404).send({ error: 'artifact_not_found' });
+          }
+        }
+      }
+    });
     env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_SERVER_URL: serverHttpBaseUrl });
     reloadConfiguration();
     await updateMachineRegistration(registration => ({
@@ -183,8 +202,11 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'foreign-account', 'changed-home
       machineId,
     }), serverId);
     registerAccountHomeHttp(app, { accountId, serverId,
+      ...(asks ? { settings: { actionsSettingsV1: { v: 1, actions: {
+        [ACTION_INVOKE_ACTION_ID_V1]: { approvalRequiredSurfaces: ['ui', 'agent'] },
+      } } } } : {}),
       qualifiedCredential: { read: () => credential, write: next => { credential = next; } } });
-    await registerAuthoredAccountActionRelease(app, accountId, { primary: {
+    const { artifacts } = await registerAuthoredAccountActionRelease(app, accountId, { primary: {
       manifest: PLUGIN_MANIFEST, projectRoot: resolve(import.meta.dirname, '../../../../../packages/plugins/scm-github'),
       entryPath: resolve(import.meta.dirname, '../../../../../packages/plugins/scm-github/src/accountRuntime.ts'),
       artifactId: 'github-account-runtime', activateExport: 'activate', manifestExport: null,
@@ -248,7 +270,7 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'foreign-account', 'changed-home
     const machineAdmission = { actorAccountId: accountId, custodianAccountId: accountId, machineId,
       installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
     const installationKey = tweetnacl.sign.keyPair();
-    const cli = createCliActionExecutor({ token: hostToken, credentials: { ...credentials, token: hostToken },
+    const host = { token: hostToken, credentials: { ...credentials, token: hostToken },
       happyHomeDir: home, sessionId: reviewed ? sessionId : '', mode: 'plain', ctx: null,
       ...(reviewed ? { getCurrentSessionMetadata: () => ({ machineId, path: fixture.rootPath }) } : {}),
       serverId, serverIdentityId: serverId, serverHttpBaseUrl, runtimeActionMachineId: machineId, accountPluginActions: true,
@@ -266,7 +288,8 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'foreign-account', 'changed-home
           ...(reviewed ? { authorization: { kind: 'session.write' as const, sessionId } } : {}),
           verifyMachineAdmissionCurrent: async () => true });
       } },
-    });
+    } satisfies Parameters<typeof createCliActionExecutor>[0];
+    const cli = createCliActionExecutor(host);
     const input = { cwd: fixture.rootPath, source };
     const target = { kind: 'machine' as const, machineId, project: { machineId, directory: fixture.rootPath } };
     registerScmHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, fixture.rootPath,
@@ -279,6 +302,9 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'foreign-account', 'changed-home
       // boundary. Dispatch and the source comparison use the production owners.
       const reviewAction = { pluginId: 'happier.triage', localId: 'sessions/start-pull-request-review-v1' };
       const requestId = 'admitted-review-start';
+      const sessionCaller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+      const sessionActionOrigin = { v: 1 as const, caller: sessionCaller, sourceTurnId: 'review-turn',
+        callerPermissionMode: null, requestId };
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
         v: 1, token: requestId, binding: {
           accountId: ingress === 'foreign-account' ? 'different-person' : accountId,
@@ -286,6 +312,8 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'foreign-account', 'changed-home
           machineId, installationId: 'source-installation', admittedMachineRole: 'manage',
           authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
           actionId: 'action.invoke', requestId, requestEnvelopeDigest: 'a'.repeat(43), target,
+          ...(asks && agent ? { sessionActionOrigin,
+            sessionActionSource: { machineId, installationId: machineAdmission.installationId } } : {}),
         },
       });
       const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
@@ -295,23 +323,70 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'foreign-account', 'changed-home
         [requesterActionContext]: { authorization, credentials, serverHttpBaseUrl, savedSecretOperationContext },
       } });
       const parent = { actionId: 'action.invoke', input: { action: reviewAction, input: {} } };
-      const actionCaller = ingress === 'agent-review'
-        ? { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 }
+      const actionCaller = agent
+        ? sessionCaller
         : { kind: 'plugin' as const, pluginId: reviewAction.pluginId, contributionLocalId: reviewAction.localId };
+      const context = {
+        surface: 'plugin' as const, authority: 'account_automation' as const, actionRequestId: requestId,
+        serverId, serverIdentityId: serverId,
+        runtimeAccountId: authorization.binding.accountId, externalActionTarget: target,
+        actionCaller,
+        defaultSessionId: sessionId,
+        machineAdmission: { ...machineAdmission, custodianAccountId: hostAccountId },
+        verifyMachineAdmissionCurrent: async () => true,
+        externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({ authorization, isCurrent: async () => true }),
+        signExternalActionApprovalInput: (({ authorization: signed, ...request }) => signExternalActionApprovalInputV1({
+          ...request, authorizationToken: signed.token, privateKey: installationKey.secretKey,
+        })) satisfies NonNullable<import('@happier-dev/protocol/actions/actionExecutor').ActionExecutorContext['signExternalActionApprovalInput']>,
+      };
+      if (asks) {
+        const harness = createCliActionExecutorHarness(host);
+        const result = await executeAccountPluginAction({ host, deps: harness.deps, resolveContext: harness.resolveContext,
+          actionId: ACTION_INVOKE_ACTION_ID_V1, input: source.locator.sourceAction,
+          context: { ...context, surface: agent ? 'agent' : 'ui',
+            actionCaller: agent ? sessionCaller : { kind: 'host' },
+            ...(agent ? { callerPermissionMode: null,
+              sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: sessionActionOrigin.sourceTurnId, via: 'action' } } : {}),
+          },
+        });
+        expect(approvalBearer === `Bearer ${token}` ? 'requester' : approvalBearer ? 'custodian' : 'missing',
+          JSON.stringify(result)).toBe('requester');
+        expect(paths).toEqual([]);
+        if (!approvalId) throw new Error('Expected the requester approval');
+        const approval = { artifactId: approvalId };
+        const decision = { ...approval, decision: 'approve' as const };
+        const person = { surface: 'ui' as const, authority: 'present_user' as const, serverId, serverIdentityId: serverId };
+        const unrelatedToken = `e30.${Buffer.from(JSON.stringify({ sub: 'unrelated-account' })).toString('base64url')}.signature`;
+        const unrelated = createCliActionExecutor({ ...host, token: unrelatedToken, credentials: { ...credentials, token: unrelatedToken } });
+        for (const other of [cli, unrelated]) {
+          expect(await other.execute('approval.request.get', approval, person)).toMatchObject({ ok: false, errorCode: 'approval_not_found' });
+          expect(await other.execute('approval.request.decide', decision, person)).toMatchObject({ ok: false, errorCode: 'approval_not_found' });
+        }
+        expect(paths).toEqual([]);
+        const guest = createCliActionExecutor({ ...host, token, credentials,
+          // The fixture supplies the Home's re-admission of the original root.
+          // The installing Machine's proof over the stored Action remains real.
+          prepareApprovalExecutionAuthorization: async ({ authorization: original }) =>
+            original.token === authorization.token ? { authorization: context.externalActionExecutionAuthorization,
+              signExternalActionApprovalInput: context.signExternalActionApprovalInput } : null,
+          isApprovalExecutionOriginCurrent: async ({ origin, request }) => origin.accountId === accountId
+            && origin.target !== undefined && verifyExternalActionApprovalInputV1({
+              authorizationToken: authorization.token, actionId: request.actionId, input: request.actionArgs,
+              target: origin.target, publicKey: installationKey.publicKey, signature: origin.externalActionInputSignature ?? '',
+            }),
+        });
+        expect(await guest.execute('approval.request.get', approval, person)).toMatchObject({ ok: true, result: { request: {
+          status: 'open', executionOriginV1: { accountId, caller: agent ? sessionCaller : { kind: 'host' } },
+        } } });
+        const settled = await guest.execute('approval.request.decide', decision, person);
+        expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        await guest.execute('approval.request.decide', decision, person);
+        expect(paths.filter(path => path.endsWith('/files'))).toHaveLength(1);
+        return;
+      }
       const result = await invokeHostReviewedChildV1({
         parent,
-        context: { surface: 'plugin', authority: 'account_automation', actionRequestId: requestId,
-          serverId, serverIdentityId: serverId,
-          runtimeAccountId: authorization.binding.accountId, externalActionTarget: target,
-          actionCaller,
-          defaultSessionId: sessionId,
-          machineAdmission: { ...machineAdmission, custodianAccountId: hostAccountId },
-          verifyMachineAdmissionCurrent: async () => true,
-          externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({ authorization, isCurrent: async () => true }),
-          signExternalActionApprovalInput: ({ authorization: signed, ...request }) => signExternalActionApprovalInputV1({
-            ...request, authorizationToken: signed.token, privateKey: installationKey.secretKey,
-          }),
-        },
+        context,
         child: { role: 'actions.execute', action: 'scm.diffSummary.capture', input: { ...input, sessionId } },
         admittedReview: { role: 'actions.execute', action: 'scm.diffSummary.capture', surface: 'plugin' },
         execute: (childInput, context, actionId) => cli.execute(actionId, childInput, context),

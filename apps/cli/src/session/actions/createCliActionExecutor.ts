@@ -233,9 +233,20 @@ export function createCliActionHost(params: CliActionExecutorParams):
   const personalSavedSecretActionExecute = params.personalSavedSecretActionExecute ?? (params.credentials && accountServerActionPorts.homeDomainAction
     ? createCliPersonalSavedSecretActionExecute({ credentials: params.credentials, home: accountServerActionPorts.homeDomainAction,
       operationContext: params.savedSecretOperationContext, serverHttpBaseUrl: params.serverHttpBaseUrl, isCredentialCurrent: params.isCredentialCurrent }) : undefined);
-  const invokeContributedAction: ActionExecutorDeps['invokeContributedAction'] = params.invokeContributedAction
+  const invokeHostContributedAction: ActionExecutorDeps['invokeContributedAction'] = params.invokeContributedAction
     ?? (params.pluginActionExecutionOwner === 'current_process' ? undefined
       : async (request) => pluginExecutor.invokeContributedAction(request));
+  const invokeContributedAction: ActionExecutorDeps['invokeContributedAction'] = params.accountPluginActions
+    ? async request => {
+        if (request.context.approvedActionReplay && request.context.externalActionExecutionAuthorization) {
+          const { replayAccountPluginAction, readRoutedAccountPluginActionResult } = await import('./executeAccountPluginAction');
+          const replay = readRoutedAccountPluginActionResult(await replayAccountPluginAction(params, request));
+          if (replay) return replay;
+        }
+        return invokeHostContributedAction?.(request)
+          ?? { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
+      }
+    : invokeHostContributedAction;
   const actionSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
     scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
   });
@@ -389,15 +400,12 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ...(params.projectReadinessRead ? { projectReadinessRead: params.projectReadinessRead } : {}),
       routeHostChildAction: async request => {
         if (request.actionId === 'action.invoke') {
-          const { executeAccountPluginAction } = await import('./executeAccountPluginAction');
+          const { executeAccountPluginAction, readRoutedAccountPluginActionResult } = await import('./executeAccountPluginAction');
           const account = await executeAccountPluginAction({ host: params, deps: harness.deps,
             resolveContext: harness.resolveContext,
             actionId: request.actionId, input: request.input, context: request.context });
-          if (account.matched) return account.result;
-          // Only a positively declared Machine child reaches its invoker;
-          // unavailable Account custody or Client placement cannot borrow it.
-          if (account.accountSelectionUnavailable && account.executionPlacement !== 'machine') return { ok: false,
-            errorCode: 'plugin_action_execution_placement_unavailable', error: 'plugin_action_execution_placement_unavailable' };
+          const result = readRoutedAccountPluginActionResult(account);
+          if (result) return result;
         }
         return await params.routeHostChildAction?.(request) ?? null;
       },

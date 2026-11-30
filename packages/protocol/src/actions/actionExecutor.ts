@@ -1045,7 +1045,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       proposedRequest = admitted;
     }
     args.onEffectDispatch?.();
-    const created = await deps.approvalsCreate({ request: proposedRequest, serverId: normalizeId(ctx.serverId) || null });
+    const created = await deps.approvalsCreate({ request: proposedRequest, serverId: normalizeId(ctx.serverId) || null, context: ctx });
     const request = created.request ?? proposedRequest;
     if (request.v !== 2 || isHistoricalPublishApprovalRequestV2(request)) {
       return { ok: false, errorCode: 'approval_request_conflict', error: 'approval_request_conflict' };
@@ -8194,7 +8194,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           summary,
           preview: preparedApproval.preview,
         };
-        const res = await deps.approvalsCreate({ request, serverId: normalizeId(ctx.serverId) || null });
+        const res = await deps.approvalsCreate({ request, serverId: normalizeId(ctx.serverId) || null, context: ctx });
         return completeActionResult({ artifactId: res.artifactId });
       }
 

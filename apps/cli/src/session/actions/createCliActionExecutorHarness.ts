@@ -36,7 +36,7 @@ import { carriesNativeConfirmation } from '@/daemon/actionOperations/nativeConfi
 import type { ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
-import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCliActionBoundSessionId } from './resolveCliActionCallerSession';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
 import { readSessionOwnerLocality } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -338,10 +338,25 @@ export function createCliActionExecutorHarness(
   }
   const originalApprovalsUpdate = rawDeps.approvalsUpdate;
   const originalApprovalsCreate = rawDeps.approvalsCreate;
-  const signedApprovalStoreForRequest = (request: ApprovalCreateArgs['request'] | ApprovalUpdateArgs['request']) => {
+  const signedApprovalStoreForRequest = (request: ApprovalCreateArgs['request'] | ApprovalUpdateArgs['request'],
+    context?: ActionExecutorContext) => {
     const origin = request.v === 2 && !isHistoricalPublishApprovalRequestV2(request) ? request.executionOriginV1 : null;
     const authorization = origin?.externalActionExecutionAuthorization;
     const binding = authorization?.binding;
+    if (binding && 'authentication' in binding) {
+      const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
+      if (!requester) return null;
+      const mode = binding.accountEncryptionMode;
+      const store = createCliApprovalsArtifactStore({
+        credentials: requester.credentials, serverId: params.serverId,
+        serverHttpBaseUrl: requester.serverHttpBaseUrl, operationContext: requester.savedSecretOperationContext,
+        ...(mode ? { getAccountEncryptionMode: async () => mode } : {}),
+      });
+      return {
+        ...store,
+        approvalsCreate: (args: ApprovalCreateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsCreate(args)),
+      };
+    }
     const patBinding = binding && 'credentialId' in binding ? binding : null;
     if (patBinding && (!params.credentials || patBinding.accountId !== readAccountIdFromToken(params.credentials.token))) {
       throw Object.assign(new Error('credential_scope_denied'), { code: 'credential_scope_denied' });
@@ -372,7 +387,7 @@ export function createCliActionExecutorHarness(
   };
   if (originalApprovalsCreate) {
     rawDeps.approvalsCreate = async (args: ApprovalCreateArgs) => {
-      const signedApprovalStore = signedApprovalStoreForRequest(args.request);
+      const signedApprovalStore = signedApprovalStoreForRequest(args.request, args.context);
       const result = await liveOrigin.publish(args, () => signedApprovalStore
         ? signedApprovalStore.approvalsCreate(args) : originalApprovalsCreate(args));
       coordinator.notifyApprovalUpdated({ artifactId: result.artifactId, request: result.request ?? args.request });

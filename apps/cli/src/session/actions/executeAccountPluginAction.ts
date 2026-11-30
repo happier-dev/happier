@@ -53,10 +53,43 @@ type AccountPluginActionRequest = AccountPluginActionRuntimeRequest & Readonly<{
   deps: ActionExecutorDeps;
   resolveContext?: ReturnType<typeof createCliActionExecutorHarness>['resolveContext'];
 }>;
+type AccountActionInvoker = NonNullable<ActionExecutorDeps['invokeContributedAction']>;
+type AccountActionInvokerOptions = NonNullable<Parameters<typeof createCommittedContributedActionInvoker>[0]>;
 
 export function executeAccountPluginAction(params: AccountPluginActionRequest): Promise<CurrentProcessPluginActionExecutionAttempt> {
   return withAccountPluginActionRuntime(params,
     (runtime, credentials, requesterOperation) => executeInAccountRuntime(params, runtime, credentials, requesterOperation));
+}
+
+/** The executor already admitted and claimed the replay. Reopen its Account handler. */
+export function replayAccountPluginAction(host: AccountPluginActionRuntimeRequest['host'],
+  invocation: Parameters<AccountActionInvoker>[0]): Promise<CurrentProcessPluginActionExecutionAttempt> {
+  const { action, input, context } = invocation;
+  if (!readRequesterAccountActionContext(context.externalActionExecutionAuthorization)) return Promise.resolve({ matched: false });
+  return withAccountPluginActionRuntime({ host, actionId: ACTION_INVOKE_ACTION_ID_V1, input: { action, input }, context },
+    async (runtime, credentials) => ({
+      matched: true, result: await createAccountActionInvoker(runtime, {
+        requestCurrentIntent: createCredentialedTargetActionCurrentIntent(credentials, { onApprovalRequested: host.onApprovalRequested }),
+      })(invocation),
+    }));
+}
+
+/** Machine placement must be positively declared before a routed Account call falls through. */
+export function readRoutedAccountPluginActionResult(attempt: CurrentProcessPluginActionExecutionAttempt) {
+  if (attempt.matched) return attempt.result;
+  if (!attempt.accountSelectionUnavailable || attempt.executionPlacement === 'machine') return null;
+  return { ok: false as const, errorCode: 'plugin_action_execution_placement_unavailable', error: 'plugin_action_execution_placement_unavailable' };
+}
+
+function createAccountActionInvoker({ registry, purposeRuntime }: AccountExecutionRuntime,
+  options: Pick<AccountActionInvokerOptions, 'inheritedInvocation' | 'requestCurrentIntent'>): AccountActionInvoker {
+  return createCommittedContributedActionInvoker({
+    ...options,
+    acquireRuntimeRegistryLease: async () => ({ registry, source: 'ephemeral', durableRevision: -1, release: async () => {} }),
+    ...(purposeRuntime ? { managedProviderOperationAuthority: createManagedProviderOperationAuthority({
+      purposeBindingOwner: purposeRuntime.purposes,
+    }) } : {}),
+  });
 }
 
 /** Private declaration read for trigger admission. The public Action spec omits the subject schema. */
@@ -351,12 +384,8 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
     ...createRegistryInputTypeDeps(registry),
     listContributedActionDefinitions: list,
     readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
-    invokeContributedAction: createCommittedContributedActionInvoker({
+    invokeContributedAction: createAccountActionInvoker({ registry, purposeRuntime }, {
       ...(params.inheritedInvocation ? { inheritedInvocation: params.inheritedInvocation } : {}),
-      acquireRuntimeRegistryLease: async () => lease,
-      ...(purposeRuntime ? { managedProviderOperationAuthority: createManagedProviderOperationAuthority({
-        purposeBindingOwner: purposeRuntime.purposes,
-      }) } : {}),
       requestCurrentIntent: workflowInvocation && approvalHold && approvalHold.actionRequestId === origin?.actionRequestId
         ? request => requestCurrentIntent({ ...request, onLiveApprovalRequested: async artifactId => {
           await approvalHold.onRequested(artifactId);

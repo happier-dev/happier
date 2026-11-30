@@ -3143,7 +3143,10 @@ export type ActionExecutorDeps = Readonly<{
     /** Open caller-originated or result-publication requests for one exact Workflow Run. */
     workflowRunId?: string | null;
   }>) => Promise<ApprovalQueueListResultV1>;
-  approvalsCreate?: (args: Readonly<{ request: CurrentApprovalRequest; serverId?: string | null }>) => Promise<{ artifactId: string; request?: ApprovalRequest }>;
+  approvalsCreate?: (args: Readonly<{ request: CurrentApprovalRequest; serverId?: string | null;
+    /** Host-only custody for the Artifact write; excluded from the persisted request. */
+    context?: ActionExecutorContext;
+  }>) => Promise<{ artifactId: string; request?: ApprovalRequest }>;
   approvalsGet?: (args: Readonly<{ artifactId: string; serverId?: string | null }>) => Promise<ParsedApprovalArtifactBodyV1['request'] | null>;
   approvalsUpdate?: (args: Readonly<{ artifactId: string; request: ApprovalRequest; serverId?: string | null; context?: ActionExecutorContext;
     /** Lifecycle basis observed by the settling owner, checked before the existing Artifact revision CAS. */
