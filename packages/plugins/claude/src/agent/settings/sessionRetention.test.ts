@@ -51,6 +51,26 @@ describe('Claude persistent session retention', () => {
     }
   });
 
+  it('requires an observed retention period before shortening native logs', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'claude-retention-review-'));
+    try {
+      const path = join(configDir, 'settings.json');
+      const target = { configDir, systemDir: join(configDir, 'system') };
+      const original = '{"model":"sonnet"}';
+      await writeFile(path, original);
+
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 7 })).resolves.toMatchObject({
+        ok: false, code: 'source_invalid', message: 'local_history_retention_review_required',
+      });
+      expect(await readFile(path, 'utf8')).toBe(original);
+      await expect(writeClaudeLocalHistoryRetention({ ...target, days: 7, expectedCurrentDays: 30 })).resolves.toEqual({
+        ok: true, value: { currentDays: 7, never: false },
+      });
+    } finally {
+      await rm(configDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([0, '30'])('refuses malformed user retention %j even when the expected value matches the default', async (value) => {
     const configDir = await mkdtemp(join(tmpdir(), 'claude-retention-invalid-days-'));
     try {

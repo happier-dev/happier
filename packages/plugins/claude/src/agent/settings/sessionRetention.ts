@@ -35,6 +35,7 @@ export async function applyClaudeSessionRetentionSettings(params: Readonly<{
   id: string;
   policy: ClaudeSessionRetentionPolicyV1 | null;
   expectedCurrentDays?: number | null;
+  requireExpectedCurrentDaysWhenShortening?: true;
   signal?: AbortSignal;
 }>): Promise<RetentionTarget> {
   const result = (status: RetentionTarget['status'], currentDays: number | null, reason?: string): RetentionTarget => ({
@@ -55,9 +56,13 @@ export async function applyClaudeSessionRetentionSettings(params: Readonly<{
     }
     const currentDays = readClaudeCleanupPeriodDays(settings.cleanupPeriodDays) ?? null;
     if (settings.cleanupPeriodDays != null && currentDays === null) return result('error', null, 'invalid_settings');
-    if (params.expectedCurrentDays !== undefined
-      && params.expectedCurrentDays !== (currentDays ?? CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS)) {
+    const effectiveDays = currentDays ?? CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS;
+    if (params.expectedCurrentDays !== undefined && params.expectedCurrentDays !== effectiveDays) {
       return result('error', currentDays, 'local_history_retention_changed');
+    }
+    if (params.requireExpectedCurrentDaysWhenShortening && params.expectedCurrentDays === undefined
+      && params.policy?.mode === 'days' && params.policy.days < effectiveDays) {
+      return result('error', currentDays, 'local_history_retention_review_required');
     }
     if (!params.policy) return result('unmanaged', currentDays);
     if (params.policy.mode === 'providerDefault') {
@@ -140,12 +145,14 @@ export async function writeClaudeLocalHistoryRetention(target: LocalHistoryReten
     configDir: target.configDir,
     id: 'local_history',
     expectedCurrentDays: target.expectedCurrentDays,
+    requireExpectedCurrentDaysWhenShortening: true,
     policy: { mode: 'days', days },
     signal: target.signal,
   });
   if (outcome.status === 'applied') return { ok: true, value: retentionValue(outcome.currentDays) };
   switch (outcome.reason) {
     case 'local_history_retention_changed':
+    case 'local_history_retention_review_required':
       return { ok: false, code: 'source_invalid', message: outcome.reason };
     case 'invalid_settings':
       return { ok: false, code: 'source_invalid', message: 'local_history_retention_unreadable' };
