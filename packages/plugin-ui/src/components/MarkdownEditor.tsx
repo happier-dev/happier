@@ -1,7 +1,11 @@
-import type { ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
-import { resolveHappierMarkdownEditorRequest } from '../presentation/content/MarkdownEditor.js';
+import {
+  createHappierMarkdownEditorModeControl,
+  resolveHappierMarkdownEditorRequest,
+  type HappierMarkdownEditorModeControl,
+} from '../presentation/content/MarkdownEditor.js';
 import { TextField } from './Form.js';
 
 export type MarkdownEditorProps = Readonly<{
@@ -19,6 +23,11 @@ export type MarkdownEditorProps = Readonly<{
    * (a task's notes in its detail), unframed, as a Document is written.
    */
   presentation?: 'document' | 'field';
+  /**
+   * Draw the Rich / Raw choice somewhere else (a footer) with `MarkdownEditorModeToggle` holding the same
+   * control, from `useMarkdownEditorModeControl`. Without it the choice sits above the text.
+   */
+  modeControl?: HappierMarkdownEditorModeControl;
   testID?: string;
 }>;
 
@@ -48,4 +57,29 @@ export function MarkdownEditor(props: MarkdownEditorProps): ReactElement {
       {...(props.testID === undefined ? {} : { testID: props.testID })}
     />
   );
+}
+
+/** One control per editor, kept for the editor's lifetime; hand it to both `MarkdownEditor` and `MarkdownEditorModeToggle`. */
+export function useMarkdownEditorModeControl(): HappierMarkdownEditorModeControl {
+  const [control] = useState(createHappierMarkdownEditorModeControl);
+  return control;
+}
+
+export type MarkdownEditorModeToggleProps = Readonly<{
+  /** The control the editor holds (`MarkdownEditor modeControl`). */
+  control: HappierMarkdownEditorModeControl;
+  testID?: string;
+}>;
+
+/**
+ * The editor's Rich / Raw choice, quiet, where its author puts it (beside a form's Cancel and Create). It shows
+ * the editor's own mode and switches it; it draws nothing while the editor offers no choice or outside Happier.
+ */
+export function MarkdownEditorModeToggle(props: MarkdownEditorModeToggleProps): ReactElement | null {
+  const host = useOptionalPluginUiPresentationHost();
+  const hosted = host?.renderMarkdownEditorModeToggle?.({
+    control: props.control,
+    ...(props.testID === undefined ? {} : { testID: props.testID }),
+  });
+  return hosted === undefined || hosted === null ? null : <>{hosted}</>;
 }

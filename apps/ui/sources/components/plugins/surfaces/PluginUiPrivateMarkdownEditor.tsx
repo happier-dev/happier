@@ -53,6 +53,11 @@ export function PluginUiPrivateMarkdownEditor(
           ? {}
           : { placeholder: props.placeholder })}
         presentation={props.presentation === 'document' ? 'canvas' : 'framed'}
+        // A document is written like a page: formatting comes to the selected text, no toolbar above it.
+        formatting={props.presentation === 'document' ? 'selection' : 'toolbar'}
+        {...(props.modeControl === undefined
+          ? {}
+          : { modeControl: props.modeControl })}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
       />
     </View>

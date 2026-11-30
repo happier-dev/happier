@@ -14040,6 +14040,10 @@ settingsSession: {
         horizontalRule: '分隔線',
         openLink: '開啟連結',
         unlink: '移除連結',
+        paragraph: '文字',
+        link: '連結',
+        blockType: '區塊類型',
+        formatting: '格式',
     },
 
     artifacts: {

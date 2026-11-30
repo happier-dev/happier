@@ -17235,6 +17235,10 @@ settingsSession: {
         horizontalRule: 'Trenner',
         openLink: 'Link öffnen',
         unlink: 'Link entfernen',
+        paragraph: 'Text',
+        link: 'Link',
+        blockType: 'Blocktyp',
+        formatting: 'Formatierung',
     },
 
     artifacts: {

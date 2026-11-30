@@ -44,6 +44,8 @@ const PANEL_KEY_REACH: KeyReach = { left: KEY_GAP / 2, right: KEY_GAP / 2, top: 
 const INLINE_KEY_REACH: KeyReach = { left: KEY_GAP / 2, right: KEY_GAP / 2, top: 0, bottom: 0 };
 
 const EditorAccessoryReachContext = React.createContext<KeyReach>(PANEL_KEY_REACH);
+/** An inline row (a field's header toolbar) draws glyph keys; the keyboard panel keeps key tiles. */
+const EditorAccessoryInlineContext = React.createContext(false);
 
 /** Shared editor row chrome; native panels keep the existing keyboard-sticky owner. */
 export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
@@ -65,7 +67,9 @@ export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
     </HorizontalScrollableRow>;
 
     if (isInline) return <View testID={props.testID} accessibilityRole="toolbar" style={stylesheet.inlineRoot}>
-        <EditorAccessoryReachContext.Provider value={INLINE_KEY_REACH}>{content}</EditorAccessoryReachContext.Provider>
+        <EditorAccessoryInlineContext.Provider value={true}>
+            <EditorAccessoryReachContext.Provider value={INLINE_KEY_REACH}>{content}</EditorAccessoryReachContext.Provider>
+        </EditorAccessoryInlineContext.Provider>
     </View>;
 
     // One topology whatever rides above the row: the strip comes and goes while typing, and the row's
@@ -82,6 +86,18 @@ export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
     </View>;
     const provided = <EditorAccessoryReachContext.Provider value={PANEL_KEY_REACH}>{bar}</EditorAccessoryReachContext.Provider>;
     return <KeyboardStickyFooter onLayout={onSeatLayout} style={{ backgroundColor }}>{provided}</KeyboardStickyFooter>;
+}
+
+/**
+ * Keys on a floating surface (the Markdown selection bubble): the inline row's glyph keys, in a row that
+ * sizes to them and never scrolls.
+ */
+export function EditorAccessoryKeyRow(props: Readonly<{ children: React.ReactNode; accessibilityLabel?: string; testID?: string }>) {
+    return <View testID={props.testID} accessibilityRole="toolbar" accessibilityLabel={props.accessibilityLabel} style={stylesheet.keyRow}>
+        <EditorAccessoryInlineContext.Provider value={true}>
+            <EditorAccessoryReachContext.Provider value={INLINE_KEY_REACH}>{props.children}</EditorAccessoryReachContext.Provider>
+        </EditorAccessoryInlineContext.Provider>
+    </View>;
 }
 
 export type EditorAccessoryChipProps = Readonly<{
@@ -107,6 +123,8 @@ export function EditorAccessoryChip(props: EditorAccessoryChipProps) {
     const textForeground = selected ? theme.colors.state.active.textForeground : theme.colors.text.secondary;
     const repeatHandlers = useHeldKeyRepeat(props.repeat === true && !props.disabled, props.onPress);
     const hitReach = React.useContext(EditorAccessoryReachContext);
+    // Inline, an idle key is the glyph alone (no tile); the active one keeps its selection fill and edge.
+    const glyphOnly = React.useContext(EditorAccessoryInlineContext) && !selected;
     return <HappierPressable
         testID={props.testID}
         hitReach={hitReach}
@@ -118,8 +136,8 @@ export function EditorAccessoryChip(props: EditorAccessoryChipProps) {
         onPressIn={repeatHandlers?.onPressIn}
         onPressOut={repeatHandlers?.onPressOut}
         style={({ pressed }) => [stylesheet.chip, props.text !== undefined ? stylesheet.textChip : null, props.disabled ? stylesheet.disabledChip : null, {
-            backgroundColor: paintColor(selected ? theme.colors.state.active.background : theme.colors.surface.base),
-            borderColor: selected ? theme.colors.state.active.border : theme.colors.border.default,
+            backgroundColor: glyphOnly ? 'transparent' : paintColor(selected ? theme.colors.state.active.background : theme.colors.surface.base),
+            borderColor: glyphOnly ? 'transparent' : selected ? theme.colors.state.active.border : theme.colors.border.default,
             opacity: pressed ? motionTokens.press.opacity : 1,
         }]}
     >
@@ -235,6 +253,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     inlineScrollViewport: {
         flex: 1,
         minWidth: 0,
+    },
+    keyRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: KEY_GAP,
     },
     chip: {
         width: EDITOR_ACCESSORY_KEY_SIZE,

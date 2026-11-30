@@ -16724,6 +16724,10 @@ settingsSession: {
     horizontalRule: "分隔线",
     openLink: "打开链接",
     unlink: "移除链接",
+    paragraph: "文本",
+    link: "链接",
+    blockType: "块类型",
+    formatting: "格式",
   },
 
     artifacts: {

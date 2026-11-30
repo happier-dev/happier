@@ -16902,6 +16902,10 @@ settingsSession: {
       horizontalRule: "Separator",
       openLink: "Otwórz link",
       unlink: "Usuń link",
+      paragraph: "Tekst",
+      link: "Link",
+      blockType: "Typ bloku",
+      formatting: "Formatowanie",
     },
 
     artifacts: {

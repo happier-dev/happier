@@ -241,4 +241,23 @@ export type MarkdownEditorController = Readonly<{
     subscribeLinkBubble?: (
         callback: (state: LinkBubbleState | null) => void,
     ) => () => void;
+
+    /**
+     * Subscribe to the bounds of a non-empty text selection, in window coordinates (the selection
+     * bubble anchors to it); `null` while the selection is collapsed. Returns an unsubscribe function.
+     *
+     * Optional: only the web surface publishes it. The native WebView leaves the selection to the
+     * system's own menu, and formatting there rides the keyboard's key row.
+     */
+    subscribeSelectionRect?: (
+        callback: (rect: MarkdownSelectionRect | null) => void,
+    ) => () => void;
+}>;
+
+/** A text selection's bounds in window coordinates. */
+export type MarkdownSelectionRect = Readonly<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
 }>;

@@ -17,6 +17,7 @@ import { useMarkdownEditMode, type MarkdownEditModeState } from './useMarkdownEd
 import { storage } from '@/sync/domains/state/storageStore';
 import { createEditorDocumentHistory } from '@/components/ui/code/editor/editorDocumentHistory';
 import { CodeEditor } from '@/components/ui/code/editor/CodeEditor.web';
+import { buildMarkdownFormattingCommands } from '@/components/ui/markdown/editorChrome/markdownFormattingCommands';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -418,5 +419,41 @@ describe('rich markdown ready-panel boundary (web)', () => {
         }
         expect(editorRef.current).toBeNull();
         expect(controller).toBeNull();
+    });
+
+    it('formats a text selection from the selection bubble, which reads the toolbar\'s command list', async () => {
+        engine.ready = true;
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const editorRef = { current: null as TextEditorHandle | null };
+        const onChange = vi.fn();
+        const bubbleKey = (id: string) => document.querySelector<HTMLElement>(`[data-testid="markdown-selection-bubble:${id}"]`);
+        try {
+            await act(async () => root.render(<RichMarkdownEditorPanel resetKey="bubble" value="Hello world" editorRef={editorRef}
+                onChange={onChange} presentation="canvas" selectionBubble changeDebounceMs={0} />));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            const editor = engine.current!;
+            // jsdom lacks selection geometry; the real engine still owns the selection and its commands.
+            vi.spyOn(editor.view, 'coordsAtPos').mockReturnValue({ left: 20, right: 60, top: 50, bottom: 70 });
+            expect(bubbleKey('surface'), 'a collapsed caret shows no bubble').toBeNull();
+
+            await act(async () => { editor.commands.setTextSelection({ from: 1, to: 6 }); });
+            expect(bubbleKey('surface')).not.toBeNull();
+            const marks = buildMarkdownFormattingCommands().filter((entry) => entry.group === 'mark');
+            expect(marks.length).toBeGreaterThan(0);
+            for (const mark of marks) expect(bubbleKey(mark.id), `the bubble offers ${mark.id} from the shared list`).not.toBeNull();
+
+            await act(async () => { bubbleKey('bold')!.click(); });
+            await act(async () => { await editorRef.current?.flushPendingChange(); });
+            expect(onChange.mock.calls.at(-1)?.[0]).toBe('**Hello** world');
+
+            await act(async () => { editor.commands.setTextSelection(3); });
+            // The popover plays its exit before it unmounts.
+            await vi.waitFor(() => expect(bubbleKey('surface'), 'collapsing the selection closes the bubble').toBeNull());
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
     });
 });

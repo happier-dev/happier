@@ -17009,6 +17009,10 @@ settingsSession: {
       horizontalRule: "Разделитель",
       openLink: "Открыть ссылку",
       unlink: "Удалить ссылку",
+      paragraph: "Текст",
+      link: "Ссылка",
+      blockType: "Тип блока",
+      formatting: "Форматирование",
     },
 
     artifacts: {

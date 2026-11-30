@@ -17,7 +17,7 @@ import type { WorkflowActionCallerContext } from '@/sync/domains/workflows/callW
 import { PluginInlineActionControl } from './MountedPluginActionControls';
 import { createPluginUiActionBindingPresentation } from '@happier-dev/plugin-ui/advanced';
 import {
-    PluginUiMarkdown, PluginUiPrivateDiffViewer, PluginUiPrivateChangedFilesReview, PluginUiPrivateMarkdownEditor, CodeBlockView, ProseDiffViewer, QRCode,
+    PluginUiMarkdown, PluginUiPrivateDiffViewer, PluginUiPrivateChangedFilesReview, PluginUiPrivateMarkdownEditor, MarkdownEditModeToggle, CodeBlockView, ProseDiffViewer, QRCode,
     PluginVoicePresence, PluginVoiceMark, PluginVoiceStatusLine, PluginVoiceTransport, PluginVoiceCompactTranscript,
     PluginDictationButton, VoiceMarkArt, VoiceStatusCell, SceneArt, SessionBotFace,
     ExecutableParticipantPickerPresentation,
@@ -624,6 +624,9 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     },
     renderMarkdownEditor(input: HappierMarkdownEditorRequest) {
         return <PluginUiPrivateMarkdownEditor {...resolveHappierMarkdownEditorRequest(input)} />;
+    },
+    renderMarkdownEditorModeToggle(input: Parameters<NonNullable<PluginUiPresentationHost['renderMarkdownEditorModeToggle']>>[0]) {
+        return <MarkdownEditModeToggle control={input.control} testID={input.testID} />;
     },
     renderPopover(input: Parameters<PluginUiPresentationHost['renderPopover']>[0]) {
         if (input.menu) return <PluginUiMenuPresentation input={{ ...input, menu: input.menu }} />;

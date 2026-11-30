@@ -17,6 +17,7 @@ import type {
     MarkdownEditorCommand,
     MarkdownEditorController,
     MarkdownEditorProps,
+    MarkdownSelectionRect,
     MarkdownSelectionState,
     MenuTriggerKeyDownEvent,
     MenuTriggerState,
@@ -82,6 +83,26 @@ function openMarkdownLink(href: string): void {
 
 export type { MarkdownEditorSurfaceRef } from './TiptapWebViewSurface.native';
 
+/** The bounds of a non-empty, editable text selection in window coordinates; `null` otherwise. */
+function readSelectionRect(editor: Editor): MarkdownSelectionRect | null {
+    const { from, to, empty } = editor.state.selection;
+    if (empty || !editor.isEditable) return null;
+    try {
+        const start = editor.view.coordsAtPos(from);
+        const end = editor.view.coordsAtPos(to);
+        const left = Math.min(start.left, end.left);
+        const top = Math.min(start.top, end.top);
+        return {
+            left,
+            top,
+            width: Math.max(start.right, end.right) - left,
+            height: Math.max(start.bottom, end.bottom) - top,
+        };
+    } catch {
+        return null;
+    }
+}
+
 export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, MarkdownEditorProps>(
     function TiptapEditorSurface(props, ref) {
         const { theme } = useUnistyles();
@@ -131,6 +152,9 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
         const linkBubbleSubscribersRef = React.useRef(new Set<(state: LinkBubbleState | null) => void>());
         // Last-emitted link bubble state for dedup + replay to new subscribers.
         const lastLinkBubbleStateRef = React.useRef<LinkBubbleState | null>(null);
+        // Selection bubble subscribers: the bounds of a non-empty selection (or null).
+        const selectionRectSubscribersRef = React.useRef(new Set<(rect: MarkdownSelectionRect | null) => void>());
+        const lastSelectionRectRef = React.useRef<MarkdownSelectionRect | null>(null);
 
         React.useEffect(() => {
             onChangeRef.current = props.onChange;
@@ -273,6 +297,19 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             for (const subscriber of linkBubbleSubscribersRef.current) {
                 subscriber(next);
             }
+        }, []);
+
+        // The selection bubble's anchor: the bounds of a non-empty, editable text selection. Only computed
+        // while someone listens; an unchanged rect publishes nothing.
+        const notifySelectionRect = React.useCallback((editor: Editor) => {
+            if (selectionRectSubscribersRef.current.size === 0) return;
+            const next = readSelectionRect(editor);
+            const prev = lastSelectionRectRef.current;
+            if (next === prev) return;
+            if (next !== null && prev !== null && next.left === prev.left && next.top === prev.top
+                && next.width === prev.width && next.height === prev.height) return;
+            lastSelectionRectRef.current = next;
+            for (const subscriber of selectionRectSubscribersRef.current) subscriber(next);
         }, []);
 
         // Lane F: notify menu trigger subscribers when the extension fires.
@@ -437,6 +474,16 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                         linkBubbleSubscribersRef.current.delete(callback);
                     };
                 },
+                subscribeSelectionRect: (callback: (rect: MarkdownSelectionRect | null) => void) => {
+                    selectionRectSubscribersRef.current.add(callback);
+                    // Nothing is computed while nobody listens, so a new listener reads the live selection.
+                    const live = editorRef.current;
+                    lastSelectionRectRef.current = live && !live.isDestroyed ? readSelectionRect(live) : null;
+                    callback(lastSelectionRectRef.current);
+                    return () => {
+                        selectionRectSubscribersRef.current.delete(callback);
+                    };
+                },
             };
         }
 
@@ -461,6 +508,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 // Lane H: piggyback on the same selection trigger so the link
                 // bubble state stays in lockstep with selection state.
                 notifyLinkBubble(editor);
+                notifySelectionRect(editor);
             };
             editor.on('update', onUpdate);
             editor.on('selectionUpdate', onSelectionUpdate);
@@ -475,7 +523,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                     // ignore
                 }
             };
-        }, [editor, handleUpdate, notifySelection, notifyLinkBubble, props.resetKey]);
+        }, [editor, handleUpdate, notifySelection, notifyLinkBubble, notifySelectionRect, props.resetKey]);
 
         // Keep editability in sync with the readOnly prop after mount.
         React.useEffect(() => {
@@ -564,6 +612,8 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                     controllerRef.current?.runMenuCommand?.(command, deleteRange),
                 subscribeLinkBubble: (callback) =>
                     controllerRef.current?.subscribeLinkBubble?.(callback) ?? (() => {}),
+                subscribeSelectionRect: (callback) =>
+                    controllerRef.current?.subscribeSelectionRect?.(callback) ?? (() => {}),
             }),
             [flushPendingChange, richFind, runTextCommand],
         );
@@ -589,6 +639,8 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 menuKeyDownSubscribersRef.current.clear();
                 linkBubbleSubscribersRef.current.clear();
                 lastLinkBubbleStateRef.current = null;
+                selectionRectSubscribersRef.current.clear();
+                lastSelectionRectRef.current = null;
             };
         }, [flushPendingChange]);
 

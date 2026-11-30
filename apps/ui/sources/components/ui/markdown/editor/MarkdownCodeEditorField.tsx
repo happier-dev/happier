@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -26,7 +26,8 @@ import {
 import { EDITOR_ACCESSORY_KEY_SIZE, EditorAccessoryBar } from '@/components/ui/code/editor/chrome/EditorAccessoryBar';
 import { CODE_EDITOR_BASE_FONT_SIZE, CODE_EDITOR_BASE_LINE_HEIGHT } from '@/components/ui/code/editor/codeEditorFontMetrics';
 import { getMonoFont } from '@/constants/Typography';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, type HappierMarkdownEditorModeControl } from '@happier-dev/plugin-ui/presentation';
+import { usePublishMarkdownEditModeControl } from './markdownEditModeControl';
 import { MARKDOWN_PROSE_BODY_METRICS } from './markdownEditorProseStyle';
 import { resolveMarkdownRichProseLayout, type MarkdownEditorPresentation } from './markdownEditorTheme';
 
@@ -97,6 +98,14 @@ export type MarkdownCodeEditorFieldProps = Readonly<{
      * page's language-intelligence port (Suggest / Expand / Shrink) as it has for code.
      */
     accessory?: Pick<CodeEditorAccessoryBarProps, 'save' | 'languageIntelligence'> | null;
+    /**
+     * Where rich formatting lives. `toolbar` (default): chips in the field's header. `selection`: no toolbar; a
+     * bubble over selected text where the surface reports its selection (web), and the keyboard's key row on
+     * native, where the system's own menu owns the selection (a document editor, polish lab §4).
+     */
+    formatting?: 'toolbar' | 'selection';
+    /** The Rich / Raw choice is drawn by the toggle that holds this control (a form footer), not in the header. */
+    modeControl?: HappierMarkdownEditorModeControl;
 }>;
 
 const TOOLBAR_SLOT_STYLE = { flex: 1, minWidth: 0, overflow: 'hidden' } as const;
@@ -198,7 +207,18 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
     // (they'd dispatch into a hidden surface) and the field has no toolbar to
     // offer for plain code editing.
     const accessory = props.readOnly === true ? null : props.accessory ?? null;
-    const showInlineToolbar = showRich && richController !== null && props.readOnly !== true && accessory === null;
+    const selectionFormatting = props.formatting === 'selection';
+    // Native has no selection bubble: its formatting rides the keyboard's key row, as the phone files editor's does.
+    const formattingKeyRow = selectionFormatting && Platform.OS !== 'web' && props.readOnly !== true && accessory === null;
+    const showInlineToolbar = showRich && richController !== null && props.readOnly !== true && accessory === null && !selectionFormatting;
+    const modeMenuInHeader = props.modeControl === undefined;
+    const editModeControlState = React.useMemo(() => showToggle && props.sourceOnly !== true ? {
+        mode: markdownEditMode,
+        richEligible,
+        richDisabledReason,
+        onChange: (next: typeof markdownEditMode) => { void onToggle(next); },
+    } : null, [markdownEditMode, onToggle, props.sourceOnly, richDisabledReason, richEligible, showToggle]);
+    usePublishMarkdownEditModeControl(props.modeControl, editModeControlState);
     // The raw surface's live handle drives the key row's history (Undo) and its commands.
     const [rawHandle, setRawHandle] = React.useState<TextEditorHandle | null>(null);
     const onHostHandleChange = props.onEditorHandleChange;
@@ -208,7 +228,11 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
         onHostHandleChange?.(raw);
     }, [onHostHandleChange, showRich]);
     const accessoryTestID = props.testID ? `${props.testID}-accessory` : 'markdown-editor-accessory';
-    const keyRow = accessory === null ? null
+    const keyRow = formattingKeyRow ? (showRich && richController ? (
+            <MarkdownEditorToolbar controller={richController} variant="panel" testID={accessoryTestID}
+                leading={<EditorAccessoryHideKeyboardKey testID={accessoryTestID} />} />
+        ) : null)
+        : accessory === null ? null
         : !showRich ? <CodeEditorAccessoryBar editor={rawHandle} save={accessory.save} languageIntelligence={accessory.languageIntelligence} testID={accessoryTestID} />
         : richController ? (
             <MarkdownEditorToolbar controller={richController} variant="panel" testID={accessoryTestID}
@@ -223,7 +247,7 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
 
     return (
         <View style={{ flex: 1 }} testID={props.testID}>
-            {showToggle && props.sourceOnly !== true ? (
+            {showToggle && props.sourceOnly !== true && (modeMenuInHeader || !selectionFormatting) ? (
                 <View
                     testID={props.testID ? `${props.testID}:header` : undefined}
                     style={{
@@ -255,14 +279,16 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
                         <View style={TOOLBAR_SPACER_STYLE} />
                     )}
                     {/* The mode menu keeps its width; the chips scroll (and clip) beside it on a narrow column. */}
-                    <View style={MODE_MENU_SLOT_STYLE}>
-                        <MarkdownEditModeMenu
-                            mode={markdownEditMode}
-                            onChange={(next) => { void onToggle(next); }}
-                            richEligible={richEligible}
-                            richDisabledReason={richDisabledReason}
-                        />
-                    </View>
+                    {modeMenuInHeader ? (
+                        <View style={MODE_MENU_SLOT_STYLE}>
+                            <MarkdownEditModeMenu
+                                mode={markdownEditMode}
+                                onChange={(next) => { void onToggle(next); }}
+                                richEligible={richEligible}
+                                richDisabledReason={richDisabledReason}
+                            />
+                        </View>
+                    ) : null}
                 </View>
             ) : null}
             <View style={{ flex: 1 }}>
@@ -309,6 +335,7 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
                             changeDebounceMs={props.changeDebounceMs}
                             bridgeMaxChunkBytes={props.bridgeMaxChunkBytes}
                             hideFooterToolbar
+                            selectionBubble={selectionFormatting}
                             presentation={props.presentation}
                             onControllerChange={handleRichControllerChange}
                         /> : undefined}

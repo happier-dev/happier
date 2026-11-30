@@ -17,6 +17,7 @@ export const PluginUiPrivateMarkdownEditor = lazyPresenter(async () => ({ defaul
 export const ProseDiffViewer = lazyPresenter(async () => ({ default: (await import('@/components/ui/code/diff/prose/ProseDiffViewer')).ProseDiffViewer }));
 
 export { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
+export { MarkdownEditModeToggle } from '@/components/ui/markdown/editorChrome/MarkdownEditModeToggle';
 export { QRCode } from '@/components/qr/QRCode';
 export { PluginVoicePresence, PluginVoiceMark, PluginVoiceStatusLine, PluginVoiceTransport, PluginVoiceCompactTranscript } from './PluginVoicePresence';
 export { PluginDictationButton } from './PluginDictationButton';

@@ -243,7 +243,13 @@ export { HappierReplyQuote, type HappierReplyQuoteProps, type HappierReplyQuoteS
 export { ReturnedAnswerQuote, type ReturnedAnswerOutcome, type ReturnedAnswerQuestion, type ReturnedAnswerQuoteProps } from './ReturnedAnswerQuote.js';
 export { ContentPreview, type ContentPreviewProps } from './ContentPreview.js';
 export { ChangedFilesReview, type ChangedFilesReviewProps, type ChangedFile, type ChangedFileDiff } from './ChangedFilesReview.js';
-export { MarkdownEditor, type MarkdownEditorProps } from './MarkdownEditor.js';
+export {
+  MarkdownEditor,
+  MarkdownEditorModeToggle,
+  useMarkdownEditorModeControl,
+  type MarkdownEditorModeToggleProps,
+  type MarkdownEditorProps,
+} from './MarkdownEditor.js';
 export {
   HappierReturnedAnswerQuote,
   type HappierReturnedAnswerOutcome,
@@ -617,7 +623,9 @@ export {
   type HappierChangedFileDiff,
 } from '../presentation/content/ChangedFilesReview.js';
 export {
+  createHappierMarkdownEditorModeControl,
   resolveHappierMarkdownEditorRequest,
+  type HappierMarkdownEditorModeControl,
   type HappierMarkdownEditorRequest,
 } from '../presentation/content/MarkdownEditor.js';
 export {

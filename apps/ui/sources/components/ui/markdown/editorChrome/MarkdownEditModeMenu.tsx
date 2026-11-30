@@ -23,6 +23,8 @@ export type MarkdownEditModeMenuProps = Readonly<{
     richDisabledReason?: MarkdownRichIneligibleReason;
     /** Prefix of each segment's test id (`<prefix>:rich`, `<prefix>:raw`). */
     testID?: string;
+    /** `quiet`: no track, the chosen mode on the ink selection fill (a form footer beside Cancel and Create). */
+    presentation?: 'segmented' | 'quiet';
 }>;
 
 export function MarkdownEditModeMenu(props: MarkdownEditModeMenuProps) {
@@ -42,6 +44,7 @@ export function MarkdownEditModeMenu(props: MarkdownEditModeMenuProps) {
             onSelectTab={onChange}
             compact
             segmentSizing="content"
+            presentation={props.presentation === 'quiet' ? 'plain' : 'segmented'}
             testIDPrefix={props.testID ?? 'markdown-edit-mode'}
         />
     );

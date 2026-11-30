@@ -38,6 +38,16 @@ export type MarkdownLinkBubbleState = Readonly<{
     onRequestClose: () => void;
 }>;
 
+/** Writes a link the person typed onto the selection; an empty one removes the link instead of writing an empty mark. */
+export function applyMarkdownLinkHref(controller: MarkdownEditorController, nextHref: string): void {
+    const trimmed = nextHref.trim();
+    if (trimmed.length === 0) {
+        controller.runCommand({ kind: 'unlink' });
+        return;
+    }
+    controller.runCommand({ kind: 'setLink', href: trimmed });
+}
+
 const CLOSED_ANCHOR: Extract<PopoverAnchor, { kind: 'rect' }> = {
     kind: 'rect',
     rect: { left: 0, top: 0, height: 0 },
@@ -115,13 +125,7 @@ export function useMarkdownLinkBubble(
 
     const onSetLink = React.useCallback(
         (nextHref: string) => {
-            const trimmed = nextHref.trim();
-            if (trimmed.length === 0) {
-                // Empty href: treat as unlink rather than write an empty mark.
-                controller?.runCommand({ kind: 'unlink' });
-                return;
-            }
-            controller?.runCommand({ kind: 'setLink', href: trimmed });
+            if (controller) applyMarkdownLinkHref(controller, nextHref);
         },
         [controller],
     );

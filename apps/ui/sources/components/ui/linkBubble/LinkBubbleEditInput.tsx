@@ -39,6 +39,9 @@ export const LinkBubbleEditInput = React.memo(function LinkBubbleEditInput(
                 placeholderTextColor={theme.colors.text.tertiary}
                 autoCapitalize="none"
                 autoCorrect={false}
+                // Opening the editor means typing a link now; Return saves it.
+                autoFocus
+                onSubmitEditing={handleSave}
                 style={[styles.input, { color: theme.colors.text.primary, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.inset }]}
             />
             <View style={styles.buttonRow}>

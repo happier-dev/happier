@@ -635,7 +635,9 @@ export {
   type HappierChangedFileDiff,
 } from './content/ChangedFilesReview.js';
 export {
+  createHappierMarkdownEditorModeControl,
   resolveHappierMarkdownEditorRequest,
+  type HappierMarkdownEditorModeControl,
   type HappierMarkdownEditorRequest,
 } from './content/MarkdownEditor.js';
 export {

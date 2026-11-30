@@ -20477,6 +20477,10 @@ const enMarkdownEditorToolbar = {
   horizontalRule: 'Divider',
   openLink: 'Open link',
   unlink: 'Remove link',
+  paragraph: 'Text',
+  link: 'Link',
+  blockType: 'Block type',
+  formatting: 'Formatting',
 };
 
 const enArtifacts = {

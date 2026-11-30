@@ -15982,6 +15982,10 @@ settingsSession: {
           horizontalRule: 'Separador',
           openLink: 'Obre l\'enllac',
           unlink: 'Elimina l\'enllac',
+          paragraph: 'Text',
+          link: 'Enllaç',
+          blockType: 'Tipus de bloc',
+          formatting: 'Format',
       },
 
     artifacts: {

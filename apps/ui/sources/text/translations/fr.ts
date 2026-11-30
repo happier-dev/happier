@@ -16948,6 +16948,10 @@ settingsSession: {
       horizontalRule: "Séparateur",
       openLink: "Ouvrir le lien",
       unlink: "Supprimer le lien",
+      paragraph: "Texte",
+      link: "Lien",
+      blockType: "Type de bloc",
+      formatting: "Mise en forme",
     },
 
     artifacts: {

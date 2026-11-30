@@ -19,7 +19,7 @@ import type { HappierFocusable, HappierStyleProp } from '../presentation/portabl
 import type { HappierMaterialRole } from '../presentation/layout/material.js';
 import type { HappierDiffViewerRequest } from '../presentation/content/DiffViewer.js';
 import type { HappierChangedFilesReviewRequest } from '../presentation/content/ChangedFilesReview.js';
-import type { HappierMarkdownEditorRequest } from '../presentation/content/MarkdownEditor.js';
+import type { HappierMarkdownEditorModeControl, HappierMarkdownEditorRequest } from '../presentation/content/MarkdownEditor.js';
 import type { HappierMarkdownRenderInput } from '../presentation/content/Markdown.js';
 import type { HappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 import type { HappierCollectionMotionDriver } from '../presentation/collection/collectionMotion.js';
@@ -599,6 +599,8 @@ export type PluginUiPresentationHost = Readonly<{
    * its Raw/Rich modes and formatting. The host decides whether Rich is offered.
    */
   renderMarkdownEditor?(input: HappierMarkdownEditorRequest): ReactNode;
+  /** The Rich / Raw toggle of the Markdown editor that holds the same control, drawn where its author places it. */
+  renderMarkdownEditorModeToggle?(input: Readonly<{ control: HappierMarkdownEditorModeControl; testID?: string }>): ReactNode;
   renderPopover(input: Readonly<{
     open: boolean;
     anchorRef: RefObject<unknown>;

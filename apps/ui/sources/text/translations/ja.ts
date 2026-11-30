@@ -17355,6 +17355,10 @@ settingsSession: {
     horizontalRule: "区切り線",
     openLink: "リンクを開く",
     unlink: "リンクを解除",
+    paragraph: "テキスト",
+    link: "リンク",
+    blockType: "ブロックの種類",
+    formatting: "書式",
   },
 
     artifacts: {

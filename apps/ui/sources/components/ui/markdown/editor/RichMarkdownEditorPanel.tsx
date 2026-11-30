@@ -13,6 +13,7 @@ import {
     reattachFrontMatter,
 } from '@/components/ui/markdown/editor/core/eligibility/markdownFrontmatter';
 import { useMarkdownLinkBubble } from '@/components/ui/markdown/editor/linkBubble/useMarkdownLinkBubble';
+import { useMarkdownSelectionBubble } from '@/components/ui/markdown/editor/selectionBubble/useMarkdownSelectionBubble';
 import type {
     MarkdownEditorCommand,
     MarkdownEditorController,
@@ -22,6 +23,7 @@ import { isMutatingMarkdownEditorCommand } from '@/components/ui/markdown/editor
 import { resolveMarkdownRichProseLayout } from '@/components/ui/markdown/editor/markdownEditorTheme';
 import { useMarkdownSlashMenu } from '@/components/ui/markdown/editor/slash/useMarkdownSlashMenu';
 import { MarkdownEditorToolbar } from '@/components/ui/markdown/editorChrome/MarkdownEditorToolbar';
+import { MarkdownSelectionBubble } from '@/components/ui/markdown/editorChrome/MarkdownSelectionBubble';
 import { Text } from '@/components/ui/text/Text';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { Typography } from '@/constants/Typography';
@@ -101,6 +103,11 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     onControllerChange?: (controller: MarkdownEditorController | null) => void;
     /** `canvas`: the document is the page — no frame and no inset of its own. Default framed. */
     presentation?: 'framed' | 'canvas';
+    /**
+     * Formatting rides a bubble over the selected text instead of a toolbar (a document editor, polish lab
+     * §4). Shown where the surface reports its selection (web); never while read-only.
+     */
+    selectionBubble?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
@@ -225,6 +232,9 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
         subscribeLinkBubble: (callback) => {
             return surfaceRef.current?.subscribeLinkBubble?.(callback) ?? (() => {});
         },
+        subscribeSelectionRect: (callback) => {
+            return surfaceRef.current?.subscribeSelectionRect?.(callback) ?? (() => {});
+        },
     }), []);
 
     // Publish the controller to an interested ancestor on mount; clear on unmount
@@ -239,10 +249,10 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     }, [controller, onControllerChange]);
 
     const slashMenu = useMarkdownSlashMenu(props.readOnly ? null : controller);
-    const linkBubble = useMarkdownLinkBubble(controller);
+    const panelRef = React.useRef<View>(null);
 
     return (
-        <View style={props.presentation === 'canvas' ? CANVAS_PANEL_STYLE : FRAMED_PANEL_STYLE}>
+        <View ref={panelRef} style={props.presentation === 'canvas' ? CANVAS_PANEL_STYLE : FRAMED_PANEL_STYLE}>
             {frontmatter !== null ? (
                 <View
                     testID="file-details-rich-editor-frontmatter"
@@ -310,8 +320,27 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
                 placement="bottom"
                 testID="markdown-slash-menu"
             />
+            <MarkdownEditorBubbles controller={controller} editorRef={panelRef}
+                selectionBubble={props.selectionBubble === true && props.readOnly !== true} />
+        </View>
+    );
+}
+
+/**
+ * The bubbles over the text, in one leaf so selection and caret movement re-render only them. While a text
+ * selection shows the formatting bubble (which offers the link itself), the caret's link bubble waits.
+ */
+function MarkdownEditorBubbles(props: Readonly<{
+    controller: MarkdownEditorController;
+    selectionBubble: boolean;
+    editorRef: React.RefObject<View | null>;
+}>) {
+    const linkBubble = useMarkdownLinkBubble(props.controller);
+    const selection = useMarkdownSelectionBubble(props.selectionBubble ? props.controller : null);
+    return (
+        <>
             <LinkBubble
-                open={linkBubble.open}
+                open={linkBubble.open && !selection.open}
                 anchor={linkBubble.anchor}
                 href={linkBubble.href}
                 onOpenLink={linkBubble.onOpenLink}
@@ -320,7 +349,17 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
                 onRequestClose={linkBubble.onRequestClose}
                 testID="markdown-link-bubble"
             />
-        </View>
+            {props.selectionBubble ? (
+                <MarkdownSelectionBubble
+                    controller={props.controller}
+                    open={selection.open}
+                    anchor={selection.anchor}
+                    onRequestClose={selection.onRequestClose}
+                    interactionBoundaryRef={props.editorRef}
+                    testID="markdown-selection-bubble"
+                />
+            ) : null}
+        </>
     );
 }
 

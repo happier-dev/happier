@@ -65,7 +65,7 @@ const APPROVED_CATALOG_VOCABULARY = [
   'TargetedSurface',
   'Progress', 'Banner',
   'PluginNavigation', 'Tooltip', 'Dialog', 'Sheet', 'Drawer',
-  'Grid', 'Tree', 'Skeleton', 'DiffViewer', 'ChangedFilesReview', 'MarkdownEditor', 'KeyHint',
+  'Grid', 'Tree', 'Skeleton', 'DiffViewer', 'ChangedFilesReview', 'MarkdownEditor', 'MarkdownEditorModeToggle', 'KeyHint',
   // Plan 70s2: the one widget frame with controlled viewer-local disclosure.
   'WidgetFrame',
   'WidgetPresentationProvider',
@@ -1527,6 +1527,23 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     },
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'Editable Markdown is live author state, not a declarative document node.' },
+  },
+  {
+    publicName: 'MarkdownEditorModeToggle',
+    propTypeName: 'MarkdownEditorModeToggleProps',
+    family: 'Markdown editor',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/content/MarkdownEditor.ts',
+    sharedSymbol: 'HappierMarkdownEditorModeControl',
+    pluginOwner: { module: 'components/MarkdownEditor.tsx', symbol: 'MarkdownEditorModeToggle' },
+    // The editor publishes its one mode state through the control; the host's toggle reads it there.
+    coreConsumers: ['components/ui/markdown/editor/markdownEditModeControl.ts'],
+    // The New task footer (Triage) is its first product consumer; until it lands the toggle stays in progress.
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'The Rich / Raw choice belongs to a live editor, not a declarative document node.' },
   },
   {
     publicName: 'CodeEditor',
@@ -4493,6 +4510,7 @@ describe('graduated shared presentation families (§8.2)', () => {
       'DiffViewer',
       'ChangedFilesReview',
       'MarkdownEditor',
+      'MarkdownEditorModeToggle',
       'CodeEditor',
       'ShareConnectedPeoplePrompt',
       'ShareGrantRow',
