@@ -445,7 +445,7 @@ describe('RootLayout hooks order', () => {
         }
     }, 60_000);
 
-    it('renders a redirect instead of a blank tree for unauthenticated protected routes', async () => {
+    it('redirects an unauthenticated protected Settings route to Home with its sign-in destination', async () => {
         stubFeatureFetch();
 
         isAuthenticated = false;
@@ -458,7 +458,11 @@ describe('RootLayout hooks order', () => {
             tree = screen.tree;
 
             const redirect = screen.findByType('Redirect' as never);
-            expect(redirect.props.href).toBe('/');
+            const home = new URL(redirect.props.href, 'https://app.example.test');
+            expect(home.pathname).toBe('/');
+            expect(JSON.parse(home.searchParams.get('onboardingDestination')!)).toEqual([
+                '/settings/account', 'server-active', false, null,
+            ]);
         } finally {
             if (tree) {
                 act(() => {
@@ -814,7 +818,7 @@ describe('RootLayout auth recovery route hold', () => {
         expect(router.replace).not.toHaveBeenCalledWith('/');
     }, 60_000);
 
-    it('still redirects an unauthenticated base session route to home when no auth recovery signal is active', async () => {
+    it('retains the base Session as the sign-in destination when auth recovery is inactive', async () => {
         stubFeatureFetch();
         isAuthenticated = false;
         segments = ['(app)', 'session', '[id]'];
@@ -826,7 +830,11 @@ describe('RootLayout auth recovery route hold', () => {
         const screen = await renderScreen(React.createElement(RootLayout));
 
         const redirect = screen.findByType('Redirect' as never);
-        expect(redirect.props.href).toBe('/');
+        const home = new URL(redirect.props.href, 'https://app.example.test');
+        expect(home.pathname).toBe('/');
+        expect(JSON.parse(home.searchParams.get('onboardingDestination')!)).toEqual([
+            '/session/s1', 'server-active', false, null,
+        ]);
     }, 60_000);
 
     it('normalizes a nested stale-auth session route back to the base session route', async () => {
