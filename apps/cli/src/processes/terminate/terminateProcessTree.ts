@@ -154,7 +154,7 @@ export async function terminateProcessTree(proc: ProcessTreeRoot | ProcessTreeTe
     await proc.terminateTree(opts?.graceMs ?? loadModuleOwner().DEFAULT_PROCESS_TREE_GRACE_MS);
     return;
   }
-  if (isSessionHolderChild(proc) && proc.target) {
+  if (isSessionHolderChild(proc) && (proc.target || proc.windowsJob)) {
     await proc.terminateGroup({ graceMs: opts?.graceMs ?? loadModuleOwner().DEFAULT_PROCESS_TREE_GRACE_MS,
       ...(opts?.firstSignal ? { firstSignal: opts.firstSignal } : {}) });
     return;

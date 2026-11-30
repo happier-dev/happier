@@ -27,7 +27,8 @@ func TestHeldLaunchLeavesTheOwnerJobAndOwnsItsAgentTree(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "held.pids")
 	tag := fmt.Sprintf("v1.0123456789ab.terminal.held-%d", os.Getpid())
 	jobName := censusWindowsOwnerJobName(tag)
-	runner := exec.Command(executable, "-test.run=^TestHeldLaunchSubprocess$", "--", "runner", jobName, pidFile)
+	heldJobName := fmt.Sprintf("Local\\happier-svc09-held-test-%d", os.Getpid())
+	runner := exec.Command(executable, "-test.run=^TestHeldLaunchSubprocess$", "--", "runner", jobName, pidFile, heldJobName)
 	runner.Env = append(os.Environ(), "HAPPIER_PROCESS_OWNER="+tag)
 	runnerOut, err := runner.StdoutPipe()
 	if err != nil {
@@ -86,10 +87,12 @@ func TestHeldLaunchLeavesTheOwnerJobAndOwnsItsAgentTree(t *testing.T) {
 		t.Fatal("terminating the runner's owner Job ended the held process or its Agent")
 	}
 
-	// The holder ends: its kill-on-close Job ends the Agent with it.
-	procTerminateProcess.Call(uintptr(held), 1)
-	if result, _, _ := procWaitForSingleObject.Call(uintptr(agent), 5000); result != waitObject0 {
-		t.Fatal("the Agent outlived its holder")
+	stop := exec.Command(executable, "-test.run=^TestOwnerHeldJobSubprocess$", "--", "native", "terminate", "--job="+heldJobName)
+	if output, err := stop.CombinedOutput(); err != nil {
+		t.Fatalf("terminate held tree: %s %v", output, err)
+	}
+	if processAliveForTest(held) || processAliveForTest(agent) {
+		t.Fatal("termination returned before the holder and Agent exited")
 	}
 }
 
@@ -156,7 +159,7 @@ func TestHeldLaunchSubprocess(t *testing.T) {
 			if output, err := join.CombinedOutput(); err != nil {
 				t.Fatalf("join owner: %s %v", output, err)
 			}
-			launch := exec.Command(executable, "-test.run=^TestOwnerHeldJobSubprocess$", "--", "native", "held-launch", "--",
+			launch := exec.Command(executable, "-test.run=^TestOwnerHeldJobSubprocess$", "--", "native", "held-launch", "--job="+os.Args[i+4], "--",
 				executable, "-test.run=^TestHeldLaunchSubprocess$", "--", "held", os.Args[i+3])
 			// The held process inherits the helper's stdio and keeps it: do not wait for EOF on it.
 			launch.Stderr = os.Stderr

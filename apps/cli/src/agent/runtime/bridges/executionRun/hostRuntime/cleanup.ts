@@ -24,6 +24,7 @@ export function withExecutionRunHostRuntimeCleanup(
         readSubscribeRuntimeEvents: () => runtime.subscribeRuntimeEvents?.bind(runtime),
         readActiveTurnAdmissionWitness: () => runtime.readActiveTurnAdmissionWitness?.bind(runtime),
         cancel: (runtimeId) => runtime.cancel(runtimeId),
+        readStopOwnedProcesses: () => runtime.stopOwnedProcesses?.bind(runtime),
         subscribeMessages: (handler) => runtime.subscribeMessages(handler),
         readRespondToPermission: () => runtime.permissionCapability === 'responds'
             ? runtime.respondToPermission

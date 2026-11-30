@@ -46,6 +46,7 @@ export interface CreateAcpBackendOptions {
 
   /** The host Exec owner supplied the complete process tuple. */
   hostFinalizedLaunch?: true;
+  superviseProcess?: AcpBackendOptions['superviseProcess'];
   /** `primary`: the Session's own Agent, adopted by a respawned runner. */
   sessionHolderRole?: 'primary';
   sessionHolderTranscriptCredit?: true;
@@ -150,6 +151,7 @@ export function createAcpBackend(options: CreateAcpBackendOptions): AcpBackend {
     env: options.env,
     ...(options.unsetEnv ? { unsetEnv: options.unsetEnv } : {}),
     ...(options.hostFinalizedLaunch ? { hostFinalizedLaunch: true } : {}),
+    ...(options.superviseProcess ? { superviseProcess: options.superviseProcess } : {}),
     ...(options.sessionHolderRole ? { sessionHolderRole: options.sessionHolderRole } : {}),
     ...(options.sessionHolderTranscriptCredit ? { sessionHolderTranscriptCredit: true } : {}),
     ...(options.stdinPreamble === undefined ? {} : { stdinPreamble: options.stdinPreamble }),

@@ -10,6 +10,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod/mini';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionResultV1Schema,
   projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -31,6 +32,7 @@ import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiToken
 import { PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
 import { waitForProcessExit } from '@/testkit/process/spawn';
 import { isSessionHostProcessCommand } from '@/daemon/sessionHost/daemonSessionHost';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 
 /**
  * Phase-3 session host gate: a real source daemon (Bun by default, the shipped runtime; set
@@ -41,6 +43,10 @@ import { isSessionHostProcessCommand } from '@/daemon/sessionHost/daemonSessionH
  * 3. Host SIGKILL mid-turn at N=3: one new host, same Agents, one settled turn per Session, and
  *    all emitted chunks present exactly once in order.
  * 4. An Agent exits after host SIGKILL: accept its final stdout and settle its turn before the holder leaves.
+ * Detached crash phase: verify that the detached Run shares the Session host, that Machine
+ * RPC survives host loss, and that the auxiliary Run Agent exits. This phase can run by itself
+ * on Windows without the Linux process census or the update fixture's alternate entrypoint.
+ * Detached baseline phase: verify that a daemon-owned Run stays live when the Session host dies.
  * Warm phase: two sequential Starts around a short idle gap, with an idle PSS sample.
  * 5. Host update: the daemon restarts from another runtime identity (a `versions/<v>` path
  *    before, the checkout after) while turns stream; the old host hands over (exit 75).
@@ -67,6 +73,9 @@ const gateSettleMs = Number(process.env.HAPPIER_SESSION_HOST_GATE_SETTLE_MS ?? 0
 const gateInstallHome = process.env.HAPPIER_SESSION_HOST_GATE_INSTALL?.trim() || null;
 const gateInstallVersions = [process.env.HAPPIER_SESSION_HOST_GATE_VERSION_A, process.env.HAPPIER_SESSION_HOST_GATE_VERSION_B];
 const gatePhases = new Set((process.env.HAPPIER_SESSION_HOST_GATE_PHASES ?? 'open,crash,crash-exit,update').split(',').map(phase => phase.trim()));
+const detachedBaseline = gatePhases.has('detached-baseline');
+const detachedCrash = gatePhases.has('detached-crash');
+const detachedPhaseOnly = gatePhases.size === 1 && (detachedBaseline || detachedCrash);
 
 function agentSource(stateDirectory: string): string {
   return String.raw`
@@ -245,11 +254,11 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
   await writeCredentialsTokenOnly({ token: home.installedToken });
   reloadConfiguration();
   // Runners deny path-only runtimes by name (bundle and source): run the fixture Agent through a renamed copy.
-  const agentRuntime = join(directory, 'shgate-acp-agent');
+  const agentRuntime = join(directory, process.platform === 'win32' ? 'shgate-acp-agent.exe' : 'shgate-acp-agent');
   await cp(process.execPath, agentRuntime);
   const conversation = createFirstConversationAgentFixture('SHGATE', {
     fixedDefaultPermission: true,
-    nativeAcp: { source: agentSource(agentState), executablePath: agentRuntime, resumable: true },
+    nativeAcp: { source: agentSource(agentState), executablePath: agentRuntime, resumable: true, executionRuns: true },
   });
   const agentIdentity = { pluginId: conversation.manifest.id, localId: conversation.manifest.contributes.agents[0]!.id };
   plugin = await runWithServerHttpBaseUrl(boundHome.baseUrl, () => createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: directory,
@@ -272,8 +281,10 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
   // Source mode keeps the `apps/cli/src/index.ts` shape the daemon recognizes as a Session runner
   // (`classifyHappyProcess`); installed versions run the bundle, which `…/cli/dist/index.mjs` matches.
   const oldCliDir = join(oldVersionRoot, bundleEntry ? 'cli' : 'apps/cli');
-  await mkdir(dirname(oldCliDir), { recursive: true });
-  await symlink(join(repository, 'apps/cli'), oldCliDir);
+  if (!detachedPhaseOnly) {
+    await mkdir(dirname(oldCliDir), { recursive: true });
+    await symlink(join(repository, 'apps/cli'), oldCliDir);
+  }
   const oldEntry = join(oldCliDir, entryPath);
   const installedVersionDir = (entry: string) => {
     const version = gateInstallVersions[entry === oldEntry ? 0 : 1];
@@ -293,7 +304,7 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
         env: { ...process.env, BUN_OPTIONS: `${bundleEntry ? '' : '--conditions=happier-source '}--preload ${lagPreload}`,
           HAPPIER_CLI_SUBPROCESS_RUNTIME: 'bun', HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: entry }, stdio: ['ignore', 'pipe', 'pipe'] })
       : spawn(process.execPath, [...bundleEntry ? [] : ['--conditions=happier-source', '--import',
-        join(repository, 'packages/cli-common/registerSourceRuntime.mjs')], entry, 'daemon', 'start-sync'],
+        pathToFileURL(join(repository, 'packages/cli-common/registerSourceRuntime.mjs')).href], entry, 'daemon', 'start-sync'],
       { cwd: repository, env: { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(lagPreload).href}` }, stdio: ['ignore', 'pipe', 'pipe'] });
     daemon.stdout!.pipe(output); daemon.stderr!.pipe(output, { end: false });
     const closed = once(daemon, 'exit');
@@ -313,7 +324,9 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
     console.info('[shgate] daemon', label, daemon.pid, 'ready ms', Math.round(performance.now() - started));
     return { child: daemon, closed };
   };
-  const daemonA = await startGateDaemon('a-old-version', oldEntry);
+  const daemonA = detachedPhaseOnly && !gateInstallHome
+    ? await startGateDaemon('a-current', realEntry)
+    : await startGateDaemon('a-old-version', oldEntry);
   // A source daemon refuses spawns until its Machine snapshot arrives (P03-Q6-PREFLIGHT: ~90 s); opt-in settle.
   await new Promise(resolve => setTimeout(resolve, gateSettleMs));
 
@@ -587,6 +600,76 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
   const stopTen = await stopGroup(sessions);
   results.stopTen = { ...stopTen, hostExitCode: (await lagWindow('host', soakHost, 0, Date.now())).exit };
   await save();
+  }
+
+  if (detachedBaseline || detachedCrash) {
+    const session = await openSession('SHGATE LONG');
+    const sessionAgentPid = await agentOf(session);
+    const runWorkspace = join(workspace, 'detached-run');
+    await mkdir(runWorkspace);
+    const started = await execute('execution.run.start', {
+      sessionId: null,
+      intent: 'agent',
+      backendTarget: { kind: 'agent', identity: agentIdentity },
+      instructions: 'SHGATE LONG',
+      cwd: runWorkspace,
+      permissionMode: 'default',
+      retentionPolicy: 'resumable',
+      runClass: 'long_lived',
+      ioMode: 'streaming',
+    }, runWorkspace);
+    expect(started).toMatchObject({ ok: true });
+    if (!started?.ok) throw new Error('Detached Run birth was refused');
+    const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+    const retained = await waitFor(async () => await readRetainedExecutionRunRecord(runId), 'detached Run checkpoint');
+    expect(retained.state).toMatchObject({ sessionId: null, status: 'running' });
+    results.detachedOwner = { runId, ownerPid: retained.ownerPid, sharedHostPid: session.hostPid, daemonPid: daemonA.child.pid };
+    await save();
+    expect(retained.ownerPid).toBe(detachedBaseline ? daemonA.child.pid : session.hostPid);
+    const getDetachedRun = async () => {
+      const result = await execute('execution.run.get', { sessionId: null, runId }, runWorkspace);
+      if (!result?.ok) return null;
+      const { run } = ExecutionRunGetResponseSchema.parse(result.result);
+      return run;
+    };
+    const agentPid = await waitFor(async () => {
+      const row = (await agentRows()).find(agent => agent.cwd === runWorkspace && isAlive(agent.pid));
+      return row && await chunkCount(row.pid) > 0 ? row.pid : null;
+    }, 'detached Run output').catch(async error => {
+      const run = await getDetachedRun();
+      console.info('[shgate] detached Run output unavailable', { runId, status: run?.status, errorCode: run?.error?.code });
+      throw error;
+    });
+    await recordPid(agentPid, 'detached Run Agent');
+    expect(process.kill(session.hostPid, 'SIGKILL')).toBe(true);
+    expect(await waitForProcessExit(session.hostPid, { timeoutMs: 10_000 })).toBe(true);
+    if (detachedBaseline) {
+      expect(await getDetachedRun()).toMatchObject({ runId, status: 'running' });
+      const chunksAfterHostExit = await chunkCount(agentPid);
+      await waitFor(async () => await chunkCount(agentPid) > chunksAfterHostExit, 'continued detached Run output after Session host exit');
+      expect(await execute('execution.run.stop', { sessionId: null, runId }, runWorkspace)).toMatchObject({
+        ok: true, result: { ok: true, status: 'cancelled' },
+      });
+      expect(isAlive(agentPid), 'Run Agent must have exited before Stop succeeds').toBe(false);
+    } else {
+      const failed = await waitFor(async () => {
+        const run = await getDetachedRun();
+        return run?.status === 'running' ? null : run;
+      }, 'detached Run host loss through Machine Action');
+      expect(failed).toMatchObject({ runId, status: 'failed', error: { code: 'execution_run_host_lost' } });
+    }
+    expect((await readDaemonState())?.pid).toBe(daemonA.child.pid);
+    expect(await waitForProcessExit(agentPid, { timeoutMs: 60_000 })).toBe(true);
+    const updatedHostPid = await waitFor(async () => (await listChildren())
+      .find(child => child.happySessionId === session.sessionId && child.pid !== session.hostPid)?.pid, 'ordinary Session recovery');
+    await recordPid(updatedHostPid, 'session-host (after detached Run crash)');
+    await stopDaemonSession(session.sessionId, { target: (await readDaemonState())! });
+    expect(await waitForProcessExit(sessionAgentPid, { timeoutMs: 60_000 })).toBe(true);
+    expect(isAlive(updatedHostPid)).toBe(true);
+    if (detachedPhaseOnly) {
+      completed = true;
+      return;
+    }
   }
 
   // 3. Host SIGKILL mid-turn, N=3.

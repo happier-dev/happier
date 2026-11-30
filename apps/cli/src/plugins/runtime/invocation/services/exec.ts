@@ -239,12 +239,32 @@ function assertNativeLaunchQualifier(qualifiers: NativeLaunchQualifiers, nativeL
 
 type NativeHolderLaunch = Readonly<{ role: SessionHolderRole; providerEnvironmentKeys?: readonly string[] }>;
 const INTERNAL_NATIVE_HOLDER_LAUNCHES = new WeakMap<object, NativeHolderLaunch>();
+const INTERNAL_NATIVE_LAUNCH_CUSTODY = new WeakMap<AgentNativeLaunchQualifier, ReturnType<typeof createNativeProcessCustodyForHost>>();
 const AUXILIARY_HOLDER_LAUNCH: NativeHolderLaunch = Object.freeze({ role: 'auxiliary' });
 
 /** Placement inputs for the exact native launch this host qualified. */
 export function readAgentNativeHolderLaunchForHost(nativeLaunch: unknown): NativeHolderLaunch {
     return typeof nativeLaunch === 'object' && nativeLaunch !== null
         ? INTERNAL_NATIVE_HOLDER_LAUNCHES.get(nativeLaunch) ?? AUXILIARY_HOLDER_LAUNCH : AUXILIARY_HOLDER_LAUNCH;
+}
+
+/** The Run host retains only processes started under its exact launch qualifier. */
+export function bindAgentNativeProcessCustodyForHost(
+    nativeLaunch: AgentNativeLaunchQualifier,
+    owner: ReturnType<typeof createNativeProcessCustodyForHost>,
+): void {
+    INTERNAL_NATIVE_LAUNCH_CUSTODY.set(nativeLaunch, owner);
+}
+
+export function spawnAgentNativeProcessForHost(
+    nativeLaunch: AgentNativeLaunchQualifier | undefined,
+    spawn: () => SupervisedPluginProcess,
+): SupervisedPluginProcess {
+    const owner = nativeLaunch ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch) : undefined;
+    owner?.assertOpen();
+    const process = spawn();
+    owner?.retain(process);
+    return process;
 }
 
 /** Only host composition qualifies cold native launch intent; ordinary admission still applies. */
@@ -1286,7 +1306,7 @@ export type ProjectNativeToolchainIoForHost = ProjectNativeToolchainIo & Readonl
 }>;
 
 /** One invocation's physical resources, shared by SDK Exec and built-in effects. */
-function createNativeProcessCustodyForHost() {
+export function createNativeProcessCustodyForHost() {
     type OwnedResource = Pick<SupervisedPluginProcess, 'dispose'>
         & Readonly<{ waitForSettlement(): Promise<unknown> }>
         & Partial<Pick<SupervisedPluginProcess, 'onOutcomeUncertain'>>;
@@ -2162,8 +2182,11 @@ export function createStablePluginExecService(params: Readonly<{
             throw withExecLaunchNotStarted(error);
         }
         const { launch, environment, linuxProcessLaunchScope, authorizedAt } = prepared;
+        const nativeOwner = holderDecision.role && options?.nativeLaunch
+            ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(options.nativeLaunch) : undefined;
         try {
             guard(options?.signal, lifetime);
+            nativeOwner?.assertOpen();
         } catch (error) {
             void Promise.resolve().then(() => launch.release()).catch(() => {
                 logger.infoFile('[PluginExec] Cancelled launch preparation cleanup failed');
@@ -2188,6 +2211,7 @@ export function createStablePluginExecService(params: Readonly<{
             // native-tool handoffs) are held by the per-Session holder.
             ...(holderDecision.role ? { sessionHolder: holderDecision.role } : {}),
         });
+        nativeOwner?.retain(supervised);
         // A Session-owned managed process (an Agent server such as OpenCode's) launches that
         // Session's MCP relay as its own child; the Session MCP endpoint admits it by peer proof.
         if (managedCustody?.sessionOwned) trackSessionManagedProcess(supervised.child);
@@ -2676,6 +2700,8 @@ export function createStablePluginExecService(params: Readonly<{
                         nativeSocketDirectory: { path: join(directory.path, 'private'), daemonUid: process.getuid!() } }),
                     INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.operation, holderLaunch.role,
                     INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.admission, holderLaunch.providerEnvironmentKeys);
+                const owner = INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch);
+                if (owner) bindAgentNativeProcessCustodyForHost(bound, owner);
                 return Object.freeze({ ...directory, nativeProxy, nativeLaunch: bound });
             } catch (error) { await directory.dispose(); throw error; }
         },

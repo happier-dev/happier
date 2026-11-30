@@ -1902,6 +1902,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       throw createExecutionRunCodedError('provider_authorization_changed', 'requester_not_current');
     }
     return createLazyExecutionRunHostRuntime({
+      ownsDetachedAgentProcesses: true,
       resolveRuntime: async signal => {
         const retained = await capture(signal);
         try {

@@ -321,6 +321,8 @@ export interface AcpBackendOptions {
 
   /** The host Exec owner supplied the complete process tuple. */
   hostFinalizedLaunch?: true;
+  /** Attach a host-approved launch to its exact Run's process custody. */
+  superviseProcess?: (spawn: () => SupervisedPluginProcess) => SupervisedPluginProcess;
 
   /** `primary`: the Session's own Agent, adopted by a respawned runner after a crash. */
   sessionHolderRole?: 'primary';
@@ -895,10 +897,11 @@ export class AcpBackend implements CatalogAcpBackend {
       // missing holder is the typed `session_holder_unavailable` refusal, not a spawn failure.
       const holder = this.options.hostFinalizedLaunch
         ? resolveAgentSessionHolderLaunch({ role: this.options.sessionHolderRole ?? 'auxiliary' }) : null;
+      if (this.disposed) throw new Error('Backend has been disposed');
       let creditHolder: SessionHolderChild | undefined;
       try {
         this.adoptingHeldAgent = holder?.kind === 'adopt';
-        this.supervised = spawnSupervisedPluginProcess({
+        const spawnProcess = () => spawnSupervisedPluginProcess({
           command: spec.command,
           args: spec.args,
           ...(spec.options.cwd ? { cwd: String(spec.options.cwd) } : {}),
@@ -913,6 +916,7 @@ export class AcpBackend implements CatalogAcpBackend {
             ...(spec.options.windowsVerbatimArguments === undefined ? {} : { windowsVerbatimArguments: spec.options.windowsVerbatimArguments }),
           },
         });
+        this.supervised = this.options.superviseProcess ? this.options.superviseProcess(spawnProcess) : spawnProcess();
         this.process = this.supervised.child;
         const spawnedProcess = this.process;
         creditHolder = this.options.sessionHolderTranscriptCredit && spawnedProcess instanceof SessionHolderChild

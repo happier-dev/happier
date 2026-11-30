@@ -77,6 +77,22 @@ describe('createLazyExecutionRunHostRuntime', () => {
     expect(resolveRuntime).not.toHaveBeenCalled();
   });
 
+  it('retains no Agent launch after Stop while detached runtime resolution is pending', async () => {
+    const resolved = Promise.withResolvers<ExecutionRunHostRuntime>();
+    const provisionRuntime = vi.fn(async () => ({ runtimeId: 'late-runtime' }));
+    const runtime = createLazyExecutionRunHostRuntime({
+      ownsDetachedAgentProcesses: true,
+      resolveRuntime: () => resolved.promise,
+    });
+    const provision = runtime.provisionRuntime();
+    void provision.catch(() => undefined);
+    await runtime.stopOwnedProcesses?.();
+    resolved.resolve({ ...createTestExecutionRunHostRuntime(), provisionRuntime });
+    await expect(provision).rejects.toThrow();
+    expect(provisionRuntime).not.toHaveBeenCalled();
+    await runtime.dispose();
+  });
+
   it('cancels the resolved runtime when cancel is requested during runtime provisioning', async () => {
     let resolveProvision!: () => void;
     const provisionRuntime = vi.fn(async () => {

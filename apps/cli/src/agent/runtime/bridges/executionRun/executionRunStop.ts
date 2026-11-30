@@ -2,7 +2,7 @@ import type { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { FinishExecutionRun } from './executionRunFinishRun';
-import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
+import { isExecutionRunControllerCurrent, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
 import { readExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurn, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 
@@ -21,6 +21,15 @@ function readStoppedRunResult(run: ExecutionRunState | undefined): ExecutionRunS
   return { ok: true, status: run.status };
 }
 
+async function verifyStoppedRunProcesses(result: ExecutionRunStopResult, attempt?: Promise<void>): Promise<ExecutionRunStopResult> {
+  try {
+    await attempt;
+    return result;
+  } catch {
+    return { ok: false, errorCode: 'execution_run_stop_unavailable', error: 'Run Agent process exit could not be verified' };
+  }
+}
+
 export async function stopExecutionRun(args: Readonly<{
   runId: string;
   runs: Map<string, ExecutionRunState>;
@@ -33,15 +42,21 @@ export async function stopExecutionRun(args: Readonly<{
   onStopped?: (run: ExecutionRunState) => Promise<void>;
 }>): Promise<ExecutionRunStopResult> {
   const run = args.runs.get(args.runId);
-  if (!run || run.status !== 'running') return readStoppedRunResult(run);
   const ctrl = args.controllers.get(args.runId);
+  const stopOwnedProcesses = (controller?: ExecutionRunController) => controller
+    ? requestExecutionRunOwnedProcessStop({ runId: args.runId, controller, controllers: args.controllers })
+    : undefined;
+  if (!run) return readStoppedRunResult(run);
+  if (run.status !== 'running') return await verifyStoppedRunProcesses(readStoppedRunResult(run), stopOwnedProcesses(ctrl));
   if (ctrl) {
     if (ctrl.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn?.state === 'completed') {
       // Completed input publication still owns the transcript until the existing
       // host barrier drains. The Stop cleanup below still handles barrier failure.
       await readExecutionRunControllerHostBarrier(ctrl)?.catch(() => undefined);
       if (!isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl, controllers: args.controllers })) {
-        return readStoppedRunResult(args.runs.get(args.runId));
+        const current = args.controllers.get(args.runId);
+        return await verifyStoppedRunProcesses(readStoppedRunResult(args.runs.get(args.runId)),
+          current === ctrl ? stopOwnedProcesses(ctrl) : undefined);
       }
     }
     // Read the exact-input occurrence before cancellation revokes a retained
@@ -106,6 +121,7 @@ export async function stopExecutionRun(args: Readonly<{
     finishedAtMs,
   };
 
+  let processStop: Promise<void> | undefined;
   try {
     // The durable question may outlive its native waiter. Settle it while
     // the exact input still owns its request store.
@@ -117,15 +133,17 @@ export async function stopExecutionRun(args: Readonly<{
     await args.finishRun(args.runId, { status: 'cancelled', summary: 'Cancelled', finishedAtMs }, { output });
   } finally {
     if (ctrl) {
-      await settleExecutionRunController({
+      const settlement = settleExecutionRunController({
         runId: args.runId,
         controller: ctrl,
         controllers: args.controllers,
       });
+      processStop = stopOwnedProcesses(ctrl);
+      await settlement;
       args.onPublicStateUpdated?.(args.runId);
     }
   }
   const result = readStoppedRunResult(args.runs.get(args.runId));
   if (result.status === 'cancelled') await args.onStopped?.(run);
-  return result;
+  return await verifyStoppedRunProcesses(result, processStop);
 }

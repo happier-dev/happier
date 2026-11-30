@@ -716,6 +716,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
 
     return {
         resolveRuntime: resolveBackend,
+        ownsDetachedAgentProcesses: opts.scope === 'detached',
         async retireProviderResources() {
             // Generic lazy disposal intentionally does not await provisioning.
             // Provider acquisition must settle before its retained scopes retire.

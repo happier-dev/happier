@@ -7,6 +7,42 @@ import { stopExecutionRun } from './executionRunStop';
 import type { ExecutionRunState } from './executionRunTypes';
 
 describe('stopExecutionRun permission cleanup', () => {
+  it('joins owned Agent exit across Stop calls and keeps a refused exit retryable', async () => {
+    const runId = 'run-process-stop';
+    const exit = Promise.withResolvers<void>();
+    const terminal = Promise.withResolvers<void>();
+    const stopOwnedProcesses = vi.fn().mockReturnValueOnce(exit.promise).mockResolvedValue(undefined);
+    const run = { runId, status: 'running' } as ExecutionRunState;
+    const runs = new Map([[runId, run]]);
+    const controllers = new Map<string, ExecutionRunController>([[runId, {
+      kind: 'backend',
+      backend: { stopOwnedProcesses, dispose: async () => {} },
+      admittedLiveInterventions: [],
+      resolveTerminal: terminal.resolve,
+    } as unknown as ExecutionRunController]]);
+    const voiceAgentManager = new VoiceAgentManager({
+      createRuntime: () => { throw new Error('Voice runtime is not used by this test'); },
+    });
+    const stop = () => stopExecutionRun({
+      runId, runs, controllers, voiceAgentManager, getNowMs: () => 2,
+      finishRun: async () => { runs.set(runId, { ...run, status: 'cancelled' }); },
+    });
+    try {
+      const original = stop();
+      await terminal.promise;
+      expect(runs.get(runId)?.status).toBe('cancelled');
+      const concurrent = stop();
+      exit.reject(new Error('Native exit observation unavailable'));
+      await expect(original).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_stop_unavailable' });
+      await expect(concurrent).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_stop_unavailable' });
+      await expect(stop()).resolves.toEqual({ ok: true, status: 'cancelled' });
+      await expect(stop()).resolves.toEqual({ ok: true, status: 'cancelled' });
+      expect(stopOwnedProcesses).toHaveBeenCalledTimes(2);
+    } finally {
+      await voiceAgentManager.dispose();
+    }
+  });
+
   it('reports the terminal status when host publication retires the controller during Stop', async () => {
     const runId = 'run-ended-during-stop';
     const barrier = Promise.withResolvers<void>();

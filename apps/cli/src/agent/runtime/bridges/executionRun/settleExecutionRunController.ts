@@ -1,5 +1,7 @@
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { createExecutionRunCodedError } from './errors';
+import { createProcessTreeStopper } from '@/processes/terminate/terminateProcessTree';
+import { logger } from '@/ui/logger';
 
 export function isExecutionRunControllerCurrent(args: Readonly<{
   runId: string;
@@ -7,6 +9,32 @@ export function isExecutionRunControllerCurrent(args: Readonly<{
   controllers: ReadonlyMap<string, ExecutionRunController>;
 }>): boolean {
   return !args.controller.cancelled && args.controllers.get(args.runId) === args.controller;
+}
+
+export function requestExecutionRunOwnedProcessStop(args: Readonly<{
+  runId: string;
+  controller: ExecutionRunController;
+  controllers: Map<string, ExecutionRunController>;
+}>): Promise<void> | undefined {
+  const { runId, controller, controllers } = args;
+  if (controller.kind !== 'backend') return;
+  const stop = controller.backend.stopOwnedProcesses;
+  if (!stop) return;
+  const owner = controller.ownedProcessStop ??= createProcessTreeStopper(async () => {
+    await controller.terminalMarkerWritePromise?.catch(() => undefined);
+    await stop();
+  });
+  const current = owner.currentAttempt;
+  const attempt = current ?? owner.stop();
+  if (!current) void attempt.catch(() => {
+    logger.warnLocalFile('[EXECUTION RUN] Agent process exit could not be verified', { runId });
+  });
+  if (controller.settlementPromise) {
+    void Promise.all([attempt, controller.settlementPromise]).then(() => {
+      if (controllers.get(runId) === controller) controllers.delete(runId);
+    }, () => undefined);
+  }
+  return attempt;
 }
 
 export async function settleExecutionRunController(args: Readonly<{
@@ -24,6 +52,7 @@ export async function settleExecutionRunController(args: Readonly<{
       } catch {
         // Marker writes are best effort; the terminal waiter still has to settle.
       }
+      const processStop = requestExecutionRunOwnedProcessStop(args);
       if (args.controller.kind === 'backend') {
         args.controller.currentInputPermissionRequestStore?.releaseResponseTarget();
         const liveInterventionRetired = createExecutionRunCodedError(
@@ -76,7 +105,7 @@ export async function settleExecutionRunController(args: Readonly<{
           .catch(() => undefined);
       }
       args.controller.resolveTerminal();
-      if (args.controllers.get(args.runId) === args.controller) {
+      if (!processStop && args.controllers.get(args.runId) === args.controller) {
         args.controllers.delete(args.runId);
       }
     })();

@@ -31,6 +31,7 @@ export function withExecutionRunPermissionResponder(
     readInteraction: () => runtime.interaction,
     readExecuteAction: () => runtime.executeAction?.bind(runtime),
     readToolNormalizationSource: () => runtime.toolNormalizationSource,
+    readStopOwnedProcesses: () => runtime.stopOwnedProcesses?.bind(runtime),
     readResumeSupport: (opts) => runtime.readResumeSupport(opts),
     readPrepareInputBudget: () => runtime.prepareInputBudget?.bind(runtime),
     readModelContextWindowTokens: () => runtime.readModelContextWindowTokens?.bind(runtime),

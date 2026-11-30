@@ -25,6 +25,7 @@ export type ExecutionRunHostRuntimeWrapper = Readonly<{
   readSubscribeRuntimeEvents: () => ExecutionRunHostRuntime['subscribeRuntimeEvents'];
   readActiveTurnAdmissionWitness: () => ExecutionRunHostRuntime['readActiveTurnAdmissionWitness'];
   cancel: ExecutionRunHostRuntime['cancel'];
+  readStopOwnedProcesses?: () => ExecutionRunHostRuntime['stopOwnedProcesses'];
   subscribeMessages: ExecutionRunHostRuntime['subscribeMessages'];
   readRespondToPermission: () => ExecutionRunHostRuntime['respondToPermission'];
   readAbortPendingPermissionRequests: () => ExecutionRunHostRuntime['abortPendingPermissionRequests'];
@@ -91,6 +92,9 @@ export function wrapExecutionRunHostRuntime(
     },
     async cancel(runtimeId) {
       await wrapper.cancel(runtimeId);
+    },
+    get stopOwnedProcesses() {
+      return wrapper.readStopOwnedProcesses?.();
     },
     subscribeMessages(handler) {
       return wrapper.subscribeMessages(handler);

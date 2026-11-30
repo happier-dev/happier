@@ -46,6 +46,7 @@ function readRuntimePermissionCapability(
 
 export function createLazyExecutionRunHostRuntime(params: Readonly<{
   resolveRuntime: (signal: AbortSignal) => Promise<ExecutionRunHostRuntime>;
+  ownsDetachedAgentProcesses?: boolean;
   onProvisionRuntime?: (runtimeId: string) => Promise<void>;
   /** Exact materialization recovery; only a proven, unaccepted initial input reaches it. */
   recoverRejectedStart?: (error: ExecutionRunRejectedStartError) => Promise<boolean>;
@@ -59,6 +60,7 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
   let runtimeProvisionPromise: Promise<string> | null = null;
   let disposePromise: Promise<void> | null = null;
   let disposed = false;
+  let ownedProcessStopRequested = false;
   let activeRuntimeId: string | null = null;
   let permissionCapability: ExecutionRunPermissionCapability | null = null;
   const lifetime = new AbortController();
@@ -89,14 +91,14 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
   };
 
   const resolveRuntime = async (): Promise<ExecutionRunHostRuntime> => {
-    if (disposed) throw new Error('Lazy execution-run runtime is disposed');
+    if (disposed || ownedProcessStopRequested) throw new Error('Lazy execution-run runtime is disposed');
     if (resolvedRuntimePromise) {
       return await resolvedRuntimePromise;
     }
 
     resolvedRuntimePromise = (async () => {
       const runtime = await params.resolveRuntime(lifetime.signal);
-      if (disposed) {
+      if (disposed || ownedProcessStopRequested) {
         await runtime.dispose();
         throw new Error('Lazy execution-run runtime is disposed');
       }
@@ -166,6 +168,13 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
     return await runtimeResponder(...args);
   };
 
+  const stopOwnedProcesses = async (): Promise<void> => {
+    // An unresolved backend cannot start an Agent after Stop succeeds. A
+    // resolved backend already owns any process it has admitted.
+    ownedProcessStopRequested = true;
+    await resolvedRuntime?.stopOwnedProcesses?.();
+  };
+
   return wrapExecutionRunHostRuntime({
     readPermissionCapability: () => permissionCapability ?? undefined,
     readPendingPermissionRequests: () => resolvedRuntime?.readPendingPermissionRequests?.bind(resolvedRuntime),
@@ -177,6 +186,7 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
         : { ok: false, errorCode: 'execution_run_not_allowed', error: 'This runtime has no Session Action transport.' };
     },
     readToolNormalizationSource: () => resolvedRuntime?.toolNormalizationSource,
+    readStopOwnedProcesses: () => params.ownsDetachedAgentProcesses ? stopOwnedProcesses : resolvedRuntime?.stopOwnedProcesses?.bind(resolvedRuntime),
     async readResumeSupport(opts) {
       const runtime = await resolveRuntime();
       return await runtime.readResumeSupport(opts);

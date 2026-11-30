@@ -25,7 +25,7 @@ import { connectSessionTarget, createTargetHolderSocketPath, readSessionTargetPl
 import { PROCESS_TERMINATION_GRACE_MS } from './terminationPolicy';
 import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import { resolveHolderWorkspaceCommand } from '@/workspaces/source/holderWorkspaceCommand';
-import { resolveProcessCustodySupportExecutable } from './processCustody';
+import { createWindowsJobCustodyName, resolveProcessCustodySupportExecutable, terminateProcessCustodyByJob } from './processCustody';
 import { setHolderReplayRange, type HolderReplayRange } from './sessionHolderReplayPosition';
 
 /**
@@ -654,7 +654,8 @@ export class SessionHolderChild extends HolderProcess {
     }
     private transcriptCredit: HolderTranscriptCredit | undefined;
 
-    constructor(socketPath: string, role: SessionHolderRole = 'auxiliary', target?: SessionHolderTarget) {
+    constructor(socketPath: string, role: SessionHolderRole = 'auxiliary', target?: SessionHolderTarget,
+        readonly windowsJob?: Readonly<{ executablePath: string; jobName: string; launched: Promise<boolean> }>) {
         super();
         this.socketPath = socketPath;
         this.role = role;
@@ -680,11 +681,21 @@ export class SessionHolderChild extends HolderProcess {
     }
 
     /**
-     * Stop for a target-held Agent (the supervisor's tree terminator cannot reach
-     * target pids): TERM to the Agent's process group through the holder, KILL
-     * after the supervisor's grace, settled by the holder's exit frame.
+     * Stop through the held Agent's native custody. Local Windows auxiliary
+     * holders have an exclusive Job. Target holders signal their group and
+     * report observed exit over the control channel.
      */
     async terminateGroup(options: Readonly<{ graceMs: number; firstSignal?: 'SIGHUP' | 'SIGINT' | 'SIGTERM' | 'SIGKILL' }>): Promise<void> {
+        if (this.windowsJob) {
+            // The launcher confirms ownership before exiting successfully. The
+            // holder's control channel may not have attached yet.
+            if (!await this.windowsJob.launched) throw new Error('Held Agent Job ownership could not be verified');
+            const outcome = await terminateProcessCustodyByJob(this.windowsJob);
+            if (outcome !== 'absent') throw new Error('Held Agent Job termination could not be verified');
+            this.observeExit({ code: null, signal: null });
+            this.observeStreamsClosed();
+            return;
+        }
         if (this.exitSeen) return;
         const exited = new Promise<void>(resolve => this.once('exit', () => resolve()));
         await this.request({ op: 'signal', signal: holderSignalName(options.firstSignal ?? 'SIGTERM') });
@@ -1216,7 +1227,6 @@ export function spawnSessionHolderChild(
     spawnOptions: Omit<SpawnOptionsWithoutStdio, 'cwd' | 'env' | 'stdio' | 'detached'> = {},
 ): SessionHolderChild {
     if (launch.target) return spawnTargetSessionHolderChild(launch, launch.target);
-    const child = new SessionHolderChild(launch.socketPath, launch.role);
     const holderArgs = ['serve', '--socket', launch.socketPath,
         ...(launch.windowsVerbatimArguments ? ['--windows-verbatim'] : []), ...holderTerminalArgs(launch), '--', launch.command, ...launch.args];
     // Windows: the holder outlives its runner as on Linux and macOS. The custody helper starts it
@@ -1227,8 +1237,11 @@ export function spawnSessionHolderChild(
         throw new PluginError({ code: 'session_holder_unavailable', retryable: false,
             message: 'The process-custody helper is missing from this Happier build; the Session holder cannot outlive its runner' });
     }
+    const windowsJob = heldLaunchHelper && launch.role !== 'primary' ? {
+        executablePath: heldLaunchHelper, jobName: createWindowsJobCustodyName(randomBytes(16).toString('hex')),
+    } : undefined;
     const holder = heldLaunchHelper
-        ? spawn(heldLaunchHelper, ['held-launch', '--', launch.executablePath, ...holderArgs], {
+        ? spawn(heldLaunchHelper, ['held-launch', ...(windowsJob ? [`--job=${windowsJob.jobName}`] : []), '--', launch.executablePath, ...holderArgs], {
             ...spawnOptions,
             ...(launch.cwd ? { cwd: launch.cwd } : {}),
             ...(launch.env ? { env: launch.env } : {}),
@@ -1244,6 +1257,13 @@ export function spawnSessionHolderChild(
         detached: true,
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
+    });
+    const child = new SessionHolderChild(launch.socketPath, launch.role, undefined, windowsJob && {
+        ...windowsJob,
+        launched: new Promise<boolean>(resolve => {
+            holder.once('exit', code => resolve(code === 0));
+            holder.once('error', () => resolve(false));
+        }),
     });
     child.holderPid = holder.pid;
     trackSessionHeldProcess(child);

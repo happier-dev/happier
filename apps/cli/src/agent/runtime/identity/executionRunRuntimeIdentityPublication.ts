@@ -38,6 +38,7 @@ export function withExecutionRunRuntimeIdentityPublication(params: Readonly<{
     readInteraction: () => params.runtime.interaction,
     readExecuteAction: () => params.runtime.executeAction?.bind(params.runtime),
     readToolNormalizationSource: () => params.runtime.toolNormalizationSource,
+    readStopOwnedProcesses: () => params.runtime.stopOwnedProcesses?.bind(params.runtime),
     readResumeSupport: (opts) => params.runtime.readResumeSupport(opts),
     readPrepareInputBudget: () => params.runtime.prepareInputBudget?.bind(params.runtime),
     readModelContextWindowTokens: () => () => params.modelContextWindowTokens,

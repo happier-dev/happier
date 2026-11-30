@@ -13,7 +13,14 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
   nativeStartupExec?: true;
   /** `executablePath`: the JavaScript runtime that runs the fixture Agent (default this process's).
    * A built bundle denies path-only runtimes by name (`node`), so bundle-mode harnesses pass a copy. */
-  nativeAcp?: Readonly<{ source: string; executablePath?: string; /** Declares `resume` (its Agent answers `session/load`). */ resumable?: true }>;
+  nativeAcp?: Readonly<{
+    source: string;
+    executablePath?: string;
+    /** Declares `resume` (its Agent answers `session/load`). */
+    resumable?: true;
+    /** Also open detached Runs through the native ACP adapter. */
+    executionRuns?: true;
+  }>;
   /** Voice's retained native conversation must reopen this exact provider id.
    * The external reply program receives the native open request before input. */
   nativeSession?: Readonly<{ providerSessionId: string; storePath?: string; externalSessionsExport?: string }>;
@@ -35,7 +42,12 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
     files: {
       ...(options.nativeAcp ? { 'native-acp.mjs': options.nativeAcp.source } : {}),
       'agent.mjs': `${options.nativeSession?.storePath ? "import { readFile } from 'node:fs/promises';" : ''}
-      ${options.nativeAcp ? "import { fileURLToPath } from 'node:url';" : ''}
+      ${options.nativeAcp ? `import { fileURLToPath } from 'node:url';
+      const acpOptions = {
+        transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'native-cli' },
+          args: [fileURLToPath(new URL('./native-acp.mjs', import.meta.url))] },
+        ${options.fixedDefaultPermission ? "definition: { mcp: { policy: 'pass_through' }, permissionModeMapping: { default: 'default' } }," : ''}
+      };` : ''}
       async function answer(services, cwd, text, inputIds, nativeOpen, nativeLaunch) {
         ${options.nativeReply ? '' : `if (!text.includes(${JSON.stringify(promptMarker)})) throw new Error('The native Agent did not receive the first public input');`}
         ${options.workspaceRead ? `const file = await services.fs.readFile({ root: 'workspace', relativePath: ${JSON.stringify(options.workspaceRead.relativePath)} });
@@ -50,7 +62,13 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
         return new TextDecoder().decode(result.stdout);
       }
       export function factory() { return { sessions: {
-        executionRunContextV1: { async open(request, { services }) {
+        executionRunContextV1: { ${options.nativeAcp?.executionRuns ? `
+          open(request, context) {
+            return context.protocols.acp.openExecutionRunV1(request, acpOptions);
+          },
+          openConversation(request, context) {
+            return context.protocols.acp.openExecutionRunConversationV1(request, acpOptions);
+          },` : `async open(request, { services }) {
           if (request.kind !== 'create') throw new Error('First conversation must create one native Run');
           const text = await answer(services, request.cwd, request.input.text, request.localInputId ? [request.localInputId] : []);
           const bodies = [{ kind: 'run-start' }, { kind: 'output-delta', channel: 'assistant', text }, { kind: 'run-complete' }];
@@ -84,17 +102,13 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
             },
             async cancel(input) { return { status: 'requested', turnId: input.turnId }; }, async dispose() {},
           };
-        } },
+        }`} },
         async open(request, context) {
         const { services } = context;
         ${options.nativeStartupExec ? `const nativeLaunch = context.session.services.nativeLaunch;
         if (!nativeLaunch) throw new Error('Host omitted native startup launch authority');
         await answer(services, request.cwd, ${JSON.stringify(promptMarker)}, [], undefined, nativeLaunch);` : ''}
-        ${options.nativeAcp ? `return await context.protocols.acp.open(request, {
-          transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'native-cli' },
-            args: [fileURLToPath(new URL('./native-acp.mjs', import.meta.url))] },
-          ${options.fixedDefaultPermission ? "definition: { mcp: { policy: 'pass_through' }, permissionModeMapping: { default: 'default' } }," : ''}
-        });` : ''}
+        ${options.nativeAcp ? 'return await context.protocols.acp.open(request, acpOptions);' : ''}
         ${options.nativeSession ? 'const nativeOpenId = globalThis.crypto.randomUUID();' : ''}
         ${options.nativeSession ? `if (request.kind === 'resume' && request.providerSessionId !== ${JSON.stringify(options.nativeSession.providerSessionId)}) throw new Error('Native resume changed the provider Session id');` : ''}
         ${options.nativeSession?.storePath ? `if (request.kind === 'resume') {

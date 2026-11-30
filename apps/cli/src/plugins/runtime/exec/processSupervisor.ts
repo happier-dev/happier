@@ -286,11 +286,12 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         ? input.rootExitObservation.ownerRemainder.captureTree(input.rootExitObservation.owner, { pid: child.pid })
         : undefined;
     let refreshedRootExitCapture = false;
+    const holderOwnsStop = child instanceof SessionHolderChild && Boolean(child.target || child.windowsJob);
     let capturedTreeOnOutput: Promise<ProcessTreeCapture> | undefined;
     const refreshRootExitCapture = () => {
         if (refreshedRootExitCapture || !child.pid
             || child.exitCode !== null || child.signalCode !== null) return;
-        const needsNativeCapture = !input.rootExitObservation && !input.processCustody
+        const needsNativeCapture = !holderOwnsStop && !input.rootExitObservation && !input.processCustody
             && !input.terminateProcessTree && (input.spawnOptions?.detached === true
                 || (process.platform !== 'win32' && input.spawnOptions?.detached === false));
         if (!input.rootExitObservation && !needsNativeCapture) return;
@@ -537,11 +538,6 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
             };
             const terminate = input.terminateProcessTree
                 ?? (async (target: SupervisedPluginChild) => {
-                    // A target-held Agent's pids belong to the target: Stop goes through its holder.
-                    if (target instanceof SessionHolderChild && target.target) {
-                        await target.terminateGroup(terminationOptions());
-                        return;
-                    }
                     if (input.processCustody) {
                         // Native custody establishes this generation-unique Job.
                         // One terminator rereads its membership and each native identity.
@@ -561,7 +557,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                     hostedJobFacts = await waitForSupervisedPluginProcessCustody({ custody: hostedJob, signal: hostedJobLifetime?.signal });
                     if (!hostedJobFacts && !observed) throw terminationIncompleteError();
                 }
-                if (observed && observed.kind !== 'failed' && sharedOwner
+                if (!holderOwnsStop && observed && observed.kind !== 'failed' && sharedOwner
                     && !input.terminateProcessTree && !input.processCustody
                     && !input.waitForGracefulRootExitBeforeTreeStop) {
                     const captured = await capturedTreeOnOutput;

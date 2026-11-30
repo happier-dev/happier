@@ -66,7 +66,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { resolveNativeAgentSessionStateSharingPolicy } from '@/agent/runtime/registry/engineRegistry/stateSharingPolicy';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
-import { issueAgentNativeLaunchQualifierForHost, admitAgentNativeMcpPlacementForHost } from '@/plugins/runtime/invocation/services/exec';
+import { issueAgentNativeLaunchQualifierForHost, admitAgentNativeMcpPlacementForHost, bindAgentNativeProcessCustodyForHost, createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createNativeRunHappierMcpBridge } from './nativeRunHappierMcpBridge';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalContext';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -1069,6 +1069,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     let inputTurnOrdinal = 0;
     let activeInputTurn: Readonly<{ turnId: string; inputIds: readonly [string] }> | null = null;
     let conversationTurnSettlement: Promise<void> | null = null;
+    const processOwner = params.options.scope === 'detached' ? createNativeProcessCustodyForHost() : null;
     const runtimeEventListeners = new Set<(event: ExecutionRunHostRuntimeEvent) => void>();
     let turnSettled = false;
     let resolveTerminal!: () => void;
@@ -1519,6 +1520,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 });
             try {
                 assertUsable();
+                const qualifier = context.executionRun.services.nativeLaunch;
+                if (processOwner && qualifier) bindAgentNativeProcessCustodyForHost(qualifier, processOwner);
             } catch (error) {
                 const lease = executionRunContextLease;
                 executionRunContextLease = null;
@@ -1627,6 +1630,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     }
 
     return Object.freeze({
+        ...(processOwner ? { stopOwnedProcesses: processOwner.custody.requestStop } : {}),
         permissionCapability: params.respondToPermissionRequest ? 'responds' as const : 'static' as const,
         ...(params.respondToPermissionRequest
             ? {

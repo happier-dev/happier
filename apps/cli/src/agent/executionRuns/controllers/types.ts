@@ -58,6 +58,7 @@ export type ExecutionRunBackendController = {
   /** Stable identity for this exact controller lifetime, including resume replacements. */
   controllerOccurrenceId: string;
   backend: ExecutionRunHostRuntime;
+  ownedProcessStop?: ReturnType<typeof import('@/processes/terminate/terminateProcessTree').createProcessTreeStopper>;
   backendSupportsResume: boolean;
   /** Runtime-private address used to deliver input and lifecycle controls. */
   runtimeId: string | null;

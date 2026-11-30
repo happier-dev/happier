@@ -86,7 +86,7 @@ import {
 } from '@/agent/acp/runtime/definition/nativeSessionConfig';
 import { prepareAcpSessionSkills } from '@/agent/acp/runtime/definition/skillsSessionDelivery';
 import { buildScopedProcessEnv, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
-import { authorizeResolvedAgentNativeExecLaunchForHost, readAgentNativeHolderLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
+import { authorizeResolvedAgentNativeExecLaunchForHost, readAgentNativeHolderLaunchForHost, spawnAgentNativeProcessForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import { buildAcpToolNameResolverInput, createAcpToolIdentity } from '@/agent/acp/toolCalls';
 import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
 import { importAcpReplayHistoryV1 } from '@/agent/acp/history/importAcpReplayHistory';
@@ -1464,6 +1464,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ...(launch.launcherCwd === undefined ? {} : { launcherCwd: launch.launcherCwd }),
           ...(launch.stdinPreamble === undefined ? {} : { stdinPreamble: launch.stdinPreamble }),
           ...(launch.hostFinalizedLaunch ? { hostFinalizedLaunch: true } : {}),
+          ...(launch.hostFinalizedLaunch && dependencies.nativeLaunch ? {
+            superviseProcess: spawn => spawnAgentNativeProcessForHost(dependencies.nativeLaunch, spawn),
+          } : {}),
           ...(launch.hostFinalizedLaunch && holderLaunch.role === 'primary'
             ? { sessionHolderRole: 'primary' as const,
                 ...(!executionRunRequest && dependencies.transcripts ? { sessionHolderTranscriptCredit: true as const } : {}),

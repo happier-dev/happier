@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -26,6 +27,7 @@ const (
 // holder runs, so the caller reads the holder's own readiness line.
 func heldLaunch(args []string) error {
 	verbatim := false
+	var jobName *uint16
 	target := []string(nil)
 	for index, arg := range args {
 		if arg == "--" {
@@ -36,16 +38,27 @@ func heldLaunch(args []string) error {
 			verbatim = true
 			continue
 		}
+		if name, ok := strings.CutPrefix(arg, "--job="); ok && name != "" && jobName == nil {
+			var err error
+			jobName, err = syscall.UTF16PtrFromString(name)
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		return fmt.Errorf("held-launch: unknown option %q", arg)
 	}
 	if len(target) == 0 {
 		return fmt.Errorf("held-launch requires -- <command> [args...]")
 	}
-	job, _, callErr := procCreateJobObjectW.Call(0, 0)
+	job, _, callErr := procCreateJobObjectW.Call(0, uintptr(unsafe.Pointer(jobName)))
 	if job == 0 {
 		return fmt.Errorf("CreateJobObjectW failed: %v", callErr)
 	}
 	defer procCloseHandle.Call(job)
+	if errnoOf(callErr) == syscall.ERROR_ALREADY_EXISTS {
+		return fmt.Errorf("held-launch Job already exists")
+	}
 	limits := jobObjectExtendedLimitInformation{}
 	limits.BasicLimitInformation.LimitFlags = jobObjectLimitKillOnJobClose
 	if result, _, callErr := procSetInformationJobObject.Call(job, jobObjectExtendedLimitInfoClass,

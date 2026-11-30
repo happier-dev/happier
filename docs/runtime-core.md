@@ -5350,6 +5350,12 @@ call nor a historical `running` result proves current liveness. Resumable contro
 state survives marker collection; ephemeral terminal state follows the existing
 terminal visibility lifetime once pending parent delivery is settled.
 
+In 0.3 development source, a successful detached Run Stop confirms exit of the
+Agent processes owned by that Run. On Windows, process supervision terminates
+and verifies the auxiliary holder's Job. If process exit cannot be confirmed,
+Stop returns `execution_run_stop_unavailable`. The caller can retry cleanup
+while the owning host still retains the Run controller.
+
 Native child termination also reaches the Run terminal owner through the existing
 `runtime-ended` event, including between turns of a retained conversation. The
 owner joins prior output publication, fails only the current controller occurrence
