@@ -543,9 +543,10 @@ struct WidgetRectangularView: View {
         Text(session.title ?? "").font(ActivityType.rowTitle).lineLimit(1)
       }
       HStack(spacing: 4) {
-        Text(model.stateWord(session)).font(ActivityType.stateLine).lineLimit(1)
+        let word = model.stateWord(session)
+        if !word.isEmpty { Text(word).font(ActivityType.stateLine).lineLimit(1) }
         if case let .timer(start, end, _, _) = model.trailing(session, timedPhases: [.needsYou, .working]) {
-          Text("·").font(ActivityType.stateLine)
+          if !word.isEmpty { Text("·").font(ActivityType.stateLine) }
           Text(timerInterval: start...end, countsDown: false)
             .font(ActivityType.stateLine)
             .monospacedDigit()
@@ -554,7 +555,7 @@ struct WidgetRectangularView: View {
       }
       .foregroundStyle(.secondary)
       if let reading = session.previewText, !reading.isEmpty {
-        Text(reading).font(ActivityType.stateLine).foregroundStyle(.secondary).lineLimit(1)
+        Text(ActivityReadingText.attributed(reading)).font(ActivityType.stateLine).foregroundStyle(.secondary).lineLimit(1)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)

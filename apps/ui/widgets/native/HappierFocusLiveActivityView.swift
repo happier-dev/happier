@@ -116,6 +116,8 @@ struct LiveActivityModel {
       return pending.trimmingCharacters(in: CharacterSet(charactersIn: "…. "))
     }
     if let statusText = snapshot.statusText { return statusText }
+    // Under status_only the title already is the state word; say it once.
+    if snapshot.titleKey == "liveActivity.state" { return "" }
     return liveActivityString(workLabelKey)
   }
 
@@ -311,10 +313,12 @@ struct LiveActivityHeading: View {
         .font(titleFont)
         .foregroundStyle(ActivityInk.primary)
         .lineLimit(1)
-      stateLine
-        .font(lineFont)
-        .lineLimit(1)
-        .contentTransition(.opacity)
+      if !model.stateWord.isEmpty || !(model.snapshot.subtitle ?? "").isEmpty {
+        stateLine
+          .font(lineFont)
+          .lineLimit(1)
+          .contentTransition(.opacity)
+      }
     }
   }
 
@@ -670,8 +674,9 @@ struct LiveActivitySmallView: View {
     let word = Text(model.stateWord).foregroundColor(model.stateColor)
     switch model.trailing {
     case let .timer(start, end, color):
-      return word + Text(" · ").foregroundColor(ActivityInk.secondary)
-        + Text(timerInterval: start...end, countsDown: false).foregroundColor(color)
+      let timer = Text(timerInterval: start...end, countsDown: false).foregroundColor(color)
+      if model.stateWord.isEmpty { return timer }
+      return word + Text(" · ").foregroundColor(ActivityInk.secondary) + timer
     default:
       return word
     }
