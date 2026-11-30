@@ -209,11 +209,33 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             receipt: OwnServerDeploymentReceipt; servingReceipt: OwnServerDeploymentReceipt | null }>>) {
         request.context.signal?.throwIfAborted();
         host.signal?.throwIfAborted();
-        const [environment, receipt] = await Promise.all([
-            admitted?.environment ?? host.readEnvironment({ environmentId: request.input.environmentId, context: request.context }),
-            admitted?.receipt ?? host.readReceipt({ environmentId: request.input.environmentId,
-                deploymentId: request.receipt.deploymentId, context: request.context }),
-        ]);
+        const startServingRead = (env: DeploymentEnvironmentDetailV1): Promise<
+            | Readonly<{ ok: true; value: OwnServerDeploymentReceipt | null }>
+            | Readonly<{ ok: false; error: unknown }>
+        > => {
+            if (request.input.serverId !== host.serverId) return Promise.resolve({ ok: true as const, value: null });
+            const activeDeploymentId = env.targetLinks.find(
+                item => item.targetLink.id === request.input.targetLinkId,
+            )?.targetLink.activeDeploymentId;
+            if (!activeDeploymentId) return Promise.resolve({ ok: true as const, value: null });
+            return host.readReceipt({ environmentId: request.input.environmentId,
+                deploymentId: activeDeploymentId, context: request.context })
+                .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
+        };
+        const environmentInput = admitted?.environment ?? host.readEnvironment({ environmentId: request.input.environmentId, context: request.context });
+        const environmentPromise = Promise.resolve(environmentInput);
+        const receiptPromise = admitted?.receipt !== undefined
+            ? Promise.resolve(admitted.receipt)
+            : host.readReceipt({ environmentId: request.input.environmentId,
+                deploymentId: request.receipt.deploymentId, context: request.context });
+        const servingReceiptPromise = admitted?.servingReceipt !== undefined
+            ? Promise.resolve({ ok: true as const, value: admitted.servingReceipt })
+            : phase !== 'activate'
+                ? Promise.resolve({ ok: true as const, value: null })
+                : !(environmentInput instanceof Promise)
+                    ? startServingRead(environmentInput)
+                    : environmentPromise.then(startServingRead, () => ({ ok: true as const, value: null }));
+        const [environment, receipt] = await Promise.all([environmentPromise, receiptPromise]);
         const snapshot = await readEnvironmentSnapshot(request, undefined, environment);
         snapshot.signal.throwIfAborted();
         // The admitted server reader binds receipt/header/slot identity. This
@@ -222,10 +244,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         if (!host.dispatchMember && (receipt.content.machines.length !== 1
             || receipt.content.machines[0] !== host.machineId || receipt.content.buildMachineId !== host.machineId)) refuse('unsupported');
         if (request.context.operationAcceptance?.operationId !== receipt.deployment.actionOperationId) refuse('operation_unavailable');
-        const servingReceipt = phase === 'activate' && snapshot.link.activeDeploymentId
-            ? admitted?.servingReceipt !== undefined ? admitted.servingReceipt
-                : await host.readReceipt({ environmentId: request.input.environmentId,
-                    deploymentId: snapshot.link.activeDeploymentId, context: request.context }) : null;
+        const servingOutcome = await servingReceiptPromise;
+        if (!servingOutcome.ok) throw servingOutcome.error;
+        const servingReceipt = servingOutcome.value;
         const retainedSourceIntent = selectOwnServerRetainedServingSource({ actionId: request.actionId,
             environmentId: request.input.environmentId, link: snapshot.link, sourceIntent: receipt.content.sourceIntent, servingReceipt });
         if (phase === 'activate' && request.actionId !== 'deployments.rollback' && !retainedSourceIntent
@@ -1154,8 +1175,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const restored = input.phase !== 'activate';
             if (!restored && input.selectedDeploymentId !== receipt.deployment.id
                 || restored && input.selectedDeploymentId !== snapshot.link.activeDeploymentId) refuse('target_mismatch');
-            const selected = restored ? await host.readReceipt({ environmentId: receipt.deployment.environmentId,
-                deploymentId: input.selectedDeploymentId, context: request.context }) : receipt;
+            const selected = restored
+                ? (snapshot.servingReceipt?.deployment.id === input.selectedDeploymentId
+                    ? snapshot.servingReceipt
+                    : await host.readReceipt({ environmentId: receipt.deployment.environmentId,
+                        deploymentId: input.selectedDeploymentId, context: request.context }))
+                : receipt;
             // The current link's active pointer above owns retained U, including
             // U carried forward from a predecessor link after membership edits.
             if (selected.deployment.environmentId !== receipt.deployment.environmentId) refuse('target_mismatch');
@@ -1353,6 +1378,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     ? previous?.currentDeploymentId === selected.deployment.id ? undefined : previous?.currentDeploymentId
                     : receipt.deployment.id : snapshot.link.activeDeploymentId;
                 const incumbentReceipt = incumbentDeploymentId === receipt.deployment.id ? receipt
+                    : incumbentDeploymentId && snapshot.servingReceipt?.deployment.id === incumbentDeploymentId ? snapshot.servingReceipt
                     : incumbentDeploymentId ? await host.readReceipt({ environmentId: receipt.deployment.environmentId,
                         deploymentId: incumbentDeploymentId, context: request.context }) : undefined;
                 const replacesDistinctProject = incumbentReceipt !== undefined && !startFirst

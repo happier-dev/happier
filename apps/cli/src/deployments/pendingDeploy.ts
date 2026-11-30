@@ -86,16 +86,27 @@ export async function validatePendingDeploymentInputForHost(request: Readonly<{
     const { input, current, operationId } = request;
     const environment = current.environment;
     if (environment.id !== input.environmentId || !environment.capabilities.deploy) return refuse('deployment_access_denied');
-    const candidate = readDeploymentReceiptArtifactV1(input, await host.open(input.contentArtifactId));
+    const [openedCandidate, loadedResource] = await Promise.allSettled([
+        host.open(input.contentArtifactId),
+        readPendingResource(environment, host.readResource),
+    ]);
+    if (openedCandidate.status === 'rejected') throw openedCandidate.reason;
+    const candidate = readDeploymentReceiptArtifactV1(input, openedCandidate.value);
     if (!candidate.ok) return refuseDeploymentArtifactRead(candidate);
     const binding = resourceBinding(environment);
-    const intent = input.pendingDeploy
-        ? await readPendingDeploymentIntentForHost({ environment, pendingDeploy: input.pendingDeploy }, host)
-        : DeploymentPendingDeployIntentV1Schema.parse({ sourceIntent: candidate.content.sourceIntent,
+    let intent: DeploymentPendingDeployIntentV1;
+    if (input.pendingDeploy) {
+        if (loadedResource.status === 'rejected') throw loadedResource.reason;
+        const parsedIntent = DeploymentPendingDeployStoredIntentV1Schema.safeParse(loadedResource.value.openAssociatedContent({
+            ...binding, content: input.pendingDeploy }));
+        intent = parsedIntent.success ? parsedIntent.data : refuse('deployment_content_unavailable');
+    } else {
+        intent = DeploymentPendingDeployIntentV1Schema.parse({ sourceIntent: candidate.content.sourceIntent,
             ...(candidate.content.sourceMethod ? { sourceMethod: candidate.content.sourceMethod } : {}),
             ...(candidate.content.onFailure ? { onFailure: candidate.content.onFailure } : {}),
             ...(candidate.content.services ? { services: candidate.content.services } : {}),
             requestKey: input.requestKey, targetLinkId: input.targetLinkId, actionOperationId: operationId });
+    }
     // Automation owns authenticated occurrence admission. An opened caller
     // reference is not that proof, in either storage mode.
     if (intent.triggerOccurrence) return refuse('unsupported_action');
@@ -109,8 +120,12 @@ export async function validatePendingDeploymentInputForHost(request: Readonly<{
         || input.onFailure !== undefined && input.onFailure !== candidate.content.onFailure) return refuse('deployment_conflict');
     // Never reseal a retained envelope: exact ciphertext is the storage TAKE
     // operand even when normal preparation creates a fresh receipt Artifact.
-    const pendingDeploy = input.pendingDeploy ?? DeploymentPendingDeployV1Schema.parse(
-        (await readPendingResource(environment, host.readResource)).sealAssociatedContent({ ...binding, value: intent }));
+    let pendingDeploy = input.pendingDeploy;
+    if (!pendingDeploy) {
+        if (loadedResource.status === 'rejected') throw loadedResource.reason;
+        pendingDeploy = DeploymentPendingDeployV1Schema.parse(
+            loadedResource.value.sealAssociatedContent({ ...binding, value: intent }));
+    }
     await host.assertCurrent();
     return { input: { ...input, pendingDeploy }, intent };
 }

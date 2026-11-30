@@ -1,0 +1,675 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import axios from '@/api/client/credentialAxios';
+import { DeploymentDeployInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol';
+import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import {
+    createDeploymentEnvironmentDetailV1,
+    createDeploymentReceiptDetailV1,
+    createDeploymentTargetLinkHeaderV1,
+} from '@happier-dev/deployments/testing/v1';
+import {
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+} from '@happier-dev/deployment-protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
+import { validatePendingDeploymentInputForHost } from './pendingDeploy';
+import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
+import { createContributedDeploymentTargetForHost } from './targets/contributedDeploymentTargetForHost';
+import { createOwnServerDeploymentExecutor } from './targets/ownServer/ownServerDeploymentExecutor';
+
+afterEach(() => vi.restoreAllMocks());
+
+function createDeferred<T = void>() {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+function makeArtifact(artifactId: string, kind: string, title: string, body: unknown, headerVersion = 1, bodyVersion = 1): AccountArtifact {
+    return {
+        artifactId,
+        header: { kind, title },
+        body: JSON.stringify(body),
+        revision: { headerVersion, bodyVersion },
+        encryptionMode: 'plain',
+        ownerAccountId: 'owner',
+        access: 'owner',
+        publicAudience: 'none',
+        seq: 1,
+        createdAt: 1,
+        updatedAt: 1,
+    } as unknown as AccountArtifact;
+}
+
+describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', () => {
+    it('Item 4: validatePendingDeploymentInputForHost overlaps host.open and host.readResource concurrently', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const candidate = createDeploymentReceiptDetailV1();
+        const link = detail.targetLinks[0]!.targetLink;
+        const intent = {
+            sourceIntent: candidate.content.sourceIntent,
+            requestKey: 'pending-overlap',
+            actionOperationId: 'op-1',
+            targetLinkId: link.id,
+        };
+        const pendingDeploy = { t: 'plain' as const, v: intent };
+        const input = DeploymentDeployInputV1Schema.parse({
+            serverId: detail.environment.serverId,
+            environmentId: detail.environment.id,
+            expectedRevision: detail.environment.revision,
+            targetLinkId: link.id,
+            expectedTargetLinkRevision: link.revision,
+            requestKey: intent.requestKey,
+            contentArtifactId: candidate.deployment.contentArtifactId,
+            contentHeaderVersion: candidate.deployment.contentHeaderVersion,
+            contentBodyVersion: candidate.deployment.contentBodyVersion,
+            whenBusy: 'supersede',
+        });
+
+        const openGate = createDeferred<void>();
+        const resourceGate = createDeferred<void>();
+        let openStarted = false;
+        let resourceStarted = false;
+        let bothInFlight = false;
+
+        const envArtifact = makeArtifact(
+            detail.environment.contentArtifactId,
+            DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+            detail.content.name,
+            detail.content,
+            detail.environment.contentHeaderVersion,
+            detail.environment.contentBodyVersion,
+        );
+        const candidateArtifact = makeArtifact(
+            candidate.deployment.contentArtifactId,
+            DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+            detail.content.name,
+            candidate.content,
+            candidate.deployment.contentHeaderVersion,
+            candidate.deployment.contentBodyVersion,
+        );
+
+        const promise = validatePendingDeploymentInputForHost(
+            {
+                input,
+                current: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(r => r.targetLink) },
+                operationId: 'op-1',
+            },
+            {
+                async open() {
+                    openStarted = true;
+                    if (resourceStarted) bothInFlight = true;
+                    await openGate.promise;
+                    return candidateArtifact;
+                },
+                async readResource() {
+                    resourceStarted = true;
+                    if (openStarted) bothInFlight = true;
+                    await resourceGate.promise;
+                    return {
+                        artifact: envArtifact,
+                        openAssociatedContent: () => intent,
+                        sealAssociatedContent: () => pendingDeploy,
+                    } as never;
+                },
+                async assertCurrent() {},
+            },
+        );
+
+        // Give microtasks a turn to launch concurrent reads before releasing gates.
+        await Promise.resolve();
+        await Promise.resolve();
+        const overlappedBeforeRelease = openStarted && resourceStarted;
+        openGate.resolve();
+        resourceGate.resolve();
+
+        const result = await promise;
+        expect(result.intent.requestKey).toBe('pending-overlap');
+        expect(overlappedBeforeRelease).toBe(true);
+        expect(bothInFlight).toBe(true);
+    });
+
+    it('Item 8a: contributedDeploymentTargetForHost.prepareLogs overlaps readReceipt and readEnvironmentMetadata concurrently', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const link = detail.targetLinks[0]!.targetLink;
+        const receipt = createDeploymentReceiptDetailV1();
+        receipt.deployment = { ...receipt.deployment, environmentId: detail.environment.id, targetLinkId: link.id };
+
+        const receiptGate = createDeferred<void>();
+        const metaGate = createDeferred<void>();
+        let receiptStarted = false;
+        let metaStarted = false;
+
+        const target = createContributedDeploymentTargetForHost({
+            credentials: { token: 'test', encryption: null },
+            serverId: detail.environment.serverId,
+            machineId: 'machine-a',
+            serverHttpBaseUrl: 'https://home.test',
+            readEnvironment: async () => detail,
+            readEnvironmentMetadata: async () => {
+                metaStarted = true;
+                await metaGate.promise;
+                return { ok: true, environment: detail.environment, targetLinks: [link] };
+            },
+            readTargetLink: async () => detail.targetLinks[0]!,
+            readReceipt: async () => {
+                receiptStarted = true;
+                await receiptGate.promise;
+                return receipt;
+            },
+            readPreparedDeploymentContent: async () => ({ ok: true, content: receipt.content }),
+            assertCurrent: async () => {},
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+            createCandidate: async () => ({ contentArtifactId: 'cand', contentHeaderVersion: 1, contentBodyVersion: 1 }),
+            writeTransition: async () => { throw new Error('unused'); },
+        });
+
+        const pending = target.prepareLogs({
+            context: {},
+            input: {
+                kind: 'build',
+                serverId: detail.environment.serverId,
+                environmentId: detail.environment.id,
+                deploymentId: receipt.deployment.id,
+            },
+        });
+
+        await Promise.resolve();
+        await Promise.resolve();
+        const overlapped = receiptStarted && metaStarted;
+        receiptGate.resolve();
+        metaGate.resolve();
+
+        // Own-server link returns null from prepareLogs
+        expect(await pending).toBeNull();
+        expect(overlapped).toBe(true);
+    });
+
+    it('Item 9 [W1]: resolveEnvironmentCreatePreviewForHost overlaps managed data targetLink reads and publish() overlaps artifact creates', async () => {
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const credentials = { token, encryption: null };
+        const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
+        const template = createDeploymentEnvironmentDetailV1();
+        template.environment.id = 'preview-template';
+        template.targetLinks[0]!.targetLink.environmentId = template.environment.id;
+        template.environment.projectSourceId = 'source';
+        template.environment.revision = 7;
+        template.environment.runtimeTargetLinkId = template.targetLinks[0]!.targetLink.id;
+        template.content.definition = {
+            kind: 'repository',
+            ref: 'main',
+            compose: { path: 'deploy/compose.yaml', profiles: [], services: ['app'], primaryService: 'app' },
+        };
+
+        const providerContent = DeploymentTargetLinkProviderContentV1Schema.parse({
+            credentialPrincipal: {
+                kind: 'account',
+                accountId: 'owner',
+                purpose: {
+                    consumer: { pluginId: 'happier.deploy.supabase', localId: 'branches-create' },
+                    purpose: 'deploy-manage',
+                },
+                target: {
+                    kind: 'account',
+                    account: { service: { pluginId: 'happier.deploy.supabase', localId: 'supabase' }, accountId: 'connection' },
+                },
+            },
+            providerIdentity: { providerAccountId: 'org', providerResourceId: 'proj', providerEnvironment: 'parent' },
+            providerEnvironment: { kind: 'native', selection: { branchId: 'parent' } },
+        });
+
+        const dataLink1 = createDeploymentTargetLinkHeaderV1({
+            id: 'data-link-1',
+            environmentId: template.environment.id,
+            role: 'data',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.supabase', localId: 'database' } },
+            targetKind: 'postgres',
+            machines: [],
+            members: [],
+            contentArtifactId: 'art-data-1',
+        });
+        const dataLink2 = createDeploymentTargetLinkHeaderV1({
+            id: 'data-link-2',
+            environmentId: template.environment.id,
+            role: 'data',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.supabase', localId: 'database' } },
+            targetKind: 'postgres',
+            machines: [],
+            members: [],
+            contentArtifactId: 'art-data-2',
+        });
+        template.targetLinks.push(
+            { targetLink: dataLink1, content: providerContent },
+            { targetLink: dataLink2, content: providerContent },
+        );
+        template.content.previewTemplate = {
+            v: 1,
+            enabled: true,
+            forkPreviews: 'off',
+            repository,
+            runtimeTargetLinkId: template.environment.runtimeTargetLinkId,
+            bindingBlueprints: [],
+            data: [
+                { kind: 'managed', dataTargetLinkId: dataLink1.id, ownership: 'happierManaged', parentBranchRef: { providerProjectId: 'p1', branchId: 'b1' } },
+                { kind: 'managed', dataTargetLinkId: dataLink2.id, ownership: 'happierManaged', parentBranchRef: { providerProjectId: 'p2', branchId: 'b2' } },
+            ],
+        };
+
+        // 1) Test resolveEnvironmentCreatePreviewForHost concurrent reads
+        let readInFlight = 0;
+        let maxReadInFlight = 0;
+        const readGate = createDeferred<void>();
+        const startedReads: string[] = [];
+
+        let createInFlight = 0;
+        let maxCreateInFlight = 0;
+        const createGate = createDeferred<void>();
+        let createSeq = 0;
+
+        const fakeArtifacts = {
+            async read(id: string) {
+                startedReads.push(id);
+                readInFlight += 1;
+                maxReadInFlight = Math.max(maxReadInFlight, readInFlight);
+                await readGate.promise;
+                readInFlight -= 1;
+                return makeArtifact(id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, 'data', providerContent, 1, 1);
+            },
+            async create() {
+                createInFlight += 1;
+                maxCreateInFlight = Math.max(maxCreateInFlight, createInFlight);
+                const id = `created-${++createSeq}`;
+                await createGate.promise;
+                createInFlight -= 1;
+                return { artifactId: id, revision: { headerVersion: 1, bodyVersion: 1 } };
+            },
+        };
+
+        const host = {
+            credentials,
+            accountArtifacts: fakeArtifacts as never,
+            serverHttpBaseUrl: 'https://home.test',
+            async assertCurrent() {},
+            resolveRequestHeaders: async () => ({ Authorization: `Bearer ${token}` }),
+            readPreviewTemplate: async () => ({
+                environment: template.environment,
+                content: template.content,
+                targetLinks: template.targetLinks.map(r => r.targetLink),
+            }),
+        };
+
+        const intentInput = DeploymentEnvironmentCreateIntentInputV1Schema.parse({
+            serverId: template.environment.serverId,
+            projectSourceId: 'source',
+            requestKey: 'preview-create-1',
+            protection: 'nonProduction',
+            purpose: 'preview',
+            deployerMode: 'members',
+            retainPreviousDeployments: 1,
+            preview: {
+                templateEnvironmentId: template.environment.id,
+                expectedTemplateRevision: template.environment.revision,
+                runtimeTargetLinkId: template.environment.runtimeTargetLinkId,
+                pullRequestId: 'pr-1',
+                headSha: 'a'.repeat(40),
+                provenance: {
+                    v: 1,
+                    repository,
+                    pullRequestId: 'pr-1',
+                    pullRequestNumber: 42,
+                    templateEnvironmentId: template.environment.id,
+                    runtimeTargetLinkId: template.environment.runtimeTargetLinkId,
+                    headRepository: repository,
+                    author: { id: 'author-1', login: 'octocat' },
+                },
+            },
+        });
+
+        const previewPromise = resolveEnvironmentCreatePreviewForHost({ input: intentInput, context: {} }, host);
+        // Wait a few microtasks so all concurrent reads start
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        readGate.resolve();
+        const preview = await previewPromise;
+        expect('errorCode' in preview).toBe(false);
+        expect(startedReads).toHaveLength(2);
+        expect(maxReadInFlight).toBe(2);
+
+        // 2) Test publish() concurrent creates (2 previewDataLinks + environment + runtimeLink = 4)
+        const planCreate = createEnvironmentCreatePlannerForHost(host);
+        const plan = await planCreate({
+            input: intentInput,
+            context: {},
+            projectOwner: { kind: 'account', accountId: 'owner' },
+            admittedPreview: 'errorCode' in preview ? undefined : preview,
+        }, false);
+        expect('errorCode' in plan).toBe(false);
+        if ('errorCode' in plan) throw new Error(plan.errorCode);
+
+        const publishPromise = plan.publish({});
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        createGate.resolve();
+        const published = await publishPromise;
+        expect('errorCode' in published).toBe(false);
+        expect(maxCreateInFlight).toBe(4);
+    });
+
+    it('Item 7b: contributedDeploymentTargetForHost.execute overlaps readTargetLink, readReceipt, and readPreparedDeploymentContent concurrently', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const link = {
+            ...detail.targetLinks[0]!.targetLink,
+            targetKind: 'vercel',
+            machines: [],
+            members: [],
+            source: { kind: 'plugin' as const, contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+        };
+        const receipt = createDeploymentReceiptDetailV1();
+        receipt.deployment = {
+            ...receipt.deployment,
+            environmentId: detail.environment.id,
+            targetLinkId: link.id,
+            state: 'queued',
+            requestKey: 'req-1',
+            actionOperationId: 'op-1',
+            acceptedExecution: {
+                controller: { machineId: 'machine-a', installationId: 'inst-other' },
+            },
+        };
+        receipt.content = {
+            ...receipt.content,
+            sourceMethod: 'upload',
+            platform: {
+                targetLinkRevision: link.revision,
+                observation: { status: 'queued' },
+            },
+        } as never;
+
+        let linkStarted = false;
+        let receiptStarted = false;
+        let preparedStarted = false;
+        const gate = createDeferred<void>();
+
+        const target = createContributedDeploymentTargetForHost({
+            credentials: { token: 'test', encryption: null },
+            serverId: detail.environment.serverId,
+            machineId: 'machine-a',
+            serverHttpBaseUrl: 'https://home.test',
+            readEnvironment: async () => detail,
+            readEnvironmentMetadata: async () => ({ ok: true, environment: detail.environment, targetLinks: [link] }),
+            readTargetLink: async () => {
+                linkStarted = true;
+                await gate.promise;
+                return { targetLink: link, content: {} as never };
+            },
+            readReceipt: async () => {
+                receiptStarted = true;
+                await gate.promise;
+                return receipt;
+            },
+            readPreparedDeploymentContent: async () => {
+                preparedStarted = true;
+                await gate.promise;
+                return { ok: true, content: receipt.content };
+            },
+            assertCurrent: async () => {},
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+            createCandidate: async () => ({ contentArtifactId: 'cand', contentHeaderVersion: 1, contentBodyVersion: 1 }),
+            writeTransition: async () => { throw new Error('unused'); },
+        });
+
+        const pending = target.execute(
+            {
+                actionId: 'deployments.deploy',
+                input: {
+                    serverId: detail.environment.serverId,
+                    environmentId: detail.environment.id,
+                    expectedRevision: detail.environment.revision,
+                    targetLinkId: link.id,
+                    expectedTargetLinkRevision: link.revision,
+                    requestKey: 'req-1',
+                    contentArtifactId: receipt.deployment.contentArtifactId,
+                    contentHeaderVersion: receipt.deployment.contentHeaderVersion,
+                    contentBodyVersion: receipt.deployment.contentBodyVersion,
+                },
+                receipt: {
+                    ok: true,
+                    environmentId: detail.environment.id,
+                    revision: detail.environment.revision,
+                    deploymentId: receipt.deployment.id,
+                    deploymentRevision: receipt.deployment.revision,
+                    state: 'queued',
+                },
+                context: { operationAcceptance: { operationId: 'op-1', actionId: 'deployments.deploy', accept: () => {} } } as never,
+            },
+            { environment: detail.environment, link },
+        );
+
+        await Promise.resolve();
+        await Promise.resolve();
+        const allThreeStarted = linkStarted && receiptStarted && preparedStarted;
+        gate.resolve();
+
+        // Returns target_mismatch because installationId won't match host identity, which is fine — we're asserting concurrent overlap.
+        const result = await pending;
+        expect('errorCode' in result).toBe(true);
+        expect(allThreeStarted).toBe(true);
+    });
+
+    it('Item 3: readDeploymentEnvironment overlaps Environment artifact open and TargetLink artifact open concurrently', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const link = detail.targetLinks[0]!.targetLink;
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+
+        const artifactGate = createDeferred<void>();
+        const startedArtifacts = new Set<string>();
+        let artifactInFlight = 0;
+        let maxArtifactInFlight = 0;
+
+        vi.spyOn(axios, 'request').mockResolvedValue({
+            status: 200,
+            data: { ok: true, environment: detail.environment, secretScope: detail.secretScope, targetLinks: [link] },
+        });
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption/currentness') {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+            }
+            if (path === '/v1/account/encryption') {
+                return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+            }
+            const artifactId = decodeURIComponent(path.slice('/v1/artifacts/'.length));
+            startedArtifacts.add(artifactId);
+            artifactInFlight += 1;
+            maxArtifactInFlight = Math.max(maxArtifactInFlight, artifactInFlight);
+            await artifactGate.promise;
+            artifactInFlight -= 1;
+            if (artifactId === detail.environment.contentArtifactId) {
+                return {
+                    status: 200,
+                    data: {
+                        id: artifactId,
+                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }),
+                        body: encodePlainArtifactStoredContent({ body: JSON.stringify(detail.content) }),
+                        headerVersion: detail.environment.contentHeaderVersion,
+                        bodyVersion: detail.environment.contentBodyVersion,
+                        seq: 1,
+                        createdAt: 1,
+                        updatedAt: 1,
+                        ownerAccountId: 'owner',
+                        access: 'owner',
+                        publicAudience: 'none',
+                        encryptionMode: 'plain',
+                    },
+                };
+            }
+            if (artifactId === link.contentArtifactId) {
+                return {
+                    status: 200,
+                    data: {
+                        id: artifactId,
+                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'link' }),
+                        body: encodePlainArtifactStoredContent({ body: JSON.stringify(detail.targetLinks[0]!.content ?? {}) }),
+                        headerVersion: link.contentHeaderVersion,
+                        bodyVersion: link.contentBodyVersion,
+                        seq: 1,
+                        createdAt: 1,
+                        updatedAt: 1,
+                        ownerAccountId: 'owner',
+                        access: 'owner',
+                        publicAudience: 'none',
+                        encryptionMode: 'plain',
+                    },
+                };
+            }
+            throw new Error(`Unexpected GET ${path}`);
+        });
+
+        const deps = createDaemonDeploymentActionDeps({
+            credentials: { token, encryption: null },
+            serverId: detail.environment.serverId,
+            serverHttpBaseUrl: 'https://home.test',
+            machineId: detail.environment.controllerMachineId,
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+            runtime: { async acquire() { throw new Error('unused'); } },
+        });
+
+        const reading = deps.readDeploymentEnvironment({ environmentId: detail.environment.id, context: {} });
+        for (let i = 0; i < 12; i++) await Promise.resolve();
+        artifactGate.resolve();
+        const loaded = await reading;
+
+        expect(loaded.environment.id).toBe(detail.environment.id);
+        expect(loaded.targetLinks).toHaveLength(1);
+        expect(startedArtifacts.has(detail.environment.contentArtifactId)).toBe(true);
+        expect(startedArtifacts.has(link.contentArtifactId)).toBe(true);
+        expect(maxArtifactInFlight).toBe(2);
+    });
+
+    it('Items 7a & 10 [W2]: ownServerDeploymentExecutor overlaps activeDeploymentId readReceipt with deploymentId readReceipt and reuses admitted.servingReceipt', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const link = {
+            ...detail.targetLinks[0]!.targetLink,
+            activeDeploymentId: 'dep-serving',
+        };
+        detail.targetLinks[0] = { ...detail.targetLinks[0]!, targetLink: link };
+
+        const candidate = createDeploymentReceiptDetailV1();
+        candidate.deployment = {
+            ...candidate.deployment,
+            id: 'dep-candidate',
+            environmentId: detail.environment.id,
+            targetLinkId: link.id,
+            actionOperationId: 'op-1',
+        };
+        candidate.content = {
+            ...candidate.content,
+            machines: [detail.environment.controllerMachineId],
+            buildMachineId: detail.environment.controllerMachineId,
+        } as never;
+
+        const serving = createDeploymentReceiptDetailV1();
+        serving.deployment = {
+            ...serving.deployment,
+            id: 'dep-serving',
+            environmentId: detail.environment.id,
+            targetLinkId: link.id,
+            state: 'succeeded',
+        };
+
+        // Case A: execute with admitted.environment (no servingReceipt) overlaps readReceipt(dep-candidate) and readReceipt(dep-serving)
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const gate = createDeferred<void>();
+        const readIds: string[] = [];
+
+        const executor = createOwnServerDeploymentExecutor({
+            serverId: detail.environment.serverId,
+            machineId: detail.environment.controllerMachineId,
+            credentials: { token: 'test', encryption: null },
+            serverHttpBaseUrl: 'https://home.test',
+            readEnvironment: async () => detail,
+            readReceipt: async ({ deploymentId }) => {
+                readIds.push(deploymentId);
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await gate.promise;
+                inFlight -= 1;
+                if (deploymentId === 'dep-serving') return serving as never;
+                return candidate as never;
+            },
+            writeTransition: async () => { throw new Error('stop after read'); },
+            runtime: { async acquire() { throw new Error('stop after read'); } },
+        });
+
+        const req = {
+            actionId: 'deployments.deploy' as const,
+            input: {
+                serverId: detail.environment.serverId,
+                environmentId: detail.environment.id,
+                expectedRevision: detail.environment.revision,
+                targetLinkId: link.id,
+                expectedTargetLinkRevision: link.revision,
+                requestKey: 'req-1',
+                contentArtifactId: candidate.deployment.contentArtifactId,
+                contentHeaderVersion: candidate.deployment.contentHeaderVersion,
+                contentBodyVersion: candidate.deployment.contentBodyVersion,
+            },
+            receipt: {
+                ok: true as const,
+                environmentId: detail.environment.id,
+                revision: detail.environment.revision,
+                deploymentId: 'dep-candidate',
+                deploymentRevision: candidate.deployment.revision,
+                state: 'queued' as const,
+            },
+            context: { operationAcceptance: { operationId: 'op-1', actionId: 'deployments.deploy', accept: () => {} } } as never,
+        };
+
+        const runA = executor.executeMember({
+            request: req,
+            admitted: { environment: detail } as never,
+            machineId: detail.environment.controllerMachineId,
+            installationId: link.members[0]!.installationId,
+            phase: 'activate',
+            selectedDeploymentId: 'dep-candidate',
+        });
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        gate.resolve();
+        await runA;
+        expect(readIds).toEqual(['dep-candidate', 'dep-serving']);
+        expect(maxInFlight).toBe(2);
+
+        // Case B: executeMember with admitted.servingReceipt on phase 'observe' does NOT call host.readReceipt at all (0 calls)
+        const readReceiptObserve = vi.fn(async () => {
+            throw new Error('executeMember must reuse admitted.servingReceipt instead of re-fetching activeDeploymentId');
+        });
+        const executorB = createOwnServerDeploymentExecutor({
+            serverId: detail.environment.serverId,
+            machineId: detail.environment.controllerMachineId,
+            credentials: { token: 'test', encryption: null },
+            serverHttpBaseUrl: 'https://home.test',
+            readEnvironment: async () => detail,
+            readReceipt: readReceiptObserve as never,
+            writeTransition: async () => { throw new Error('stop after read'); },
+            runtime: { async acquire() { throw new Error('stop after read'); } },
+        });
+        await executorB.executeMember({
+            request: req,
+            admitted: { environment: detail, receipt: candidate as never, servingReceipt: serving as never },
+            machineId: detail.environment.controllerMachineId,
+            installationId: link.members[0]!.installationId,
+            phase: 'observe',
+            selectedDeploymentId: 'dep-serving',
+        });
+        expect(readReceiptObserve).not.toHaveBeenCalled();
+    });
+});

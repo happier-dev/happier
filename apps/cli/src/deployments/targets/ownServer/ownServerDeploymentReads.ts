@@ -2,7 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
-import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentDetailV1, DeploymentReceiptHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentDriftReadInputV1, DeploymentHealthReadInputV1, DeploymentLogsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -27,6 +27,8 @@ const refuse = (code: string): never => { throw createActionExecuteFailureError(
 export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTargetHostInput,
     'serverId' | 'machineId' | 'readReceipt'> & Readonly<{
         readRetentionHeaders: NonNullable<OwnServerDeploymentTargetHostInput['readRetentionHeaders']>;
+        openReceipt?(deployment: DeploymentReceiptHeaderV1, context: ActionExecutorContext):
+            ReturnType<OwnServerDeploymentTargetHostInput['readReceipt']>;
         readEnvironmentMetadata(request: Parameters<OwnServerDeploymentTargetHostInput['readEnvironment']>[0]): Promise<Readonly<{
             environment: DeploymentEnvironmentDetailV1['environment'];
             targetLinks: ReadonlyArray<DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink']>;
@@ -64,8 +66,10 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                     // The failed candidate may have been removed by restoration.
                     // Its protected activation range retains masked runtime output
                     // and terminal stderr without borrowing the predecessor's logs.
-                    const receipt = await host.readReceipt({ environmentId: input.environmentId,
-                        deploymentId: input.deploymentId, context });
+                    const receipt = host.openReceipt
+                        ? await host.openReceipt(deployment, context)
+                        : await host.readReceipt({ environmentId: input.environmentId,
+                            deploymentId: input.deploymentId, context });
                     const logs = await readOwnServerDeploymentStageLogs({ deploymentRoot: nativeIdentity.deploymentRoot,
                         serverId: nativeIdentity.homeServerIdentityId, machineId: host.machineId,
                         installationId: input.installationId }, receipt, { ref: 'activate', tail: true,
@@ -95,32 +99,23 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
             }
             // Health reads project only the receipt header and live native service
             // facts, so they do not need to open or decrypt the receipt artifact body.
-            let environmentHeader: DeploymentEnvironmentDetailV1['environment'];
-            let link: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'];
-            let deploymentHeader: Awaited<ReturnType<NonNullable<OwnServerDeploymentTargetHostInput['readRetentionHeaders']>>>['deployment'];
-            let receipt: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readReceipt']>> | undefined;
-            if (actionId === 'deployments.health.read') {
-                const headers = await host.readRetentionHeaders({ environmentId: input.environmentId,
-                    deploymentId: input.deploymentId, targetLinkId: input.targetLinkId, context });
-                if (headers.environment.id !== input.environmentId || !headers.environment.capabilities.read) return failure('action_forbidden');
-                if (headers.link.id !== input.targetLinkId) return failure('target_mismatch');
-                if (headers.link.targetKind !== 'ownServer') return failure('unsupported_action');
-                environmentHeader = headers.environment;
-                link = headers.link;
-                deploymentHeader = headers.deployment;
-            } else {
-                const environment = await host.readEnvironmentMetadata({ environmentId: input.environmentId, context });
-                const foundLink = environment.targetLinks.find(item => item.id === input.targetLinkId);
-                if (environment.environment.id !== input.environmentId || !environment.environment.capabilities.read) return failure('action_forbidden');
-                if (!foundLink) return failure('target_mismatch');
-                if (foundLink.targetKind !== 'ownServer') return failure('unsupported_action');
-                receipt = await host.readReceipt({ environmentId: input.environmentId, deploymentId: input.deploymentId, context });
-                environmentHeader = environment.environment;
-                link = foundLink;
-                deploymentHeader = receipt.deployment;
-            }
+            // Build logs and drift reads share the same concurrent header fetch and
+            // open the receipt artifact directly without a second receipts.get.
+            const headers = await host.readRetentionHeaders({ environmentId: input.environmentId,
+                deploymentId: input.deploymentId, targetLinkId: input.targetLinkId, context });
+            if (headers.environment.id !== input.environmentId || !headers.environment.capabilities.read) return failure('action_forbidden');
+            if (headers.link.id !== input.targetLinkId) return failure('target_mismatch');
+            if (headers.link.targetKind !== 'ownServer') return failure('unsupported_action');
+            const environmentHeader = headers.environment;
+            const link = headers.link;
+            const deploymentHeader = headers.deployment;
             if (deploymentHeader.id !== input.deploymentId
                 || deploymentHeader.environmentId !== input.environmentId || deploymentHeader.targetLinkId !== link.id) return failure('target_mismatch');
+            const receipt = actionId === 'deployments.health.read'
+                ? undefined
+                : host.openReceipt
+                    ? await host.openReceipt(deploymentHeader, context)
+                    : await host.readReceipt({ environmentId: input.environmentId, deploymentId: input.deploymentId, context });
             // This finite page spends the Home admission above. The next page
             // admits again; completion retains only local cancellation/custody.
             const assertReadCurrent = async () => {

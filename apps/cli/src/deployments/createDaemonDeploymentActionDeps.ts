@@ -448,19 +448,30 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         },
         async readEnvironment({ environmentId, targetLinkId, targetLinkScope, context }: Parameters<OwnServerDeploymentTargetHostInput['readEnvironment']>[0],
             metadata?: Awaited<ReturnType<typeof readEnvironmentMetadata>>): Promise<DeploymentEnvironmentDetailV1> {
-            const detail = await readDeploymentEnvironmentForHost({ environmentId, context }, {
-                readMetadata: metadata ? async () => metadata : readEnvironmentMetadata, open, assertCurrent,
-            });
+            const resolvedMetadata = metadata ?? await readEnvironmentMetadata({ environmentId, context });
+            if (resolvedMetadata.environment.id !== environmentId || !resolvedMetadata.environment.capabilities.read) {
+                return refuse('deployment_access_denied');
+            }
             // Some native deployment operations consume retained predecessor proofs.
             // Domain readers consume only the target link admitted for that Domain.
-            const selected = detail.targetLinks.find(link => link.id === (targetLinkId ?? detail.environment.runtimeTargetLinkId));
+            const selected = resolvedMetadata.targetLinks.find(link => link.id === (targetLinkId ?? resolvedMetadata.environment.runtimeTargetLinkId));
             const lineage = selected?.role === 'runtime' && targetLinkScope !== 'selected'
-                ? getDeploymentTargetLinkLineageV1(selected, detail.targetLinks)
+                ? getDeploymentTargetLinkLineageV1(selected, resolvedMetadata.targetLinks)
                 : new Set(selected ? [selected.id] : []);
-            const links = await Promise.all(detail.targetLinks.filter(link => lineage.has(link.id))
-                .map(link => readTargetLink(link, context)));
+            const openedEnvironment = open(resolvedMetadata.environment.contentArtifactId, context);
+            const [detailOutcome, linksOutcome] = await Promise.allSettled([
+                readDeploymentEnvironmentForHost({ environmentId, context }, {
+                    readMetadata: async () => resolvedMetadata,
+                    open: () => openedEnvironment,
+                    assertCurrent,
+                }),
+                Promise.all(resolvedMetadata.targetLinks.filter(link => lineage.has(link.id))
+                    .map(link => readTargetLink(link, context))),
+            ]);
+            if (detailOutcome.status === 'rejected') throw detailOutcome.reason;
+            if (linksOutcome.status === 'rejected') throw linksOutcome.reason;
             await assertCurrent(context);
-            return { ...detail, targetLinks: links };
+            return { ...detailOutcome.value, targetLinks: linksOutcome.value };
         },
         async readAnyReceipt(request: Parameters<OwnServerDeploymentTargetHostInput['readReceipt']>[0]): Promise<DeploymentReceiptDetailV1> {
             const { environmentId, deploymentId, nativeIncumbentSource } = request;
@@ -573,10 +584,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!installed.ok) return refuse(machineUnavailable(installed.details));
         return installed.machine.installationId;
     };
-    const readTelemetryCollectorPlacement: NonNullable<OwnServerDeploymentTargetHostInput['readTelemetryCollectorPlacement']> = async (machineId, context) => {
-        const machine = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => context.externalActionExecutionAuthorization
+    const readTelemetryMachine = (machineId: string, context: ActionExecutorContext) =>
+        runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => context.externalActionExecutionAuthorization
             ? ApiClient.getRequesterMachine(machineId, { authorization: context.externalActionExecutionAuthorization, signal: context.signal })
             : (await ApiClient.create(host.credentials)).getMachine(machineId, { signal: context.signal }));
+    const readTelemetryCollectorPlacement: NonNullable<OwnServerDeploymentTargetHostInput['readTelemetryCollectorPlacement']> = async (machineId, context) => {
+        const machine = await readTelemetryMachine(machineId, context);
         return machine ? readTelemetryCollectorPlacementForHost(machine) : { kind: 'unavailable', reason: 'collector_unavailable' };
     };
     const receiptHistoryPages = (request: Readonly<{ environmentId: string; context: ActionExecutorContext;
@@ -630,12 +643,26 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     }> = { ...host, ...targetHostReaders,
         readTelemetryCollectorPlacement,
         async readTelemetryCollectorDomain(request) {
-            const collector = await readTelemetryCollectorPlacement(request.collectorMachineId, request.context);
-            if (collector.kind !== 'ready') return collector;
-            const authorization = request.context.externalActionExecutionAuthorization;
-            const observer = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => authorization
-                ? ApiClient.getRequesterMachine(host.machineId, { authorization, signal: request.context.signal })
-                : (await ApiClient.create(host.credentials)).getMachine(host.machineId, { signal: request.context.signal }));
+            let collector: Awaited<ReturnType<typeof readTelemetryCollectorPlacement>>;
+            let observer: Awaited<ReturnType<typeof readTelemetryMachine>>;
+            if (request.collectorMachineId === host.machineId) {
+                const machine = await readTelemetryMachine(request.collectorMachineId, request.context);
+                collector = machine ? readTelemetryCollectorPlacementForHost(machine) : { kind: 'unavailable', reason: 'collector_unavailable' };
+                if (collector.kind !== 'ready') return collector;
+                observer = machine;
+            } else {
+                const [collectorResult, observerResult] = await Promise.allSettled([
+                    readTelemetryMachine(request.collectorMachineId, request.context),
+                    readTelemetryMachine(host.machineId, request.context),
+                ]);
+                if (collectorResult.status === 'rejected') throw collectorResult.reason;
+                collector = collectorResult.value
+                    ? readTelemetryCollectorPlacementForHost(collectorResult.value)
+                    : { kind: 'unavailable', reason: 'collector_unavailable' };
+                if (collector.kind !== 'ready') return collector;
+                if (observerResult.status === 'rejected') throw observerResult.reason;
+                observer = observerResult.value;
+            }
             return readTelemetryCollectorDomainForHost({ serverId: host.serverId, environmentId: request.environmentId,
                 targetLinkId: request.targetLinkId, collectorMachineId: collector.machineId,
                 observerNetworks: observer?.daemonState?.reachability?.privateNetworks ?? [], signal: request.context.signal,
@@ -727,42 +754,49 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const receipt = request.receiptHeader;
                 if (request.state === 'skipped') return failure('deployment_conflict');
                 const content = request.content;
-                let contentReference: Pick<DeploymentTransitionInputV1, 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'> | undefined;
-                // Recovery records its reason through the same atomic receipt
-                // Artifact update as ordinary transitions.
-                const prepared = content ? await (async () => {
-                    const artifactId = receipt.contentArtifactId;
-                    if (artifactId === null) return failure('deployment_content_unavailable');
-                    const resource = await atHome(() => artifacts.readForUpdate(artifactId, {
-                        signal: request.context.signal, prepareRecipients: false, includeSharedAudience: false,
-                        authorizationHeaders: artifactAuthorization(request.context) }));
-                    if (!resource) return failure('deployment_content_unavailable');
-                    const artifact = resource.artifact;
-                    const title = artifact.header.title;
-                    if (typeof title !== 'string') return failure('deployment_content_unavailable');
-                    contentReference = { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
-                        contentBodyVersion: artifact.revision.bodyVersion };
-                    const retained = readDeploymentReceiptArtifactV1({ contentArtifactId: artifact.artifactId,
-                        contentHeaderVersion: artifact.revision.headerVersion, contentBodyVersion: artifact.revision.bodyVersion }, artifact);
-                    if (!retained.ok) return failure('deployment_content_unavailable');
-                    // Only the admitted root can capture its first execution actor. Later
-                    // observation/recovery keeps the historical actor, including unknown.
-                    const acceptance = request.context.operationAcceptance;
-                    const isFirstExecution = receipt.state === 'queued' && acceptance?.operationId === receipt.actionOperationId
-                        && acceptance.actionId !== undefined && deploymentOperationForRootActionV1(acceptance.actionId) === receipt.operation;
-                    const actor = retained.content.actor ?? content.actor
-                        ?? (isFirstExecution ? acceptance?.actor : undefined);
-                    const historicalContent = actor ? { ...content, actor } : content;
-                    return atHome(() => resource.prepareJsonUpdate({
-                        header: createDeploymentReceiptArtifactHeaderV1(title, historicalContent),
-                        body: JSON.stringify(historicalContent), beforeWrite: () => assertCurrent(request.context) }));
-                })() : null;
-                if (prepared && !prepared.ok) return prepared;
                 const binding = request.context.externalActionExecutionAuthorization?.binding;
                 const restoring = binding?.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1;
                 const settled = ['succeeded', 'running_unverified', 'failed', 'cancelled', 'outcome_unknown'].includes(request.state);
-                const environment = !restoring && receipt.operation !== 'teardown' && (request.state === 'succeeded' || request.state === 'running_unverified')
-                    ? await readEnvironmentMetadata(request) : null;
+                const needsEnvironmentMetadata = !restoring && receipt.operation !== 'teardown'
+                    && (request.state === 'succeeded' || request.state === 'running_unverified');
+                if (content && receipt.contentArtifactId === null) return failure('deployment_content_unavailable');
+                let contentReference: Pick<DeploymentTransitionInputV1, 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'> | undefined;
+                // Recovery records its reason through the same atomic receipt
+                // Artifact update as ordinary transitions.
+                const [preparedOutcome, environmentOutcome] = await Promise.allSettled([
+                    content ? (async () => {
+                        const artifactId = receipt.contentArtifactId!;
+                        const resource = await atHome(() => artifacts.readForUpdate(artifactId, {
+                            signal: request.context.signal, prepareRecipients: false, includeSharedAudience: false,
+                            authorizationHeaders: artifactAuthorization(request.context) }));
+                        if (!resource) return failure('deployment_content_unavailable');
+                        const artifact = resource.artifact;
+                        const title = artifact.header.title;
+                        if (typeof title !== 'string') return failure('deployment_content_unavailable');
+                        contentReference = { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
+                            contentBodyVersion: artifact.revision.bodyVersion };
+                        const retained = readDeploymentReceiptArtifactV1({ contentArtifactId: artifact.artifactId,
+                            contentHeaderVersion: artifact.revision.headerVersion, contentBodyVersion: artifact.revision.bodyVersion }, artifact);
+                        if (!retained.ok) return failure('deployment_content_unavailable');
+                        // Only the admitted root can capture its first execution actor. Later
+                        // observation/recovery keeps the historical actor, including unknown.
+                        const acceptance = request.context.operationAcceptance;
+                        const isFirstExecution = receipt.state === 'queued' && acceptance?.operationId === receipt.actionOperationId
+                            && acceptance.actionId !== undefined && deploymentOperationForRootActionV1(acceptance.actionId) === receipt.operation;
+                        const actor = retained.content.actor ?? content.actor
+                            ?? (isFirstExecution ? acceptance?.actor : undefined);
+                        const historicalContent = actor ? { ...content, actor } : content;
+                        return atHome(() => resource.prepareJsonUpdate({
+                            header: createDeploymentReceiptArtifactHeaderV1(title, historicalContent),
+                            body: JSON.stringify(historicalContent), beforeWrite: () => assertCurrent(request.context) }));
+                    })() : Promise.resolve(null),
+                    needsEnvironmentMetadata ? readEnvironmentMetadata(request) : Promise.resolve(null),
+                ]);
+                if (preparedOutcome.status === 'rejected') throw preparedOutcome.reason;
+                const prepared = preparedOutcome.value;
+                if (prepared && !prepared.ok) return prepared;
+                if (environmentOutcome.status === 'rejected') throw environmentOutcome.reason;
+                const environment = environmentOutcome.value;
                 const link = environment?.targetLinks.find(item => item.id === receipt.targetLinkId);
                 if (environment && !link) return failure('target_mismatch');
                 const uniformProof = link?.source.kind === 'plugin' && request.content?.platform
@@ -1381,7 +1415,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         teardown: ownServerTeardown.executeNative,
         prepareCandidate: (request): Promise<DaemonDeploymentCandidateResult> => deps.prepareDeployCandidate(request) });
     const nativeReads = createOwnServerDeploymentReads({ ...targetHost, readEnvironmentMetadata,
-        readRetentionHeaders: targetHostReaders.readRetentionHeaders, assertCurrent: assertHttpAuthority,
+        readRetentionHeaders: targetHostReaders.readRetentionHeaders,
+        async openReceipt(deployment, context) {
+            const receipt = await openReceipt(deployment, context);
+            return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
+        },
+        assertCurrent: assertHttpAuthority,
         ensureServiceObservations: host.ensureServiceObservations });
     const admitPreview = async (environment: DeploymentEnvironmentDetailV1, context: ActionExecutorContext, sha?: string) => {
         if (environment.environment.purpose !== 'preview') return;
@@ -1444,18 +1483,24 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             if (selectedLink.source.kind === 'plugin') return request.services ? failure('unsupported_action')
                 : await contributedTarget.prepareCandidate(request, environment);
             if (request.sourceMethod !== undefined) return failure('unsupported_action');
-            const machineResults = await readMemberVersions(request, environment);
+            const [machineResultsOutcome, previewDomainOutcome] = await Promise.allSettled([
+                readMemberVersions(request, environment),
+                request.context.invocationServices?.deploymentPreviewDomain !== undefined
+                    ? Promise.resolve(request.context.invocationServices.deploymentPreviewDomain)
+                    : preparePreviewDomainFactForHost({ serverId: host.serverId,
+                        provenance: environment.content.previewProvenance,
+                        sources: environment.content.bindings.map(binding => binding.source) }, {
+                        readTemplate: environmentId => targetHostReaders.readEnvironment({ environmentId, context: request.context }),
+                        readDomain: input => targetHost.readPreviewDomain!({ ...input, context: request.context }),
+                    }),
+            ]);
+            if (machineResultsOutcome.status === 'rejected') throw machineResultsOutcome.reason;
+            const machineResults = machineResultsOutcome.value;
             const builder = requireOwnServerDeploymentBuildMachine(environment.environment.buildMachineId);
-            const link = environment.targetLinks.find(item => item.targetLink.id === request.targetLinkId)?.targetLink;
-            if (!link) return failure('target_mismatch');
+            const link = selectedLink;
             const assertCandidateCurrent = () => assertCurrent(request.context);
-            const previewDomain = request.context.invocationServices?.deploymentPreviewDomain
-                ?? await preparePreviewDomainFactForHost({ serverId: host.serverId,
-                    provenance: environment.content.previewProvenance,
-                    sources: environment.content.bindings.map(binding => binding.source) }, {
-                    readTemplate: environmentId => targetHostReaders.readEnvironment({ environmentId, context: request.context }),
-                    readDomain: input => targetHost.readPreviewDomain!({ ...input, context: request.context }),
-                });
+            if (previewDomainOutcome.status === 'rejected') throw previewDomainOutcome.reason;
+            const previewDomain = previewDomainOutcome.value;
             if (builder !== host.machineId) {
                 const response = await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare',
                     ...(previewDomain ? { previewDomain } : {}),
@@ -2700,7 +2745,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     // active invocation; it never authors a replacement candidate.
                     if (replayingDeployment) return failure('invalid_parameters');
                     preparationEnvironment ??= await targetHostReaders.readEnvironment({ environmentId: originalInput.environmentId,
-                        context: originalRequest.context });
+                        context: originalRequest.context }, pending?.current);
                     const candidate = await prepareAdmittedDeployCandidate({ environmentId: originalInput.environmentId,
                         admittedTemplateSource: originalRequest.admittedTemplateSource,
                         targetLinkId: captured?.targetLinkId ?? originalInput.targetLinkId, context: originalRequest.context,
@@ -2726,13 +2771,28 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const request = { ...originalRequest, input };
                 if (request.input.serverId !== host.serverId) return failure('server_scope_mismatch');
                 await assertCurrent(request.context);
-                const candidate = preparedCandidate ? { ok: true as const, ...preparedCandidate }
-                    : readDeploymentReceiptArtifactV1(request.input, await open(request.input.contentArtifactId,
-                        request.context, candidateArtifactAuthorization(request.context)));
-                if (!candidate.ok) return reviewedReentry && candidate.error === 'deployment_conflict'
-                    ? failure('approval_stale', candidate) : failure(candidate.error, candidate);
-                const environment = preparationEnvironment ?? await targetHostReaders.readEnvironment({
-                    environmentId: request.input.environmentId, context: request.context });
+                let candidate: { ok: true; title: string; content: DeploymentContentV1 } | ReturnType<typeof readDeploymentReceiptArtifactV1>;
+                let environment: DeploymentEnvironmentDetailV1;
+                if (!preparedCandidate && !preparationEnvironment) {
+                    const [openedCandidate, loadedEnvironment] = await Promise.allSettled([
+                        open(request.input.contentArtifactId, request.context, candidateArtifactAuthorization(request.context)),
+                        targetHostReaders.readEnvironment({ environmentId: request.input.environmentId, context: request.context }),
+                    ]);
+                    if (openedCandidate.status === 'rejected') throw openedCandidate.reason;
+                    candidate = readDeploymentReceiptArtifactV1(request.input, openedCandidate.value);
+                    if (!candidate.ok) return reviewedReentry && candidate.error === 'deployment_conflict'
+                        ? failure('approval_stale', candidate) : failure(candidate.error, candidate);
+                    if (loadedEnvironment.status === 'rejected') throw loadedEnvironment.reason;
+                    environment = loadedEnvironment.value;
+                } else {
+                    candidate = preparedCandidate ? { ok: true as const, ...preparedCandidate }
+                        : readDeploymentReceiptArtifactV1(request.input, await open(request.input.contentArtifactId,
+                            request.context, candidateArtifactAuthorization(request.context)));
+                    if (!candidate.ok) return reviewedReentry && candidate.error === 'deployment_conflict'
+                        ? failure('approval_stale', candidate) : failure(candidate.error, candidate);
+                    environment = preparationEnvironment ?? await targetHostReaders.readEnvironment({
+                        environmentId: request.input.environmentId, context: request.context });
+                }
                 if (!authorsCandidate) {
                     if (request.actionId === 'deployments.deploy') requireDeploymentSecretScope(environment);
                     await admitPreview(environment, request.context, candidate.content.sourceIntent?.kind === 'repository'

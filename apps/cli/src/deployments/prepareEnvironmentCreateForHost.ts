@@ -117,9 +117,8 @@ export async function resolveEnvironmentCreatePreviewForHost(
             name: `pr-${preview.provenance.pullRequestNumber}`, definition: { ...template.content.definition, ref: preview.headSha },
             data: [], preparations: [], selections: [], explicitBindings,
         } : undefined);
-        const dataTargetLinks: NonNullable<EnvironmentCreatePreviewResolution['dataTargetLinks']>[number][] = [];
-        const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
         const selectedIds = new Set<string>();
+        const managedTargetLinks: DeploymentTargetLinkHeaderV1[] = [];
         for (const selection of admission.fork ? [] : template.content.previewTemplate!.data) {
             if (selection.kind !== 'managed') continue;
             if (selectedIds.has(selection.dataTargetLinkId)) return refuse('deployment_invalid');
@@ -128,19 +127,28 @@ export async function resolveEnvironmentCreatePreviewForHost(
             if (!targetLink || targetLink.environmentId !== template.environment.id || targetLink.role !== 'data'
                 || targetLink.source.kind !== 'plugin' || targetLink.deletedAtMs !== undefined || targetLink.detachedAtMs !== undefined)
                 return refuse('target_mismatch');
-            const artifact = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(targetLink.contentArtifactId, {
-                signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
-                authorizationHeaders: async transport => {
-                    const headers = await host.resolveRequestHeaders(context, 'deployments.environments.create', transport);
-                    if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
-                    return headers;
-                },
-            }));
-            const opened = readDeploymentTargetLinkArtifactV1(targetLink, artifact);
-            if (!opened.ok) return refuseDeploymentArtifactRead(opened);
-            const provider = DeploymentTargetLinkProviderContentV1Schema.safeParse(opened.content);
-            if (!provider.success) return refuse('deployment_content_unavailable');
-            dataTargetLinks.push({ targetLink, content: provider.data });
+            managedTargetLinks.push(targetLink);
+        }
+        const dataTargetLinks: NonNullable<EnvironmentCreatePreviewResolution['dataTargetLinks']>[number][] = [];
+        if (managedTargetLinks.length > 0) {
+            const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
+            const readArtifacts = await Promise.all(managedTargetLinks.map(targetLink =>
+                runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(targetLink.contentArtifactId, {
+                    signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
+                    authorizationHeaders: async transport => {
+                        const headers = await host.resolveRequestHeaders(context, 'deployments.environments.create', transport);
+                        if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
+                        return headers;
+                    },
+                }))));
+            for (let index = 0; index < managedTargetLinks.length; index += 1) {
+                const targetLink = managedTargetLinks[index]!;
+                const opened = readDeploymentTargetLinkArtifactV1(targetLink, readArtifacts[index] ?? null);
+                if (!opened.ok) return refuseDeploymentArtifactRead(opened);
+                const provider = DeploymentTargetLinkProviderContentV1Schema.safeParse(opened.content);
+                if (!provider.success) return refuse('deployment_content_unavailable');
+                dataTargetLinks.push({ targetLink, content: provider.data });
+            }
         }
         return { input: { ...input, name: `pr-${preview.provenance.pullRequestNumber}`,
             definition: { from: 'repository', ref: preview.headSha,
@@ -254,11 +262,17 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                         return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
                             contentBodyVersion: created.revision.bodyVersion };
                     };
-                    const previewDataTargetLinks: NonNullable<DeploymentEnvironmentCreateInputV1['previewDataTargetLinks']> = [];
-                    for (const data of previewDataLinks) previewDataTargetLinks.push({
-                        templateDataTargetLinkId: data.targetLink.id, expectedTemplateTargetLinkRevision: data.targetLink.revision,
-                        ...await createContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, data.content, { templateDataTargetLinkId: data.targetLink.id }),
-                    });
+                    const [previewDataTargetLinks, environmentContent, runtimeLinkContent] = await Promise.all([
+                        Promise.all(previewDataLinks.map(async data => ({
+                            templateDataTargetLinkId: data.targetLink.id,
+                            expectedTemplateTargetLinkRevision: data.targetLink.revision,
+                            ...await createContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, data.content, { templateDataTargetLinkId: data.targetLink.id }),
+                        }))),
+                        createContent(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, content, 'environment'),
+                        input.firstTargetLink === undefined
+                            ? Promise.resolve(undefined)
+                            : createContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, targetLinkContent, 'runtimeLink'),
+                    ]);
                     const prepared = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: input.serverId,
                         ...(input.projectSourceId === undefined ? {} : { projectSourceId: input.projectSourceId }),
                         ...(input.newProject === undefined ? {} : { newProject: input.newProject }),
@@ -274,10 +288,10 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                         ...(input.buildMachineId === undefined ? {} : { buildMachineId: input.buildMachineId }),
                         ...(input.copyFrom === undefined ? {} : { copyFrom: input.copyFrom, copyPlan: copy!.copyPlan,
                             copyIntentCommitment: definitionCommitment }),
-                        ...await createContent(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, content, 'environment'),
-                        ...(input.firstTargetLink === undefined ? {} : { firstTargetLink: {
+                        ...environmentContent,
+                        ...(input.firstTargetLink === undefined || runtimeLinkContent === undefined ? {} : { firstTargetLink: {
                             machines: input.firstTargetLink.machines,
-                            ...await createContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, targetLinkContent, 'runtimeLink'),
+                            ...runtimeLinkContent,
                         } }),
                     });
                     await host.assertCurrent(context);

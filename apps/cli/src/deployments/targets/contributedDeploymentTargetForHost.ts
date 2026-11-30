@@ -597,9 +597,22 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         let ownsReceipt = false;
         let buildOutput: DeploymentStageLogWriter | undefined;
         try {
-            const environment = { environment: observed.environment, targetLinks: [await host.readTargetLink(observed.link, request.context)] };
-            receipt = observed.receipt ?? await host.readReceipt({ environmentId: request.input.environmentId,
-                deploymentId: request.receipt.deploymentId, context: request.context });
+            const expectsPreparedCandidate = request.actionId === 'deployments.deploy'
+                && (observed.receipt ? observed.receipt.deployment.state === 'queued' : request.receipt.state === 'queued');
+            const [targetLinkResult, receiptResult, preparedCandidateResult] = await Promise.allSettled([
+                host.readTargetLink(observed.link, request.context),
+                observed.receipt !== undefined
+                    ? Promise.resolve(observed.receipt)
+                    : host.readReceipt({ environmentId: request.input.environmentId,
+                        deploymentId: request.receipt.deploymentId, context: request.context }),
+                expectsPreparedCandidate
+                    ? host.readPreparedDeploymentContent({ input: request.input, context: request.context })
+                    : Promise.resolve(undefined),
+            ]);
+            if (targetLinkResult.status === 'rejected') throw targetLinkResult.reason;
+            if (receiptResult.status === 'rejected') throw receiptResult.reason;
+            const environment = { environment: observed.environment, targetLinks: [targetLinkResult.value] };
+            receipt = receiptResult.value;
             let content = readContributedReceiptContent(receipt.content);
             effectContent = content;
             const accepted = receipt.deployment.acceptedExecution;
@@ -613,7 +626,11 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 : { sourceIntent: content.sourceIntent, sourceMethod: content.sourceMethod };
             let preparedPlatform = content.platform;
             if (request.actionId === 'deployments.deploy' && receipt.deployment.state === 'queued') {
-                const candidate = await host.readPreparedDeploymentContent({ input: request.input, context: request.context });
+                const candidate = expectsPreparedCandidate
+                    ? (preparedCandidateResult.status === 'rejected'
+                        ? (() => { throw preparedCandidateResult.reason; })()
+                        : preparedCandidateResult.value!)
+                    : await host.readPreparedDeploymentContent({ input: request.input, context: request.context });
                 if (!candidate.ok) return refuse(candidate.errorCode);
                 if (!candidate.content.platform || candidate.content.sourceMethod === undefined) return refuse('deployment_conflict');
                 // The shared role admission compares this reviewed operand with
@@ -736,14 +753,22 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         try {
             const address = request.input;
             if (address.serverId !== host.serverId || address.machineId !== undefined && address.machineId !== host.machineId) return failure('target_mismatch');
-            const receipt = await host.readReceipt({ environmentId: address.environmentId, deploymentId: address.deploymentId, context: request.context });
+            const [receiptResult, metadataResult] = await Promise.allSettled([
+                host.readReceipt({ environmentId: address.environmentId, deploymentId: address.deploymentId, context: request.context }),
+                observedMetadata !== undefined
+                    ? Promise.resolve(observedMetadata)
+                    : host.readEnvironmentMetadata({ environmentId: address.environmentId, context: request.context }),
+            ]);
+            if (receiptResult.status === 'rejected') throw receiptResult.reason;
+            const receipt = receiptResult.value;
             const targetLinkId = receipt.deployment.targetLinkId;
             const controller = receipt.deployment.acceptedExecution?.controller;
             if (receipt.deployment.id !== address.deploymentId || receipt.deployment.environmentId !== address.environmentId
                 || address.targetLinkId !== undefined && address.targetLinkId !== targetLinkId
                 || address.machineId !== undefined && address.machineId !== controller?.machineId
                 || address.installationId !== undefined && address.installationId !== controller?.installationId) return failure('target_mismatch');
-            const metadata = observedMetadata ?? await host.readEnvironmentMetadata({ environmentId: address.environmentId, context: request.context });
+            if (metadataResult.status === 'rejected') throw metadataResult.reason;
+            const metadata = metadataResult.value;
             const link = metadata.targetLinks.find(link => link.id === targetLinkId && link.environmentId === address.environmentId);
             if (!link) return failure('target_mismatch');
             if (link.source.kind !== 'plugin') return null;
