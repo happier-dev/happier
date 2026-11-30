@@ -3,7 +3,7 @@ import * as React from 'react';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
-import { selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
+import { deploymentTargetLinkRequiresTeardownV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
@@ -733,6 +733,9 @@ export const DeploymentEnvironmentDetail = React.memo(
       .filter((receipt) => receipt.operation === 'teardown' && receipt.state === 'succeeded')
       .map((receipt) => receipt.id);
     const knownHistory = historyPage;
+    const historyScope = knownHistory
+      ? { items: knownHistory.items, complete: !knownHistory.hasNextPage && knownHistory.coverage !== 'partial' }
+      : null;
     const hasNoDeploymentHistory = (targetLinkId: string | null) => knownHistory !== null && !knownHistory.hasNextPage
       && knownHistory.coverage !== 'partial' && !knownHistory.items.some(receipt => receipt.operation !== 'teardown'
         && receipt.state !== DEPLOYMENT_SKIPPED_STATE_V1 && (!targetLinkId || receipt.targetLinkId === targetLinkId));
@@ -742,6 +745,10 @@ export const DeploymentEnvironmentDetail = React.memo(
       const running = subject ? subject.activeDeploymentId !== null : links.some((link) => link.activeDeploymentId !== null);
       const machines = subject ? subject.machines : machineIds;
       const neverDeployed = !running && hasNoDeploymentHistory(targetLinkId);
+      const subjectLinks = targetLinkId
+        ? detail.targetLinks.filter(row => row.targetLink.id === targetLinkId).map(row => row.targetLink)
+        : detail.targetLinks.map(row => row.targetLink);
+      const requiresTeardown = subjectLinks.some(link => deploymentTargetLinkRequiresTeardownV1(link, historyScope));
       const { onDeleted } = props;
       const dispositionRow = detail.targetLinks.find(row => row.targetLink.id === (targetLinkId ?? detail.environment.runtimeTargetLinkId));
       const dispositionLink = dispositionRow?.targetLink;
@@ -763,6 +770,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           machine: machines.length > 0 ? machines.map(machineName).join(', ') : null,
           provider,
           running,
+          teardownRequired: requiresTeardown,
           services: services.map((service) => service.name),
           // An Environment never deployed left nothing on a Machine to detach (R14-D9); a linked target and a provider
           // resource (which exists whether or not anything deployed) keep their choice.
@@ -774,7 +782,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             consequence: dispositionPlatform?.teardownConsequence ?? null, defaultChoice: removal.defaultChoice } } : {}),
           ...(dispositionLink?.source.kind === 'host'
             ? { reviewVolumes: async (signal: AbortSignal) => {
-                if (neverDeployed) return [];
+                if (!requiresTeardown) return [];
                 const result = await props.disposition!.teardown({ environmentId: detail.environment.id,
                   ...(targetLinkId ? { targetLinkId } : {}), reason: 'manual', mode: 'preview' }, { signal });
                 if (!result.ok) throw new HappyError(result.error, true, { code: result.error,
@@ -784,14 +792,14 @@ export const DeploymentEnvironmentDetail = React.memo(
                   { code: 'invalid_action_output' });
                 return result.volumes;
               } } : {}),
-          ...(!targetLinkId || running ? { domains: { controller: props.controller, environmentId: detail.environment.id } } : {}),
+          ...(!targetLinkId || requiresTeardown ? { domains: { controller: props.controller, environmentId: detail.environment.id } } : {}),
           // This review is the person's confirmation of the exact Actions, so the front door does not ask again.
-          // Deployment history requires teardown; Home admits removal of a resource-free configured record.
+          // Teardown follows the canonical custody rule; Home admits direct removal of a resource-free configured record.
           // Provider deletion is one teardown the provider carries out; deleting only the target keeps the Environment.
           run: (choice, volumes) => choice === 'remove' && dispositionPlatformRef
             ? disposition.stopAndRemove(targetLinkId, undefined, undefined,
               { providerRemoval: 'delete', ...(targetLinkId ? { removeEnvironment: false } : {}) })
-            : choice === 'remove' && (running || (!neverDeployed && !targetLinkId && detail.environment.runtimeTargetLinkId != null))
+            : choice === 'remove' && requiresTeardown && (targetLinkId !== null || detail.environment.runtimeTargetLinkId != null)
             ? disposition.stopAndRemove(targetLinkId, undefined, volumes)
             : targetLinkId
               ? disposition.unlink(targetLinkId, choice === 'detach' ? { kind: 'detachKeepRunning' } : { kind: 'afterTeardown' },

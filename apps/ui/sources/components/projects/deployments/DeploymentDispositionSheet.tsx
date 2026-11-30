@@ -66,6 +66,8 @@ export type DeploymentDispositionSheetInput = Readonly<{
     role?: 'runtime' | 'data' }>;
   /** Something Happier deployed is running there now. */
   running: boolean;
+  /** Canonical disposition fact: removing this subject requires native teardown (Stop and remove) before unlink/delete. */
+  teardownRequired?: boolean;
   /** The services a removal stops, by Compose name; empty when not known. */
   services?: readonly string[];
   /** A retained target association can be detached even without an active deployment. */
@@ -98,6 +100,7 @@ function DeploymentDispositionSheet(
   props: DeploymentDispositionSheetInput & CustomModalInjectedProps,
 ) {
   const { theme } = useUnistyles();
+  const teardownRequired = props.teardownRequired ?? props.running;
   const [choice, setChoice] = React.useState<Choice>(
     // A provider resource starts where the removal owner says: Delete for what Happier created, Unlink otherwise.
     // On a Machine, something running starts on the choice that stops nothing; Stop and remove is one press away.
@@ -170,7 +173,7 @@ function DeploymentDispositionSheet(
         : t('projects.deployments.deleteConfirmDetach', { name: props.name })
       : target
         ? t('projects.deployments.unlinkConfirm', { machine })
-        : props.running
+        : teardownRequired
           ? t('projects.deployments.deleteConfirmRemove', { name: props.name })
           : t('projects.deployments.deleteConfirm', { name: props.name });
   // The volumes this removal deletes, by the names the person typed; said as a fact before and as the outcome after.
@@ -318,7 +321,7 @@ function DeploymentDispositionSheet(
             label: t('projects.deployments.factDeletes'),
             value: t('projects.deployments.factDeletesValue', { names: deletedVolumes.join(', '), count: deletedVolumes.length }),
           }] : []),
-          ...(props.running ? [{
+          ...(teardownRequired ? [{
             key: 'frees',
             label: t('projects.deployments.factFrees'),
             value: t('projects.deployments.factFreesValue', { machine }),
@@ -338,7 +341,7 @@ function DeploymentDispositionSheet(
     icon: 'trash' as const,
     title: t('projects.deployments.platformLink.deleteTitle', { platform }),
     subtitle: t('projects.deployments.platformLink.deleteBody', { resource: resourceName, platform }),
-  } : props.running ? {
+  } : teardownRequired ? {
     id: 'remove' as const,
     icon: 'stop-circle' as const,
     title: t('projects.deployments.deleteStopTitle'),

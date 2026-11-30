@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OWN_SERVER_DEPLOYMENT_TARGET_V1, OWN_SERVER_DEPLOYMENT_TARGET_SOURCE_V1, projectDeploymentSuggestionTargetsV1, selectDeploymentTargetTeardownAvailableV1, selectDeploymentTargetRemovalChoicesV1 } from './deploymentTargetCatalog.js';
+import { OWN_SERVER_DEPLOYMENT_TARGET_V1, OWN_SERVER_DEPLOYMENT_TARGET_SOURCE_V1, projectDeploymentSuggestionTargetsV1, selectDeploymentTargetTeardownAvailableV1, selectDeploymentTargetRemovalChoicesV1, deploymentTargetLinkRequiresTeardownV1 } from './deploymentTargetCatalog.js';
 import { listDeploymentTargetsV1 } from './deploymentTargetCatalog.js';
 import { checkDeploySuggestionV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 
@@ -81,5 +81,40 @@ describe('target teardown availability', () => {
         expect(selectDeploymentTargetTeardownAvailableV1(OWN_SERVER_DEPLOYMENT_TARGET_SOURCE_V1, [])).toBe(true);
         expect(selectDeploymentTargetTeardownAvailableV1({ kind: 'host', id: 'unknown-host' }, [])).toBe(false);
         expect(selectDeploymentTargetTeardownAvailableV1(undefined, [])).toBe(true);
+    });
+});
+
+describe('target disposition teardown requirement (DR4 D27)', () => {
+    const freshOwnServerLink = {
+        id: 'link-1', state: 'configured' as const, source: OWN_SERVER_DEPLOYMENT_TARGET_SOURCE_V1,
+        targetKind: 'ownServer', activeDeploymentId: undefined, predecessorTargetLinkId: undefined,
+        deletedAtMs: undefined, detachedAtMs: undefined,
+    };
+
+    it('requires teardown for a started-then-failed first deploy and allows direct removal for an unstarted failed first deploy', () => {
+        expect(deploymentTargetLinkRequiresTeardownV1(freshOwnServerLink, { items: [], complete: true })).toBe(false);
+        expect(deploymentTargetLinkRequiresTeardownV1(freshOwnServerLink, {
+            items: [{ id: 'dep-1', targetLinkId: 'link-1', operation: 'deploy', state: 'failed', settledAtMs: 1002 }],
+            complete: true,
+        })).toBe(false);
+        expect(deploymentTargetLinkRequiresTeardownV1(freshOwnServerLink, {
+            items: [{ id: 'dep-1', targetLinkId: 'link-1', operation: 'deploy', state: 'failed', startedAtMs: 1001, settledAtMs: 1002 }],
+            complete: true,
+        })).toBe(true);
+        expect(deploymentTargetLinkRequiresTeardownV1(freshOwnServerLink, {
+            items: [
+                { id: 'dep-2', targetLinkId: 'link-1', operation: 'deploy', state: 'failed', settledAtMs: 2002 },
+                { id: 'dep-1', targetLinkId: 'link-1', operation: 'deploy', state: 'failed', settledAtMs: 1002 },
+            ],
+            complete: true,
+        })).toBe(true);
+        expect(deploymentTargetLinkRequiresTeardownV1({ ...freshOwnServerLink, activeDeploymentId: 'dep-live', state: 'deployed' }, {
+            items: [], complete: true,
+        })).toBe(true);
+        // A succeeded teardown header does not carry machine/revision proof, so disposition fails closed.
+        expect(deploymentTargetLinkRequiresTeardownV1(freshOwnServerLink, {
+            items: [{ id: 'td-1', targetLinkId: 'link-1', operation: 'teardown', state: 'succeeded', startedAtMs: 1001, settledAtMs: 1002 }],
+            complete: true,
+        })).toBe(true);
     });
 });

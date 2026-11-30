@@ -1,5 +1,7 @@
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { DeploymentOwnServerTargetMachinesV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
+import type { DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { readDeploymentTargetReferenceRolesV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolvePluginActionConnectedAccountUseRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
@@ -135,6 +137,53 @@ export function selectDeploymentTargetRemovalChoicesV1(
     const available = selectDeploymentTargetTeardownAvailableV1(source, targets);
     return { choices: available ? ['unlink', 'delete'] : ['unlink'],
         defaultChoice: available && origin === 'created' ? 'delete' : 'unlink' };
+}
+
+/**
+ * A native rollout must publish running before any build or activation.
+ * A settled first-deploy refusal on a fresh own-server link never held native custody (DR4 D27).
+ */
+export function isUnstartedDeploymentFirstDeployFailureV1(input: Readonly<{
+    isOwnServer: boolean;
+    predecessorTargetLinkId?: string | null | undefined;
+    latest: Readonly<{ operation: string; state: string; started: boolean; settled: boolean }>;
+    hasEarlierNonSkipped: boolean;
+}>): boolean {
+    return input.isOwnServer && !input.predecessorTargetLinkId
+        && input.latest.operation === 'deploy' && input.latest.state === 'failed'
+        && input.latest.settled && !input.latest.started && !input.hasEarlierNonSkipped;
+}
+
+export type DeploymentTargetDispositionReceiptV1 = Pick<
+    DeploymentReceiptHeaderV1,
+    'id' | 'targetLinkId' | 'operation' | 'state' | 'startedAtMs' | 'settledAtMs'
+>;
+
+/**
+ * Whether removing a retained target link requires native teardown (Stop and remove) before unlink/delete.
+ * Shares the canonical custody predicate with the server disposition owner.
+ */
+export function deploymentTargetLinkRequiresTeardownV1(
+    link: Pick<DeploymentTargetLinkHeaderV1, 'id' | 'state' | 'source' | 'targetKind' | 'activeDeploymentId' | 'predecessorTargetLinkId' | 'deletedAtMs' | 'detachedAtMs'>,
+    history: Readonly<{ items: readonly DeploymentTargetDispositionReceiptV1[]; complete: boolean }> | null,
+): boolean {
+    if (link.state === 'detached' || link.detachedAtMs !== undefined || link.deletedAtMs !== undefined) return false;
+    if (link.activeDeploymentId !== undefined || link.state !== 'configured') return true;
+    if (!history || !history.complete) return true;
+    const attempts = history.items.filter(receipt => receipt.targetLinkId === link.id && receipt.state !== DEPLOYMENT_SKIPPED_STATE_V1);
+    if (attempts.length === 0) return false;
+    const latest = attempts[0]!;
+    return !isUnstartedDeploymentFirstDeployFailureV1({
+        isOwnServer: link.source.kind === 'host' && link.targetKind === 'ownServer',
+        predecessorTargetLinkId: link.predecessorTargetLinkId,
+        latest: {
+            operation: latest.operation,
+            state: latest.state,
+            started: latest.startedAtMs !== undefined,
+            settled: latest.settledAtMs !== undefined,
+        },
+        hasEarlierNonSkipped: attempts.length > 1,
+    });
 }
 
 export interface DeploymentTargetCatalogV1 {

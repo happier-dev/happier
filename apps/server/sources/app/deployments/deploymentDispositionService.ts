@@ -15,6 +15,7 @@ import { deploymentFailure, admitDeploymentDefinitionMachinesInTx, readDeploymen
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
     type DeploymentEnvironmentRow, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
+import { isUnstartedDeploymentFirstDeployFailureV1 } from '@happier-dev/deployments';
 import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deploymentAcceptedExecution';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
@@ -155,8 +156,13 @@ async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeployme
         if (!latest) return true;
         // A native rollout must publish running before any build or activation.
         // A settled first-deploy refusal on a fresh link never held native custody.
-        if (isOwnServerDeploymentTarget(link) && !link.predecessorTargetLinkId
-            && latest.operation === 'deploy' && latest.state === 'failed' && latest.settledAt && !latest.startedAt) {
+        if (isUnstartedDeploymentFirstDeployFailureV1({
+            isOwnServer: isOwnServerDeploymentTarget(link),
+            predecessorTargetLinkId: link.predecessorTargetLinkId,
+            latest: { operation: latest.operation, state: latest.state,
+                started: Boolean(latest.startedAt), settled: Boolean(latest.settledAt) },
+            hasEarlierNonSkipped: false,
+        })) {
             const earlier = hasEarlierNonSkipped !== undefined ? hasEarlierNonSkipped
                 : Boolean(await tx.deployment.findFirst({ where: { environmentId: link.environmentId, targetLinkId: link.id,
                     id: { not: latest.id }, state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } }, select: { id: true } }));

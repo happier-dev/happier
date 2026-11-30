@@ -1956,7 +1956,7 @@ describe('Project deployments page', () => {
   it('offers removal when the target has never deployed', async () => {
     const base = environmentDetailForHome();
     const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,
-      targetLink: { ...item.targetLink, activeDeploymentId: undefined } })) };
+      targetLink: { ...item.targetLink, state: 'configured' as const, activeDeploymentId: undefined } })) };
     const { controller } = controllerFor({ detail, history: [] });
     const { ModalProvider } = await import('@/modal');
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
@@ -1968,6 +1968,7 @@ describe('Project deployments page', () => {
         phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} disposition={actions} />
       </ModalProvider>);
       await selectEnvironmentTab(screen, 'settings');
+      await waitForContent(screen, 'project-deployments.environment.settings.servers-build.unlink');
       await screen.pressByTestIdAsync('project-deployments.environment.settings.servers-build.unlink');
       // The retained Machine association can still be detached even with no deployed workload.
       expect(screen.findByTestId('project-deployments.disposition.choice:detach')).not.toBeNull();
@@ -1995,7 +1996,7 @@ describe('Project deployments page', () => {
       serverIdentityId: homeIdentity, accountId: scope.accountId, currentAccount: true });
     const base = environmentDetailForHome();
     const detail = running ? base : { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,
-      targetLink: { ...item.targetLink, activeDeploymentId: undefined } })) };
+      targetLink: { ...item.targetLink, state: 'configured' as const, activeDeploymentId: undefined } })) };
     let deleted = false;
     let finishRefresh: (() => void) | undefined;
     const { controller } = controllerFor({ detail, ...(neverDeployed ? { history: [] } : {}),
@@ -2177,7 +2178,7 @@ describe('Project deployments page', () => {
   it('shows an accessible refusal when Delete returns only a typed cleanup code', async () => {
     const base = environmentDetailForHome();
     const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,
-      targetLink: { ...item.targetLink, activeDeploymentId: undefined } })) };
+      targetLink: { ...item.targetLink, state: 'configured' as const, activeDeploymentId: undefined } })) };
     const { controller } = controllerFor({ detail, history: [] });
     const { ModalProvider } = await import('@/modal');
     const { createDeploymentActions } = await import('./deploymentActions');
@@ -3192,6 +3193,117 @@ describe('Project deployments page', () => {
     // Still running: nothing is removed yet and the sheet hands over to the receipt.
     expect(unlink).toHaveBeenCalledTimes(1);
     controller.retire();
+  });
+
+  it.each([
+    { variant: 'started-failed', startedAtMs: 1001, expectsTeardown: true },
+    { variant: 'unstarted-failed', startedAtMs: undefined, expectsTeardown: false },
+  ] as const)('matches server disposition custody on failed first deploy ($variant) for Unlink and Delete (DR4 D27)', async ({ startedAtMs, expectsTeardown }) => {
+    const base = environmentDetailForHome();
+    const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,
+      targetLink: { ...item.targetLink, state: 'configured' as const, activeDeploymentId: undefined } })) };
+    const failedFirst = createDeploymentReceiptDetailV1({
+      deployment: createDeploymentReceiptHeaderV1({
+        id: 'failed-first', targetLinkId: detail.targetLinks[0]!.targetLink.id, operation: 'deploy', state: 'failed',
+        requestedAtMs: 1000, startedAtMs, settledAtMs: 1002,
+      }),
+    });
+    const { controller } = controllerFor({ detail, history: [failedFirst] });
+    const { ModalProvider } = await import('@/modal');
+    const lifetime = { scope: { serverId: scope.serverId, accountId: scope.accountId }, isCurrent: () => true,
+      onRetire: () => ({ dispose() {} }) };
+    const deleteEnvironment = vi.fn(async () => ({ ok: true as const, environmentId: detail.environment.id, revision: 2, detached: false }));
+    const unlink = vi.fn(async (input: Readonly<{ targetLinkId: string }>) =>
+      ({ ok: true as const, environmentId: detail.environment.id, revision: 2, targetLinkId: input.targetLinkId, detached: false }));
+    const teardown = vi.fn(async (input: Readonly<{ mode?: string }>) => input.mode === 'preview'
+      ? { ok: true as const, kind: 'preview' as const, volumes: [] }
+      : { ok: true as const, environmentId: detail.environment.id, revision: 3,
+        deploymentId: 'teardown-1', deploymentRevision: 1, state: 'running' as const });
+    const disposition = { deleteEnvironment, unlink, teardown };
+    const screen = await renderScreen(
+      <ModalProvider>
+        <DeploymentEnvironmentDetail
+          controller={controller}
+          environmentId={detail.environment.id}
+          demand={shown}
+          accountId="account-owner"
+          serverId={scope.serverId}
+          phone={false}
+          deploy={null}
+          review={noReview}
+          lifetime={lifetime as never}
+          disposition={disposition as never}
+          onOpenReceipt={() => {}}
+        />
+      </ModalProvider>,
+    );
+    try {
+      await selectEnvironmentTab(screen, 'settings');
+      await waitForContent(screen, 'project-deployments.environment.settings.servers-build.unlink');
+      await screen.pressByTestIdAsync('project-deployments.environment.settings.servers-build.unlink');
+      await waitForContent(screen, 'project-deployments.disposition.confirm');
+      if (expectsTeardown) {
+        expect(screen.getTextContent()).toContain('Stop and remove');
+      } else {
+        expect(screen.getTextContent()).not.toContain('Stop and remove');
+      }
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(false);
+      });
+      await screen.pressByTestIdAsync('project-deployments.disposition.confirm');
+      if (expectsTeardown) {
+        await waitForHomeGovernance(() => {
+          expect(teardown).toHaveBeenCalledWith(expect.objectContaining({
+            environmentId: detail.environment.id, targetLinkId: 'target-link', reason: 'manual',
+          }), expect.anything());
+        });
+        expect(unlink).not.toHaveBeenCalled();
+      } else {
+        await waitForHomeGovernance(() => {
+          expect(unlink).toHaveBeenCalledWith(expect.objectContaining({
+            environmentId: detail.environment.id, targetLinkId: 'target-link',
+          }), expect.objectContaining({ confirmed: true }));
+        });
+        expect(teardown).not.toHaveBeenCalled();
+      }
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(screen.findByTestId('project-deployments.disposition')).toBeNull();
+      });
+
+      // Menu -> Delete Environment must follow the exact same canonical disposition fact.
+      await waitForContent(screen, 'project-deployments.environment.menu');
+      await screen.pressByTestIdAsync('project-deployments.environment.menu');
+      await waitForContent(screen, 'project-deployments.environment.menu.delete');
+      await screen.pressByTestIdAsync('project-deployments.environment.menu.delete');
+      await waitForContent(screen, 'project-deployments.disposition.confirm');
+      if (expectsTeardown) {
+        expect(screen.getTextContent()).toContain('Stop and remove');
+      } else {
+        expect(screen.getTextContent()).not.toContain('Stop and remove');
+      }
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(false);
+      });
+      await screen.pressByTestIdAsync('project-deployments.disposition.confirm');
+      if (expectsTeardown) {
+        await waitForHomeGovernance(() => {
+          expect(teardown).toHaveBeenCalledWith(expect.objectContaining({
+            environmentId: detail.environment.id, targetLinkId: 'target-link', reason: 'manual', removeEnvironment: true,
+          }), expect.anything());
+        });
+        expect(deleteEnvironment).not.toHaveBeenCalled();
+      } else {
+        await waitForHomeGovernance(() => {
+          expect(deleteEnvironment).toHaveBeenCalledWith(expect.objectContaining({
+            environmentId: detail.environment.id, teardownDeploymentIds: [],
+          }), expect.objectContaining({ confirmed: true }));
+        });
+        expect(teardown).not.toHaveBeenCalled();
+      }
+    } finally {
+      await act(async () => { controller.retire(); });
+    }
   });
 
   it('says health checks start after a deploy instead of reading health where nothing is deployed', async () => {
