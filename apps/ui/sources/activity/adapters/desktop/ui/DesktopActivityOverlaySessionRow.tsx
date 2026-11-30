@@ -18,6 +18,8 @@ import type { DesktopActivityOverlayVisualModeForTestID as DesktopActivityOverla
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { DesktopActivityOverlayConversationLiftContext } from './conversation/conversationLift';
 import { DesktopActivityOverlayNeedsYouMark } from './DesktopActivityOverlayNeedsYouMark';
+import { NotchWaitTimer } from './forms/NotchActivityForms';
+import { formatActivitySentence } from '@/activity/presentation/activityItemForm';
 
 /** A Bot face leading a row, at the Session list's compact row size. */
 const IDENTITY_MARK_SIZE = 16;
@@ -66,8 +68,10 @@ export function DesktopActivityOverlayContextLine(props: Readonly<{
 }
 
 /**
- * One Session on the island, in the Session list's anatomy: the Agent mark leads, then two lines —
- * the name, and the state word (coloured only when it needs you or failed) beside what it is about.
+ * One Session (or item) on the island, in the Session list's anatomy: the mark leads, then two lines — the name,
+ * and the state word beside what it is about. The word is ink unless the work failed: amber is only the dot on the
+ * mark and the wait at the end of the first line (Quiet forms). While something waits on you, a whisper line above
+ * the title says whose it is, so the title can be the ask.
  */
 export function DesktopActivityOverlaySessionRow(props: Readonly<{
     testID?: string;
@@ -85,6 +89,14 @@ export function DesktopActivityOverlaySessionRow(props: Readonly<{
     leading?: React.ReactNode;
     /** The right-aligned tabular meta column (a Bot row's age). */
     meta?: string | null;
+    /** The small line above the title while the title is an ask: the work's name and its measure in words. */
+    whisper?: string | null;
+    /** When the ask began: the amber wait ends the title's line, in place of the meta. */
+    waitSinceMs?: number | null;
+    /** A form drawn under the lines, on the title's edge (an Execution run's branch). */
+    under?: React.ReactNode;
+    /** A compact form that ends the title's line at rest, in the meta column (a Review's seal, a Triage queue). */
+    trailing?: React.ReactNode;
     /**
      * This row heads its own asks (lab `ntask`): it says who asks and where (the context line, never the
      * preview, which the asks now carry), and how many asks wait when more than one does.
@@ -170,8 +182,26 @@ export function DesktopActivityOverlaySessionRow(props: Readonly<{
                 </DesktopActivityOverlayNeedsYouMark>
             )}
             <View style={styles.textWrap}>
+                {props.whisper ? (
+                    <Text testID={props.testID ? `${props.testID}-whisper` : undefined} variant="meta" numberOfLines={1} style={styles.detail}>
+                        {props.whisper}
+                    </Text>
+                ) : null}
+                {asking && !props.leading ? (
+                    // The asker's row is the whisper over its asks: whose ask it is and where, so the ask can lead.
+                    <View style={styles.titleLine}>
+                        <Text testID={props.testID ? `${props.testID}-whisper` : undefined} variant="meta" numberOfLines={1} style={styles.whisperLine}>
+                            {formatActivitySentence([props.title, props.subtitle])}
+                        </Text>
+                        {asking.count > 1 ? (
+                            <Text testID={props.testID ? `${props.testID}-ask-count` : undefined} variant="meta" numberOfLines={1} style={styles.meta}>
+                                {t('settingsDesktop.overlay.notchAskCount', { count: asking.count })}
+                            </Text>
+                        ) : null}
+                    </View>
+                ) : null}
                 {/* The quiet meta ends the first line, on the name's baseline (DESIGN: meta closes line 1). */}
-                <View style={styles.titleLine}>
+                {asking && !props.leading ? null : <View style={styles.titleLine}>
                     <Text variant="body" emphasis="medium" numberOfLines={1} style={styles.title}>
                         {props.title}
                     </Text>
@@ -184,13 +214,17 @@ export function DesktopActivityOverlaySessionRow(props: Readonly<{
                         >
                             {t('settingsDesktop.overlay.notchAskCount', { count: asking.count })}
                         </Text>
+                    ) : props.waitSinceMs != null ? (
+                        <NotchWaitTimer testID={props.testID ? `${props.testID}-wait` : undefined} sinceMs={props.waitSinceMs} />
+                    ) : props.trailing ? (
+                        <View style={styles.trailing}>{props.trailing}</View>
                     ) : props.meta ? (
                         <Text variant="meta" numberOfLines={1} style={styles.meta}>
                             {props.meta}
                         </Text>
                     ) : null}
-                </View>
-                {asking ? (
+                </View>}
+                {asking && !props.leading ? null : asking ? (
                     props.subtitle ? (
                         <DesktopActivityOverlayContextLine
                             // A Bot's face leads, so its header names the Agent beside the context instead.
@@ -203,12 +237,14 @@ export function DesktopActivityOverlaySessionRow(props: Readonly<{
                 ) : props.statusText || detail ? (
                     <Text variant="meta" numberOfLines={1} style={styles.detail}>
                         {props.statusText ? (
-                            <Text variant="meta" style={workStatusWordStyle(tone)}>{props.statusText}</Text>
+                            // Quiet forms: the word stays ink while it needs you (the dot and the wait say it); rose means failed.
+                            <Text variant="meta" style={workStatusWordStyle(tone === 'attention' ? 'neutral' : tone)}>{props.statusText}</Text>
                         ) : null}
                         {props.statusText && detail ? ' · ' : null}
                         {detail}
                     </Text>
                 ) : null}
+                {props.under ? <View style={styles.under}>{props.under}</View> : null}
             </View>
         </Pressable>
     );
@@ -263,8 +299,21 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         flexShrink: 1,
     },
+    whisperLine: {
+        color: theme.colors.text.secondary,
+        flexShrink: 1,
+        flexGrow: 1,
+    },
+    under: {
+        marginTop: theme.space.s4,
+    },
+    // A drawn form has no baseline: it centres on the title's line instead of pushing the line down.
+    trailing: {
+        alignSelf: 'center',
+        flexShrink: 0,
+    },
     askCount: {
-        color: theme.colors.state.attention.textForeground,
+        color: theme.colors.text.tertiary,
         fontVariant: ['tabular-nums'],
         flexShrink: 0,
     },

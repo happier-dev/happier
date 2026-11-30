@@ -31,6 +31,18 @@ describe('buildActivitySurfaceViewModel', () => {
         expect(buildActivitySurfaceViewModel({ candidate: running, privacyMode: 'status_only' })).not.toHaveProperty('progressLabel');
     });
 
+    it('carries a held step as the ask only where previews show', () => {
+        const held = buildWorkflowActivityItem({ id: 'run-b', updatedAt: 2, metadata: null,
+            summary: createWorkflowRunSummaryFixture({ id: 'run-b', state: 'waiting_for_review', attentionRequired: true,
+                invocationAttentionRequired: true,
+                heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'Approve the production deploy' } }) }, SCOPE)!;
+
+        expect(buildActivitySurfaceViewModel({ candidate: held, privacyMode: 'include_preview' }))
+            .toMatchObject({ askHeadline: 'Approve the production deploy' });
+        expect(buildActivitySurfaceViewModel({ candidate: held, privacyMode: 'title_only' })).not.toHaveProperty('askHeadline');
+        expect(buildActivitySurfaceViewModel({ candidate: held, privacyMode: 'status_only' })).not.toHaveProperty('askHeadline');
+    });
+
     it('records how many selected Sessions read before each item', () => {
         const policy = resolveActivitySurfacePolicy({});
         const session = buildSessionActivityAttention({ session: createSessionFixture({ id: 'session-a' }), nowMs: 1_000 });

@@ -39,6 +39,14 @@ describe('collapsed shared activity word', () => {
         expect(collectHostText(screen.tree)).not.toContain('2 working');
     });
 
+    it('says how long the first ask has waited where it needs you, instead of a state word', async () => {
+        const sinceMs = Date.now() - 3 * 60_000 - 9_000;
+        const screen = await renderScreen(island({ faces: null, word: { text: 'Needs you', needsYou: true, waitSinceMs: sinceMs } }));
+        expect(collectHostText(screen.tree)).not.toContain('Needs you');
+        expect(screen.findByTestId('desktop-activity-overlay-status-wait')).not.toBeNull();
+        expect(collectHostText(screen.tree).some(text => /^3:(09|1\d)$/.test(text))).toBe(true);
+    });
+
     it('keeps a quiet completion word empty', async () => {
         const screen = await renderScreen(island({ faces: null, word: null }));
         expect(screen.findByTestId('desktop-activity-overlay-status-word')).toBeNull();

@@ -95,6 +95,8 @@ export type ActivityAttentionItem = Readonly<{
     follow?: ResolveFollowDeliveryV1Params;
     template: LocalActivityItemTemplate;
     sinceMs?: number;
+    /** The plain-language ask while the item waits on you (a held Workflow step's label); content, so preview-gated. */
+    askHeadline?: string;
     progress?: Readonly<{ completed: number; total: number }>;
     workflowFailureSeenInput?: Readonly<z.input<typeof WorkflowRunReadStateSetRequestV1Schema>>;
 }> & LocalActivityItemForm;

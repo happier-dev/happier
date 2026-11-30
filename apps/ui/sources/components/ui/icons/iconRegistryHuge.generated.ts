@@ -28,6 +28,7 @@ import ArrowUpRight01Icon from '@hugeicons/core-free-icons/ArrowUpRight01Icon';
 import AtIcon from '@hugeicons/core-free-icons/AtIcon';
 import Atom01Icon from '@hugeicons/core-free-icons/Atom01Icon';
 import Attachment02Icon from '@hugeicons/core-free-icons/Attachment02Icon';
+import BadgeIcon from '@hugeicons/core-free-icons/BadgeIcon';
 import BarChartIcon from '@hugeicons/core-free-icons/BarChartIcon';
 import BinocularsIcon from '@hugeicons/core-free-icons/BinocularsIcon';
 import Book01Icon from '@hugeicons/core-free-icons/Book01Icon';
@@ -496,6 +497,7 @@ export const HUGE_ICON_REGISTRY = {
     'rocket-launch': Rocket01Icon,
     'scales': JusticeScale01Icon,
     'scissors': ScissorIcon,
+    'seal': BadgeIcon,
     'seal-check': CheckmarkBadge01Icon,
     'selection': CursorRectangleSelection01Icon,
     'share': Share01Icon,

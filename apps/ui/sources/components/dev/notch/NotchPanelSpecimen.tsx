@@ -12,8 +12,14 @@ import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionChoices';
 import { Text } from '@/components/ui/text/Text';
 import { DesktopActivityOverlayExpanded } from '@/activity/adapters/desktop/ui/DesktopActivityOverlayExpanded';
+import { DesktopActivityOverlayCollapsed } from '@/activity/adapters/desktop/ui/DesktopActivityOverlayCollapsed';
 import { DesktopActivityOverlayConversation } from '@/activity/adapters/desktop/ui/conversation/DesktopActivityOverlayConversation';
 import type { DesktopActivityOverlayActionOutcome } from '@/activity/adapters/desktop/ui/shared/desktopActivityOverlayUiModel';
+import type { ActivityAttentionItem } from '@/activity/attention/activityAttentionTypes';
+import { buildActivitySurfaceViewModel } from '@/activity/presentation/buildActivitySurfaceViewModel';
+import { buildWorkflowActivityItem } from '@/activity/source/buildWorkflowActivityItem';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { t } from '@/text';
 
 /**
  * Dev-only: the desktop notch's open panel on its plane, built through the real model owner
@@ -159,6 +165,8 @@ function snapshot(
             serverId: SERVER_ID,
             sessionId: 's-ask',
             title: 'Run a command',
+            askHeadline: 'Allow the nightly import to run?',
+            askSinceMs: Date.now() - 46_000,
             summary: 'pnpm --filter importer run nightly --since 2026-11-18',
             toolLabel: 'Bash',
             questionText: null,
@@ -185,36 +193,78 @@ function snapshot(
 
 type ItemSnapshot = NonNullable<DesktopActivityOverlaySnapshot['items']>[number];
 
-/** Workflow Runs and Account notices beside Sessions: one hold, one Review asked of you, one run mid-way, one quiet update. */
+const NOW = Date.now();
+const SCOPE = { serverId: SERVER_ID, accountId: 'specimen-account' };
+const STEPS = ['Build', 'Test', 'Docs', 'Deploy', 'Notify'];
+
+/** A Workflow Run through the real Run owner, named and stepped as a real one reads. */
+function workflowItem(id: string, title: string, overrides: Partial<ActivityAttentionItem>, summary: Parameters<typeof createWorkflowRunSummaryFixture>[0] = {}): ActivityAttentionItem {
+  const item = buildWorkflowActivityItem({ id, updatedAt: NOW, metadata: null,
+    summary: createWorkflowRunSummaryFixture({ id, ...summary }) }, SCOPE)!;
+  return { ...item, title, ...overrides };
+}
+
+/** A Review or Triage notice in the shape the notice owner produces (`buildAccountNoticeActivityItem`). */
+function noticeItem(id: string, glyph: 'review' | 'triage', title: string, needsYou: boolean,
+  facts: Pick<ActivityAttentionItem, 'review' | 'triage' | 'sinceMs'>): ActivityAttentionItem {
+  return {
+    kind: 'item', glyph, scope: SCOPE, subject: { kind: 'account_notice', artifactId: id, pluginId: 'triage', itemId: id },
+    sourceKey: id, occurrenceKey: id, activityInstanceKey: id, meaningfulActivityAt: NOW, active: true, hasAttention: needsYou,
+    priority: needsYou ? 3 : 1, attentionState: needsYou ? 'action_required' : 'ready',
+    workStatus: { state: needsYou ? 'decision' : 'update', bucket: needsYou ? 'needs_you' : 'idle', tone: needsYou ? 'attention' : 'neutral',
+      glyph: needsYou ? 'attention' : 'waiting', word: needsYou ? t('reviewWalkthrough.collection.needsYourDecision') : t('inbox.updates'),
+      attentionType: needsYou ? 'decision' : 'update' },
+    title, subtitle: glyph === 'triage' ? 'GitHub · happier/web' : null,
+    openTarget: { kind: 'notice', id, serverId: SERVER_ID }, openRoute: `/inbox/${id}`, template: needsYou ? 'needs_you' : 'status',
+    ...facts,
+  } as ActivityAttentionItem;
+}
+
+const HELD = workflowItem('run-release', 'Nightly release', {
+  workflow: { stepNames: STEPS, currentStepIndex: 3, heldStepIndex: 3 },
+}, { state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true,
+  heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'Approve the production deploy?' },
+  stepProgress: { completed: 3, total: 5 } });
+const RUNNING = workflowItem('run-docs', 'Docs site rebuild', {
+  subtitle: 'Docs', workflow: { stepNames: STEPS, currentStepIndex: 2 },
+}, { stepProgress: { completed: 2, total: 5 } });
+const FAILED = workflowItem('run-migrate', 'Billing migration', {
+  workflow: { stepNames: ['Plan', 'Migrate', 'Verify'], currentStepIndex: 1, failedStepIndex: 1 },
+}, { state: 'failed', stepProgress: { completed: 1, total: 3 }, finishedAt: '2026-09-08T10:04:00.000Z' });
+const REVIEW_OWED = noticeItem('review-charges', 'review', 'Retry failed card charges', true, {
+  sinceMs: NOW - 12 * 60_000 - 4_000, review: { verdictOwed: true, findingsBySeverity: { blocker: 1, medium: 2 }, blockingCount: 1 } });
+const REVIEW_REPORTED = noticeItem('review-auth', 'review', 'Session token rotation', false, {
+  review: { verdictOwed: false, findingsBySeverity: { low: 3, nit: 1 } } });
+const TRIAGE_WAITING = noticeItem('triage-safari', 'triage', 'Checkout fails on Safari 18', true, {
+  sinceMs: NOW - 14 * 60_000 - 5_000,
+  triage: { outstanding: 4, tailTitles: ['Login loops on Firefox', 'Billing page 500 for EU accounts'] } });
+const TRIAGE_REST = noticeItem('triage-queue', 'triage', 'Webhook retries pile up', false, { triage: { outstanding: 25, partial: true } });
+
+function itemView(candidate: ActivityAttentionItem, privacyMode: 'include_preview' | 'title_only' | 'status_only' = 'include_preview'): ItemSnapshot {
+  return { ...buildActivitySurfaceViewModel({ candidate, privacyMode }), key: `${candidate.activityInstanceKey}:${privacyMode}`, sessionsBefore: 1 };
+}
+
+/** Workflow Runs and Account notices beside Sessions: a hold, a Review asked of you, a run mid-way, a counted queue. */
 const ITEMS: readonly ItemSnapshot[] = [
-  {
-    key: 'item-release', interactionTarget: 'open-activity-item:release', subjectKind: 'workflow_run', glyph: 'workflow',
-    template: 'needs_you', title: 'Nightly release', subtitle: 'Approve the production deploy', openLabel: 'Review step',
-    workStatus: { state: 'waiting_for_review', bucket: 'needs_you', tone: 'attention', glyph: 'attention', attentionType: 'decision', word: 'Waiting for review' },
-    sessionsBefore: 1,
-  },
-  {
-    key: 'item-review', interactionTarget: 'open-activity-item:review', subjectKind: 'account_notice', glyph: 'review',
-    template: 'needs_you', title: 'Retry failed card charges', subtitle: 'Requested from you', openLabel: 'Open review',
-    workStatus: { state: 'decision', bucket: 'needs_you', tone: 'attention', glyph: 'attention', attentionType: 'decision', word: 'Needs your decision' },
-    sessionsBefore: 1,
-  },
-  {
-    key: 'item-docs', interactionTarget: 'open-activity-item:docs', subjectKind: 'workflow_run', glyph: 'workflow',
-    template: 'progress', title: 'Docs site rebuild', subtitle: null, progress: { completed: 2, total: 5 }, progressLabel: 'Step 3 of 5',
-    workStatus: { state: 'running', bucket: 'working', tone: 'neutral', glyph: 'working', attentionType: 'update', word: 'Running' },
-    sessionsBefore: 2,
-  },
-  {
-    key: 'item-triage', interactionTarget: 'open-activity-item:triage', subjectKind: 'account_notice', glyph: 'triage',
-    template: 'status', title: 'Checkout fails on Safari 18', subtitle: 'New issue · happier/web',
-    workStatus: { state: 'update', bucket: 'idle', tone: 'neutral', glyph: 'waiting', attentionType: 'update', word: 'Updates' },
-    sessionsBefore: 3,
-  },
-] as readonly ItemSnapshot[];
+  itemView(HELD),
+  itemView(REVIEW_OWED),
+  { ...itemView(RUNNING), sessionsBefore: 2 },
+  { ...itemView(TRIAGE_REST), sessionsBefore: 3 },
+];
+
+/** Every kind in every state the notch draws, each through the real view-model owner. */
+const FORM_STATES: readonly ItemSnapshot[] = [
+  itemView(HELD), itemView(HELD, 'title_only'), itemView(HELD, 'status_only'),
+  itemView(RUNNING), itemView(FAILED),
+  itemView(REVIEW_OWED), itemView(REVIEW_OWED, 'status_only'), itemView(REVIEW_REPORTED),
+  itemView(TRIAGE_WAITING), itemView(TRIAGE_WAITING, 'status_only'), itemView(TRIAGE_REST),
+].map(item => ({ ...item, sessionsBefore: 0 }));
 
 const ITEM_SESSIONS: readonly SessionSnapshot[] = [
-  session('s-auth', 'Token refresh race', 'Action required', 'attention', 'claude', 'happier/server'),
+  { ...session('s-auth', 'Token refresh race', 'Action required', 'attention', 'claude', 'happier/server'),
+    askSinceMs: Date.now() - 3 * 60_000 - 12_000,
+    // Its background runs hang under it: two done, one waiting on you.
+    executionRun: { subagentCount: 3, waiting: true, children: [{ state: 'done' }, { state: 'done' }, { state: 'waiting' }] } },
   { ...session('s-docs', 'Release notes draft', 'Working', 'neutral', 'muse', 'happier/docs'), attentionState: 'thinking' },
   { ...session('s-tests', 'Flaky checkout tests', 'Working', 'neutral', 'codex', 'happier/web'), attentionState: 'thinking' },
 ];
@@ -241,7 +291,7 @@ const POLICY = { enabled: true } as Parameters<
   typeof buildDesktopActivityOverlayModel
 >[0]['policy'];
 
-export function NotchPanelSpecimen(props: Readonly<{ only: string | null }>) {
+export function NotchPanelSpecimen(props: Readonly<{ only: string | null; capture?: boolean }>) {
   const show = (id: string) => props.only === null || props.only === id;
   const list = React.useMemo(
     () =>
@@ -256,6 +306,19 @@ export function NotchPanelSpecimen(props: Readonly<{ only: string | null }>) {
     () =>
       buildDesktopActivityOverlayModel({
         snapshot: { ...snapshot({ ask: false }), sessions: ITEM_SESSIONS, items: ITEMS },
+        policy: POLICY,
+        sharedActivity: { ...SHARED, entries: [entry('s-auth')] },
+      }),
+    [],
+  );
+  const forms = React.useMemo(
+    () =>
+      buildDesktopActivityOverlayModel({
+        snapshot: { ...snapshot({ ask: false }), sessions: [
+          { ...ITEM_SESSIONS[0]! },
+          { ...session('s-index', 'Index rebuild', 'Working', 'neutral', 'codex', 'search-infra'), attentionState: 'thinking',
+            executionRun: { subagentCount: 2, children: [{ state: 'done' }, { state: 'running' }] } },
+        ], items: FORM_STATES },
         policy: POLICY,
         sharedActivity: { ...SHARED, entries: [entry('s-auth')] },
       }),
@@ -284,9 +347,9 @@ export function NotchPanelSpecimen(props: Readonly<{ only: string | null }>) {
     [list],
   );
   return (
-    <ScrollView contentContainerStyle={styles.page}>
+    <ScrollView contentContainerStyle={[styles.page, props.capture && styles.capture]}>
       {show('list') ? (
-        <Panel title="Open list: an ask, then the Sessions that need you, then the rest">
+        <Panel title={props.capture ? undefined : 'Open list: an ask, then the Sessions that need you, then the rest'}>
           <DesktopActivityOverlayExpandedCards
             model={list}
             visualMode="notch_integrated"
@@ -302,6 +365,36 @@ export function NotchPanelSpecimen(props: Readonly<{ only: string | null }>) {
             visualMode="notch_integrated"
             onOpenSession={() => {}}
             onAction={() => ACKNOWLEDGED}
+          />
+        </Panel>
+      ) : null}
+      {show('rest') ? (
+        <Panel title="At rest: while something needs you, the island's measure is the first ask's wait">
+          {[{ text: 'Needs you', needsYou: true, waitSinceMs: NOW - 46_000 }, { text: '2 working', needsYou: false }].map((word) => (
+            <DesktopActivityOverlayCollapsed key={word.text} orientation="row" cameraGap={null}
+              slots={{ faces: null, word }} accessibilityLabel={word.text} onPress={() => {}} onLayout={() => {}} />
+          ))}
+        </Panel>
+      ) : null}
+      {show('forms') ? (
+        <Panel title="Every kind in every state: rail, seal, queue, branch; include preview, title only, status only">
+          <DesktopActivityOverlayExpandedCards
+            model={forms}
+            visualMode="notch_integrated"
+            onOpenSession={() => {}}
+            onAction={() => ACKNOWLEDGED}
+          />
+        </Panel>
+      ) : null}
+      {show('answer') ? (
+        <Panel title="Answering: press a choice to see it send (it never settles here), or answered (it settles)">
+          <DesktopActivityOverlayExpandedCards
+            model={asks}
+            askerShown
+            visualMode="notch_integrated"
+            onOpenSession={() => {}}
+            onAction={(action) => action.label === 'Allow once'
+              ? new Promise<DesktopActivityOverlayActionOutcome>(() => {}) : ACKNOWLEDGED}
           />
         </Panel>
       ) : null}
@@ -387,12 +480,12 @@ function ConversationSpecimen(props: Readonly<{ room: number; sending?: boolean 
   );
 }
 
-function Panel(props: React.PropsWithChildren<Readonly<{ title: string; bare?: boolean }>>) {
+function Panel(props: React.PropsWithChildren<Readonly<{ title?: string; bare?: boolean }>>) {
   return (
     <View style={styles.section}>
-      <Text variant="meta" style={styles.note}>
+      {props.title ? <Text variant="meta" style={styles.note}>
         {props.title}
-      </Text>
+      </Text> : null}
       {/* The island is one dark material in every app theme, as the overlay route scopes it. */}
       <ScopedTheme name="dark">
         <Plane bare={props.bare}>{props.children}</Plane>
@@ -417,6 +510,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s32,
   },
   section: { gap: theme.space.s8 },
+  capture: { alignItems: 'center' },
   note: { color: theme.colors.text.secondary },
   planeBare: { borderRadius: theme.borderRadius.lg, overflow: 'hidden' },
   plane: { padding: theme.space.s12, borderRadius: theme.borderRadius.lg },

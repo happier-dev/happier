@@ -794,7 +794,7 @@ it('projects the Run observations and the other admitted forms through the priva
     const review = { ...workflow, subject: { kind: 'account_notice', artifactId: 'a', pluginId: 'p', itemId: 'i' } as const,
         activityInstanceKey: 'review', priority: workflow.priority - 1, glyph: 'review' as const };
     const overview = buildActivityOverviewFromCandidates([], [review, workflow]);
-    function project(privacyMode: 'title_only' | 'status_only') {
+    function project(privacyMode: 'include_preview' | 'title_only' | 'status_only') {
         const policy = resolveActivitySurfacePolicy({ activitySurfacePrivacyMode: privacyMode });
         return buildLiveActivitySnapshots({ overview, policy, sessions: [], includeItems: true, nowMs: 1_000 })[0];
     }
@@ -805,4 +805,7 @@ it('projects the Run observations and the other admitted forms through the priva
     });
     expect(project('status_only')).toMatchObject({ item: { workflow: { heldStepIndex: 1, failedStepIndex: 0 } } });
     expect(project('status_only')).not.toHaveProperty('item.workflow.stepNames');
+    // The held step's label is the ask the island leads with, and only where previews show.
+    expect(project('include_preview')).toMatchObject({ askHeadline: 'Review it' });
+    expect(project('title_only')).not.toHaveProperty('askHeadline');
 });

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DesktopActivityOverlayNeedsYouMark } from '../DesktopActivityOverlayNeedsYouMark';
 import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -81,7 +82,8 @@ function BotStateLine(
       testID="desktop-activity-overlay-conversation-state"
       variant="meta"
       numberOfLines={1}
-      style={face.activity === 'needsYou' ? styles.stateNeedsYou : styles.state}
+      // Quiet forms: the word stays ink; the face's dot says it needs you.
+      style={styles.state}
     >
       {text}
     </Text>
@@ -230,13 +232,17 @@ export function DesktopActivityOverlayConversation(
             ) : row?.botFace ? (
               <SessionBotFace facts={row.botFace} size={HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx} />
             ) : row?.agentId ? (
-              <SessionAgentCatalogIdentityIcon
-                agentId={row.agentId}
-                machineId={row.machineId ?? null}
-                serverId={conversation.serverId}
-                color={theme.colors.text.secondary}
-                size={DESKTOP_ACTIVITY_OVERLAY_AGENT_MARK_SIZE}
-              />
+              // The island's one needs-you mark: the dot on the asker, as its row in the list carries it.
+              <DesktopActivityOverlayNeedsYouMark slotSize={HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx}
+                needsYou={row.tone === 'attention'} testID="desktop-activity-overlay-conversation-mark">
+                <SessionAgentCatalogIdentityIcon
+                  agentId={row.agentId}
+                  machineId={row.machineId ?? null}
+                  serverId={conversation.serverId}
+                  color={theme.colors.text.secondary}
+                  size={DESKTOP_ACTIVITY_OVERLAY_AGENT_MARK_SIZE}
+                />
+              </DesktopActivityOverlayNeedsYouMark>
             ) : null}
           </View>
           <View style={styles.identityText}>
@@ -261,7 +267,8 @@ export function DesktopActivityOverlayConversation(
               <BotStateLine face={face} />
             ) : row?.statusText || context ? (
               <Text testID="desktop-activity-overlay-conversation-state" variant="meta" numberOfLines={1} style={styles.state}>
-                {row?.statusText ? <Text variant="meta" style={workStatusWordStyle(row.tone ?? 'neutral')}>{row.statusText}</Text> : null}
+                {/* Quiet forms: the word stays ink while it needs you; rose only for a failure. */}
+                {row?.statusText ? <Text variant="meta" style={workStatusWordStyle(row.tone === 'danger' ? 'danger' : 'neutral')}>{row.statusText}</Text> : null}
                 {row?.statusText && context ? ' · ' : null}
                 {context}
               </Text>
@@ -473,10 +480,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   state: {
     color: theme.colors.text.secondary,
-  },
-  stateNeedsYou: {
-    color: theme.colors.state.attention.textForeground,
-    flexShrink: 0,
   },
   // The turns, the Loading row, banners, asks and the reply field all stand on the panel's content edge.
   body: {

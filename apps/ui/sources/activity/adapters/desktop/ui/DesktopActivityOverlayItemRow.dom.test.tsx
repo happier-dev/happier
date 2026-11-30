@@ -74,8 +74,12 @@ const ROWS = [row('asking', 'attention'), row('working', 'neutral')];
 const ITEMS = [
   item('hold', {
     template: 'needs_you',
+    title: 'Nightly release',
     subtitle: 'Approve the production deploy',
+    askHeadline: 'Approve the production deploy',
     openLabel: 'Review step',
+    progress: { completed: 3, total: 5 },
+    workflow: { stepNames: ['Build', 'Test', 'Docs', 'Deploy', 'Notify'], currentStepIndex: 3, heldStepIndex: 3 },
     beforeRowKey: 'home:working',
     workStatus: {
       state: 'waiting_for_review',
@@ -88,10 +92,49 @@ const ITEMS = [
   item('docs', {
     template: 'progress',
     progress: { completed: 2, total: 5 },
-    progressLabel: 'Step 3 of 5',
     beforeRowKey: 'home:working',
   }),
   item('quiet', { title: 'Running', beforeRowKey: null }),
+  item('review', {
+    glyph: 'review',
+    subjectKind: 'account_notice',
+    template: 'needs_you',
+    title: 'Retry failed card charges',
+    openLabel: 'Open review',
+    sinceMs: Date.now() - 64_000,
+    review: { verdictOwed: true, findingsBySeverity: { blocker: 1, medium: 2 }, blockingCount: 1 },
+    beforeRowKey: null,
+    workStatus: {
+      state: 'decision',
+      bucket: 'needs_you',
+      tone: 'attention',
+      attentionType: 'decision',
+      word: 'Needs your decision',
+    },
+  }),
+  item('verdict', {
+    glyph: 'review',
+    subjectKind: 'account_notice',
+    privacyMode: 'status_only',
+    title: 'Needs your decision',
+    review: { verdictOwed: true },
+    beforeRowKey: null,
+    workStatus: {
+      state: 'decision',
+      bucket: 'needs_you',
+      tone: 'attention',
+      attentionType: 'decision',
+      word: 'Needs your decision',
+    },
+  }),
+  item('triage', {
+    glyph: 'triage',
+    subjectKind: 'account_notice',
+    title: 'Checkout fails on Safari 18',
+    triage: { outstanding: 25, partial: true },
+    beforeRowKey: null,
+    workStatus: { state: 'update', bucket: 'idle', tone: 'neutral', attentionType: 'update', word: 'Updates' },
+  }),
 ];
 
 async function renderList(onAction = vi.fn()) {
@@ -139,15 +182,53 @@ describe('DesktopActivityOverlay item rows', () => {
       'desktop-activity-overlay-item-docs-row',
       'desktop-activity-overlay-session-row-working',
       'desktop-activity-overlay-item-quiet-row',
+      'desktop-activity-overlay-item-review-row',
+      'desktop-activity-overlay-item-verdict-row',
+      'desktop-activity-overlay-item-triage-row',
     ]);
   });
 
-  it('draws a determinate bar only where the source owns a total, and one open action only on a hold', async () => {
+  it('leads a waiting item with its ask: the work name whispers above it and no state word is said', async () => {
     await renderList();
     const query = (id: string) =>
       harness.container.querySelector(`[data-testid="${id}"]`);
-    expect(query('desktop-activity-overlay-item-docs-progress')).not.toBeNull();
-    expect(query('desktop-activity-overlay-item-hold-progress')).toBeNull();
+    const hold = query('desktop-activity-overlay-item-hold-row')!;
+    expect(query('desktop-activity-overlay-item-hold-row-whisper')?.textContent).toBe('Nightly release · step 4 of 5');
+    expect(hold.textContent).toContain('Approve the production deploy');
+    expect(hold.textContent).not.toContain('Waiting for review');
+    // A Review's whisper is its tally; the owner word would only repeat the hollow seal.
+    expect(query('desktop-activity-overlay-item-review-row-whisper')?.textContent).toBe('3 findings, 1 blocking');
+    expect(query('desktop-activity-overlay-item-review-row')?.textContent).not.toContain('Needs your decision');
+    // Its one amber besides the dot: how long it has waited on you.
+    expect(query('desktop-activity-overlay-item-review-row-wait')?.textContent).toMatch(/^\d+:\d{2}$/);
+  });
+
+  it('says what waits in the island\'s words when its content is withheld', async () => {
+    await renderList();
+    const verdict = harness.container.querySelector('[data-testid="desktop-activity-overlay-item-verdict-row"]')!;
+    expect(verdict.textContent).toContain('A review needs your verdict');
+    expect(verdict.textContent).not.toContain('Needs your decision');
+  });
+
+  it('draws one form per kind: the rail of steps, the seal and the counted queue', async () => {
+    await renderList();
+    const query = (id: string) =>
+      harness.container.querySelector(`[data-testid="${id}"]`);
+    expect(query('desktop-activity-overlay-item-hold-rail-node-3-held')).not.toBeNull();
+    expect(query('desktop-activity-overlay-item-hold-rail-node-0-done')).not.toBeNull();
+    expect(query('desktop-activity-overlay-item-docs-rail-node-2-current')).not.toBeNull();
+    expect(query('desktop-activity-overlay-item-docs-progress')).toBeNull();
+    expect(query('desktop-activity-overlay-item-review-seal')).not.toBeNull();
+    // The depth is said once, in words; the bars stand alone beside them.
+    expect(query('desktop-activity-overlay-item-triage-queue')).not.toBeNull();
+    expect(query('desktop-activity-overlay-item-triage-row')?.textContent).toContain('25+ in your queue');
+    expect(query('desktop-activity-overlay-item-triage-queue-count')).toBeNull();
+  });
+
+  it('keeps one decision row, on a hold only', async () => {
+    await renderList();
+    const query = (id: string) =>
+      harness.container.querySelector(`[data-testid="${id}"]`);
     expect(query('desktop-activity-overlay-item-hold-open')?.textContent).toBe('Review step');
     expect(query('desktop-activity-overlay-item-docs-open')).toBeNull();
     expect(query('desktop-activity-overlay-item-quiet-open')).toBeNull();

@@ -132,7 +132,7 @@ function readCameraBlock(diagnostics: PlacementDiagnostics | null, dock: NotchDo
 function readStatusWord(collapsed: DesktopActivityOverlayUiModel['collapsed'] | null): DesktopActivityOverlayStatusWord | null {
     const text = collapsed?.title;
     if (!text) return null;
-    return { text, needsYou: collapsed.activity === 'needsYou' };
+    return { text, needsYou: collapsed.activity === 'needsYou', waitSinceMs: collapsed.waitSinceMs ?? null };
 }
 
 export function DesktopActivityOverlayRoute(): React.ReactElement {

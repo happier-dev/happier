@@ -53,6 +53,8 @@ export function buildDesktopActivityOverlaySessionRows(
         agentId: session.agentId ?? null,
         machineId: session.machineId ?? null,
         botFace: session.botFace ?? null,
+        ...(session.askSinceMs !== undefined && { askSinceMs: session.askSinceMs }),
+        ...(session.executionRun && { executionRun: session.executionRun }),
     }));
 }
 
@@ -199,7 +201,12 @@ export function buildDesktopActivityOverlayExpandedCards(
 
     for (const request of snapshot.permissionRequests) {
         const subject = request.subject ?? null;
-        const title = subject ? formatSubjectTitle(subject) : request.title;
+        // The ask in plain words leads, as on the island ("Allow a test run in happier?"); the subject keeps its mono
+        // line. A headline that only spells the subject out ("Allow running <command>?") would say it twice, so the
+        // subject's kind titles it instead and the mono line carries the command.
+        const askHeadline = request.askHeadline && !(subject && request.askHeadline.includes(subject.text))
+            ? request.askHeadline : null;
+        const title = askHeadline ?? (subject ? formatSubjectTitle(subject) : request.title);
         cards.push({
             id: request.activityInstanceId,
             kind: 'permission_request',
@@ -220,6 +227,8 @@ export function buildDesktopActivityOverlayExpandedCards(
             questionText: request.questionText,
             count: request.count,
             risk: request.risk ?? 'low',
+            ...(askHeadline && { askHeadline }),
+            ...(request.askSinceMs !== undefined && { askSinceMs: request.askSinceMs }),
             openActionIdentifier: request.openActionIdentifier,
             allowActionIdentifier: request.allowActionIdentifier,
             denyActionIdentifier: request.denyActionIdentifier,
@@ -244,6 +253,7 @@ export function buildDesktopActivityOverlayExpandedCards(
             toolLabel: request.toolLabel,
             questionText: request.questionText,
             count: request.count,
+            ...(request.askSinceMs !== undefined && { askSinceMs: request.askSinceMs }),
             openActionIdentifier: request.openActionIdentifier,
             allowActionIdentifier: request.allowActionIdentifier,
             denyActionIdentifier: request.denyActionIdentifier,

@@ -32,6 +32,7 @@ export function DesktopActivityOverlayUserQuestionCard(props: Readonly<{
             ask
             title={props.card.title}
             body={props.card.body}
+            waitSinceMs={props.card.askSinceMs ?? null}
             badgeText={props.card.count > 1 ? String(props.card.count) : null}
         >
             <DesktopActivityOverlayCardActions

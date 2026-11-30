@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
+import { NotchWaitTimer } from './forms/NotchActivityForms';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 
 import { createDesktopActivityOverlayFocusRingStyle } from './DesktopActivityOverlayChrome';
@@ -17,10 +18,14 @@ import type { NotchStandardLayout } from './notch/NotchShape';
 
 export type DesktopActivityOverlayCollapsedPressOrigin = 'pointer' | 'keyboard';
 
-/** The one status word the island carries (N1's shared activity word); amber only when it needs you. */
+/**
+ * The one status word the island carries (N1's shared activity word). Quiet forms: while it needs you the island's
+ * measure is how long the first ask has waited, in amber beside the dot; without a known start the word stays ink.
+ */
 export type DesktopActivityOverlayStatusWord = Readonly<{
     text: string;
     needsYou: boolean;
+    waitSinceMs?: number | null;
 }>;
 
 export type DesktopActivityOverlayStatusSlots = Readonly<{
@@ -75,12 +80,14 @@ export function DesktopActivityOverlayCollapsed(props: Readonly<{
     const faces = props.slots.faces?.(props.orientation) ?? null;
     const column = props.orientation === 'column';
     const word = column ? null : props.slots.word;
-    const wordText = word ? (
+    const wordText = word?.needsYou && word.waitSinceMs != null ? (
+        <NotchWaitTimer testID="desktop-activity-overlay-status-wait" variant="body" sinceMs={word.waitSinceMs} />
+    ) : word ? (
         <Text
             testID="desktop-activity-overlay-status-word"
             variant="body"
             numberOfLines={1}
-            style={word.needsYou ? styles.wordNeedsYou : styles.word}
+            style={styles.word}
         >
             {word.text}
         </Text>
@@ -207,8 +214,5 @@ const styles = StyleSheet.create((theme) => ({
     },
     word: {
         color: theme.colors.text.secondary,
-    },
-    wordNeedsYou: {
-        color: theme.colors.state.attention.textForeground,
     },
 }));

@@ -118,6 +118,8 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
                 serverId: null, sessionId: null,
                 previewCeiling: card.previewCeiling,
                 ...(otherItems && { otherItems }),
+                // The held step's label: the island leads with it as the ask (only present at include_preview).
+                ...(card.askHeadline && { askHeadline: card.askHeadline }),
                 item: {
                     kind: card.subjectKind, glyph: card.glyph, template: card.template, openTarget: card.interactionTarget,
                     workflow, review, triage, executionRun,

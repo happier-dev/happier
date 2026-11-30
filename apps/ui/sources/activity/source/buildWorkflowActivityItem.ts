@@ -54,6 +54,7 @@ export function buildWorkflowActivityItem(
             : null),
         openTarget, openRoute: resolveInboxItemPageRoute(openTarget),
         template: hold ? 'needs_you' : active && progress ? 'progress' : 'status',
+        ...(hold?.label ? { askHeadline: hold.label } : {}),
         ...(progress ? { progress } : {}),
         ...(workflow && { workflow }),
         ...(summary.state === 'failed' && summary.failureUnseen && summary.finishedAt !== null

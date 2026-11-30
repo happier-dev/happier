@@ -15,6 +15,8 @@ import {
 import type { DesktopActivityOverlayVisualModeForTestID as DesktopActivityOverlayVisualMode } from '../shared/desktopActivityOverlaySelectors';
 import { DesktopActivityOverlayLeadRowClearance, DesktopActivityOverlaySessionRow } from '../DesktopActivityOverlaySessionRow';
 import { DesktopActivityOverlayItemRow } from '../DesktopActivityOverlayItemRow';
+import { NotchActivityBranch } from '../forms/NotchActivityForms';
+import { resolveActivityExecutionRunBranch } from '@/activity/presentation/activityItemForm';
 import type { DesktopActivityOverlayItemRowModel } from '../../presentation/model/desktopActivityOverlayModelTypes';
 import type {
     DesktopActivityOverlayActionHandler,
@@ -353,8 +355,10 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
     const resolveRowFocusRef = (sessionId: string, serverId: string | null) => (
         isFocusedSession(sessionId, serverId) ? props.initialFocusRef : undefined
     );
-    const sessionRow = (row: DesktopActivityOverlaySessionRowModel, asking?: number) => (
-        <ConversationRow
+    const sessionRow = (row: DesktopActivityOverlaySessionRowModel, asking?: number) => {
+        // A Session's background runs hang under it as a branch, never as rows of their own (Quiet forms).
+        const branch = resolveActivityExecutionRunBranch(row.executionRun, row.tone === 'attention');
+        return <ConversationRow
             target={row}
             conversationHandlers={props.conversationHandlers}
             testID={`desktop-activity-overlay-session-row-${row.sessionId}`}
@@ -363,9 +367,11 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
             title={row.title} subtitle={row.subtitle} statusText={row.statusText} previewText={row.previewText}
             tone={row.tone} agentId={row.agentId} machineId={row.machineId} botFace={row.botFace} serverId={row.serverId}
             asking={asking ? { count: asking } : undefined}
+            waitSinceMs={row.tone === 'attention' && !asking ? row.askSinceMs ?? null : null}
+            under={branch ? <NotchActivityBranch testID={`desktop-activity-overlay-session-row-${row.sessionId}-branch`} form={branch} /> : null}
             onPress={() => props.onOpenSession(row.sessionId, row.serverId)}
-        />
-    );
+        />;
+    };
     // Descriptors hold every item in reading order; row elements are constructed only when the list asks for them.
     const rows: ExpandedRow[] = [];
     let previousEndsOnAsk = false;

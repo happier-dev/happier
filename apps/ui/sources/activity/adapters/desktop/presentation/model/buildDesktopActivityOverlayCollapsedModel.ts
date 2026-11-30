@@ -11,10 +11,27 @@ export function buildDesktopActivityOverlayCollapsedModel(params: Readonly<{
     return {
         title: params.sharedActivity.word,
         activity: params.sharedActivity.activity,
+        waitSinceMs: readFirstAskSinceMs(params),
         statusText: null,
         defaultTarget: params.snapshot.defaultTarget,
         sessionCount: null,
     };
+}
+
+/** When the first Session that needs you (in the shared activity's order) began asking, from its ask or its status. */
+function readFirstAskSinceMs(params: Readonly<{
+    snapshot: DesktopActivityOverlaySnapshot;
+    sharedActivity: SharedActivityProjection;
+}>): number | null {
+    if (params.sharedActivity.activity !== 'needsYou') return null;
+    const first = params.sharedActivity.entries.find(entry => entry.activity === 'needsYou');
+    if (!first) return null;
+    const { serverId, sessionId } = first.address;
+    const starts = [...params.snapshot.permissionRequests, ...params.snapshot.userQuestions]
+        .filter(ask => ask.sessionId === sessionId && ask.serverId === serverId)
+        .flatMap(ask => ask.askSinceMs === undefined ? [] : [ask.askSinceMs]);
+    if (starts.length > 0) return Math.min(...starts);
+    return params.snapshot.sessions.find(session => session.sessionId === sessionId && session.serverId === serverId)?.askSinceMs ?? null;
 }
 
 /**

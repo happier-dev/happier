@@ -6514,9 +6514,18 @@ const enSettingsNotifications = {
     privacyIncludePreviewTitle: 'Include preview text',
     items: {
       stepProgress: ({ current, total }: { current: number; total: number }) => `Step ${current} of ${total}`,
+      stepOf: ({ current, total }: { current: number; total: number }) => `step ${current} of ${total}`,
+      findings: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'finding', plural: 'findings' })}`,
+      findingsBlocking: ({ count, blocking }: { count: number; blocking: number }) => `${count} ${plural({ count, singular: 'finding', plural: 'findings' })}, ${blocking} blocking`,
+      queue: ({ count }: { count: number }) => `${count} in your queue`,
+      queuePartial: ({ count }: { count: number }) => `${count}+ in your queue`,
       reviewStep: "Review step",
       openReview: "Open review",
-      openItem: "Open item",
+      openIssue: "Open issue",
+      heroWorkflow: "A workflow is waiting for your review",
+      heroReview: "A review needs your verdict",
+      heroTriage: "Something in your queue needs you",
+      heroExecutionRun: "A subagent needs your input",
     },
     liveActivities: {
       maxConcurrentNeedsSessionSpecific:

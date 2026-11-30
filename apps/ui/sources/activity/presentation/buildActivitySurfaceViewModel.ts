@@ -144,10 +144,14 @@ export type ActivitySurfaceItemViewModel = LocalActivityItemForm & Readonly<{
     title: string;
     subtitle: string | null;
     progress?: ActivityAttentionItem['progress'];
-    /** "Step 3 of 5": present exactly when `progress` is. */
+    /** "Step 3 of 5": present exactly when `progress` is (the native widget draws its rail only beside it). */
     progressLabel?: string;
     /** The one primary action's words on a needs-you item ("Review step"). */
     openLabel?: string;
+    /** The ask in plain words while the item waits on you; only where previews show. */
+    askHeadline?: string;
+    /** When the owning Run or notice began (a hold has none: its Run's age is not a wait). */
+    sinceMs?: number;
     openTarget?: ActivityAttentionItem['openTarget'];
     /**
      * How many of the surface's selected Sessions read before this item, so a renderer can draw Sessions and
@@ -168,7 +172,7 @@ function resolveActivityItemOpenLabel(glyph: ActivityAttentionItem['glyph']): st
     switch (glyph) {
         case 'workflow': return t('settingsNotifications.activitySurfaces.items.reviewStep');
         case 'review': return t('settingsNotifications.activitySurfaces.items.openReview');
-        case 'triage': return t('settingsNotifications.activitySurfaces.items.openItem');
+        case 'triage': return t('settingsNotifications.activitySurfaces.items.openIssue');
     }
 }
 
@@ -214,6 +218,8 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
                 progressLabel: formatActivityItemStep(candidate.progress),
             } : {}),
             ...(template === 'needs_you' ? { openLabel: resolveActivityItemOpenLabel(candidate.glyph) } : {}),
+            ...(includesDetails && candidate.askHeadline ? { askHeadline: candidate.askHeadline } : {}),
+            ...(candidate.sinceMs !== undefined ? { sinceMs: candidate.sinceMs } : {}),
             ...(effective === 'status_only' ? {} : { openTarget: candidate.openTarget }),
         };
     }

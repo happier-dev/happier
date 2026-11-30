@@ -9,13 +9,15 @@ import { Typography } from '@/constants/Typography';
 
 import type { DesktopActivityOverlayRequestSubject } from '../../presentation/snapshot/desktopActivityOverlaySnapshotTypes';
 import { createDesktopActivityOverlayInteriorSurfaceStyle } from '../DesktopActivityOverlayChrome';
+import { NotchWaitTimer } from '../forms/NotchActivityForms';
 import type { DesktopActivityOverlayVisualModeForTestID as DesktopActivityOverlayVisualMode } from '../shared/desktopActivityOverlaySelectors';
 
 /**
  * One request or update on the island. An update stands directly on the island's material; a pending
- * ask (`ask`) is the shared compact approval card on a whisper tint, headed by an amber dot, so the decision reads
- * as a single object under the header that says who asks (lab `ntask` C, owner ruling 13): what it does, what it
- * acts on in mono with its line delta, a body only when it adds a fact, then its actions close beneath.
+ * ask (`ask`) is the shared compact approval card on a whisper tint, so the decision reads as a single object under
+ * the whisper that says who asks (lab `ntask` C, owner ruling 13): the ask in plain words as its title, what it acts
+ * on in mono with its line delta, a body only when it adds a fact, then its actions close beneath. Quiet forms: the
+ * amber dot stays on the asker's mark; the card's one amber is how long the ask has waited.
  */
 export function DesktopActivityOverlayCardFrame(props: Readonly<{
     visualMode: DesktopActivityOverlayVisualMode;
@@ -27,6 +29,8 @@ export function DesktopActivityOverlayCardFrame(props: Readonly<{
     subject?: DesktopActivityOverlayRequestSubject | null;
     badgeText?: string | null;
     body?: string | null;
+    /** When the ask began: its wait, in amber, ends the title's line. */
+    waitSinceMs?: number | null;
     children?: React.ReactNode;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
@@ -78,8 +82,12 @@ export function DesktopActivityOverlayCardFrame(props: Readonly<{
                 eyebrow={eyebrow}
                 title={props.title}
                 titleNumberOfLines={2}
-                icon={<View testID={`${props.testID}-attention`} style={styles.dot} />}
-                headerAccessory={badge}
+                headerAccessory={badge || props.waitSinceMs != null ? (
+                    <View style={styles.accessories}>
+                        {props.waitSinceMs != null ? <NotchWaitTimer testID={`${props.testID}-wait`} sinceMs={props.waitSinceMs} /> : null}
+                        {badge}
+                    </View>
+                ) : null}
                 cardRadius={theme.borderRadius.lg}
                 spacing={ASK_SPACING}
                 typography={null}
@@ -139,12 +147,10 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s8,
     },
-    // The lab's 6 px attention mark.
-    dot: {
-        width: theme.space.s6,
-        height: theme.space.s6,
-        borderRadius: theme.space.s6 / 2,
-        backgroundColor: theme.colors.state.attention.foreground,
+    accessories: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
         flexShrink: 0,
     },
     titleWrap: {

@@ -225,6 +225,7 @@ import { RocketLaunchIcon } from 'phosphor-react-native/src/icons/RocketLaunch';
 import { ScalesIcon } from 'phosphor-react-native/src/icons/Scales';
 import { ScissorsIcon } from 'phosphor-react-native/src/icons/Scissors';
 import { SealCheckIcon } from 'phosphor-react-native/src/icons/SealCheck';
+import { SealIcon } from 'phosphor-react-native/src/icons/Seal';
 import { SelectionIcon } from 'phosphor-react-native/src/icons/Selection';
 import { ShareIcon } from 'phosphor-react-native/src/icons/Share';
 import { ShareNetworkIcon } from 'phosphor-react-native/src/icons/ShareNetwork';
@@ -515,6 +516,7 @@ export const ICON_REGISTRY = {
     get 'rocket-launch'() { return RocketLaunchIcon; },
     get 'scales'() { return ScalesIcon; },
     get 'scissors'() { return ScissorsIcon; },
+    get 'seal'() { return SealIcon; },
     get 'seal-check'() { return SealCheckIcon; },
     get 'selection'() { return SelectionIcon; },
     get 'share'() { return ShareIcon; },

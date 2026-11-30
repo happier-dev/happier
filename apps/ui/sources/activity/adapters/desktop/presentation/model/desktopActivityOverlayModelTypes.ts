@@ -3,6 +3,7 @@ import type { ActivitySurfaceItemViewModel } from '@/activity/presentation/build
 import type { DesktopActivityOverlayRequestSubject, DesktopActivityOverlaySessionIdentity } from '../snapshot/desktopActivityOverlaySnapshotTypes';
 import type { NotchBotFaces, PinnedDesktopOverlayConversation } from '../notchBotTypes';
 import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import type { LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
 /** `quiet`: a bare text choice beside the decision (Always allow); never the view's primary. */
 export type DesktopActivityOverlayActionTone = 'primary' | 'secondary' | 'danger' | 'quiet';
 
@@ -34,7 +35,7 @@ export type DesktopActivityOverlaySessionRowModel = Readonly<{
     subtitle: string | null;
     statusText: string | null;
     previewText: string | null;
-}> & DesktopActivityOverlaySessionIdentity;
+}> & DesktopActivityOverlaySessionIdentity & Pick<LocalActivityPresentationFacts, 'askSinceMs' | 'executionRun'>;
 
 /**
  * A Workflow Run, Review or Triage item in the opened list. It reads just above the Session row named by
@@ -76,7 +77,7 @@ export type DesktopActivityOverlayExpandedCard =
         denyActionIdentifier?: string;
         risk?: 'low' | 'high';
         subject?: DesktopActivityOverlayRequestSubject | null;
-    }>)
+    }> & Pick<LocalActivityPresentationFacts, 'askHeadline' | 'askSinceMs'>)
     | (DesktopActivityOverlayCardBase & Readonly<{
         kind: 'user_question';
         /** The addressed Session's existing identity projection for the request header. */
@@ -91,7 +92,7 @@ export type DesktopActivityOverlayExpandedCard =
         openActionIdentifier: string;
         allowActionIdentifier?: string;
         denyActionIdentifier?: string;
-    }>)
+    }> & Pick<LocalActivityPresentationFacts, 'askSinceMs'>)
     | (DesktopActivityOverlayCardBase & Readonly<{
         kind: 'quota_summary';
         summary: string | null;
@@ -148,6 +149,8 @@ export type DesktopActivityOverlayModel = Readonly<{
         primaryCardKind?: DesktopActivityOverlayCardKind | null;
         accentText?: string | null;
         activity: BotActivity;
+        /** When the first ask that needs you began: the island's measure at rest. */
+        waitSinceMs?: number | null;
     }>;
     expanded: Readonly<{
         items?: readonly DesktopActivityOverlayItemRowModel[];

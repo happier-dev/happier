@@ -6,6 +6,7 @@ import { Typography } from '@/constants/Typography';
 
 import { RoundButton, type RoundButtonDisplay } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text, TextInput } from '@/components/ui/text/Text';
@@ -89,7 +90,12 @@ export function DesktopActivityOverlayCardActions(props: Readonly<{
         return null;
     }
     if (answer !== null) {
-        return <DesktopActivityOverlayAnswered cardId={props.cardId} label={answer} />;
+        // The choices give way to the check with one short fade (reduced motion: at once).
+        return (
+            <WordCrossFade wordKey="answered">
+                <DesktopActivityOverlayAnswered cardId={props.cardId} label={answer} />
+            </WordCrossFade>
+        );
     }
     const controls = props.layout === 'choices' ? (
         <DesktopActivityOverlayChoiceActions {...props} state={state} update={update} onAnswer={answerWith} />
@@ -111,14 +117,15 @@ export function DesktopActivityOverlayCardActions(props: Readonly<{
                         controlRef={action.id === props.initialFocusActionId && props.initialFocusRef
                             ? (node) => bindInitialFocusRef(props.initialFocusRef, node)
                             : undefined}
-                        onPress={() => answerWith(action, action.label)}
+                        // The shared pending lifecycle: the pressed choice shows the system spinner while it sends.
+                        action={() => answerWith(action, action.label)}
                     />
                 </View>
             ))}
         </View>
     );
     return (
-        <>
+        <WordCrossFade wordKey="choices">
             {controls}
             {failure ? (
                 <SurfaceFreshnessLine
@@ -128,16 +135,16 @@ export function DesktopActivityOverlayCardActions(props: Readonly<{
                         onPress: () => void answerWith(failure.action, failure.label) }}
                 />
             ) : null}
-        </>
+        </WordCrossFade>
     );
 }
 
-/** What was answered: a check and the chosen words, where the choices stood. */
+/** What was answered: a check in ink (Quiet forms keep glyphs ink) and the chosen words, where the choices stood. */
 function DesktopActivityOverlayAnswered(props: Readonly<{ cardId: string; label: string }>): React.ReactElement {
     const { theme } = useUnistyles();
     return (
         <View testID={`desktop-activity-overlay-card-answered-${props.cardId}`} style={styles.answered}>
-            <Icon name="check" size={ANSWERED_GLYPH_SIZE} color={theme.colors.state.success.foreground} />
+            <Icon name="check" size={ANSWERED_GLYPH_SIZE} color={theme.colors.text.primary} />
             <Text variant="body" numberOfLines={1} style={styles.answeredText}>{props.label}</Text>
         </View>
     );

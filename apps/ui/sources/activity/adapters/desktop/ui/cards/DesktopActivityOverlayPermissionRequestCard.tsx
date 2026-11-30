@@ -31,6 +31,7 @@ export function DesktopActivityOverlayPermissionRequestCard(props: Readonly<{
             title={props.card.title}
             subject={props.card.subject}
             body={props.card.body}
+            waitSinceMs={props.card.askSinceMs ?? null}
             badgeText={props.card.count > 1 ? String(props.card.count) : null}
         >
             <DesktopActivityOverlayCardActions
