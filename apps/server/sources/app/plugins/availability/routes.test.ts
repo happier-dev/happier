@@ -268,7 +268,7 @@ describe("plugin Availability routes", () => {
         }
     });
 
-    it.each([false, true])("uses native SHA-256 once for repeated compact slots (shared rows: %s)", async (shareRows) => {
+    it("uses native SHA-256 once for repeated slots in the shared census", async () => {
         const app = createFakeRouteApp();
         const operations = createOperations();
         const identity = materializationsReportInput.snapshot;
@@ -300,22 +300,16 @@ describe("plugin Availability routes", () => {
             userId: "account-present-user",
             method: "POST",
             body: {},
-            query: shareRows ? { inventoryFormat: "2" } : {},
+            query: {},
             headers: { accept: PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE },
         }, reply);
 
         expect(hash).toHaveBeenCalledTimes(1);
         const body = JSON.parse(reply.send.mock.calls[0]![0]);
         expect(body.uiArtifactSets).toEqual([digestPluginMachineUiArtifactSetV1([uiArtifactSlot])]);
-        if (shareRows) {
-            expect(body.materializationTemplates).toEqual([expect.objectContaining({ pluginId: row.pluginId, uiArtifactSet: 0 })]);
-            expect(body.snapshots.map((snapshot: { materializations: unknown }) => snapshot.materializations))
-                .toEqual([[[0, "installed", 1]], [[0, "installed", 1]]]);
-        } else {
-            expect(body).not.toHaveProperty("materializationTemplates");
-            expect(body.snapshots.map((snapshot: { materializations: { uiArtifactSet: number }[] }) =>
-                snapshot.materializations[0]?.uiArtifactSet)).toEqual([0, 0]);
-        }
+        expect(body.materializationTemplates).toEqual([expect.objectContaining({ pluginId: row.pluginId, uiArtifactSet: 0 })]);
+        expect(body.snapshots.map((snapshot: { materializations: unknown }) => snapshot.materializations))
+            .toEqual([[[0, "installed", 1]], [[0, "installed", 1]]]);
     });
 
     it("routes intent listing through the authenticated Account owner", async () => {

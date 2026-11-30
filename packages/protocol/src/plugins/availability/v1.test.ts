@@ -871,23 +871,20 @@ describe('Plugin Account availability v1', () => {
     expect(materializationsRead?.availabilityCursor).toBe(12);
   });
 
-  it('admits compact and earlier indexed materializations with the same qualified identity', () => {
+  it('admits canonical rows and rejects the retired indexed row transport', () => {
     const schema = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema;
     const identity = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
     const row = {
-      materializationId: 'installation-1', pluginId: 'com.acme.fixture', version: '1.2.3',
-      sourceClass: 'localPath', portableRelease: false, uiArtifactSet: 0,
+      ...identity, materializationId: 'installation-1', pluginId: 'com.acme.fixture', version: '1.2.3',
+      sourceClass: 'localPath', portableRelease: false, uiArtifacts: [],
       enabled: true, trustState: 'trusted', observedAt: 1,
     };
-    const wire = (materialization: object) => ({
-      availabilityCursor: 12, uiArtifactSets: [[]],
-      snapshots: [{ ...identity, materializations: [materialization] }],
-    });
-    const earlier = schema.parse(wire({ ...identity, ...row }));
-    expect(schema.parse(wire(row))).toEqual(earlier);
-    expect(earlier.snapshots[0]?.materializations[0]).toMatchObject(identity);
-    expect(schema.safeParse(wire({ ...row, machineId: 'other-machine' })).success).toBe(false);
-    expect(schema.safeParse(wire({ ...row, uiArtifactSet: 1 })).success).toBe(false);
+    const canonical = { availabilityCursor: 12, snapshots: [{ ...identity, materializations: [row] }] };
+    expect(schema.parse(canonical)).toEqual(canonical);
+    const { uiArtifacts: _slots, ...oldRow } = row;
+    expect(schema.safeParse({
+      ...canonical, uiArtifactSets: [[]], snapshots: [{ ...identity, materializations: [{ ...oldRow, uiArtifactSet: 0 }] }],
+    }).success).toBe(false);
   });
 
   it('elides only bundled slot bodies in a negotiated census and preserves exact reads', () => {
@@ -937,12 +934,10 @@ describe('Plugin Account availability v1', () => {
         }] };
       }),
     };
-    const compact = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, { compactCensus: true });
-    const options = { compactCensus: true, shareSnapshotRows: true };
-    const shared = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response, options);
+    const shared = availability.encodePluginAccountAvailabilityMaterializationsReadV1(response);
     expect(shared.materializationTemplates).toHaveLength(2);
-    expect(JSON.stringify(shared).length).toBeLessThan(JSON.stringify(compact).length);
-    expect(schema.parse(shared)).toEqual(schema.parse(compact));
+    expect(JSON.stringify(shared).length).toBeLessThan(JSON.stringify(response).length);
+    expect(schema.parse(shared)).toEqual(response);
     const snapshot = response.snapshots[0]!;
     expect(schema.safeParse({ ...shared, snapshots: [{ ...snapshot,
       materializations: [[2, 'installed-0', 1]],

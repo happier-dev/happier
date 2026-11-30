@@ -82,8 +82,6 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 
 export const PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE = 'application/vnd.happier.plugin-availability-census-v1+json';
 export const PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY = 'includeIntentCensus';
-export const PLUGIN_AVAILABILITY_INVENTORY_FORMAT_QUERY = 'inventoryFormat';
-export const PLUGIN_AVAILABILITY_SHARED_INVENTORY_FORMAT = '2';
 
 const artifactSlotIdentityFields = [
   'contributionId', 'artifactId', 'tier', 'platform', 'artifactDigest', 'hostUiApiRange',
@@ -110,10 +108,18 @@ function sameOrderedArtifactSlotIdentities(
   left: readonly PluginMachineUiArtifactV1[],
   right: readonly PluginMachineUiArtifactV1[],
 ): boolean {
-  return left.length === right.length && left.every((slot, index) => {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    const slot = left[index]!;
     const candidate = right[index]!;
-    return artifactSlotIdentityFields.every(field => slot[field] === candidate[field]);
-  });
+    if (slot.artifactDigest !== candidate.artifactDigest
+      || slot.contributionId !== candidate.contributionId
+      || slot.artifactId !== candidate.artifactId
+      || slot.tier !== candidate.tier
+      || slot.platform !== candidate.platform
+      || slot.hostUiApiRange !== candidate.hostUiApiRange) return false;
+  }
+  return true;
 }
 
 const materializationReferenceFields = ['serverIdentityId', 'machineId', 'materializationId', 'observedAt'] as const;
@@ -127,61 +133,67 @@ export const PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema =
   )))),
 }));
 
-/**
- * Expands indexed rows with their shared artifact list and snapshot identity.
- * Explicit identities on older rows still pass through the snapshot check.
- * Inline lists are admitted on their own, and invalid indices fail admission.
- */
+/** Expand the transport once. In-process Action results use the same row admission. */
 export function expandPluginAccountAvailabilitySnapshotsV1(
   wire: z.infer<typeof PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema>,
 ): Record<string, unknown> {
-  const sets = (wire.uiArtifactSets ?? []).map(set => typeof set === 'string' ? set : admitUiArtifactSet(set));
+  const { uiArtifactSets, materializationTemplates, ...fields } = wire;
+  if ((uiArtifactSets === undefined) !== (materializationTemplates === undefined)) return { ...fields, snapshots: null };
+  const sets = uiArtifactSets?.map(set => typeof set === 'string' ? set : admitUiArtifactSet(set));
   const emptySlots = admitUiArtifactSet([]);
-  const { uiArtifactSets: _sets, materializationTemplates, ...fields } = wire;
+  const templates = materializationTemplates?.map(({ uiArtifactSet, ...facts }) => {
+    const set = typeof uiArtifactSet === 'number' && Number.isSafeInteger(uiArtifactSet) ? sets?.[uiArtifactSet] : undefined;
+    return set ? { ...facts, ...(typeof set === 'string'
+      ? { uiArtifacts: emptySlots, uiArtifactSetDigest: set }
+      : { uiArtifacts: set }) } : undefined;
+  });
   return { ...fields, snapshots: wire.snapshots.map(snapshot => !isRecord(snapshot) || !Array.isArray(snapshot.materializations) ? snapshot : {
     ...snapshot,
     materializations: snapshot.materializations.map((entry: unknown) => {
-      let row = entry;
-      if (materializationTemplates !== undefined) {
-        if (!Array.isArray(entry) || entry.length !== 3) return null;
-        const [index, materializationId, observedAt]: readonly unknown[] = entry;
-        const template = typeof index === 'number' && Number.isSafeInteger(index) ? materializationTemplates[index] : undefined;
-        if (!template) return null;
-        row = { ...template, materializationId, observedAt };
+      if (!templates) {
+        if (!isRecord(entry)) return entry;
+        const inline = PluginMachineUiArtifactSetV1Schema.safeParse(entry.uiArtifacts);
+        return inline.success ? { ...entry, uiArtifacts: admitUiArtifactSet(inline.data) } : entry;
       }
-      if (!isRecord(row)) return row;
-      if ('uiArtifactSet' in row) {
-        const { uiArtifactSet, ...materialization } = row;
-        const set = typeof uiArtifactSet === 'number' ? sets[uiArtifactSet] : undefined;
-        return set ? {
-          serverIdentityId: snapshot.serverIdentityId,
-          machineId: snapshot.machineId,
-          ...materialization,
-          ...(typeof set === 'string'
-            ? { uiArtifacts: emptySlots, uiArtifactSetDigest: set }
-            : { uiArtifacts: set }),
-        } : row;
-      }
-      const inline = PluginMachineUiArtifactSetV1Schema.safeParse(row.uiArtifacts);
-      return inline.success ? { ...row, uiArtifacts: admitUiArtifactSet(inline.data) } : row;
+      if (!Array.isArray(entry) || entry.length !== 3) return null;
+      const [index, materializationId, observedAt]: readonly unknown[] = entry;
+      const template = typeof index === 'number' && Number.isSafeInteger(index) ? templates[index] : undefined;
+      return template ? {
+        ...template, serverIdentityId: snapshot.serverIdentityId, machineId: snapshot.machineId, materializationId, observedAt,
+      } : null;
     }),
   }) };
 }
 
+type MaterializationTemplate = Omit<PluginMachineMaterializationV1,
+  typeof materializationReferenceFields[number] | 'uiArtifacts'> & { uiArtifactSet: number };
+
+const materializationTemplateIdentityFields = [
+  'pluginId', 'version', 'sourceClass', 'portableRelease', 'enabled', 'trustState',
+  'archiveDigestSha256', 'declaredManifest', 'declaredUiEntries', 'uiArtifactSetDigest',
+] as const satisfies readonly Exclude<keyof MaterializationTemplate, 'uiArtifactSet'>[];
+
+function sameMaterializationTemplate(
+  row: PluginMachineMaterializationV1,
+  template: MaterializationTemplate,
+): boolean {
+  return row.pluginId === template.pluginId
+    && row.version === template.version
+    && row.sourceClass === template.sourceClass
+    && row.portableRelease === template.portableRelease
+    && row.enabled === template.enabled
+    && row.trustState === template.trustState
+    && row.archiveDigestSha256 === template.archiveDigestSha256
+    && row.declaredManifest === template.declaredManifest
+    && row.declaredUiEntries === template.declaredUiEntries
+    && row.uiArtifactSetDigest === template.uiArtifactSetDigest;
+}
+
 /** Server transport encoding: Machine identity once per snapshot and shared facts once per response. */
 export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends Readonly<{
-  snapshots: readonly Readonly<{ materializations: readonly Readonly<{
-    serverIdentityId?: string;
-    machineId?: string;
-    sourceClass?: PluginMachineMaterializationV1['sourceClass'];
-    portableRelease?: boolean;
-    materializationId: string;
-    observedAt: number;
-    uiArtifacts: readonly PluginMachineUiArtifactV1[];
-  }>[] }>[];
+  snapshots: readonly Readonly<{ materializations: readonly PluginMachineMaterializationV1[] }>[];
 }>>(response: T, options?: Readonly<{
   compactCensus: boolean;
-  shareSnapshotRows?: boolean;
   sha256Hex?: (identity: string) => string;
 }>): Record<string, unknown> {
   const uiArtifactSets: (readonly PluginMachineUiArtifactV1[] | PluginUiArtifactDigestV1)[] = [];
@@ -190,14 +202,18 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
     slots: readonly PluginMachineUiArtifactV1[];
     index: number;
   }>>();
-  const readArtifactSetIndex = (row: Readonly<{
-    sourceClass?: PluginMachineMaterializationV1['sourceClass'];
-    portableRelease?: boolean;
-    uiArtifacts: readonly PluginMachineUiArtifactV1[];
-  }>) => {
+  let emptyArtifactSetIndex: number | undefined;
+  const readArtifactSetIndex = (row: PluginMachineMaterializationV1): number => {
     const { uiArtifacts } = row;
+    if (uiArtifacts.length === 0) {
+      if (emptyArtifactSetIndex === undefined) {
+        emptyArtifactSetIndex = uiArtifactSets.length;
+        uiArtifactSets.push(uiArtifacts);
+      }
+      return emptyArtifactSetIndex;
+    }
     const defer = options?.compactCensus === true && row.sourceClass === 'bundledFirstParty'
-      && row.portableRelease === false && uiArtifacts.length > 0;
+      && row.portableRelease === false;
     const firstDigest = defer ? uiArtifacts[0]!.artifactDigest : undefined;
     if (firstDigest !== undefined) {
       // A matching first digest locates one candidate. All slot identity fields
@@ -207,7 +223,7 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
         return recent.index;
       }
     }
-    const identity = defer ? artifactSetIdentity(uiArtifacts) : uiArtifacts.length === 0 ? '[]' : JSON.stringify(uiArtifacts);
+    const identity = defer ? artifactSetIdentity(uiArtifacts) : JSON.stringify(uiArtifacts);
     const key = `${defer ? 'digest' : 'slots'}:${identity}`;
     let uiArtifactSet = indexByContent.get(key);
     if (uiArtifactSet === undefined) {
@@ -218,26 +234,30 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
     if (firstDigest !== undefined) recentCompactSetByFirstDigest.set(firstDigest, { slots: uiArtifacts, index: uiArtifactSet });
     return uiArtifactSet;
   };
-  if (options?.compactCensus && options.shareSnapshotRows) {
-    const materializationTemplates: Record<string, unknown>[] = [];
-    const templateIndexByContent = new Map<string, number>();
-    const snapshots = response.snapshots.map(snapshot => ({ ...snapshot, materializations: snapshot.materializations.map(row => {
-      const { serverIdentityId: _server, machineId: _machine, uiArtifacts: _slots, materializationId, observedAt, ...facts } = row;
-      const template = Object.assign(facts, { uiArtifactSet: readArtifactSetIndex(row) });
-      const key = JSON.stringify(template);
-      let index = templateIndexByContent.get(key);
-      if (index === undefined) {
-        index = materializationTemplates.length;
-        materializationTemplates.push(template);
-        templateIndexByContent.set(key, index);
-      }
-      return [index, materializationId, observedAt];
-    }) }));
-    return { ...response, snapshots, uiArtifactSets, materializationTemplates };
-  }
+  const materializationTemplates: MaterializationTemplate[] = [];
+  const templateIndexByContent = new Map<string, number>();
+  const recentEmptyTemplates = new Map<string, number>();
+  const recentTemplatesByArtifactSet: (number | undefined)[] = [];
   const snapshots = response.snapshots.map(snapshot => ({ ...snapshot, materializations: snapshot.materializations.map(row => {
-    const { serverIdentityId: _server, machineId: _machine, uiArtifacts: _slots, ...materialization } = row;
-    return Object.assign(materialization, { uiArtifactSet: readArtifactSetIndex(row) });
+    const uiArtifactSet = readArtifactSetIndex(row);
+    const empty = row.uiArtifacts.length === 0;
+    const recent = empty ? recentEmptyTemplates.get(row.pluginId) : recentTemplatesByArtifactSet[uiArtifactSet];
+    if (recent !== undefined && sameMaterializationTemplate(row, materializationTemplates[recent]!)) {
+      return [recent, row.materializationId, row.observedAt];
+    }
+    // Slot indices identify the slot view. Every remaining fact must agree,
+    // including structured declaration values reconstructed in another row.
+    const key = JSON.stringify([uiArtifactSet, ...materializationTemplateIdentityFields.map(field => row[field])]);
+    let index = templateIndexByContent.get(key);
+    if (index === undefined) {
+      const { serverIdentityId: _server, machineId: _machine, uiArtifacts: _slots, materializationId: _id, observedAt: _time, ...facts } = row;
+      index = materializationTemplates.length;
+      materializationTemplates.push(Object.assign(facts, { uiArtifactSet }));
+      templateIndexByContent.set(key, index);
+    }
+    if (empty) recentEmptyTemplates.set(row.pluginId, index);
+    else recentTemplatesByArtifactSet[uiArtifactSet] = index;
+    return [index, row.materializationId, row.observedAt];
   }) }));
-  return { ...response, snapshots, uiArtifactSets };
+  return { ...response, snapshots, uiArtifactSets, materializationTemplates };
 }

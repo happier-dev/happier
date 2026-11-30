@@ -2512,21 +2512,15 @@ source or staged/unstaged paths; no predecessor adapter is introduced.
 
 ## Availability bundled artifact census (unreleased 0.3)
 
-The complete `materializations.read` accepts an opt-in `Accept` value of
-`application/vnd.happier.plugin-availability-census-v1+json`. Homes implementing
-it may encode bundled non-portable artifact sets as SHA-256 identities in the
-indexed artifact table. The existing V1 response with exact lists remains the
-default. The UI uses that default for plugin-scoped reads and also admits the
-full response from an earlier Home. Machine publications and persisted formats
-are unchanged. The inspected `../0.2` frontier `c598798f151` has no corresponding
-materialization contract.
-
-The complete UI inventory adds the `inventoryFormat=2` query parameter to that
-Accept value. An earlier Home can ignore the parameter and send its existing
-census. Version 2 shares equal materialization facts once in a response and keeps
-each Machine's identity, installation ID, timestamp, row order, and empty
-snapshots. Clients feed the expanded rows through the same snapshot admission.
-The inspected `../0.2` frontier `cf6f0ce686b` has no corresponding read route.
+The `materializations.read` transport shares equal row facts once per response.
+Every Machine retains its identity, installation IDs, timestamps, row order,
+and empty snapshots. Readers admit the expanded rows through the canonical
+snapshot schema. The complete UI inventory uses
+`application/vnd.happier.plugin-availability-census-v1+json` to request only the
+SHA-256 identity for bundled non-portable artifact sets. Plugin-scoped reads
+retain the exact artifact lists in the same transport. Machine publications
+and persisted formats are unchanged. The inspected `../0.2` frontier
+`cf6f0ce686b` has no corresponding read route.
 
 ## Managed provisioner check qualification (unreleased 0.3)
 

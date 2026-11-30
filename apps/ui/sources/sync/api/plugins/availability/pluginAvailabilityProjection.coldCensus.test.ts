@@ -56,7 +56,7 @@ const intentCensus = {
 describe('cold Plugin Account Availability census', () => {
     it.each([
         { name: 'combined census', requests: 1, bundled: true, paginated: false },
-        { name: 'older Home', requests: 2, bundled: false, paginated: false },
+        { name: 'separate intent census', requests: 2, bundled: false, paginated: false },
         { name: 'combined census with another page', requests: 2, bundled: true, paginated: true },
     ])('loads materializations and explicit intent absence through $name', async ({ requests, bundled, paginated }) => {
         const request = vi.fn(async (path: string, init?: RequestInit) => {
@@ -65,15 +65,13 @@ describe('cold Plugin Account Availability census', () => {
                 expect(JSON.parse(String(init?.body))).toEqual({});
                 expect(new Headers(init?.headers).get('Accept'))
                     .toBe('application/vnd.happier.plugin-availability-census-v1+json');
-                expect(url.searchParams.get('inventoryFormat')).toBe('2');
-                const requested = url.searchParams.get('includeIntentCensus') === '1';
-                if (!bundled || !requested) return Response.json(materializations);
+                expect([...url.searchParams]).toEqual([['includeIntentCensus', '1']]);
                 const firstPage = paginated ? { ...intentCensus, nextCursor: accountPlugin,
                     intentReads: intentCensus.intentReads.slice(0, 1) } : intentCensus;
                 const snapshot = materializations.snapshots[0]!;
                 const { serverIdentityId: _server, machineId: _machine, materializationId, observedAt, uiArtifacts, ...row }
                     = snapshot.materializations[0]!;
-                return Response.json({ ...materializations, intentCensus: firstPage,
+                return Response.json({ ...materializations, ...(bundled ? { intentCensus: firstPage } : {}),
                     snapshots: [{ ...snapshot, materializations: [[0, materializationId, observedAt]] }],
                     materializationTemplates: [{ ...row, uiArtifactSet: 0 }], uiArtifactSets: [uiArtifacts],
                 });

@@ -31,8 +31,6 @@ export {
   isAdmittedPluginMachineUiArtifactSetV1,
   PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
   PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
-  PLUGIN_AVAILABILITY_INVENTORY_FORMAT_QUERY,
-  PLUGIN_AVAILABILITY_SHARED_INVENTORY_FORMAT,
 } from './load.js';
 export {
   PluginPortableReleaseManifestV1Schema,
@@ -695,11 +693,9 @@ export type PluginAccountAvailabilityMaterializationsReadResponseV1 = Readonly<{
   intentCensus?: PluginAccountAvailabilityIntentsListResponseV1;
 }>;
 /**
- * Decodes the `materializations.read` transport: Machines reporting the same
- * bundled plugin carry identical UI-artifact lists, so the server sends each
- * distinct list once (`uiArtifactSets`) and rows name it (`uiArtifactSet`).
- * Each list is admitted once and shared by every row; see
- * `encodePluginAccountAvailabilityMaterializationsReadV1`.
+ * Decodes shared row facts and artifact sets into canonical Machine snapshots.
+ * Every Machine retains its own observation and each distinct artifact list is
+ * admitted once. In-process Action results also use this canonical schema.
  */
 export const PluginAccountAvailabilityMaterializationsReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityMaterializationsReadResponseV1> = lazyZodSchema(() => z.pipe(
   z.pipe(PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema, z.transform(expandPluginAccountAvailabilitySnapshotsV1)),
