@@ -46,6 +46,14 @@ it.skipIf(!image)('preserves private PostgreSQL read-role framing and native can
             expect(plan.statements).toContain(`GRANT SELECT ON ALL TABLES IN SCHEMA "public" TO "${role}"`);
             expect(await writer.setupReadRole({ ...plan, statements: [...plan.statements, 'DROP TABLE items'] }))
                 .toMatchObject({ ok: false, code: 'database_read_role_plan_changed' });
+            // Older PostgreSQL templates grant CREATE on public to every login.
+            // The setup must refuse that privilege and roll back the role. Only
+            // the fixture administrator can remove the inherited grant.
+            if ((await sql("SELECT has_schema_privilege('happier_ro', 'public', 'CREATE')")).stdout.trim() === 't') {
+                expect(await writer.setupReadRole(plan)).toMatchObject({ ok: false, code: 'database_read_role_not_read_only' });
+                expect((await sql(`SELECT count(*) FROM pg_roles WHERE rolname='${role}'`)).stdout.trim()).toBe('0');
+                await sql('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
+            }
             const created = await writer.setupReadRole(plan);
             expect(created.ok).toBe(true);
             if (created.ok) {
