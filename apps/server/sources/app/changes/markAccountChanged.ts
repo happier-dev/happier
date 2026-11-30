@@ -556,7 +556,7 @@ export async function markSessionAccountsChanged(
  */
 export async function markAccountProjectionChanges(
     tx: Tx,
-    kind: "account" | "savedSecretResource" | "session" | "machine" | "artifact",
+    kind: "account" | "savedSecretResource" | "session" | "machine" | "artifact" | "automation",
     recipientsByEntity: ReadonlyMap<string, readonly string[]>,
     hint?: unknown,
 ): Promise<AccountChangePublication[]> {
@@ -585,7 +585,7 @@ export async function markAccountProjectionChanges(
 
 async function publishAccountProjectionChanges(
     tx: Tx,
-    kind: "account" | "savedSecretResource" | "session" | "machine" | "artifact",
+    kind: "account" | "savedSecretResource" | "session" | "machine" | "artifact" | "automation",
     recipientsByEntity: ReadonlyMap<string, readonly string[]>,
     hint?: unknown,
 ): Promise<AccountChangeCursor[]> {
@@ -609,7 +609,7 @@ async function publishAccountProjectionChanges(
                 SELECT "accountId", count(*)::int AS total FROM requested GROUP BY "accountId"
             ), next AS (
                 UPDATE "Account" SET "seq" = "seq" + totals.total,
-                    "updatedAt" = CASE WHEN $2 IN ('session', 'machine', 'artifact') THEN "updatedAt" ELSE $3 END
+                    "updatedAt" = CASE WHEN $2 IN ('session', 'machine', 'artifact', 'automation') THEN "updatedAt" ELSE $3 END
                 FROM totals WHERE "Account"."id" = totals."accountId"
                 RETURNING "Account"."id", "Account"."seq"
             ), artifact_rows AS (

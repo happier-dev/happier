@@ -1,5 +1,9 @@
 import { buildAutomationRunSummaryChangeEntityIdV1 } from '@happier-dev/protocol/changes';
-import { markAccountChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
+import {
+    markAccountChanged,
+    markAccountProjectionChanges,
+    type AccountChangePublication,
+} from '@/app/changes/markAccountChanged';
 import type { Tx } from '@/storage/inTx';
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { eventRouter, type UpdatePayload } from "@/app/events/eventRouter";
@@ -28,6 +32,30 @@ export function markAutomationRunSummaryChangedTx(tx: Tx, params: Readonly<{
         kind: 'automation',
         entityId: buildAutomationRunSummaryChangeEntityIdV1(params.automationId, params.runId),
     });
+}
+
+export async function markAutomationRunSummariesChangedTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    runs: readonly Readonly<{ automationId: string; runId: string }>[];
+}>): Promise<ReadonlyMap<string, AccountChangePublication>> {
+    if (params.runs.length === 0) return new Map();
+    const recipientsByEntity = new Map<string, readonly string[]>();
+    const entityIdByRunId = new Map<string, string>();
+    for (const run of params.runs) {
+        const entityId = buildAutomationRunSummaryChangeEntityIdV1(run.automationId, run.runId);
+        entityIdByRunId.set(run.runId, entityId);
+        if (!recipientsByEntity.has(entityId)) {
+            recipientsByEntity.set(entityId, [params.accountId]);
+        }
+    }
+    const sortedEntityIds = [...recipientsByEntity.keys()].sort();
+    const publications = await markAccountProjectionChanges(tx, 'automation', recipientsByEntity);
+    const publicationByEntityId = new Map<string, AccountChangePublication>(
+        sortedEntityIds.map((entityId, index) => [entityId, publications[index]!]),
+    );
+    return new Map(
+        params.runs.map((run) => [run.runId, publicationByEntityId.get(entityIdByRunId.get(run.runId)!)!]),
+    );
 }
 
 export function emitAutomationUpsert(params: {

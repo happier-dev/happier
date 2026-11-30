@@ -1,9 +1,13 @@
-import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { markAccountChanged, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { afterTx, type Tx } from "@/storage/inTx";
 
-import { emitAutomationRunTransition, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
+import {
+    emitAutomationRunTransition,
+    markAutomationRunSummariesChangedTx,
+    markAutomationRunSummaryChangedTx,
+} from "./automationChangePublisher";
 import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
 import { automationRunItemSelect } from "./automationPersistenceSelect";
 import { decodeAutomationRunCause, projectAutomationOriginRun } from "./automationRunCauseCodec";
@@ -250,6 +254,8 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
 
     const seenScheduleCursors = new Set<string>();
     const seenReviewSessionIds = new Set<string>();
+    const settledRuns: AutomationRunItem[] = [];
+    const workflowRunEntityRecipients = new Map<string, readonly string[]>();
     for (const run of runs) {
         const settledRun: AutomationRunItem = {
             ...run,
@@ -263,6 +269,7 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
                 ? { replyHandoffState: "blocked" as const, replyHandoffDueAt: null }
                 : {}),
         };
+        settledRuns.push(settledRun);
         if (
             settledRun.causeTriggerKind === "schedule"
             && settledRun.causeTriggerRevision !== null
@@ -284,15 +291,21 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
             await invalidateSessionReviewProjectionForRunInTx(params.tx, settledRun);
         }
         if (settledRun.workflowAcceptedSnapshotEnvelope === null) {
-            await markAccountChanged(params.tx, {
-                accountId: params.accountId, kind: "account", entityId: `workflow-run:${settledRun.id}`,
-            });
+            workflowRunEntityRecipients.set(`workflow-run:${settledRun.id}`, [params.accountId]);
         }
-        const cursor = await markAutomationRunSummaryChangedTx(params.tx, {
-            accountId: params.accountId,
+    }
+    if (workflowRunEntityRecipients.size > 0) {
+        await markAccountProjectionChanges(params.tx, "account", workflowRunEntityRecipients);
+    }
+    const summaryCursors = await markAutomationRunSummariesChangedTx(params.tx, {
+        accountId: params.accountId,
+        runs: settledRuns.map((settledRun) => ({
             automationId: settledRun.automationId,
             runId: settledRun.id,
-        });
+        })),
+    });
+    for (const settledRun of settledRuns) {
+        const cursor = summaryCursors.get(settledRun.id)!;
         afterTx(params.tx, () => {
             emitAutomationRunTransition({
                 accountId: params.accountId,
