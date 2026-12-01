@@ -218,7 +218,11 @@ function layoutHero() {
   const top = show < 1 ? fh - visible : (fh - groupH) / 2 + fh * 0.04;
   // The peek: how much of each device the first view shows, out of the room under the words (offsets ignore the scroll transform).
   const inst = $('#install'), room = fh - (heroCopy.offsetTop + inst.offsetTop + inst.offsetHeight);
-  const peek = clamp(room * (narrow ? 0.42 : 0.36), 0, visible * 0.32);
+  // The resting pair follows the words, not the frame's foot: on a tall screen it stands a fixed lane under the words (room
+  // for the orbit and a band of the planet) and shows more of both apps; a short screen keeps its share of the room. Some of
+  // the window always stays below for the scroll's rise.
+  const lane = narrow ? 220 : 260;
+  const peek = clamp(Math.max(room * (narrow ? 0.42 : 0.36), room - lane), 0, visible * 0.85);
   win = { w, top, visible, ar, peek }; scaleGlassRadius();
   root.style.setProperty('--rails-top', hero.offsetHeight + 'px');
   appwin.style.width = w.toFixed(1) + 'px';
