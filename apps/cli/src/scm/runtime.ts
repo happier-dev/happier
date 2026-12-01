@@ -1,5 +1,6 @@
-import { applyGitIdentity, gitCommandUsesIdentity, resolveScmGitIdentity } from './gitIdentity';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readWebLatencyTracePoint, timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
+import { applyGitIdentity, gitCommandUsesIdentity, resolveScmGitIdentity } from './gitIdentity';
 import { appendGitConfigEnvironment } from './gitConfigEnvironment';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isAbsolute, relative, sep } from 'path';
@@ -290,8 +291,21 @@ export class ScmExecutionRefusedError extends Error {
     constructor(readonly actionErrorCode: string) { super('Source control could not run on this Machine'); }
 }
 
+const gitTraceCommands = new Set([
+    'rev-parse', 'status', 'worktree', 'remote', 'for-each-ref', 'symbolic-ref', 'rev-list', 'diff',
+]);
+const saplingTraceCommands = new Set(['root', 'status', 'resolve', 'diff', 'paths', 'whereami']);
+
 export function runScmCommand(input: ScmCommandInput): Promise<ScmExecResult> {
-    return executeScmCommand(input, true);
+    if (!readWebLatencyTracePoint()) return executeScmCommand(input, true);
+    // Keep diagnostic labels fixed. Arguments and working paths may contain private data.
+    const command = input.args[0];
+    const backend = isGitExecutable(input.bin) ? 'git' : input.bin === 'sl' ? 'sapling' : null;
+    const commands = backend === 'git' ? gitTraceCommands : saplingTraceCommands;
+    const phase = backend
+        ? `scm.command.${backend}.${commands.has(command) ? command.replaceAll('-', '_') : 'other'}`
+        : 'scm.command.other';
+    return timeWebLatencyPhase(phase, () => executeScmCommand(input, true));
 }
 
 /** Describe explicitly requests attribution through the same placed process port as commands. */

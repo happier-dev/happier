@@ -1,4 +1,5 @@
 import { execFile as execFileCallback } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,8 +9,13 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmStatusSnapshotResponseSchema, summarizeScmChanges } from '@happier-dev/protocol/scm';
 
 import type { RpcHandler } from '@/api/rpc/types';
+import { withWebLatencyTrace } from '@/daemon/externalActions/webLatencyTrace';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
+import { logger } from '@/ui/logger';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { createSaplingScmBackendRegistration } from '../../../../../packages/plugins/scm-sapling/src/backend';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { registerScmHandlers } from './scm';
@@ -22,6 +28,57 @@ describe('SCM status snapshot RPC payload', () => {
         vi.unstubAllEnvs();
         vi.restoreAllMocks();
         await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
+    });
+
+    it('joins repository detection and the worktree scan to the same status request', async () => {
+        vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+        const trace = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => undefined);
+        const root = await mkdtemp(join(tmpdir(), 'scm-status-trace-'));
+        directories.push(root);
+        await execFile('git', ['init', '--quiet'], { cwd: root });
+        const registration = createSaplingScmBackendRegistration();
+        const sapling = createRegisteredScmBackendAdapter({
+            definition: { id: 'sapling', kind: 'sapling' }, qualifiedId: 'happier.scm.backend.sapling:sapling',
+            executableDefinition: registration.runtime!, registration,
+        });
+        const registry = createScmBackendRegistry([...createTestGitScmBackendRegistry().listBackends(), sapling]);
+        // The workspace execution boundary exposes Git but has no Sapling binary.
+        const resolveExecutable = vi.fn<typeof localWorkspaceSource.resolveExecutable>((command, env) =>
+            command === 'sl' ? null : localWorkspaceSource.resolveExecutable(command, env));
+        const spawn = vi.fn(localWorkspaceSource.spawn);
+        const handlers = new Map<string, RpcHandler>();
+        registerScmHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, root, {
+            registry,
+            selectWorkspaceSource: () => ({ ...localWorkspaceSource, resolveExecutable, spawn }),
+        });
+        const status = handlers.get(RPC_METHODS.SCM_STATUS_SNAPSHOT);
+        if (!status) throw new Error('Status handler was not registered');
+        const requestId = randomUUID();
+        expect(await withWebLatencyTrace(requestId, () => status({ cwd: root }))).toMatchObject({ success: true });
+        const records = trace.mock.calls.flatMap(([label, data]) => label === '[web-latency]' && data
+            && typeof data === 'object' && 'requestId' in data && data.requestId === requestId ? [data] : []);
+        const completed = (phase: string) => records.find(record => 'phase' in record && record.phase === phase
+            && 'status' in record && record.status === 'completed');
+        const detection = completed('scm.backend_discovery');
+        const snapshot = completed('scm.backend_operation');
+        expect(detection).toMatchObject({ spanId: expect.any(Number), elapsedMs: expect.any(Number) });
+        expect(snapshot).toMatchObject({ spanId: expect.any(Number), elapsedMs: expect.any(Number) });
+        expect(completed('scm.command.git.rev_parse')).toHaveProperty('parentSpanId', Reflect.get(detection!, 'spanId'));
+        expect(completed('scm.command.git.status')).toHaveProperty('parentSpanId', Reflect.get(snapshot!, 'spanId'));
+        const saplingProbe = completed('scm.command.sapling.root');
+        expect(saplingProbe).toMatchObject({ parentSpanId: Reflect.get(detection!, 'spanId'), elapsedMs: expect.any(Number) });
+        const saplingLookups = resolveExecutable.mock.calls.filter(([command]) => command === 'sl');
+        const saplingSpawns = spawn.mock.calls.filter(([command]) => command.args[0] === 'root');
+        expect(saplingLookups).toHaveLength(1);
+        expect(saplingSpawns).toHaveLength(0);
+        expect(JSON.stringify(records)).not.toContain(root);
+        console.info('SCM_STATUS_TRACE_METRICS', JSON.stringify({
+            backendDiscoveryMs: Reflect.get(detection!, 'elapsedMs'),
+            backendOperationMs: Reflect.get(snapshot!, 'elapsedMs'),
+            saplingLookupMs: Reflect.get(saplingProbe!, 'elapsedMs'),
+            saplingLookups: saplingLookups.length,
+            saplingSpawns: saplingSpawns.length,
+        }));
     });
 
     it('omits repeated neutral values at the real producer while retaining every changed path and current statistics', async () => {

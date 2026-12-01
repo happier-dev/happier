@@ -6,6 +6,7 @@ import type { ScmBackendPreference } from '@happier-dev/protocol';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { projectScmBackendFailure } from '@happier-dev/plugin-sdk/scm/backend';
 
+import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
 import {
     resolveScmBackendById,
@@ -85,14 +86,14 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
             return invalidPathResponse<TResponse>(cwdResult.error);
         }
 
-        return await runWithScmCommandOperation(input.signal, () => runWithScmBackendRegistryLease(input.registry, async (registry) => {
+        return await runWithScmCommandOperation(input.signal, () => timeWebLatencyPhase('scm.route', () => runWithScmBackendRegistryLease(input.registry, async (registry) => {
             if (input.signal?.aborted) throw new Error('SCM operation was aborted');
-            const outcome = await resolveScmSelectionOutcome({
+            const outcome = await timeWebLatencyPhase('scm.backend_discovery', () => resolveScmSelectionOutcome({
                 workingDirectory: normalizedWorkingDirectory,
                 cwd: cwdResult.cwd,
                 backendPreference: input.request.backendPreference,
                 registry,
-            });
+            }));
             if (input.signal?.aborted) throw new Error('SCM operation was aborted');
             // `undetermined` means no backend could look, so the caller must not be handed the
             // domain fact "this is not a repository" (`F-SCM-1`). The detector's own carried code
@@ -120,7 +121,7 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
                 });
             }
 
-            return await input.runWithBackend({
+            return await timeWebLatencyPhase('scm.backend_operation', () => input.runWithBackend({
                 context: Object.freeze({
                     ...resolved.context,
                     assertFilesystemPathAuthorized: (targetPath: string) => {
@@ -136,8 +137,8 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
                     ...(input.signal ? { signal: input.signal } : {}),
                 }),
                 selection: resolved.selection,
-            });
-        }));
+            }));
+        })));
     } catch (error) {
         return projectScmBackendFailure(error) as TResponse;
     }
