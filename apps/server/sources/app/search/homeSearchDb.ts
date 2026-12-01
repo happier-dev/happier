@@ -104,7 +104,6 @@ const HomeSearchSegmenter = (Intl as typeof Intl & Readonly<{
 const HOME_SEARCH_SNIPPET_SEGMENTER = new HomeSearchSegmenter('und', { granularity: 'grapheme' });
 
 type NormalizedSnippetSegment = Readonly<{
-    normalizedStart: number;
     normalizedEnd: number;
     sourceStart: number;
     sourceEnd: number;
@@ -119,10 +118,8 @@ function normalizeSnippetText(text: string): Readonly<{
     for (const part of HOME_SEARCH_SNIPPET_SEGMENTER.segment(text)) {
         const normalizedPart = part.segment.normalize('NFKC').toLowerCase();
         if (!normalizedPart) continue;
-        const normalizedStart = normalizedText.length;
         normalizedText += normalizedPart;
         segments.push({
-            normalizedStart,
             normalizedEnd: normalizedText.length,
             sourceStart: part.index,
             sourceEnd: part.index + part.segment.length,
@@ -131,14 +128,18 @@ function normalizeSnippetText(text: string): Readonly<{
     return { text: normalizedText, segments };
 }
 
-function sourceRangeForNormalizedMatch(
+function snippetSegmentAt(
     segments: readonly NormalizedSnippetSegment[],
-    normalizedStart: number,
-    normalizedEnd: number,
-): Readonly<{ start: number; end: number }> | null {
-    const first = segments.find((segment) => normalizedStart >= segment.normalizedStart && normalizedStart < segment.normalizedEnd);
-    const last = segments.find((segment) => normalizedEnd > segment.normalizedStart && normalizedEnd <= segment.normalizedEnd);
-    return first && last ? { start: first.sourceStart, end: last.sourceEnd } : null;
+    normalizedOffset: number,
+): NormalizedSnippetSegment | undefined {
+    let low = 0;
+    let high = segments.length;
+    while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (segments[middle]!.normalizedEnd <= normalizedOffset) low = middle + 1;
+        else high = middle;
+    }
+    return segments[low];
 }
 
 function moveByCodePoints(text: string, from: number, count: number): number {
@@ -160,19 +161,22 @@ function moveByCodePoints(text: string, from: number, count: number): number {
 
 /** Renders the user-visible snippet from the pristine message text so segmented index text never leaks into results. */
 function buildSnippet(text: string, terms: readonly string[]): string {
-    const haystack = normalizeSnippetText(text);
+    // ASCII case folding preserves UTF-16 offsets, so no grapheme map is needed.
+    const normalized = /[^\x00-\x7F]/u.test(text) ? normalizeSnippetText(text) : null;
+    const haystack = normalized?.text ?? text.toLowerCase();
     let matchStart = -1;
     let matchLength = 0;
     let matchedTerm = '';
     for (const term of terms) {
         const normalizedTerm = term.normalize('NFKC').toLowerCase();
-        const found = haystack.text.indexOf(normalizedTerm);
-        const sourceRange = found >= 0
-            ? sourceRangeForNormalizedMatch(haystack.segments, found, found + normalizedTerm.length)
-            : null;
-        if (sourceRange && (matchStart < 0 || sourceRange.start < matchStart)) {
-            matchStart = sourceRange.start;
-            matchLength = sourceRange.end - sourceRange.start;
+        const found = haystack.indexOf(normalizedTerm);
+        if (found < 0 || !normalizedTerm.length) continue;
+        const end = found + normalizedTerm.length;
+        const sourceStart = normalized ? snippetSegmentAt(normalized.segments, found)?.sourceStart : found;
+        const sourceEnd = normalized ? snippetSegmentAt(normalized.segments, end - 1)?.sourceEnd : end;
+        if (sourceStart !== undefined && sourceEnd !== undefined && (matchStart < 0 || sourceStart < matchStart)) {
+            matchStart = sourceStart;
+            matchLength = sourceEnd - sourceStart;
             matchedTerm = term;
         }
     }
