@@ -30,6 +30,8 @@ import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture }
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { configuration } from '@/configuration';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
@@ -61,6 +63,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   resetInMemoryAccountSettingsContextForTests();
+  resetActiveAccountSettingsSnapshotForTests();
 });
 
 function installHomeAndMachineBoundaries(credentials: persistence.StoredCredentials, options: Readonly<{
@@ -1032,10 +1035,16 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       runStartupScope,
       machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }),
     });
+    // Warm the configured-Home Account settings projection with the initial permissive default ('yolo').
+    await runWithServerHttpBaseUrl(configuration.apiServerUrl, () => accountSettingsBootstrap.bootstrapAccountSettingsContext({
+      credentials,
+      mode: 'blocking',
+      refresh: 'force',
+    }));
     settingsBootstrapSpy.mockClear();
     harnessSpy.mockClear();
 
-    await runWithServerHttpBaseUrl('https://workflow-home.example', () => createStep({
+    await runWithServerHttpBaseUrl(configuration.apiServerUrl, () => createStep({
       selection: { agentTarget: claudeTarget },
       workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
       creationKey: 'workflow:sec72-f10:step-1',
@@ -1048,7 +1057,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       settings: { sessionDefaultPermissionModeByTargetKey: { [claudeTargetKey]: 'read-only' } },
     };
 
-    await runWithServerHttpBaseUrl('https://workflow-home.example', () => createStep({
+    await runWithServerHttpBaseUrl(configuration.apiServerUrl, () => createStep({
       selection: { agentTarget: claudeTarget },
       workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
       creationKey: 'workflow:sec72-f10:step-2',
@@ -1058,11 +1067,15 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
 
     expect(boundary.spawnedRequests.map(req => req.permissionMode)).toEqual(['yolo', 'read-only']);
 
-    const invocationBootstraps = settingsBootstrapSpy.mock.calls.filter(
+    const invocationBootstrapCalls = settingsBootstrapSpy.mock.calls.filter(
       call => (call[0] as { publication?: string } | undefined)?.publication === 'invocation',
-    ).length;
+    );
+    expect(invocationBootstrapCalls.map(call => (call[0] as { refresh?: string } | undefined)?.refresh)).toEqual([
+      'force',
+      'force',
+    ]);
     expect({
-      invocationBootstraps,
+      invocationBootstraps: invocationBootstrapCalls.length,
       harnessBuilds: harnessSpy.mock.calls.length,
     }).toEqual({
       invocationBootstraps: 2,

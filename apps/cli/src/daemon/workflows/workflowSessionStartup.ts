@@ -306,6 +306,7 @@ async function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
   const promise = bootstrapAccountSettingsContext({
     credentials: params.credentials,
     mode: 'blocking',
+    refresh: 'force',
     publication: 'invocation',
     ...(params.signal ? { signal: params.signal } : {}),
   });
