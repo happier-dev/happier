@@ -896,4 +896,99 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     expect(censusCalls).toBe(0);
     expect(requestSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('omits the scoped savedSecretOperationContext proxy when credentials cannot read private session defaults (api_token + approvalProfileId) while keeping stored_session reuse intact (SECURITY-58 F1)', async () => {
+    const apiTokenCredentials: persistence.StoredCredentials = {
+      token: makeToken('workflow-account-api-token'),
+      encryption: null,
+      credentialProvenance: 'api_token',
+    };
+    const storedSessionCredentials: persistence.StoredCredentials = {
+      token: makeToken('workflow-account-stored-session'),
+      encryption: null,
+      credentialProvenance: 'stored_session',
+    };
+    installHomeAndMachineBoundaries(apiTokenCredentials);
+    const harnessSpy = vi.spyOn(cliActionExecutorHarness, 'createCliActionExecutorHarness');
+    const settingsBootstrapSpy = vi.spyOn(accountSettingsBootstrap, 'bootstrapAccountSettingsContext');
+
+    const claimController = new AbortController();
+    const runStartupScope = createWorkflowRunSessionStartupScope({ signal: claimController.signal });
+    const machineAdmissionTransport = async () => ({ status: 'accepted' as const, localId: 'unused' });
+
+    const runStep = async (credentials: persistence.StoredCredentials, accountId: string, creationKey: string) => {
+      vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+      const operations = createHostActionOperationRuntime({
+        machineId: 'machine-1',
+        resolveAccountId: async () => accountId,
+      });
+      return await runWithServerHttpBaseUrl('https://workflow-home.example', () => runAdmittedObservedWorkflowSessionStartup({
+        creationKey,
+        runStartupScope,
+        request: {
+          credentials,
+          serverId: 'server-1',
+          machineId: 'machine-1',
+          directory: process.cwd(),
+          spawnNonce: creationKey,
+          sessionCreationTag: deriveWorkflowSessionCreationTag('server-1', 'workflow-run-sec58-f1', creationKey),
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          machineAdmissionTransport,
+        },
+      }, {
+        serverId: 'server-1',
+        machineId: 'machine-1',
+        observeExecution: operations.observeExecution,
+        rpcContext: {},
+        transport: () => ({
+          spawn: (request, options) => machineRpc.callExactMachineRpc({
+            credentials,
+            machineId: 'machine-1',
+            method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+            request,
+            ...options,
+          }),
+          resolveSpawnSessionByNonce: async (spawnNonce, options) => normalizeSpawnSessionNonceResolution(
+            await machineRpc.callExactMachineRpc({
+              credentials,
+              machineId: 'machine-1',
+              method: RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE,
+              request: { spawnNonce, ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}) },
+              ...(options?.signal ? { signal: options.signal } : {}),
+            }),
+          ),
+        }),
+        observeOperation: (target, options) => operations.handlers.getV2({
+          operationId: target.operationId,
+          ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+          ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
+        }, options.signal ? { signal: options.signal } : undefined),
+        cancelOperation: async target => operations.runner.cancel({ accountId, machineId: 'machine-1' }, target.operationId),
+        cleanupOnFailure: async () => {},
+      }));
+    };
+
+    // api_token cannot read private session defaults; with approvalProfileId ('builtin:full-trust'),
+    // startup must NOT receive an empty savedSecretOperationContext proxy and must succeed via readBoundCliApprovalProfile.
+    const apiStep1 = await runStep(apiTokenCredentials, 'workflow-account-api-token', 'workflow:sec58-f1:api-1');
+    const apiStep2 = await runStep(apiTokenCredentials, 'workflow-account-api-token', 'workflow:sec58-f1:api-2');
+    expect(apiStep1.sessionId).toBe('workflow-session-1');
+    expect(apiStep2.sessionId).toBe('workflow-session-2');
+    expect(harnessSpy).toHaveBeenCalledTimes(1);
+    expect(harnessSpy.mock.calls[0]?.[0]?.savedSecretOperationContext).toBeUndefined();
+
+    // stored_session inside the same active Run scope still uses scoped account settings and reuses 1 invocation bootstrap.
+    const storedStep1 = await runStep(storedSessionCredentials, 'workflow-account-stored-session', 'workflow:sec58-f1:stored-1');
+    const storedStep2 = await runStep(storedSessionCredentials, 'workflow-account-stored-session', 'workflow:sec58-f1:stored-2');
+    runStartupScope.dispose();
+
+    expect(storedStep1.sessionId).toBe('workflow-session-3');
+    expect(storedStep2.sessionId).toBe('workflow-session-4');
+    expect(harnessSpy).toHaveBeenCalledTimes(2);
+    expect(harnessSpy.mock.calls[1]?.[0]?.savedSecretOperationContext).toBeDefined();
+    expect(settingsBootstrapSpy.mock.calls.filter(
+      call => (call[0] as { publication?: string } | undefined)?.publication === 'invocation',
+    ).length).toBe(1);
+  });
 });

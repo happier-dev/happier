@@ -67,6 +67,7 @@ type CachedHarnessEntry = Readonly<{
   acquireSessionIsolationSandbox: WorkflowSessionStartupHost['acquireSessionIsolationSandbox'];
   sessionCreationInstallationId: string | undefined;
   sessionCreationInstallationPrivateKey: NonNullable<WorkflowSessionStartupHost['sessionCreationInstallation']>['privateKey'] | undefined;
+  useScopedAccountSettings: boolean;
   invocationStorage: AsyncLocalStorage<WorkflowSessionStartupInvocationBinding>;
   executor: ReturnType<typeof createCliActionExecutorHarness>['executor'];
 }>;
@@ -717,6 +718,9 @@ export async function runObservedWorkflowSessionStartup(
             let spawnFailure: unknown;
             const sessionId = context.defaultSessionId ?? 'cli';
             const activeScopeState = readActiveStartupScopeState(input.runStartupScope);
+            const useScopedAccountSettings = Boolean(
+              activeScopeState && canReadPrivateSessionDefaults(input.request.credentials, context),
+            );
             const cachedHarness = activeScopeState?.harnesses.find(entry =>
               sameStoredCredentials(entry.credentials, input.request.credentials)
               && entry.sessionId === sessionId
@@ -728,7 +732,8 @@ export async function runObservedWorkflowSessionStartup(
               && entry.machineAdmissionTransport === input.request.machineAdmissionTransport
               && entry.acquireSessionIsolationSandbox === host.acquireSessionIsolationSandbox
               && entry.sessionCreationInstallationId === host.sessionCreationInstallation?.installationId
-              && entry.sessionCreationInstallationPrivateKey === host.sessionCreationInstallation?.privateKey);
+              && entry.sessionCreationInstallationPrivateKey === host.sessionCreationInstallation?.privateKey
+              && entry.useScopedAccountSettings === useScopedAccountSettings);
             const harness = cachedHarness ?? buildWorkflowStartupHarness({
               credentials: input.request.credentials,
               sessionId,
@@ -738,7 +743,7 @@ export async function runObservedWorkflowSessionStartup(
               host,
               machineAdmissionTransport: input.request.machineAdmissionTransport,
               resolveFeatures: resolveScopedFeatures,
-              useScopedAccountSettings: Boolean(activeScopeState),
+              useScopedAccountSettings,
             });
             if (!cachedHarness && activeScopeState && !activeScopeState.disposed && !activeScopeState.signal?.aborted) {
               activeScopeState.harnesses.push({
@@ -753,6 +758,7 @@ export async function runObservedWorkflowSessionStartup(
                 acquireSessionIsolationSandbox: host.acquireSessionIsolationSandbox,
                 sessionCreationInstallationId: host.sessionCreationInstallation?.installationId,
                 sessionCreationInstallationPrivateKey: host.sessionCreationInstallation?.privateKey,
+                useScopedAccountSettings,
                 invocationStorage: harness.invocationStorage,
                 executor: harness.executor,
               });
@@ -780,8 +786,7 @@ export async function runObservedWorkflowSessionStartup(
               spawnedSession: host.transport(operation),
               ...(observedFeaturesSnapshot?.status === 'ready' ? { featuresSnapshot: observedFeaturesSnapshot } : {}),
             };
-            const scopedSettingsSnapshot = readActiveStartupScopeState(input.runStartupScope)
-              && canReadPrivateSessionDefaults(input.request.credentials, context)
+            const scopedSettingsSnapshot = useScopedAccountSettings
               ? await resolveScopedWorkflowAccountSettingsSnapshot({
                   credentials: input.request.credentials,
                   serverHttpBaseUrl,
