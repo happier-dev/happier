@@ -154,6 +154,12 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toEqual({ runId: f.runId, attentionSeenFailureAt: observed.failedAt });
         });
+        const seenChange = await db.accountChange.findFirst({
+            where: { accountId: f.owner.id, kind: 'account', entityId: `workflow-run:${f.runId}` },
+            orderBy: { cursor: 'desc' },
+            select: { hint: true },
+        });
+        expect(seenChange?.hint).toMatchObject({ workflowRun: { attentionChanged: true } });
         await db.automationRun.update({ where: { id: f.runId }, data: { revision: 3, workflowCustodyState: 'settled' } });
         expect((await getWorkflowRun({ accountId: f.owner.id, runId: f.runId })).run)
             .toMatchObject({ revision: 3, failureUnseen: false, attentionRequired: false });

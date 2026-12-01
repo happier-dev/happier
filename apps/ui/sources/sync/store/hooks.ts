@@ -4011,15 +4011,41 @@ export function useWorkflowRun(runId: string | null | undefined, options: Readon
  * revision still arrives immediately. Ids with no loaded body are skipped by the
  * same canonical projection the collection already uses.
  */
-export function useWorkflowRunRows(runIds: readonly string[], scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null): WorkflowRunRow[] {
+type UseWorkflowRunRowsOptions = Readonly<{
+  scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
+  retainDemand?: boolean;
+}>;
+
+export function useWorkflowRunRows(
+  runIds: readonly string[],
+  scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null,
+  options?: Readonly<{ retainDemand?: boolean }>,
+): WorkflowRunRow[];
+export function useWorkflowRunRows(
+  runIds: readonly string[],
+  options: UseWorkflowRunRowsOptions,
+): WorkflowRunRow[];
+export function useWorkflowRunRows(
+  runIds: readonly string[],
+  scopeOrOptions?:
+    | import('@/sync/domains/scope/serverAccountScope').ServerAccountScope
+    | null
+    | UseWorkflowRunRowsOptions,
+  options?: Readonly<{ retainDemand?: boolean }>,
+): WorkflowRunRow[] {
+  const isOptionsArg = scopeOrOptions !== null && typeof scopeOrOptions === 'object' && !('serverId' in scopeOrOptions);
+  const scope = isOptionsArg ? scopeOrOptions.scope : scopeOrOptions;
+  const retainDemand = (isOptionsArg ? scopeOrOptions.retainDemand : options?.retainDemand) === true;
   const runIdsKey = runIds.length === 0 ? '' : runIds.join('\u0000');
   React.useEffect(() => {
     if (!runIdsKey) return;
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime?.isCurrent()) return;
     if (scope !== undefined && (scope === null || !areServerAccountScopesEqual(lifetime.scope, scope))) return;
+    const release = retainDemand ? retainWorkflowRunReadDemand(lifetime) : undefined;
     catchUpDeferredWorkflowRuns(lifetime, runIdsKey.split('\u0000'));
-  }, [runIdsKey, scope?.serverId, scope?.accountId]);
+    return release;
+  }, [retainDemand, runIdsKey, scope?.serverId, scope?.accountId]);
   return getStorage()(
     useShallow((state) => (
       runIds.length === 0

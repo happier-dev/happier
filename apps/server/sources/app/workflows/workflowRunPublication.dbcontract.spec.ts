@@ -165,6 +165,12 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
         }
         const after = await db.account.findMany({ where: { id: { in: before.map(account => account.id) } }, select: { id: true, seq: true }, orderBy: { id: 'asc' } });
         for (const account of after) expect(account.seq).toBe(before.find(row => row.id === account.id)!.seq + (account.id === source.owner.id ? 1 : 0));
+        const seenChange = await db.accountChange.findFirst({
+            where: { accountId: source.owner.id, kind: 'account', entityId: `workflow-run:${source.run.id}` },
+            orderBy: { cursor: 'desc' },
+            select: { hint: true },
+        });
+        expect(seenChange?.hint).toMatchObject({ workflowRun: { attentionChanged: true } });
         expect(await db.automationRun.count({ where: { automationId: f.watcher.id } })).toBe(1);
         await db.automationRun.update({ where: { id: source.run.id }, data: { revision: 3, workflowCustodyState: 'settled' } });
         expect(await membership(source.owner.id)).toBe(false);

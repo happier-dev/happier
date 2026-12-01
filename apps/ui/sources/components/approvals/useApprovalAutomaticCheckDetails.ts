@@ -21,7 +21,7 @@ export function useApprovalAutomaticCheckDetails(input: Readonly<{
   const { runIds, serverId, reviewWorkflowId = null } = input;
   const { binding } = useServerCredentialAccountScopeBinding(runIds.length || reviewWorkflowId ? serverId : '');
   const scope = binding?.scope ?? null;
-  const rows = useWorkflowRunRows(scope ? runIds : NO_RUN_IDS, scope);
+  const rows = useWorkflowRunRows(scope ? runIds : NO_RUN_IDS, scope, { retainDemand: true });
   const summaries = React.useMemo(() => new Map(rows.map(row => [row.id, row.summary])), [rows]);
   React.useEffect(() => {
     if (!binding || runIds.length === 0) return;

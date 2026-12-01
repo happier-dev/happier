@@ -1322,10 +1322,11 @@ export async function setWorkflowRunReadState(params: Readonly<{ accountId: stri
             data: { attentionSeenFailureAt: row.finishedAt, updatedAt: row.updatedAt },
         });
         if (changed.count !== 1) throw new WorkflowRunServiceError('currentness_conflict');
-        // Seen changes only this owner's notice. The operational publication path also
-        // admits lifecycle Automations and changes delivery revisions, so it does not own this write.
+        // Seen changes only this owner's notice, flipping workflowRunFailureUnseen and attention
+        // membership. The operational publication path also admits lifecycle Automations and
+        // changes delivery revisions, so it does not own this write.
         await publishWorkflowRunChangeTx(tx, [params.accountId], params.runId, {
-            summary: workflowRunSummaryTarget(row), attentionChanged: false,
+            summary: workflowRunSummaryTarget(row), attentionChanged: true,
         });
         return { runId: params.runId, attentionSeenFailureAt: row.finishedAt.toISOString() };
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-run-read-state' });

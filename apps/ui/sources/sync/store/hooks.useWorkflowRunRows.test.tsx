@@ -9,6 +9,16 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import {
+    captureActiveServerAccountScopeLifetime,
+    retireActiveServerAccountScopeLifetime,
+} from '@/sync/domains/scope/activeServerAccountScope';
+import { readWorkflowRunReadDemand } from '@/sync/domains/workflows/workflowRunReadDemand';
+import {
+    getAppliedActiveServerSnapshot,
+    isAppliedActiveServerRuntimeAvailable,
+    publishAppliedActiveServerSnapshot,
+} from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { useWorkflowRun, useWorkflowRunRows } from '@/sync/store/hooks';
@@ -125,6 +135,42 @@ describe('useWorkflowRunRows', () => {
             await hook.unmount();
         } finally {
             storage.setState(previousState);
+        }
+    });
+
+    it('keeps workflow-run read demand false by default and retains it only when retainDemand is opted in', async () => {
+        const previousState = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        const scope = { serverId: 'server-demand', accountId: 'account-demand' };
+        try {
+            publishAppliedActiveServerSnapshot({
+                serverId: scope.serverId,
+                serverUrl: 'https://demand.test',
+                generation: previousApplied.generation + 1,
+            });
+            storage.setState({ profileScope: scope });
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            expect(lifetime?.scope).toEqual(scope);
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+
+            const defaultHook = await renderHook(() => useWorkflowRunRows(['run-a']));
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+            await defaultHook.unmount();
+
+            const optInHook = await renderHook(() => useWorkflowRunRows(['run-a'], { retainDemand: true }));
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(true);
+            await optInHook.unmount();
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+
+            const scopedOptInHook = await renderHook(() => useWorkflowRunRows(['run-a'], scope, { retainDemand: true }));
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(true);
+            await scopedOptInHook.unmount();
+            expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+        } finally {
+            retireActiveServerAccountScopeLifetime();
+            storage.setState(previousState);
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
         }
     });
 });

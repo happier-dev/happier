@@ -114,6 +114,23 @@ describe('approval check detail demand', () => {
     expect(hook.getCurrent().review.status).toBe('idle');
     expect(home.requests.length).toBe(readsAfterOpen);
   });
+
+  it('retains workflow-run read demand while a live check card watches its check Run on the active Home', async () => {
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { readWorkflowRunReadDemand } = await import('@/sync/domains/workflows/workflowRunReadDemand');
+    const scope = { serverId, accountId };
+    const queued = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId, state: 'queued' });
+    storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(queued)], scope);
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    expect(lifetime?.scope).toEqual(scope);
+    expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+
+    const runIds = [runId];
+    const hook = await renderHook(() => useApprovalAutomaticCheckDetails({ runIds, serverId }));
+    await waitForHomeGovernance(() => expect(readWorkflowRunReadDemand(lifetime)).toBe(true));
+    await hook.unmount();
+    expect(readWorkflowRunReadDemand(lifetime)).toBe(false);
+  });
 });
 
 // R11 M3: a check Run still queued is held, not progressing; only a running Run shows motion.
