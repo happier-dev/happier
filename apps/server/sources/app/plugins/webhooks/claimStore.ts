@@ -12,6 +12,7 @@ import {
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { resolvePluginWebhookRetryDelayMsV1 } from "./retryPolicy";
 import {
@@ -961,10 +962,36 @@ export async function recoverExpiredPluginWebhookClaimsV1(params: Readonly<{
     });
     let requeued = 0;
     let deadLettered = 0;
-    for (const candidate of candidates) {
-        const outcome = await inTx(async (tx) => await recoverExpiredPluginWebhookClaimTxV1(tx, candidate, now));
-        if (outcome === "deadLettered") deadLettered += 1;
-        else if (outcome === "requeued") requeued += 1;
+    for (const group of groupWebhookMaintenanceByTarget(candidates)) {
+        const [target] = group;
+        // Every started attempt still draws its own jitter. Only rows with
+        // the same transition and exact retry time share an UPDATE.
+        const byDelay = new Map<number | null, typeof candidates>();
+        for (const candidate of group) {
+            const delay = resolveExpiredClaimRetryDelay(candidate);
+            const rows = byDelay.get(delay);
+            if (rows) rows.push(candidate);
+            else byDelay.set(delay, [candidate]);
+        }
+        const result = await inTx(async (tx) => {
+            let requeued = 0;
+            let deadLettered = 0;
+            for (const [retryDelayMs, rows] of byDelay) {
+                for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 2, fixedBindings: 16 })) {
+                    const count = await writeExpiredPluginWebhookClaims(tx, target, chunk, now, retryDelayMs);
+                    if (retryDelayMs === null) deadLettered += count;
+                    else requeued += count;
+                }
+            }
+            if (requeued + deadLettered > 0) {
+                await markPluginWebhookAccountChangedInTxV1(tx, {
+                    accountId: target.accountId, pluginId: target.targetPluginId,
+                });
+            }
+            return { requeued, deadLettered };
+        });
+        requeued += result.requeued;
+        deadLettered += result.deadLettered;
     }
     return { requeued, deadLettered };
 }
@@ -975,48 +1002,68 @@ export async function recoverExpiredPluginWebhookClaimsV1(params: Readonly<{
  * attempts are exhausted, dead-letters. Callers: the claimant's next claim and the
  * hourly retention pass.
  */
-async function recoverExpiredPluginWebhookClaimTxV1(
+function resolveExpiredClaimRetryDelay(candidate: Readonly<{ attemptCount: number; executionStartedAt: Date | null }>): number | null {
+    if (candidate.executionStartedAt === null) return 0;
+    if (candidate.attemptCount >= PLUGIN_WEBHOOK_MAX_ATTEMPTS_V1) return null;
+    return resolvePluginWebhookRetryDelayMsV1({ attempt: candidate.attemptCount });
+}
+
+type WebhookMaintenanceTarget = Readonly<{ accountId: string; targetPluginId: string }>;
+type WebhookMaintenanceRow = Readonly<{ id: string; revision: number }>;
+
+function groupWebhookMaintenanceByTarget<T extends WebhookMaintenanceTarget>(rows: readonly T[]): Iterable<readonly [T, ...T[]]> {
+    const groups = new Map<string, [T, ...T[]]>();
+    for (const row of rows) {
+        const key = JSON.stringify([row.accountId, row.targetPluginId]);
+        const group = groups.get(key);
+        if (group) group.push(row);
+        else groups.set(key, [row]);
+    }
+    return groups.values();
+}
+
+async function writeExpiredPluginWebhookClaims(
     tx: Tx,
-    candidate: Readonly<{
-        id: string;
-        accountId: string;
-        targetPluginId: string;
-        revision: number;
-        attemptCount: number;
-        executionStartedAt: Date | null;
-    }>,
+    target: WebhookMaintenanceTarget,
+    rows: readonly WebhookMaintenanceRow[],
     now: Date,
-): Promise<"requeued" | "deadLettered" | "raced"> {
-    const deadLetter = candidate.executionStartedAt !== null
-        && candidate.attemptCount >= PLUGIN_WEBHOOK_MAX_ATTEMPTS_V1;
+    retryDelayMs: number | null,
+): Promise<number> {
     const updated = await tx.pluginWebhookDelivery.updateMany({
         where: {
-            id: candidate.id,
-            revision: candidate.revision,
+            accountId: target.accountId,
+            targetPluginId: target.targetPluginId,
             state: "claimed",
             leaseExpiresAt: { lte: now },
+            OR: rows.map(({ id, revision }) => ({ id, revision })),
         },
-        data: deadLetter
+        data: retryDelayMs === null
             ? deadLetterMutation(now, "lease_expired")
             : {
                 state: "queued",
                 ...clearLeaseFields(),
-                lastErrorCode: candidate.executionStartedAt ? "lease_expired" : null,
+                lastErrorCode: retryDelayMs === 0 ? null : "lease_expired",
                 automationAdmissionUnresolved: getActivePrismaRuntime().DbNull,
-                nextAttemptAt: candidate.executionStartedAt === null
-                    ? now
-                    : new Date(now.getTime() + resolvePluginWebhookRetryDelayMsV1({
-                        attempt: candidate.attemptCount,
-                    })),
+                nextAttemptAt: new Date(now.getTime() + retryDelayMs),
                 revision: { increment: 1 },
             },
     });
-    if (updated.count !== 1) return "raced";
+    return updated.count;
+}
+
+async function recoverExpiredPluginWebhookClaimTxV1(
+    tx: Tx,
+    candidate: WebhookMaintenanceTarget & WebhookMaintenanceRow &
+        Readonly<{ attemptCount: number; executionStartedAt: Date | null }>,
+    now: Date,
+): Promise<"requeued" | "deadLettered" | "raced"> {
+    const retryDelayMs = resolveExpiredClaimRetryDelay(candidate);
+    if (await writeExpiredPluginWebhookClaims(tx, candidate, [candidate], now, retryDelayMs) !== 1) return "raced";
     await markPluginWebhookAccountChangedInTxV1(tx, {
         accountId: candidate.accountId,
         pluginId: candidate.targetPluginId,
     });
-    return deadLetter ? "deadLettered" : "requeued";
+    return retryDelayMs === null ? "deadLettered" : "requeued";
 }
 
 /**
@@ -1057,41 +1104,48 @@ export async function ageOverduePluginWebhookDeliveriesV1(params: Readonly<{
             accountId: true,
             targetPluginId: true,
             revision: true,
-            attemptCount: true,
             offlineSinceAt: true,
             metadataDeleteAt: true,
         },
     });
     let deadLettered = 0;
-    for (const candidate of candidates) {
-        const retentionExpired = candidate.metadataDeleteAt.getTime() <= now.getTime();
-        const transitioned = await inTx(async (tx) => {
-            const updated = await tx.pluginWebhookDelivery.updateMany({
-                where: {
-                    id: candidate.id,
-                    revision: candidate.revision,
-                    state: "queued",
-                    payloadBytes: { gt: 0n },
-                    ...(!retentionExpired ? { nextAttemptAt: { lte: now } } : {}),
-                    metadataDeleteAt: candidate.metadataDeleteAt,
-                },
-                data: deadLetterMutation(
-                    now,
-                    candidate.offlineSinceAt !== null
-                        && candidate.offlineSinceAt.getTime() <= offlineDeadline.getTime()
-                        ? "target_offline"
-                        : "retention_expired",
-                ),
-            });
-            if (updated.count !== 1) return false;
-            await markPluginWebhookAccountChangedInTxV1(tx, {
-                accountId: candidate.accountId,
-                pluginId: candidate.targetPluginId,
-            });
-            return true;
+    for (const group of groupWebhookMaintenanceByTarget(candidates)) {
+        const [target] = group;
+        const offlineRows: typeof candidates = [];
+        const retentionRows: typeof candidates = [];
+        for (const candidate of group) {
+            const overdue = candidate.offlineSinceAt !== null && candidate.offlineSinceAt <= offlineDeadline;
+            (overdue ? offlineRows : retentionRows).push(candidate);
+        }
+        deadLettered += await inTx(async (tx) => {
+            let count = 0;
+            for (const [code, rows] of [["target_offline", offlineRows], ["retention_expired", retentionRows]] as const) {
+                for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 4, fixedBindings: 16 })) {
+                    const updated = await tx.pluginWebhookDelivery.updateMany({
+                        where: {
+                            accountId: target.accountId,
+                            targetPluginId: target.targetPluginId,
+                            state: "queued",
+                            payloadBytes: { gt: 0n },
+                            OR: chunk.map(({ id, revision, metadataDeleteAt }) => ({
+                                id,
+                                revision,
+                                metadataDeleteAt,
+                                ...(metadataDeleteAt > now ? { nextAttemptAt: { lte: now } } : {}),
+                            })),
+                        },
+                        data: deadLetterMutation(now, code),
+                    });
+                    count += updated.count;
+                }
+            }
+            if (count > 0) {
+                await markPluginWebhookAccountChangedInTxV1(tx, {
+                    accountId: target.accountId, pluginId: target.targetPluginId,
+                });
+            }
+            return count;
         });
-        if (!transitioned) continue;
-        deadLettered += 1;
     }
     return { deadLettered };
 }

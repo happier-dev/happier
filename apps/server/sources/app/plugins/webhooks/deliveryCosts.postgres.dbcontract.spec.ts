@@ -489,4 +489,58 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         expect(status.get(stale.id)).toBe("unavailable");
         expect(statements.filter(sql => /^\s*SELECT\b/i.test(sql) && /\bFROM\s+"(?:public"\.)?"?(?:Machine|PluginMachineMaterialization|AccountPluginRelease)"/i.test(sql))).toHaveLength(3);
     });
+
+    it("keeps the Account status maintenance statement budget constant across equal transitions", async () => {
+        const endpoint = await createEndpoint();
+        const earlier = new Date(NOW.getTime() - 1_000);
+        const later = new Date(NOW.getTime() + 60_000);
+        const stored = createPluginWebhookStoredEnvelopeV1({
+            account: { publicKey: null, encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null },
+            content: {
+                v: 1, receivedAtMs: earlier.getTime(), contentType: "application/json", headers: [],
+                rawBodyBytes: 2, rawBodyBase64: "e30=", verified: { verifier: "capabilityUrl_v1", providerDeliveryId: "status-cost-fixture" },
+            },
+        });
+        if (!stored.ok) throw new Error("Expected a plaintext test envelope");
+        const readWithDueRows = async (rowsPerTransition: number) => {
+            await db.pluginWebhookDelivery.createMany({ data: Array.from({ length: 2 * rowsPerTransition }, (_, index) => {
+                const claimed = index < rowsPerTransition;
+                return {
+                    endpointId: endpoint.id, accountId, routeId: endpoint.routeId,
+                    deliveryIdentityDigest: randomBytes(32).toString("hex"), verifierKind: "capabilityUrl_v1",
+                    targetMachineId: machineId, targetMachineInstallationId: INSTALLATION_ID,
+                    targetMaterializationId: "materialization", targetPluginId: PLUGIN_ID, targetPluginVersion: VERSION,
+                    endpointRevision: endpoint.revision, endpointWebhookContributionId: "receive",
+                    endpointHandlerActionId: "handle", endpointSourceInstanceId: endpoint.id,
+                    payloadKind: "plain", payload: stored.envelope, payloadBytes: BigInt(stored.payloadBytes),
+                    wireVersion: 1, payloadVersion: 1,
+                    state: claimed ? "claimed" : "queued",
+                    ...(claimed ? {
+                        leaseId: randomUUID(), claimedByMachineId: machineId,
+                        claimedByMachineInstallationId: INSTALLATION_ID, firstClaimAt: earlier,
+                        leaseExpiresAt: earlier,
+                    } : {}),
+                    nextAttemptAt: later,
+                    metadataDeleteAt: claimed ? later : earlier, receivedAt: earlier,
+                };
+            }) });
+            try {
+                statements.length = 0;
+                const result = await readPluginWebhookAccountStatusV1({
+                    accountId, input: { pageSize: 100, deadLetterPageSize: 0 }, now: NOW,
+                });
+                const cost = statements.length;
+                expect(result.endpoints.find(row => row.webhookEndpointId === endpoint.id)?.queue).toMatchObject({
+                    queued: rowsPerTransition, claimed: 0, deadLetter: rowsPerTransition,
+                });
+                return cost;
+            } finally {
+                await db.pluginWebhookDelivery.deleteMany({ where: { endpointId: endpoint.id } });
+            }
+        };
+        const twoRows = await readWithDueRows(1);
+        const twentyFourRows = await readWithDueRows(12);
+        expect(twoRows, "statements for two webhook delivery transitions").toBe(27);
+        expect(twentyFourRows, "statements for 24 vs 2 webhook delivery transitions").toBe(twoRows);
+    });
 });
