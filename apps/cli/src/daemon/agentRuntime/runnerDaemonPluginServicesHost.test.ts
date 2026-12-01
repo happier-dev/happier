@@ -61,7 +61,7 @@ import {
 } from './runnerDaemonPluginServicesHost';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { createConfiguredPluginExternalSessionsAdapter } from '@/session/external/configuredSourceMaterializer';
-import { createServer, type Server } from 'node:http';
+import { createServer, request as requestHttp, type Server } from 'node:http';
 import { createRunnerManagedProviderConsumerAccess } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
@@ -950,7 +950,10 @@ describe('runner daemon PluginServices host', () => {
         let materializations = 0;
         let effects = 0;
         let failUpstream = false;
+        let hangUpstream = false;
         let upstreamStatus = 200;
+        let observeHangingRequest = () => {};
+        const outageReports: string[] = [];
         let activeTurnId: string | null = null;
         const evidence = createSessionBrokerApplicationEvidence({
             sessionId: direct.sessionId, pid: process.pid,
@@ -977,6 +980,7 @@ describe('runner daemon PluginServices host', () => {
                 expect(request.headers.authorization).toBe(`Bearer daemon-${upstreamGeneration}`);
                 expect(request.headers['x-api-key']).toBeUndefined();
                 if (failUpstream) { request.socket.destroy(); return; }
+                if (hangUpstream) { observeHangingRequest(); return; }
                 response.statusCode = upstreamStatus;
                 response.end(`daemon-${upstreamGeneration}:${request.url}`);
             });
@@ -1006,6 +1010,7 @@ describe('runner daemon PluginServices host', () => {
                                 { name: 'PROVIDER_TOKEN', value: credentialPlaceholder, source: 'provider' },
                             ] }; },
                             async readSharedGatewayAccess() { return { endpointUrl: `http://127.0.0.1:${ports[generation - 1]}/v1`, headers: { authorization: `Bearer daemon-${generation}` } }; },
+                            reportSharedGatewayOutage({ reason }) { outageReports.push(reason); return true; },
                         },
                     };
                 },
@@ -1045,11 +1050,11 @@ describe('runner daemon PluginServices host', () => {
                 invocationId: 'shared-access', signal: lifetime.signal,
                 dispatch: (operation, options) => dispatchCurrentRunnerDaemonPluginService({ authority, operation, ...options }),
                 bindManagedServices: () => unavailable.managedServices,
-                onManagedProviderStarted: async ({ materialize, readSharedGatewayAccess }) => {
+                onManagedProviderStarted: async ({ materialize, readSharedGatewayAccess, reportSharedGatewayOutage }) => {
                     consumer = await createRunnerManagedProviderConsumerAccess({
                         signal: lifetime.signal,
                         credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
-                        readAccess: readSharedGatewayAccess, materialize,
+                        readAccess: readSharedGatewayAccess, reportOutage: reportSharedGatewayOutage, materialize,
                         beginRequest: evidence.beginManagedGatewayRequest,
                     });
                 },
@@ -1060,7 +1065,8 @@ describe('runner daemon PluginServices host', () => {
             const publicEnvironment = Object.fromEntries(retainedConsumer.materialization.env.flatMap((entry) => entry.value === null ? [] : [[entry.name, entry.value]]));
             const environment = retainedConsumer.transformLaunchEnvironment(publicEnvironment);
             const agentUrl = `${environment.PROVIDER_URL}/messages`;
-            const agentRequest = () => fetch(agentUrl, { method: 'POST', headers: { authorization: `Bearer ${environment.PROVIDER_TOKEN}`, 'x-api-key': 'must-not-forward' }, body: '{}' });
+            const headers = { authorization: `Bearer ${environment.PROVIDER_TOKEN}`, 'x-api-key': 'must-not-forward', connection: 'close' };
+            const agentRequest = () => fetch(agentUrl, { method: 'POST', headers, body: '{}' });
             expect(await (await agentRequest()).text()).toBe('daemon-1:/v1/messages');
             await host.dispose();
             generation = 2;
@@ -1072,6 +1078,7 @@ describe('runner daemon PluginServices host', () => {
             expect(upstreamUnavailable.status).toBe(503);
             expect(await upstreamUnavailable.json()).toMatchObject({ error: { code: 'broker_unavailable' } });
             expect(effects).toBe(3);
+            expect(outageReports).toEqual(['plugin_managed_server_connection_lost']);
             current = false;
             activeTurnId = 'binding-unavailable';
             observeTurn(activeTurnId, false);
@@ -1097,6 +1104,7 @@ describe('runner daemon PluginServices host', () => {
             expect(upstream503.status).toBe(503);
             expect(await upstream503.text()).toBe('daemon-2:/v1/messages');
             expect(effects).toBe(4);
+            expect(outageReports).toEqual(['plugin_managed_server_connection_lost']);
             observeTurn(activeTurnId, true);
             activeTurnId = null;
             await turnLifecycle.drainAcceptedLifecycle();
@@ -1105,13 +1113,36 @@ describe('runner daemon PluginServices host', () => {
                     code: 'claude_server_error', failureCause: { failureReason: 'unclassified_provider_error' },
                 },
             });
+            hangUpstream = true;
+            const received = new Promise<void>(resolve => { observeHangingRequest = resolve; });
+            const stop = new AbortController();
+            const request = new Promise<number | undefined>((resolve, reject) => {
+                const downstream = requestHttp(agentUrl, {
+                    method: 'POST', headers: { ...headers, 'content-type': 'text/plain', 'content-length': 2 },
+                    agent: false, signal: stop.signal,
+                }, response => { response.resume(); resolve(response.statusCode); });
+                downstream.once('error', reject);
+                downstream.end('{}');
+            });
+            await Promise.race([received, request.then(status => { throw new Error(`The stalled upstream replied with ${status}`); })]);
+            expect(outageReports).toHaveLength(1);
+            stop.abort();
+            await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+            await vi.waitFor(() => expect(outageReports).toEqual([
+                'plugin_managed_server_connection_lost', 'plugin_managed_server_request_cancelled',
+            ]));
+            expect(effects).toBe(5);
         } finally {
             turnLifecycle.dispose();
             lifetime.abort();
+            for (const upstream of upstreams) upstream.closeAllConnections();
             await (consumer as Awaited<ReturnType<typeof createRunnerManagedProviderConsumerAccess>> | null)?.cleanup();
             await Promise.all(hosts.map((owner) => owner.dispose()));
             await new Promise<void>((resolve, reject) => daemon.close(error => error ? reject(error) : resolve()));
-            await Promise.all(upstreams.map((upstream) => new Promise<void>((resolve, reject) => upstream.close((error) => error ? reject(error) : resolve()))));
+            await Promise.all(upstreams.map(upstream => new Promise<void>((resolve, reject) => {
+                upstream.close(error => error ? reject(error) : resolve());
+                upstream.closeAllConnections();
+            })));
         }
     }));
 

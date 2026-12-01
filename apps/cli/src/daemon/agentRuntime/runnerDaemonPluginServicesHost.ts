@@ -214,6 +214,7 @@ type ManagedProviderInvocation = Readonly<{
         serverId: string,
     ): RunnerManagedProviderServerLaunchAuthority | null;
     start(): void | Promise<void>;
+    reportSharedGatewayOutage?(report: import('@/plugins/runtime/invocation/services/managedProviderRequestOutage').ManagedProviderRequestOutageReport): boolean;
     readSharedGatewayAccess?(signal?: AbortSignal): Promise<RunnerDaemonSharedGatewayHttpBindingV1>;
     materializeAgentBinding(input: Readonly<{
         endpointUrl: string;
@@ -1417,6 +1418,9 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     return fail('plugin_services_managed_provider_start_required', 'Shared Provider must start before access');
                 }
                 await invocation.managedProviderStart;
+                if (operation.outage) {
+                    return result(operation, managedProvider.reportSharedGatewayOutage?.(operation.outage) ?? false);
+                }
                 const access = await managedProvider.readSharedGatewayAccess(operationOptions.signal);
                 if (!await managedProvider.isCurrent()) {
                     throw createManagedProviderAuthorityError('host_shared_access_currentness');

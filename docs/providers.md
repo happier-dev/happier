@@ -2350,6 +2350,14 @@ request-auth capability and qualified purposes. A physical management bearer
 cannot authorize inference. Releasing one consumer withdraws only its access;
 the final consumer and its in-flight requests must settle before idle stop.
 
+A managed CLIProxyAPI child checks readiness at startup. While idle it relies
+on the process exit signal. A refused or broken connection marks that exact
+child unavailable. If a child stalls during a request, stopping the turn
+cancels the request and marks the outage. The next request starts a replacement
+through the usual startup path and surfaces any startup failure. Inference
+requests retain the caller's deadline and cancellation, and a failed request
+is never replayed.
+
 In 0.3 development, finite managed startup admits policy once at the public
 runtime lifecycle owner before `runtime.start`; policy is not replayed after
 service startup or endpoint projection. Explicit Start, Session-demand startup

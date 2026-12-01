@@ -141,6 +141,8 @@ export type ManagedProviderEndpointAccessProjection = Readonly<{
     /** Exact admitted Provider's terminal decoder; never an independent usage publisher. */
     requestCostParser?: import('@happier-dev/plugin-sdk/providers').ProviderRequestCostParser;
     access: ManagedProviderEndpointHttpAccess;
+    /** Reports against the same physical occurrence as this projection. */
+    reportRequestOutage?(report: import('./managedProviderRequestOutage').ManagedProviderRequestOutageReport): boolean;
     isCurrent(): boolean;
     cleanup(): void | Promise<void>;
 }>;

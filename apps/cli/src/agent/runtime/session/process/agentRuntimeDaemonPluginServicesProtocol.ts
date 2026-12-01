@@ -1,3 +1,4 @@
+import { managedProviderRequestOutages } from '@/plugins/runtime/invocation/services/managedProviderRequestOutage';
 import { readPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
@@ -558,6 +559,10 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         kind: z.literal('plugin_services.managed_provider.read_shared_gateway_access_v1'),
         ...OperationBaseSchema,
         retained: RunnerDaemonManagedProviderRetentionV1Schema,
+        outage: z.optional(z.strictObject({
+            bindingProof: z.string().check(z.regex(/^[a-f0-9]{64}$/u)),
+            reason: z.enum(managedProviderRequestOutages),
+        })),
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_services.close_v1'),

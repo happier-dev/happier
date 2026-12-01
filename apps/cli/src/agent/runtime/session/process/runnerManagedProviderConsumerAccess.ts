@@ -5,6 +5,12 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
+import {
+    classifyManagedProviderRequestOutage,
+    proveManagedProviderRequestBinding,
+    managedProviderRequestOutages,
+    type ManagedProviderRequestOutageReport,
+} from '@/plugins/runtime/invocation/services/managedProviderRequestOutage';
 import { openPinnedHttpStream } from '@/network/pinnedHttp';
 import { resolveUrlConnectionIdentity } from '@/network/urlConnectionIdentity';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
@@ -75,6 +81,7 @@ export function createRunnerManagedProviderRunSourceOpener(input: Readonly<{
  * replays Agent requests. Shared Session and Run listeners consume this owner. */
 export function createRunnerManagedProviderHttpBindingRequest(
     readAccess: (options: Readonly<{ signal: AbortSignal }>) => Promise<RunnerDaemonSharedGatewayHttpBindingV1>,
+    reportOutage?: (report: ManagedProviderRequestOutageReport) => Promise<boolean>,
 ): (request: ManagedServiceRequest) => ReturnType<ProviderBrokerRequestHandler> {
     return async request => {
         const signal = request.signal ?? new AbortController().signal;
@@ -84,10 +91,21 @@ export function createRunnerManagedProviderHttpBindingRequest(
             const origin = new URL(access.endpointUrl);
             const url = new URL(request.pathAndQuery, origin.origin);
             if (url.origin !== origin.origin) return { ok: false, reasonCode: 'route_not_allowed' };
+            const observeFailure = async (error: unknown) => {
+                if (!reportOutage) return;
+                const reason = classifyManagedProviderRequestOutage(error, signal.aborted);
+                if (!reason) return;
+                const marked = await reportOutage({
+                    bindingProof: proveManagedProviderRequestBinding(access.headers), reason,
+                }).catch(() => false);
+                return marked ? new PluginError({ code: reason, message: 'Managed Provider request ended before the child responded' }) : undefined;
+            };
             const response = await openPinnedHttpStream({ url: url.toString(),
                 validatedAddresses: [resolveUrlConnectionIdentity(origin.hostname).hostname],
                 method: request.method, ...(request.body ? { body: request.body } : {}),
-                headers: { ...request.headers, ...access.headers }, signal });
+                headers: { ...request.headers, ...access.headers }, signal }).catch(async error => {
+                    throw await observeFailure(error) ?? error;
+                });
             // Private daemon output is filtered; local shared CPX gateway output
             // comes from its bound-purpose SDK, which drops upstream headers.
             const failure = readTrustedProviderBrokerApplicationFailure(response.status, response.headers);
@@ -99,7 +117,11 @@ export function createRunnerManagedProviderHttpBindingRequest(
                 body: new ReadableStream<Uint8Array>({
                     async pull(controller) {
                         try { const bytes = await response.read(); if (bytes === null) controller.close(); else controller.enqueue(bytes); }
-                        catch (error) { cancelResponse(); controller.error(error); }
+                        catch (error) {
+                            if (cancelled && !signal.aborted) return;
+                            cancelResponse();
+                            controller.error(await observeFailure(error) ?? error);
+                        }
                     },
                     cancel: cancelResponse,
                 }),
@@ -114,7 +136,10 @@ export function createRunnerManagedProviderHttpBindingRequest(
                 ok: false, reasonCode: admission.data,
                 ...(isPluginError(error) && error.data.failureCause ? { failureCause: projectActionFailureCauseV1(error) } : {}),
             };
-            return { ok: false, reasonCode: 'broker_unavailable' };
+            const failureCause = isPluginError(error)
+                && (error.data.failureCause || managedProviderRequestOutages.some(code => code === error.code))
+                ? projectActionFailureCauseV1(error) : undefined;
+            return { ok: false, reasonCode: 'broker_unavailable', ...(failureCause ? { failureCause } : {}) };
         }
     };
 }
@@ -124,6 +149,7 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
     signal: AbortSignal;
     credentialTransport: ProviderCredentialTransportV1 | null;
     beginRequest?: SessionBrokerApplicationEvidence['beginManagedGatewayRequest'];
+    reportOutage?(report: ManagedProviderRequestOutageReport): Promise<boolean>;
     readAccess(options?: Readonly<{ signal?: AbortSignal }>): Promise<RunnerDaemonSharedGatewayHttpBindingV1>;
     materialize(input: Readonly<{ endpointUrl: string; credentialPlaceholder: string | null }>): Promise<unknown>;
 }>) {
@@ -135,7 +161,7 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
     const initial = RunnerDaemonSharedGatewayHttpBindingV1Schema.parse(await input.readAccess({ signal: input.signal }));
     const placeholder = `happier_consumer_${randomBytes(32).toString('hex')}`;
     const renderedPlaceholder = renderProviderProbeCredential(placeholder, transport).value;
-    const forward = createRunnerManagedProviderHttpBindingRequest(options => input.readAccess(options));
+    const forward = createRunnerManagedProviderHttpBindingRequest(options => input.readAccess(options), input.reportOutage);
     const consumer = await startManagedProviderConsumerApplication({
         signal: input.signal, endpointUrl: initial.endpointUrl, credentialTransport: transport,
         request: async request => {

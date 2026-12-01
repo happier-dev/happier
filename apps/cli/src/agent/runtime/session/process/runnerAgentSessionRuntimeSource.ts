@@ -1641,6 +1641,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                         bootstrap,
                         materialize,
                         readSharedGatewayAccess,
+                        reportSharedGatewayOutage,
                         registerLaunchEnvironmentTransformer,
                     }) => {
                         const sessionBindingMetadata =
@@ -1662,6 +1663,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                                 signal: params.signal,
                                 credentialTransport: bootstrap.scope.runtimeBindingBasis.runtimeCredentialTransport,
                                 readAccess: readSharedGatewayAccess,
+                                reportOutage: reportSharedGatewayOutage,
                                 materialize,
                                 beginRequest: brokerEvidence.beginManagedGatewayRequest,
                             })

@@ -127,6 +127,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
+import { proveManagedProviderRequestBinding } from './managedProviderRequestOutage';
 import { createSharedManagedProviderSessionAccess, createSharedManagedProviderSessionStart } from '@/daemon/startup/sharedManagedProviderSessionAccess';
 import { listHappierProcessRoots } from '@/daemon/processes/roots/listHappierProcessRoots';
 import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
@@ -587,11 +588,13 @@ function createLifecycleHarness(
     processes: PluginProcessHandle[] = [],
     custodyOwner: 'daemon' | 'sessionRunner' = 'sessionRunner',
     boundaryOptions: Pick<Parameters<typeof createManagedServicesOwner>[0], 'fetch' | 'registerRawForRedaction' | 'resolveNativeLifecycle' | 'sharedGatewayAccessDirectory'> = {},
+    healthFetch?: typeof globalThis.fetch,
 ) {
     let nextInstance = 0;
     const processSupervisorHost = createManagedServiceProcessSupervisorHost({
         custodyOwner,
         createInstanceId: () => `owner-lifecycle-${++nextInstance}`,
+        ...(healthFetch ? { fetch: healthFetch } : {}),
         ...(custodyOwner === 'sessionRunner'
             ? {
                 authorizeRunnerSupervision: async (request) => (
@@ -2150,8 +2153,11 @@ describe('managed-services SVC09 owner', () => {
             materialize: harness.owner.materializeManagedProviderAgentBinding, endpointTemplateId: 'responses', revalidate: async () => authorizationReadable });
         try {
             if (failure === 'failed-start') {
-                harness.exec.spawn.mockRejectedValueOnce(new Error('OS spawn temporarily unavailable'));
-                await expect(read(signal)).rejects.toBeInstanceOf(Error);
+                harness.exec.spawn.mockRejectedValueOnce(Object.assign(new Error('OS spawn temporarily unavailable'), { code: 'ENOENT' }));
+                await expect(read(signal)).rejects.toMatchObject({
+                    code: 'plugin_managed_service_establishment_failed',
+                    data: { failureCause: { errorCode: 'ENOENT' } },
+                });
             } else {
                 const initial = await read(signal);
                 expect(initial.endpointUrl).toBe('http://127.0.0.1:4359/v1');
@@ -2167,6 +2173,90 @@ describe('managed-services SVC09 owner', () => {
             expect(harness.exec.spawn).toHaveBeenCalledTimes(2);
         } finally {
             invocationCurrent = false;
+            await harness.owner.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it.each(['exit', 'plugin_managed_server_connection_lost', 'plugin_managed_server_request_cancelled'] as const)(
+        'keeps a shared managed gateway quiet while idle and replaces its child once on next use after %s', async outage => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-gateway-idle-exit-'));
+        const process = createLifecycleProcess(4_615);
+        const healthRequests: string[] = [];
+        const harness = createLifecycleHarness([process, createLifecycleProcess(4_616)], 'daemon', {
+            sharedGatewayAccessDirectory: directory,
+            fetch: async () => new Response(null, { status: 200 }),
+        }, async url => {
+            if (String(url).endsWith('/healthz')) healthRequests.push(String(url));
+            return new Response(null, { status: 200 });
+        });
+        const spec: ManagedServiceSpec = { ...lifecycleSpec({ id: 'idle-gateway', port: 4_365 }),
+            healthCheck: { kind: 'http', target: { kind: 'servicePath', path: '/healthz' } },
+            requestAuth: { kind: 'connectedAccountConsumerAccessPath', injectEnvironmentKey: 'CONSUMER_ACCESS_PATH' },
+            clientAccess: { kind: 'hostBearer', injectEnvironmentKey: 'MANAGEMENT_TOKEN', headerName: 'authorization', scheme: 'Bearer' } };
+        const bind = (consumerId: string) => harness.owner.bindScope(
+            lifecycleScope({ occurrenceId: 'idle-gateway', sessionId: consumerId, operationId: consumerId }), harness.exec, {
+                managedProvider: { realm: 'managedProviderStart', providerLocalId: 'gateway', isCurrent: () => true,
+                    isPhysicalOccurrenceCurrent: () => true,
+                    sharedGateway: { homeId: 'home', accountId: 'account', connectionId: 'connection', machineId: 'machine', consumerId } },
+                requestAuth: { realm: 'managedProviderStart', capabilityPath: join(directory, consumerId), isCurrent: () => true,
+                    ...gatewayRequestAuthUses() },
+            },
+        );
+        const firstBinding = bind('first');
+        const secondBinding = bind('second');
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        try {
+            const first = await firstBinding.supervise(spec);
+            await first.waitUntilHealthy();
+            const second = await secondBinding.supervise(spec);
+            expect(healthRequests).toHaveLength(1);
+            healthRequests.length = 0;
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(healthRequests).toHaveLength(0);
+
+            const signal = new AbortController().signal;
+            const project = async (service: ManagedServiceHandle) => await harness.owner.projectManagedProviderEndpointAccess!({ service,
+                endpoints: [{ endpointTemplateId: 'responses', servicePath: '/v1' }], signal, isCurrent: () => true });
+            const projection = await project(first);
+            if (!projection?.reportRequestOutage) throw new Error('Expected the admitted child outage port');
+            const access = await harness.owner.materializeManagedProviderAgentBinding({
+                service: first, projection, endpointTemplateId: 'responses',
+                materialize: async ({ credentialPlaceholder }) => ({ v: 1, kind: 'spawnEnv', env: [
+                    { name: 'MANAGED_TEST_ACCESS', value: credentialPlaceholder, source: 'provider' },
+                ] }),
+            });
+            if (!access) throw new Error('Expected the admitted child access binding');
+            const bindingProof = proveManagedProviderRequestBinding(access.httpBinding.headers);
+            const outages: string[] = [];
+            const observed = deferred<void>();
+            const observation = second.observe?.(snapshot => {
+                if (snapshot.state !== 'unhealthy') return;
+                outages.push(...snapshot.diagnostics.map(diagnostic => diagnostic.code));
+                observed.resolve();
+            });
+            if (outage === 'exit') {
+                await process.dispose();
+            } else {
+                expect(projection.reportRequestOutage({ bindingProof: '0'.repeat(64), reason: outage })).toBe(false);
+                expect(projection.reportRequestOutage({ bindingProof, reason: outage })).toBe(true);
+                expect(projection.reportRequestOutage({ bindingProof, reason: outage })).toBe(false);
+            }
+            await observed.promise;
+            expect(outages).toEqual([outage === 'exit' ? 'plugin_managed_server_process_exited' : outage]);
+            expect(harness.exec.spawn).toHaveBeenCalledTimes(1);
+
+            const replacements = await Promise.all([firstBinding.supervise(spec), secondBinding.supervise(spec)]);
+            expect(harness.exec.spawn).toHaveBeenCalledTimes(2);
+            await replacements[0]!.waitUntilHealthy();
+            expect(healthRequests).toHaveLength(1);
+            const newProjection = await project(replacements[0]!);
+            expect(newProjection?.reportRequestOutage?.({ bindingProof, reason: 'plugin_managed_server_connection_lost' })).toBe(false);
+            expect(replacements[1]!.snapshot().state).toBe('healthy');
+            observation?.dispose();
+            await first.dispose();
+            await second.dispose();
+        } finally {
+            vi.useRealTimers();
             await harness.owner.dispose();
             await rm(directory, { recursive: true, force: true });
         }

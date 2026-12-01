@@ -1,3 +1,4 @@
+import { classifyManagedProviderRequestOutage, proveManagedProviderRequestBinding } from './managedProviderRequestOutage';
 import { managedServiceUnavailable } from './managedServiceUnavailable';
 import { readDecodedFetchResponseHeaders } from '@happier-dev/cli-common/plugins/http';
 import { resolveProjectManagedService } from './projectServiceResolution';
@@ -1187,6 +1188,7 @@ function translateSpec(
         | ((signal?: AbortSignal) => Promise<ManagedServiceProcessHealthHeaderLease>)
         | undefined,
     nativeLifecycle?: ManagedServiceNativeLifecycleV1,
+    observeRequestOutages = false,
 ): ManagedServiceProcessSpec {
     const healthCheck = translateHealthCheck(
         spec.healthCheck,
@@ -1325,6 +1327,7 @@ function translateSpec(
                 }
                 : {}),
             onPortCollision: endpoint.port.onCollision,
+            ...(observeRequestOutages ? { observeRequestOutages: true as const } : {}),
             ...(credential ? { credential } : {}),
         }),
         launch: Object.freeze({
@@ -1969,6 +1972,7 @@ export type ManagedServiceHandleWrapper = typeof wrapHandle;
 type ManagedProviderEndpointAccessFacts = Readonly<{
     scope: ManagedServicesScope;
     binding: ManagedProviderRuntimeInvocationBinding;
+    reportRequestOutage?: ManagedServiceProcessHandle['reportRequestOutage'];
     clientAccess: ValidatedManagedServiceClientAccess;
     credential: ManagedServiceProcessCredential | undefined;
     requestHeaders(
@@ -2302,6 +2306,7 @@ function boundManagedServiceResponseBody(input: Readonly<{
     body: ReadableStream<Uint8Array> | null;
     signal: AbortSignal;
     callerSignal?: AbortSignal | null;
+    observeRequestFailure?(cause: unknown, cancelled: boolean): void;
     cleanup(): void;
 }>): ReadableStream<Uint8Array> | null {
     if (!input.body) {
@@ -2312,6 +2317,7 @@ function boundManagedServiceResponseBody(input: Readonly<{
     let pending: Uint8Array | null = null;
     let pendingOffset = 0;
     let settled = false;
+    let reading = false;
     let outputController: ReadableStreamDefaultController<Uint8Array> | null =
         null;
     const settle = (): void => {
@@ -2331,6 +2337,7 @@ function boundManagedServiceResponseBody(input: Readonly<{
     };
     const abort = (): void => {
         if (settled) return;
+        if (reading && input.callerSignal?.aborted) input.observeRequestFailure?.(undefined, true);
         cancelInput();
         try {
             outputController?.error(input.callerSignal?.aborted
@@ -2362,7 +2369,9 @@ function boundManagedServiceResponseBody(input: Readonly<{
             }
             try {
                 if (!pending) {
+                    reading = true;
                     const next = await reader.read();
+                    reading = false;
                     if (next.done) {
                         controller.close();
                         settle();
@@ -2393,6 +2402,7 @@ function boundManagedServiceResponseBody(input: Readonly<{
                     pendingOffset = 0;
                 }
             } catch (error) {
+                if (!settled) input.observeRequestFailure?.(error, input.callerSignal?.aborted === true);
                 controller.error(error);
                 settle();
             }
@@ -2417,6 +2427,7 @@ async function executeManagedServiceFetch(input: Readonly<{
     signals: readonly (AbortSignal | null | undefined)[];
     /** The request's own `signal`, kept apart from the composed lifetime so cancellation stays attributable. */
     callerSignal?: AbortSignal | null;
+    observeRequestFailure?(cause: unknown, cancelled: boolean): void;
     interactive?: true;
     stopSignal?: AbortSignal;
     timeoutMs: number | undefined;
@@ -2492,6 +2503,7 @@ async function executeManagedServiceFetch(input: Readonly<{
         cleanupEstablishment();
         cleanupLifetime();
         if (cause instanceof CredentialRequestRedirectError) throw toPluginHttpRedirectFailure(cause);
+        input.observeRequestFailure?.(cause, input.callerSignal?.aborted === true);
         return requestFailure(
             input.callerSignal,
             'Managed-service request failed',
@@ -2542,6 +2554,7 @@ async function executeManagedServiceFetch(input: Readonly<{
         body: response.body,
         signal: lifetime.signal,
         ...(input.callerSignal ? { callerSignal: input.callerSignal } : {}),
+        ...(input.observeRequestFailure ? { observeRequestFailure: input.observeRequestFailure } : {}),
         cleanup: cleanupLifetime,
     });
     return Object.freeze({
@@ -3112,6 +3125,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         entry.activityObservation = process.observe?.(snapshot => {
             if (entry.authority === 'project' && entry.project.kind === 'workspace'
                 && snapshot.mode === 'managedSpawn' && snapshot.state === 'stopped') entry.terminal = true;
+            if (entry.sharedConsumers && process.reportRequestOutage && snapshot.state === 'unhealthy') entry.terminal = true;
             publishServiceRow(entry); notifyActivity();
         });
         notifyActivity();
@@ -3536,7 +3550,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             cleanup = serialize(async () => {
                 census.claims.delete(token);
                 census.unsettled.add(token);
-                await publish();
+                if (!entry.terminal) await publish();
                 recordClaim('release');
                 // Revocation precedes settlement. The wrapper owns complete
                 // HTTP/stream/WebSocket lifetime, including requests made by
@@ -3624,6 +3638,11 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 const current = () => isCurrent() && readHealthyServiceEndpoint(physical)?.baseUrl.toString() === endpoint.baseUrl.toString();
                 return await executeManagedServiceFetch({
                     fetch: hostFetch,
+                    observeRequestFailure: (cause, cancelled) => {
+                        if (!isCurrent()) return;
+                        const reason = classifyManagedProviderRequestOutage(cause, cancelled);
+                        if (reason) physicalFacts.reportRequestOutage?.(reason);
+                    },
                     privateCredentialHeaderNames: new Set([credential.httpHeader!.name.toLowerCase()]),
                     target: resolveManagedServiceRequestTarget(endpoint.baseUrl, normalized.pathAndQuery),
                     init: {
@@ -4052,6 +4071,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                                 staticClientCredential,
                                 resolveCurrentHealthHeaders,
                                 nativeLifecycle ?? undefined,
+                                sharedConsumers !== undefined,
                             ),
                             {
                                 signal: establishmentSignals.signal,
@@ -4308,6 +4328,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                                     binding: context.managedProvider,
                                     clientAccess,
                                     credential: staticClientCredential,
+                                    ...(handle.reportRequestOutage ? { reportRequestOutage: handle.reportRequestOutage } : {}),
                                     requestHeaders:
                                         materialized.requestHeaders,
                                 }),
@@ -5697,6 +5718,14 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             let cleaned = false;
             return Object.freeze({
                 access,
+                ...(facts.reportRequestOutage && facts.credential?.httpHeader ? {
+                    reportRequestOutage(report) {
+                        const header = facts.credential?.httpHeader;
+                        if (!header || !readsAccessCurrent()
+                            || report.bindingProof !== proveManagedProviderRequestBinding({ [header.name]: header.value })) return false;
+                        return facts.reportRequestOutage?.(report.reason) ?? false;
+                    },
+                } satisfies Pick<ManagedProviderEndpointAccessProjection, 'reportRequestOutage'> : {}),
                 isCurrent: readsAccessCurrent,
                 async cleanup() {
                     if (cleaned) return;

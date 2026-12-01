@@ -493,6 +493,7 @@ export async function prepareRunnerDaemonPluginServices(
         }>): PluginServices['managedServices'];
         onManagedProviderStarted?(input: Readonly<{
             bootstrap: RunnerDaemonManagedProviderBootstrapV1;
+            reportSharedGatewayOutage(report: import('@/plugins/runtime/invocation/services/managedProviderRequestOutage').ManagedProviderRequestOutageReport): Promise<boolean>;
             readSharedGatewayAccess(options?: Readonly<{ signal?: AbortSignal }>): Promise<RunnerDaemonSharedGatewayHttpBindingV1>;
             materialize(input: Readonly<{
                 endpointUrl: string;
@@ -2962,6 +2963,15 @@ export async function prepareRunnerDaemonPluginServices(
                         requestId: randomUUID(), invocationId: input.invocationId,
                         retained: retainedFromBootstrap(currentBootstrap),
                     }, options));
+                },
+                async reportSharedGatewayOutage(outage) {
+                    const currentBootstrap = prepared.managedProvider;
+                    if (currentBootstrap?.custody !== 'daemonShared') return false;
+                    return await dispatch({
+                        kind: 'plugin_services.managed_provider.read_shared_gateway_access_v1',
+                        requestId: randomUUID(), invocationId: input.invocationId,
+                        retained: retainedFromBootstrap(currentBootstrap), outage,
+                    }) === true;
                 },
                 registerLaunchEnvironmentTransformer(transform) {
                     if (launchEnvironmentTransformer) {

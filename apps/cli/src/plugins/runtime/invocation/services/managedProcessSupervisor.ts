@@ -236,6 +236,8 @@ export type ManagedServiceProcessSpec = Readonly<{
             kind: 'managedSpawn';
             /** Lifetime/readiness is endpoint-free; endpointDetection may still observe an optional address. */
             endpointNone?: true;
+            /** Request failures and process exit report liveness after readiness. */
+            observeRequestOutages?: true;
             host?: string;
             port?: number;
             baseUrl?: string;
@@ -330,6 +332,7 @@ export interface ManagedServiceProcessHandle {
     observe?(
         listener: (snapshot: ManagedServiceProcessSnapshot) => void,
     ): Readonly<{ dispose(): void }>;
+    reportRequestOutage?(reason: import('./managedProviderRequestOutage').ManagedProviderRequestOutage): boolean;
     observeHealth?(listener: (snapshot: ManagedServiceProcessHealthSnapshot) => void): Readonly<{ dispose(): void }>;
     waitUntilHealthy(options?: Readonly<{
         timeoutMs?: number;
@@ -1165,6 +1168,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         let processDisposed = false;
         let logClosed = false;
         const lifecycleProbeController = new AbortController();
+        const observesRequestOutages = spec.mode.kind === 'managedSpawn' && spec.mode.observeRequestOutages === true;
         let watchdogTimer: ReturnType<typeof setInterval> | null = null;
         let nativeObservationSubscription: Readonly<{ dispose(): Promise<void> }> | null = null;
         let nativeObservationDelivery = Promise.resolve();
@@ -1289,6 +1293,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     void cleanup().catch(() => setUnhealthy('plugin_managed_server_termination_incomplete'));
                     return;
                 }
+                if (observesRequestOutages && snapshot.state === 'unhealthy') return;
                 const observed = result.termination.observed;
                 const message = processFailureMessage(result);
                 setUnhealthy('plugin_managed_server_process_exited', {
@@ -1303,6 +1308,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 }
                 lifecycleProbeController.abort();
                 stopWatchdog();
+                if (observesRequestOutages && snapshot.state === 'unhealthy') return;
                 setUnhealthy('plugin_managed_server_process_failed');
             });
             void processTerminalObservation;
@@ -1815,7 +1821,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         }
 
         function startWatchdog(): void {
-            if (nativeObservationSubscription) return;
+            if (nativeObservationSubscription || observesRequestOutages) return;
             if (watchdogTimer || (!spec.healthCheck && spec.mode.kind !== 'native' && !observesOptionalEndpoint)) return;
             const intervalMs = spec.watchdog.intervalMs;
             watchdogTimer = setInterval(() => { void watchdogTick(); }, intervalMs);
@@ -2714,6 +2720,14 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         };
         const handle: ManagedServiceProcessHandle = Object.freeze({
             snapshot: () => snapshot,
+            ...(observesRequestOutages ? {
+                reportRequestOutage(reason: import('./managedProviderRequestOutage').ManagedProviderRequestOutage) {
+                    if (snapshot.state !== 'healthy' || isStopping() || !isGenerationUsable()) return false;
+                    lifecycleProbeController.abort();
+                    setUnhealthy(reason);
+                    return true;
+                },
+            } : {}),
             ...(terminalView ? { terminalView } : {}),
             get portSource() { return portSource; },
             get launchEnvironmentDiagnostics() { return launchEnvironmentDiagnostics; },

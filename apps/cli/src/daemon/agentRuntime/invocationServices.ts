@@ -437,6 +437,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             });
             return Object.freeze({
               start,
+              reportSharedGatewayOutage: (report: import('@/plugins/runtime/invocation/services/managedProviderRequestOutage').ManagedProviderRequestOutageReport) =>
+                captured?.projection.reportRequestOutage?.(report) ?? false,
               readSharedGatewayAccess: createSharedManagedProviderSessionAccess({
                 start,
                 readProjection: () => captured,
@@ -645,6 +647,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 readSupervisionLaunchAuthority,
                 ...(sharedProjection ? {
                   readSharedGatewayAccess: sharedProjection.readSharedGatewayAccess,
+                  reportSharedGatewayOutage: sharedProjection.reportSharedGatewayOutage,
                 } : {}),
                 start: async () => {
                   if (sharedProjection) return await sharedProjection.start();
@@ -1050,6 +1053,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               start,
               ...(sharedProjection ? {
                 readSharedGatewayAccess: sharedProjection.readSharedGatewayAccess,
+                reportSharedGatewayOutage: sharedProjection.reportSharedGatewayOutage,
               } : {}),
               materializeAgentBinding: async ({
                 endpointUrl,
