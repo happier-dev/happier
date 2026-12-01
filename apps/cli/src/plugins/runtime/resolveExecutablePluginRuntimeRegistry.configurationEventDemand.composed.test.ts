@@ -20,6 +20,7 @@ import {
 import { PluginCollectionPresenceRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
 
 import * as persistence from '@/persistence';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
@@ -80,6 +81,7 @@ async function createEventDemandFixture(params: Readonly<{
     beforeResponse?(request: SourceRead): Promise<void>;
     beforeActivate?(): Promise<void>;
     failRead?: boolean;
+    multiTransport?: boolean;
     unscoped?: boolean;
     undemandedCollection?: boolean;
     accountStorageDependencies?: NonNullable<Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions']>['accountStorageDependencies'];
@@ -148,7 +150,8 @@ async function createEventDemandFixture(params: Readonly<{
         },
         events: { changed: { declaration: { kind: 'event', title: 'Changed', payloadSchema: { type: 'object' },
             automation: { v: 1, eligible: true, ...(params.actionCompletion ? { completesActionIds: ['deployments.deploy'], completionOutcome: 'failed' as const } : {}), source: { sourceContractVersion: 1,
-                supportedObservationTransports: ['checkpointedPull'], sourceConfigSchema,
+                supportedObservationTransports: params.multiTransport ? ['checkpointedPull', 'socket'] : ['checkpointedPull'],
+                sourceConfigSchema,
                 setupActionRef: { pluginId, localId: 'setup' }, historyGapResetActionRef: { pluginId, localId: 'reset' },
                 connectedAccountPurposeBindings: [] } },
         } } },
@@ -175,6 +178,7 @@ async function createEventDemandFixture(params: Readonly<{
             } }),
         }],
         async resolveContributes(happyHomeDir) {
+            await updateMachineRegistration(() => ({ machineId }));
             const installed = await loadInstalledPlugins({ happyHomeDir });
             return createResolvedContributionRegistry(projectLoadedPluginContributes({
                 loadResult: { ...installed, loadedPlugins: [...installed.loadedPlugins,
@@ -202,6 +206,31 @@ function invalidateSources(broker: ReturnType<typeof createStablePluginEventsBro
 afterEach(() => vi.restoreAllMocks());
 
 describe('configuration-driven Automation Event activation', () => {
+
+    it('checks both supported Event transport kinds while the first Home response is still pending', async () => {
+        let releaseFirst!: () => void;
+        const heldFirst = new Promise<void>(resolve => { releaseFirst = resolve; });
+        const { fixture, observed } = await createEventDemandFixture({
+            present: () => false, multiTransport: true, deferConfiguredActivation: true,
+            beforeResponse: async request => {
+                if (request.input.transport.kind === 'checkpointedPull') await heldFirst;
+            },
+        });
+        const activating = fixture.registry.startConfiguredActivation();
+        try {
+            await vi.waitFor(() => expect(observed.requests.length).toBeGreaterThan(0), { timeout: 5000 });
+            await vi.waitFor(() => expect(observed.requests).toHaveLength(2));
+            expect(observed.requests.map(request => request.input.transport.kind).sort()).toEqual(['checkpointedPull', 'socket']);
+            expect(observed.requests.map(request => request.input.pageSize)).toEqual([1, 1]);
+            expect(observed.activations).toBe(0);
+        } finally {
+            releaseFirst();
+            await activating;
+            await fixture.dispose();
+        }
+        expect(observed.activations).toBe(0);
+    });
+
     it('keeps native terminal observers dormant for only a before Action row and no Event definition', async () => {
         const { fixture, observed } = await createEventDemandFixture({ present: () => false, actionCompletion: true, actionCompletionPhase: 'before' });
         try {

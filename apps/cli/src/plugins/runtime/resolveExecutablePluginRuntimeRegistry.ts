@@ -1666,24 +1666,37 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     && pluginSourceCustodyEqual(currentCustody, sourceCustody);
             },
         });
-        for (const kind of transportKinds) {
-            const result = await transport.read({
-                caller: { pluginId, occurrenceId, sourceCustody, materialization },
-                input: { transport: { kind }, pageSize: 1 },
-                signal,
-            });
-            signal.throwIfAborted();
-            if (getActiveAccountSettingsSnapshotLifetimeToken() !== accountLifetime) {
-                throw new Error('automation_event_source_demand_unavailable');
+        const remainingReads = new AbortController();
+        const readSignal = AbortSignal.any([signal, remainingReads.signal]);
+        const reads = [...transportKinds].map(kind => transport.read({
+            caller: { pluginId, occurrenceId, sourceCustody, materialization },
+            input: { transport: { kind }, pageSize: 1 },
+            signal: readSignal,
+        }).then(
+            page => ({ ok: true, page }) as const,
+            error => ({ ok: false, error }) as const,
+        ));
+        try {
+            // Start the independent Home reads together, but retain the
+            // declaration's precedence for a positive result or refusal.
+            for (const read of reads) {
+                const result = await read;
+                if (!result.ok) throw result.error;
+                signal.throwIfAborted();
+                if (getActiveAccountSettingsSnapshotLifetimeToken() !== accountLifetime) {
+                    throw new Error('automation_event_source_demand_unavailable');
+                }
+                // A demand read supplies no revision or cursor, so it requires a page.
+                const { page } = result;
+                if (!page || typeof page !== 'object'
+                    || !('kind' in page) || page.kind !== 'page'
+                    || !('definitions' in page) || !Array.isArray(page.definitions)) {
+                    throw new Error('automation_event_source_demand_unavailable');
+                }
+                if (page.definitions.length > 0) return true;
             }
-            // The transport has already strictly admitted the response. A
-            // demand read has no known revision or cursor and requires a page.
-            if (!result || typeof result !== 'object'
-                || !('kind' in result) || result.kind !== 'page'
-                || !('definitions' in result) || !Array.isArray(result.definitions)) {
-                throw new Error('automation_event_source_demand_unavailable');
-            }
-            if (result.definitions.length > 0) return true;
+        } finally {
+            remainingReads.abort();
         }
         const actionIds = [...new Set((target.manifest.contributes.events ?? []).flatMap(event =>
             event.kind === 'event' && event.automation?.completionOutcome !== undefined
