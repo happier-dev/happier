@@ -16,7 +16,6 @@ export function useActionApprovalContinuation(input: Readonly<{
     serverId: string;
     onExecuted: () => void;
 }>) {
-    const language = usePreferredLanguage();
     const presentation = useLayoutPresentationSignal();
     const router = useRouter();
     const onExecutedRef = React.useRef(input.onExecuted);
@@ -53,6 +52,7 @@ export function useActionApprovalContinuation(input: Readonly<{
     }, [observer, presentation]);
     const { approval, settlement } = React.useSyncExternalStore(observer.subscribe, observer.getSnapshot, observer.getSnapshot);
     const approvalId = approval?.artifactId ?? null;
+    const language = usePreferredLanguage(approvalId !== null);
     const artifactScope = approval?.continuation?.scope;
     const artifactBinding = useApprovalArtifact({ artifactId: approvalId,
         serverId: artifactScope?.serverId ?? input.serverId, scope: artifactScope,

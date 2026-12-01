@@ -8,6 +8,7 @@ import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
+const { commitPreferredLanguage, getPreferredLanguage } = await import('@/text/preferredLanguage');
 const { useMountedActionExecution } = await import('./useMountedActionExecution');
 
 afterEach(async () => {
@@ -65,6 +66,22 @@ it('allocates no cancellation controllers for idle mounted Action controls', asy
     await controls.unmount();
     expect(signal.aborted).toBe(true);
     await first.unmount();
+});
+
+it('ignores a language publication while mounted Action controls have no approval', async () => {
+    const scope = await account.restore({ machines: [], currentAccount: true });
+    const previous = getPreferredLanguage();
+    onTestFinished(() => commitPreferredLanguage(previous));
+    let renders = 0;
+    const controls = await renderHook(() => {
+        renders++;
+        return useMountedActionExecution(scope);
+    });
+    await vi.waitFor(() => expect(controls.getCurrent().ready).toBe(true));
+    const before = renders;
+    await act(async () => { commitPreferredLanguage(previous === 'en' ? 'fr' : 'en'); });
+    expect(renders - before).toBe(0);
+    await controls.unmount();
 });
 
 it('re-renders with ready === true when a retained surface replays its effect after cleanup aborted the controller', async () => {
