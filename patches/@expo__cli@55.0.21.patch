@@ -1,14 +1,15 @@
 diff --git a/build/src/start/server/metro/serializeHtml.js b/build/src/start/server/metro/serializeHtml.js
+index e96d98f..94342bf 100644
 --- a/build/src/start/server/metro/serializeHtml.js
 +++ b/build/src/start/server/metro/serializeHtml.js
-@@ -92,11 +92,15 @@
+@@ -92,11 +92,15 @@ function htmlFromSerialAssets(assets, { isExporting, template, baseUrl, bundleUr
          }
          return `<script src="${combineUrlPath(baseUrl, filename)}" defer></script>`;
      }).join('');
-+    // Start fetching the shared SPA chunk while the entry bundle is loading.
++    // Start fetching the shared code every route layout requires while the entry bundle is loading.
 +    // The async loader still controls evaluation order.
-+    const common = isExporting && !route && orderedJsAssets.find(({ filename, metadata })=>metadata.isAsync && /(?:^|\/)__common-[a-f0-9]+\.js$/.test(filename));
-+    const scriptPreload = common ? `<link rel="preload" href="${combineUrlPath(baseUrl, common.filename)}" as="script">` : '';
++    const scriptPreload = isExporting && !route ? orderedJsAssets.filter(({ metadata })=>metadata.isAsync && metadata.preloadWithDocument === true)
++        .map(({ filename })=>`<link rel="preload" href="${combineUrlPath(baseUrl, filename)}" as="script">`).join('') : '';
      if (hydrate) {
          const hydrateScript = `<script type="module">globalThis.__EXPO_ROUTER_HYDRATE__=true;</script>`;
          template = template.replace('</head>', `${hydrateScript}</head>`);

@@ -1,5 +1,18 @@
+diff --git a/build/babel-transformer.js b/build/babel-transformer.js
+index d59c3bf..a6ee72f 100644
+--- a/build/babel-transformer.js
++++ b/build/babel-transformer.js
+@@ -142,7 +142,7 @@ plugins, }) => {
+     }
+     finally {
+         // Restore the old process.env.BABEL_ENV
+-        if (OLD_BABEL_ENV != null) {
++        if (OLD_BABEL_ENV == null) {
+             // We have to treat this as a special case because writing undefined to
+             // an environment variable coerces it to the string 'undefined'. To
+             // unset it, we must delete it.
 diff --git a/build/serializer/fork/baseJSBundle.d.ts b/build/serializer/fork/baseJSBundle.d.ts
-index 5bf24afde8..94418b77fe 100644
+index 5bf24af..94418b7 100644
 --- a/build/serializer/fork/baseJSBundle.d.ts
 +++ b/build/serializer/fork/baseJSBundle.d.ts
 @@ -14,7 +14,7 @@ export type Bundle = {
@@ -20,7 +33,7 @@ index 5bf24afde8..94418b77fe 100644
      debugId?: string;
  }): Bundle;
 diff --git a/build/serializer/fork/js.d.ts b/build/serializer/fork/js.d.ts
-index 5d677f2fb7..c774d0d0dd 100644
+index 5d677f2..c774d0d 100644
 --- a/build/serializer/fork/js.d.ts
 +++ b/build/serializer/fork/js.d.ts
 @@ -19,15 +19,15 @@ export type Options = {
@@ -43,7 +56,7 @@ index 5d677f2fb7..c774d0d0dd 100644
  export declare function getJsOutput(module: {
      output: readonly MixedOutput[];
 diff --git a/build/serializer/fork/processModules.d.ts b/build/serializer/fork/processModules.d.ts
-index caf54b5006..f83f1f514d 100644
+index caf54b5..f83f1f5 100644
 --- a/build/serializer/fork/processModules.d.ts
 +++ b/build/serializer/fork/processModules.d.ts
 @@ -16,8 +16,8 @@ export declare function processModules(modules: readonly Module[], { filter, cre
@@ -57,12 +70,23 @@ index caf54b5006..f83f1f514d 100644
 -    paths: Record<string, string>;
 +    paths: Record<string, string | string[]>;
  }][];
+diff --git a/build/serializer/serializeChunks.d.ts b/build/serializer/serializeChunks.d.ts
+index 5120d94..0e0e9b6 100644
+--- a/build/serializer/serializeChunks.d.ts
++++ b/build/serializer/serializeChunks.d.ts
+@@ -31,6 +31,7 @@ export declare class Chunk {
+     deps: Set<Module>;
+     preModules: Set<Module>;
+     requiredChunks: Set<Chunk>;
++    private asyncCommonChunkFilename;
+     constructor(name: string, entries: Module<MixedOutput>[], graph: ReadOnlyGraph<MixedOutput>, options: ExpoSerializerOptions, isAsync?: boolean, isVendor?: boolean, isEntry?: boolean);
+     private getPlatform;
+     private getFilename;
 diff --git a/build/serializer/serializeChunks.js b/build/serializer/serializeChunks.js
-index b7cc4ad0f0..0f447894e4 100644
+index b7cc4ad..f30be47 100644
 --- a/build/serializer/serializeChunks.js
 +++ b/build/serializer/serializeChunks.js
-@@ -60,15 +60,18 @@
-         projectRoot: options.projectRoot,
+@@ -61,18 +61,29 @@ async function graphToSerialAssetsAsync(config, serializeChunkOptions, ...props)
      });
      // Create chunks for splitting.
      const chunks = new Set();
@@ -71,29 +95,45 @@ index b7cc4ad0f0..0f447894e4 100644
      const entryChunk = findEntryChunk(chunks, entryFile);
      if (entryChunk) {
          removeEntryDepsFromAsyncChunks(entryChunk, chunks);
-         const commonChunk = extractCommonChunk(chunks, graph, options);
-         if (commonChunk) {
+-        const commonChunk = extractCommonChunk(chunks, graph, options);
+-        if (commonChunk) {
 -            entryChunk.requiredChunks.add(commonChunk);
-+            const commonFilename = commonChunk.getFilenameForConfig(config.serializer ?? {});
-+            for (const chunk of chunks) {
-+                chunk.asyncCommonChunkFilename = commonFilename;
+-            chunks.add(commonChunk);
++        const sharedChunks = extractCommonChunks(chunks, graph, options);
++        if (sharedChunks.length) {
++            // Every chunk's hash covers all shared chunks' content names: changing shared code renames
++            // every chunk that may embed its URL, without a cycle between shared chunks.
++            const sharedNames = sharedChunks.map((chunk) => chunk.getFilenameForConfig(config.serializer ?? {})).sort().join('\n');
++            for (const chunk of [...chunks, ...sharedChunks]) {
++                chunk.asyncCommonChunkFilename = sharedNames;
 +            }
-             chunks.add(commonChunk);
++            for (const chunk of sharedChunks) chunks.add(chunk);
++            // Layouts load with every route, so the document starts their shared code beside the entry.
++            for (const chunk of chunks) {
++                if (chunk.isAsync && /\/_layout\.[cm]?[jt]sx?$/.test(chunk.name)) {
++                    for (const required of chunk.requiredChunks) required.preloadWithDocument = true;
++                }
++            }
          }
-         deduplicateAgainstKnownChunks(chunks, entryChunk, commonChunk);
+-        deduplicateAgainstKnownChunks(chunks, entryChunk, commonChunk);
++        deduplicateAgainstKnownChunks(chunks, entryChunk, sharedChunks);
          removeEmptyChunks(chunks);
-@@ -115,8 +118,9 @@
-     preModules = new Set();
+-        if (commonChunk) {
++        if (sharedChunks.length) {
+             createRuntimeChunk(entryChunk, chunks, graph, options);
+         }
+     }
+@@ -116,6 +127,9 @@ class Chunk {
      // Chunks that are required to be loaded synchronously before this chunk.
      // These are included in the HTML as <script> tags.
      requiredChunks = new Set();
 +    asyncCommonChunkFilename = '';
++    // A shared chunk every route layout requires: index.html preloads it while the entry loads.
++    preloadWithDocument = false;
      constructor(name, entries, graph, options, isAsync = false, isVendor = false, isEntry = false) {
          this.name = name;
          this.entries = entries;
-         this.graph = graph;
-@@ -139,11 +143,13 @@
-                 serverRoot: this.options.serverRoot,
+@@ -140,9 +154,11 @@ class Chunk {
              });
      }
      getStableChunkSource(serializerConfig) {
@@ -106,9 +146,7 @@ index b7cc4ad0f0..0f447894e4 100644
                  // Disable source maps when creating a sha to reduce the number of possible changes that could
                  // influence the cache hit.
                  serializerOptions: {
-                     includeSourceMaps: false,
-@@ -194,9 +200,15 @@
-                     // at entrypoint (or vendor) chunks. We omit the path so that the async import
+@@ -195,7 +211,13 @@ class Chunk {
                      // helper doesn't reload and reevaluate the entrypoint.
                      if (chunkContainingModule.isAsync) {
                          const moduleIdName = chunkContainingModule.getFilenameForConfig(serializerConfig);
@@ -123,9 +161,15 @@ index b7cc4ad0f0..0f447894e4 100644
                      }
                  }
              });
-         });
-@@ -370,12 +382,14 @@
-                 // Replace mappings with hbc
+@@ -283,6 +305,7 @@ class Chunk {
+             type: 'js',
+             metadata: {
+                 isAsync: this.isAsync,
++                preloadWithDocument: this.preloadWithDocument,
+                 requires: [...this.requiredChunks.values()].map((chunk) => chunk.getFilenameForConfig(serializerConfig)),
+                 // Provide a list of module paths that can be used for matching chunks to routes.
+                 // TODO: Move HTML serializing closer to this code so we can reduce passing this much data around.
+@@ -371,10 +394,12 @@ class Chunk {
                  if (jsAsset.metadata.paths) {
                      jsAsset.metadata.paths = Object.fromEntries(Object.entries(jsAsset.metadata.paths).map(([key, value]) => [
                          key,
@@ -142,9 +186,7 @@ index b7cc4ad0f0..0f447894e4 100644
                      ]));
                  }
              }
-             if (assets[1] && hermesBundleOutput.sourcemap) {
-@@ -431,24 +445,28 @@
-             .flat()),
+@@ -432,8 +457,15 @@ function collectOutputReferences(modules, key) {
      ].filter((value) => typeof value === 'string');
  }
  function getEntryModulesForChunkSettings(graph, settings) {
@@ -161,8 +203,7 @@ index b7cc4ad0f0..0f447894e4 100644
          .map(([, module]) => module);
  }
  function chunkIdForModules(modules) {
-     return modules
-         .map((module) => module.path)
+@@ -442,12 +474,9 @@ function chunkIdForModules(modules) {
          .sort()
          .join('=>');
  }
@@ -177,9 +218,7 @@ index b7cc4ad0f0..0f447894e4 100644
      // Prevent processing the same entry file twice.
      if (!entryModules.length) {
          return chunks;
-     }
-@@ -460,26 +478,40 @@
-             entryChunk.preModules.add(module);
+@@ -461,8 +490,22 @@ function gatherChunks(runtimePremodules, chunks, settings, preModules, graph, op
          }
      }
      chunks.add(entryChunk);
@@ -203,7 +242,7 @@ index b7cc4ad0f0..0f447894e4 100644
              if (!(0, isResolvedDependency_1.isResolvedDependency)(dependency)) {
                  continue;
              }
-             else if (dependency.data.data.asyncType &&
+@@ -470,7 +513,7 @@ function gatherChunks(runtimePremodules, chunks, settings, preModules, graph, op
                  // Support disabling multiple chunks.
                  entryChunk.options.serializerOptions?.splitChunks !== false) {
                  const isEntry = dependency.data.data.asyncType === 'worker';
@@ -212,7 +251,7 @@ index b7cc4ad0f0..0f447894e4 100644
              }
              else {
                  const module = graph.dependencies.get(dependency.absolutePath);
-                 if (module) {
+@@ -478,7 +521,7 @@ function gatherChunks(runtimePremodules, chunks, settings, preModules, graph, op
                      // Prevent circular dependencies from creating infinite loops.
                      if (!entryChunk.deps.has(module)) {
                          entryChunk.deps.add(module);
@@ -221,12 +260,11 @@ index b7cc4ad0f0..0f447894e4 100644
                      }
                  }
              }
-         }
-@@ -504,29 +536,34 @@
+@@ -504,36 +547,109 @@ function removeEntryDepsFromAsyncChunks(entryChunk, chunks) {
          }
      }
  }
- function extractCommonChunk(chunks, graph, options) {
+-function extractCommonChunk(chunks, graph, options) {
 -    const toCompare = [...chunks.values()];
 -    const commonDependencies = [];
 -    while (toCompare.length) {
@@ -237,45 +275,126 @@ index b7cc4ad0f0..0f447894e4 100644
 -                for (const dep of commonDeps) {
 -                    chunk.deps.delete(dep);
 -                    chunk2.deps.delete(dep);
--                }
--                commonDependencies.push(...commonDeps);
++/**
++ * The smallest shared chunk worth its own request, in raw module code bytes. A smaller consumer-set group
++ * merges into another shared chunk. Derivation (measured per-request cost on the served export) is
++ * recorded beside this patch in `patches/README.md`.
++ */
++// 1.42 ms per extra parallel request x 7,747 served bytes/ms x 4.41 raw/served bytes (HTTP/2, 2026-12-01).
++const SHARED_CHUNK_MIN_BYTES = 48500;
++function moduleCodeBytes(module) {
++    return module.output.reduce((bytes, output) => bytes + (output.data?.code?.length ?? 0), 0);
++}
++function isSupersetOf(outer, inner) {
++    if (outer.size < inner.size) return false;
++    for (const value of inner) if (!outer.has(value)) return false;
++    return true;
++}
++function countMissing(from, within) {
++    let missing = 0;
++    for (const value of from) if (!within.has(value)) missing += 1;
++    return missing;
++}
++/**
++ * Async-only code that two or more async chunks share, grouped by the set of chunks that use it, so an
++ * async chunk requires only the shared code it uses (a single common chunk made every route, Home's
++ * included, download all of it). Each module lands in exactly one shared chunk. A group below
++ * SHARED_CHUNK_MIN_BYTES merges smallest first: into the superset group with the fewest consumers
++ * (its own consumers already load that chunk), otherwise into the group that adds the fewest
++ * downloaded bytes, taking the union of their consumers.
++ */
++function extractCommonChunks(chunks, graph, options) {
 +    // Workers are separate runtimes: retain their synchronous dependencies in
-+    // their own entry bundle instead of relying on the document's common chunk.
++    // their own entry bundle instead of relying on the document's shared chunks.
 +    const asyncChunks = [...chunks].filter((chunk) => chunk.isAsync && !chunk.isEntry);
-+    const seen = new Set();
-+    const commonDependencies = new Set();
-+    for (const chunk of asyncChunks) {
++    const consumersByDep = new Map();
++    asyncChunks.forEach((chunk, index) => {
 +        for (const dep of chunk.deps) {
-+            if (seen.has(dep)) {
-+                commonDependencies.add(dep);
++            const consumers = consumersByDep.get(dep);
++            if (consumers) consumers.push(index);
++            else consumersByDep.set(dep, [index]);
++        }
++    });
++    const groupsByConsumers = new Map();
++    for (const [dep, consumers] of consumersByDep) {
++        if (consumers.length < 2) continue;
++        const key = consumers.join(',');
++        let group = groupsByConsumers.get(key);
++        if (!group) {
++            group = { consumers: new Set(consumers), deps: [], bytes: 0 };
++            groupsByConsumers.set(key, group);
++        }
++        group.deps.push(dep);
++        group.bytes += moduleCodeBytes(dep);
++    }
++    const groups = [...groupsByConsumers.values()];
++    while (groups.length > 1) {
++        let smallest;
++        for (const group of groups) {
++            if (group.bytes < SHARED_CHUNK_MIN_BYTES && (!smallest || group.bytes < smallest.bytes)) smallest = group;
++        }
++        if (!smallest) break;
++        let target;
++        for (const group of groups) {
++            if (group === smallest || !isSupersetOf(group.consumers, smallest.consumers)) continue;
++            if (!target || group.consumers.size < target.consumers.size
++                || (group.consumers.size === target.consumers.size && group.bytes > target.bytes)) target = group;
++        }
++        if (!target) {
++            let leastExtra = Infinity;
++            for (const group of groups) {
++                if (group === smallest) continue;
++                const extra = smallest.bytes * countMissing(group.consumers, smallest.consumers)
++                    + group.bytes * countMissing(smallest.consumers, group.consumers);
++                if (extra < leastExtra) {
++                    leastExtra = extra;
++                    target = group;
+                 }
+-                commonDependencies.push(...commonDeps);
              }
-+            seen.add(dep);
++            for (const consumer of smallest.consumers) target.consumers.add(consumer);
          }
-     }
+-    }
 -    // If common dependencies were found, extract them to the shared chunk.
 -    if (commonDependencies.length) {
 -        const commonDependenciesUnique = [...new Set(commonDependencies)];
 -        return new Chunk('/__common.js', commonDependenciesUnique, graph, options, false, true);
-+    if (!commonDependencies.size) {
-+        return undefined;
-+    }
-+    const commonChunk = new Chunk('/__common.js', [...commonDependencies], graph, options, true, true);
-+    for (const chunk of asyncChunks) {
-+        for (const dep of chunk.deps) {
-+            if (commonDependencies.has(dep)) {
-+                chunk.deps.delete(dep);
-+                chunk.requiredChunks.add(commonChunk);
-+            }
-+        }
-     }
+-    }
 -    return undefined;
-+    return commonChunk;
++        target.deps.push(...smallest.deps);
++        target.bytes += smallest.bytes;
++        groups.splice(groups.indexOf(smallest), 1);
++    }
++    return groups.map((group) => {
++        const sharedChunk = new Chunk('/__common.js', group.deps, graph, options, true, true);
++        const deps = new Set(group.deps);
++        for (const index of group.consumers) {
++            const consumer = asyncChunks[index];
++            for (const dep of consumer.deps) {
++                if (deps.has(dep)) consumer.deps.delete(dep);
++            }
++            consumer.requiredChunks.add(sharedChunk);
++        }
++        return sharedChunk;
++    });
  }
- function deduplicateAgainstKnownChunks(chunks, entryChunk, commonChunk) {
-     // TODO: Optimize this pass more.
-     // Remove all dependencies from async chunks that are already in the common chunk.
-@@ -567,5 +604,5 @@
-         jsAssets.push(...(await chunk.serializeToAssetsAsync(serializerConfig, chunksArray, options)));
+-function deduplicateAgainstKnownChunks(chunks, entryChunk, commonChunk) {
+-    // TODO: Optimize this pass more.
+-    // Remove all dependencies from async chunks that are already in the common chunk.
++function deduplicateAgainstKnownChunks(chunks, entryChunk, sharedChunks) {
++    // Remove all dependencies from async chunks that are already in the entry or a shared chunk.
++    const shared = new Set(sharedChunks);
++    const sharedDeps = new Set(sharedChunks.flatMap((chunk) => [...chunk.deps]));
+     for (const chunk of [...chunks.values()]) {
+-        if (!chunk.isEntry && chunk !== commonChunk) {
++        if (!chunk.isEntry && !shared.has(chunk)) {
+             for (const dep of chunk.deps) {
+-                if (entryChunk.deps.has(dep) || commonChunk?.deps.has(dep)) {
++                if (entryChunk.deps.has(dep) || sharedDeps.has(dep)) {
+                     chunk.deps.delete(dep);
+                 }
+             }
+@@ -568,4 +684,4 @@ async function serializeChunksAsync(chunks, serializerConfig, options) {
      }));
      return jsAssets;
  }
@@ -283,7 +402,7 @@ index b7cc4ad0f0..0f447894e4 100644
 \ No newline at end of file
 +//# sourceMappingURL=serializeChunks.js.map
 diff --git a/build/serializer/serializerAssets.d.ts b/build/serializer/serializerAssets.d.ts
-index cabbe1f473..9270acde9e 100644
+index cabbe1f..9270acd 100644
 --- a/build/serializer/serializerAssets.d.ts
 +++ b/build/serializer/serializerAssets.d.ts
 @@ -7,7 +7,7 @@ export type SerialAsset = {
@@ -295,37 +414,11 @@ index cabbe1f473..9270acde9e 100644
          reactServerReferences?: string[];
          reactClientReferences?: string[];
          expoDomComponentReferences?: string[];
-diff --git a/build/transform-worker/getAssets.js b/build/transform-worker/getAssets.js
-index d7433e4626..1e1e72c74d 100644
---- a/build/transform-worker/getAssets.js
-+++ b/build/transform-worker/getAssets.js
-@@ -66,7 +66,7 @@ async function ensureOtaAssetHashesAsync(asset) {
-     if (assetPathQueryParameter && assetPathQueryParameter[2]) {
-         const assetPath = assetPathQueryParameter[2];
-         // @ts-expect-error: marked as read-only
--        asset.httpServerLocation = asset.httpServerLocation.replace(assetPath, encodeURIComponent(assetPath));
-+        asset.httpServerLocation = asset.httpServerLocation.replace(assetPath, encodeURI(assetPath));
-     }
-     return asset;
- }
-diff --git a/build/serializer/serializeChunks.d.ts b/build/serializer/serializeChunks.d.ts
-index 5120d94952..0e0e9b6ce1 100644
---- a/build/serializer/serializeChunks.d.ts
-+++ b/build/serializer/serializeChunks.d.ts
-@@ -30,8 +30,9 @@
-     isEntry: boolean;
-     deps: Set<Module>;
-     preModules: Set<Module>;
-     requiredChunks: Set<Chunk>;
-+    private asyncCommonChunkFilename;
-     constructor(name: string, entries: Module<MixedOutput>[], graph: ReadOnlyGraph<MixedOutput>, options: ExpoSerializerOptions, isAsync?: boolean, isVendor?: boolean, isEntry?: boolean);
-     private getPlatform;
-     private getFilename;
-     private getStableChunkSource;
 diff --git a/build/serializer/withExpoSerializers.js b/build/serializer/withExpoSerializers.js
+index 609b537..d50ad16 100644
 --- a/build/serializer/withExpoSerializers.js
 +++ b/build/serializer/withExpoSerializers.js
-@@ -156,6 +156,12 @@
+@@ -156,6 +156,12 @@ function createDefaultExportCustomSerializer(config, configOptions = {}) {
                      map: getEnsuredMaps(),
                  };
              }
@@ -338,15 +431,16 @@ diff --git a/build/serializer/withExpoSerializers.js b/build/serializer/withExpo
          }
          if (isPossiblyDev) {
              if (bundleMap == null) {
-diff --git a/build/babel-transformer.js b/build/babel-transformer.js
---- a/build/babel-transformer.js
-+++ b/build/babel-transformer.js
-@@ -142,7 +142,7 @@
+diff --git a/build/transform-worker/getAssets.js b/build/transform-worker/getAssets.js
+index d7433e4..1e1e72c 100644
+--- a/build/transform-worker/getAssets.js
++++ b/build/transform-worker/getAssets.js
+@@ -66,7 +66,7 @@ async function ensureOtaAssetHashesAsync(asset) {
+     if (assetPathQueryParameter && assetPathQueryParameter[2]) {
+         const assetPath = assetPathQueryParameter[2];
+         // @ts-expect-error: marked as read-only
+-        asset.httpServerLocation = asset.httpServerLocation.replace(assetPath, encodeURIComponent(assetPath));
++        asset.httpServerLocation = asset.httpServerLocation.replace(assetPath, encodeURI(assetPath));
      }
-     finally {
-         // Restore the old process.env.BABEL_ENV
--        if (OLD_BABEL_ENV != null) {
-+        if (OLD_BABEL_ENV == null) {
-             // We have to treat this as a special case because writing undefined to
-             // an environment variable coerces it to the string 'undefined'. To
-             // unset it, we must delete it.
+     return asset;
+ }

@@ -181,18 +181,49 @@ test('genuinely synchronous shared modules remain eager and ordinary lazy mappin
   assert.equal((await runtime.context.entry.openA()).value, 42);
 });
 
-test('production SPA HTML preloads the common script without eagerly executing it', async () => {
+/** Code above any shared-chunk size floor, so each consumer-set group is its own chunk. */
+const paddedBody = (tag) => `exports.value = 1; exports.pad = ${JSON.stringify(tag.repeat(Math.ceil(4_000_000 / tag.length)))};`;
+const sharedSplitFixture = () => [
+  makeModule('index', [['_layout', 'async'], ['a', 'async'], ['b', 'async'], ['c', 'async']],
+    'exports.openLayout = () => global.asyncRequire(dependencies[0], dependencies.paths);'
+    + ' exports.openA = () => global.asyncRequire(dependencies[1], dependencies.paths);'
+    + ' exports.openB = () => global.asyncRequire(dependencies[2], dependencies.paths);'
+    + ' exports.openC = () => global.asyncRequire(dependencies[3], dependencies.paths);'),
+  makeModule('_layout', [['chrome']], 'exports.value = require(dependencies[0]).value;'),
+  makeModule('a', [['chrome'], ['ab']], 'exports.value = require(dependencies[0]).value + require(dependencies[1]).value;'),
+  makeModule('b', [['ab'], ['bc']], 'exports.value = require(dependencies[0]).value + require(dependencies[1]).value;'),
+  makeModule('c', [['bc']], 'exports.value = require(dependencies[0]).value;'),
+  makeModule('chrome', [], paddedBody('chrome')),
+  makeModule('ab', [], paddedBody('ab')),
+  makeModule('bc', [], paddedBody('bc')),
+];
+const chunkOf = (scripts, name) => scripts.find(asset => asset.metadata.modulePaths.includes(`/serializer-fixture/${name}.js`));
+
+test('an async chunk downloads only the shared code its own modules use, each shared module in one chunk', async () => {
+  const scripts = await serialize(sharedSplitFixture());
+  const definitions = scripts.flatMap(asset => asset.metadata.modulePaths);
+  assert.equal(new Set(definitions).size, definitions.length, 'no module is emitted twice');
+  const runtime = makeRuntime(scripts);
+  assert.equal((await runtime.context.entry.openA()).value, 2);
+  assert.equal(runtime.loads.some(url => url.endsWith(chunkOf(scripts, 'bc').filename)), false,
+    'a route never downloads code only other routes share');
+  assert.equal((await runtime.context.entry.openB()).value, 2);
+  assert.equal(runtime.loads.filter(url => url.endsWith(chunkOf(scripts, 'ab').filename)).length, 1,
+    'shared code a route already loaded is not downloaded again');
+});
+
+test('production SPA HTML preloads the shared code route layouts require without eagerly executing it', async () => {
   const { serializeHtmlWithAssets } = require('@expo/cli/build/src/start/server/metro/serializeHtml');
-  const resources = await serialize(makeFixture({ worker: true }));
-  const common = resources.find(asset => asset.filename.includes('__common-'));
-  const worker = resources.find(asset => asset.metadata.modulePaths.includes('/serializer-fixture/worker.js'));
-  assert.ok(common && worker);
+  const resources = await serialize(sharedSplitFixture());
+  const chrome = chunkOf(resources, 'chrome');
+  const routeOnly = chunkOf(resources, 'bc');
+  assert.ok(chrome && routeOnly && chrome !== routeOnly);
   const params = { resources, template: '<html><head></head><body></body></html>', baseUrl: '/app' };
   const html = serializeHtmlWithAssets({ ...params, isExporting: true });
-  const commonUrl = `/app/${common.filename}`;
+  const chromeUrl = `/app/${chrome.filename}`;
   assert.match(html.slice(0, html.indexOf('</head>')), /<link rel="preload" [^>]+as="script"/);
-  assert.ok(html.includes(`href="${commonUrl}"`));
-  assert.ok(!html.includes(`<script src="${commonUrl}"`));
-  assert.ok(!html.includes(`href="/app/${worker.filename}"`));
-  assert.ok(!serializeHtmlWithAssets({ ...params, isExporting: false, devBundleUrl: '/index.bundle' }).includes(commonUrl));
+  assert.ok(html.includes(`href="${chromeUrl}"`));
+  assert.ok(!html.includes(`<script src="${chromeUrl}"`));
+  assert.ok(!html.includes(`href="/app/${routeOnly.filename}"`), 'shared code only some routes use is not preloaded');
+  assert.ok(!serializeHtmlWithAssets({ ...params, isExporting: false, devBundleUrl: '/index.bundle' }).includes(chromeUrl));
 });

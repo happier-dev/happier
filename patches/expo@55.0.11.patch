@@ -1,5 +1,5 @@
 diff --git a/build/async-require/buildAsyncRequire.d.ts b/build/async-require/buildAsyncRequire.d.ts
-index 4a49b5b84e..45d18c5928 100644
+index 4a49b5b..45d18c5 100644
 --- a/build/async-require/buildAsyncRequire.d.ts
 +++ b/build/async-require/buildAsyncRequire.d.ts
 @@ -8,8 +8,8 @@
@@ -15,10 +15,10 @@ index 4a49b5b84e..45d18c5928 100644
 \ No newline at end of file
 +//# sourceMappingURL=buildAsyncRequire.d.ts.map
 diff --git a/src/async-require/buildAsyncRequire.ts b/src/async-require/buildAsyncRequire.ts
-index 5b5ed3170b..68085aaa41 100644
+index 5b5ed31..2729782 100644
 --- a/src/async-require/buildAsyncRequire.ts
 +++ b/src/async-require/buildAsyncRequire.ts
-@@ -11,13 +11,21 @@ import { loadBundleAsync } from './loadBundle';
+@@ -11,13 +11,22 @@ import { loadBundleAsync } from './loadBundle';
   * Must satisfy the requirements of the Metro bundler.
   * https://github.com/react-native-community/discussions-and-proposals/blob/main/proposals/0605-lazy-bundling.md#__loadbundleasync-in-metro
   */
@@ -31,12 +31,13 @@ index 5b5ed3170b..68085aaa41 100644
  
 -  return async function universal_loadBundleAsync(path: string): Promise<void> {
 +  return async function universal_loadBundleAsync(path: string | string[]): Promise<void> {
-+    // Exported async chunks can depend on a shared async vendor chunk. Reuse
-+    // the same URL cache and failure recovery for each prerequisite in order.
++    // Exported async chunks can depend on shared async chunks (`[...prerequisites, chunk]`). The shared
++    // chunks only define modules, so they load together through the same URL cache and failure recovery;
++    // the chunk itself is fetched only once every prerequisite has arrived.
 +    if (Array.isArray(path)) {
-+      for (const dependencyPath of path) {
-+        await universal_loadBundleAsync(dependencyPath);
-+      }
++      const prerequisites = path.slice(0, -1);
++      await Promise.all(prerequisites.map((dependencyPath) => universal_loadBundleAsync(dependencyPath)));
++      if (path.length) await universal_loadBundleAsync(path[path.length - 1]);
 +      return;
 +    }
      if (cache.has(path)) {
