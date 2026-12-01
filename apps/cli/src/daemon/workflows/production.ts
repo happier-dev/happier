@@ -2406,9 +2406,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       return { state: 'failed', reason: 'content_unavailable' };
     }
     const encryption = resolved.encryption;
-    // Startup passes the census the claimed snapshot already carries, as the
-    // Account owner does; the commit rechecks live access, the owner key and
-    // recipient bindings. Later conversation materialization reads it afresh.
+    // Recipients are prepared once per Run claim from the claimed snapshot's
+    // census (before initialize or before resuming into running); the commit
+    // rechecks live access, the owner key, and recipient bindings. Resume or
+    // reclaim begins a new claim and reads a fresh census automatically.
     const prepareRecipients = async (signal?: AbortSignal, census?: WorkflowRunRecipientCensusResponseV1) => await runWorkflowRecipientKeyPreparationV1({
       runId: claim.runId, runCrypto: encryption.runCrypto, openedDataEncryptionKey: initial.keyCensus.callerDataEncryptionKey,
       randomBytes: getRandomBytes,
@@ -2873,7 +2874,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(params.execution.originSessionInput ? { originSessionInput: params.execution.originSessionInput } : {}),
           prepareConversation: async (executionParams) => await conversations.prepare(executionParams),
           materializeConversation: async (prepared, executionParams) => {
-            if (initial.keyCensus.visibleTeamId !== null) await prepareRecipients(claim.signal);
             const conversation = await conversations.materialize(prepared, executionParams);
             return {
               sessionId: conversation.sessionId,

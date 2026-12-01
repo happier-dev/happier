@@ -3,14 +3,31 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import {
+  createActionExecutor,
+  FeaturesResponseSchema,
+  materializeWorkflowAcceptedSnapshotV1,
+  NO_TEAM_CAPABILITIES_V1,
+  resolveTeamAdmissionProjectionV1,
+  sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1,
+  TeamSummaryV1Schema,
+  WorkflowDefinitionV1Schema,
+} from '@happier-dev/protocol';
+import { createProductionWorkflowRunCoordinator } from './production';
+import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import * as persistence from '@/persistence';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import * as cliActionExecutorHarness from '@/session/actions/createCliActionExecutorHarness';
+import * as cliActionDeps from '@/session/actions/createCliActionDeps';
+import * as accountSettingsBootstrap from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import * as serverFeaturesClient from '@/features/serverFeaturesClient';
+import * as invocationRecoveryObserver from './invocationRecoveryObserver';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -50,6 +67,8 @@ function installHomeAndMachineBoundaries(credentials: persistence.StoredCredenti
 }> = {}) {
   let spawnCounter = 0;
   let authenticatedFeaturesHttpCalls = 0;
+  let teamsGetHttpCalls = 0;
+  let leadSessionGetHttpCalls = 0;
   const spawnedRequests: Array<{ sessionId: string; spawnNonce?: string; sessionCreationTag?: string }> = [];
   const metadataBySessionId = new Map<string, ReturnType<typeof buildCommittedLaunchMetadata>>();
 
@@ -74,6 +93,16 @@ function installHomeAndMachineBoundaries(credentials: persistence.StoredCredenti
 
   vi.spyOn(axios, 'get').mockImplementation(async input => {
     const path = new URL(String(input)).pathname;
+    if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(input), []) };
+    if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+      return {
+        status: 200,
+        data: {
+          status: 'listed',
+          rows: [{ key: 'role-overrides', revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }],
+        },
+      };
+    }
     if (path === '/v2/account/settings') return { status: 200, data: { version: 9, content: { t: 'plain', v: {} } } };
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
@@ -91,6 +120,25 @@ function installHomeAndMachineBoundaries(credentials: persistence.StoredCredenti
     const sessionMatch = /^\/v2\/sessions\/([^/]+)$/.exec(path);
     if (sessionMatch) {
       const sessionId = sessionMatch[1]!;
+      if (sessionId.startsWith('lead-session-')) {
+        leadSessionGetHttpCalls++;
+        return {
+          status: 200,
+          data: {
+            session: createSessionRecordFixture({
+              id: sessionId,
+              encryptionMode: 'plain',
+              workDepth: 0,
+              metadata: JSON.stringify({
+                path: process.cwd(),
+                host: 'fixture',
+                machineId: 'machine-1',
+                flavor: 'claude',
+              }),
+            }),
+          },
+        };
+      }
       const birthMetadata = metadataBySessionId.get(sessionId);
       return {
         status: 200,
@@ -113,9 +161,42 @@ function installHomeAndMachineBoundaries(credentials: persistence.StoredCredenti
     throw new Error(`Unexpected Home mutation: ${String(input)}`);
   });
 
-  vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
-    if (new URL(String(url)).pathname === '/v1/home/governance/get') {
+  vi.spyOn(axios, 'request').mockImplementation(async ({ url, data }) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname === '/v1/home/governance/get') {
       return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
+    }
+    if (pathname === '/v1/teams/get') {
+      teamsGetHttpCalls++;
+      const teamId = typeof data === 'object' && data !== null && 'teamId' in data && typeof (data as { teamId?: unknown }).teamId === 'string'
+        ? (data as { teamId: string }).teamId
+        : 'team-1';
+      return {
+        status: 200,
+        data: TeamSummaryV1Schema.parse({
+          id: teamId,
+          name: `Team ${teamId}`,
+          description: null,
+          logo: null,
+          archivedAt: null,
+          recovery: null,
+          policy: {
+            v: 1,
+            sessionCreationPolicy: 'private_default',
+            externalSharingPolicy: 'allowed',
+            defaultSessionHistoryAccess: 'from_membership',
+            admissionMode: 'invite_only',
+            authenticationPolicy: null,
+            managedDefaults: null,
+            homeDefaults: null,
+          },
+          managedDefaultsGroupIds: [],
+          viewerRole: 'owner',
+          capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
+          admission: resolveTeamAdmissionProjectionV1(),
+          counts: null,
+        }),
+      };
     }
     throw new Error(`Unexpected Home Action: ${String(url)}`);
   });
@@ -199,6 +280,8 @@ function installHomeAndMachineBoundaries(credentials: persistence.StoredCredenti
 
   return {
     getAuthenticatedFeaturesHttpCalls: () => authenticatedFeaturesHttpCalls,
+    getTeamsGetHttpCalls: () => teamsGetHttpCalls,
+    getLeadSessionGetHttpCalls: () => leadSessionGetHttpCalls,
     spawnedRequests,
   };
 }
@@ -508,5 +591,309 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     expect(new Set(boundary.spawnedRequests.map(r => r.spawnNonce)).size).toBe(3);
     expect(new Set(boundary.spawnedRequests.map(r => r.sessionCreationTag)).size).toBe(3);
     expect(harnessSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses Account settings bootstrap, createCliActionDeps, lead session read, and teams.get across fresh Session steps in one Run claim and isolates distinct requesters/claims (WR P1-1)', async () => {
+    const credentialsA: persistence.StoredCredentials = {
+      token: makeToken('workflow-account-wr-p1-a'),
+      encryption: null,
+      credentialProvenance: 'stored_session',
+    };
+    const credentialsB: persistence.StoredCredentials = {
+      token: makeToken('workflow-account-wr-p1-b'),
+      encryption: null,
+      credentialProvenance: 'stored_session',
+    };
+    const boundary = installHomeAndMachineBoundaries(credentialsA);
+    const settingsBootstrapSpy = vi.spyOn(accountSettingsBootstrap, 'bootstrapAccountSettingsContext');
+    const createCliActionDepsSpy = vi.spyOn(cliActionDeps, 'createCliActionDeps');
+    const resolveLeadSpy = vi.spyOn(invocationRecoveryObserver, 'resolveWorkflowAuthorizedSession');
+
+    const claim1 = new AbortController();
+    const runStartupScope1 = createWorkflowRunSessionStartupScope({ signal: claim1.signal });
+    const createClaim1 = createAdmittedFreshWorkflowSessionConversation({
+      credentials: credentialsA,
+      serverId: 'server-1',
+      machineId: 'machine-1',
+      workDepth: 0,
+      originRunId: 'workflow-run-wr-p1-1',
+      originSessionId: 'lead-session-1',
+      visibleTeamId: 'team-1',
+      runStartupScope: runStartupScope1,
+      machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }),
+    });
+    settingsBootstrapSpy.mockClear();
+    createCliActionDepsSpy.mockClear();
+    resolveLeadSpy.mockClear();
+
+    const step1 = await runWithServerHttpBaseUrl('https://workflow-home.example', () => createClaim1({
+      selection: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      },
+      workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      creationKey: 'workflow:wr-p1:claim1:step-1',
+      signal: claim1.signal,
+    }));
+    const [step2, step3] = await runWithServerHttpBaseUrl('https://workflow-home.example', () => Promise.all([
+      createClaim1({
+        selection: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        },
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+        creationKey: 'workflow:wr-p1:claim1:step-2',
+        signal: claim1.signal,
+      }),
+      createClaim1({
+        selection: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        },
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+        creationKey: 'workflow:wr-p1:claim1:step-3',
+        signal: claim1.signal,
+      }),
+    ]));
+
+    expect(new Set([step1.sessionId, step2.sessionId, step3.sessionId]).size).toBe(3);
+    // Across 3 fresh Session steps in one Run claim:
+    // - teams.get executes once (not 3x)
+    // - invocation Account settings bootstrap executes once (not 3x)
+    // - lead session resolution executes once (not 3x)
+    // - role createCliActionDeps executes once (not 3x)
+    const invocationBootstrapsClaim1 = settingsBootstrapSpy.mock.calls.filter(
+      call => (call[0] as { publication?: string } | undefined)?.publication === 'invocation',
+    ).length;
+    const isRoleDepsCall = (call: readonly unknown[]) => {
+      const arg = call[0] as Record<string, unknown> | undefined;
+      return Boolean(arg && Object.prototype.hasOwnProperty.call(arg, 'workflowStepRoleDefaultEngine'));
+    };
+    const roleDepsBuildsClaim1 = createCliActionDepsSpy.mock.calls.filter(isRoleDepsCall).length;
+    expect({
+      teamsGetHttpCalls: boundary.getTeamsGetHttpCalls(),
+      invocationBootstraps: invocationBootstrapsClaim1,
+      resolveLeadCalls: resolveLeadSpy.mock.calls.length,
+      roleDepsBuilds: roleDepsBuildsClaim1,
+    }).toEqual({
+      teamsGetHttpCalls: 1,
+      invocationBootstraps: 1,
+      resolveLeadCalls: 1,
+      roleDepsBuilds: 1,
+    });
+
+    // Distinct requester credentials on the same scope must NEVER reuse Account A's cached entries.
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentialsB);
+    const createAccountB = createAdmittedFreshWorkflowSessionConversation({
+      credentials: credentialsB,
+      serverId: 'server-1',
+      machineId: 'machine-1',
+      workDepth: 0,
+      originRunId: 'workflow-run-wr-p1-1',
+      originSessionId: 'lead-session-1',
+      visibleTeamId: 'team-1',
+      runStartupScope: runStartupScope1,
+      machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }),
+    });
+    await runWithServerHttpBaseUrl('https://workflow-home.example', () => createAccountB({
+      selection: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      },
+      workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      creationKey: 'workflow:wr-p1:accountB:step-1',
+      signal: claim1.signal,
+    }));
+
+    expect(boundary.getTeamsGetHttpCalls()).toBe(2);
+    expect(resolveLeadSpy.mock.calls.length).toBe(2);
+    expect(settingsBootstrapSpy.mock.calls.filter(
+      call => (call[0] as { publication?: string } | undefined)?.publication === 'invocation',
+    ).length).toBe(2);
+    expect(createCliActionDepsSpy.mock.calls.filter(isRoleDepsCall).length).toBe(2);
+
+    // Aborting claim1 clears the scope immediately; a new Run claim must execute fresh reads.
+    claim1.abort();
+    expect(runStartupScope1.disposed).toBe(true);
+
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentialsA);
+    const claim2 = new AbortController();
+    const runStartupScope2 = createWorkflowRunSessionStartupScope({ signal: claim2.signal });
+    const createClaim2 = createAdmittedFreshWorkflowSessionConversation({
+      credentials: credentialsA,
+      serverId: 'server-1',
+      machineId: 'machine-1',
+      workDepth: 0,
+      originRunId: 'workflow-run-wr-p1-2',
+      originSessionId: 'lead-session-1',
+      visibleTeamId: 'team-1',
+      runStartupScope: runStartupScope2,
+      machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }),
+    });
+    await runWithServerHttpBaseUrl('https://workflow-home.example', () => createClaim2({
+      selection: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      },
+      workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      creationKey: 'workflow:wr-p1:claim2:step-1',
+      signal: claim2.signal,
+    }));
+    runStartupScope2.dispose();
+
+    expect(boundary.getTeamsGetHttpCalls()).toBe(3);
+    expect(resolveLeadSpy.mock.calls.length).toBe(3);
+    expect(settingsBootstrapSpy.mock.calls.filter(
+      call => (call[0] as { publication?: string } | undefined)?.publication === 'invocation',
+    ).length).toBe(3);
+    expect(createCliActionDepsSpy.mock.calls.filter(isRoleDepsCall).length).toBe(3);
+  });
+
+  it('skips redundant per-step run-key.census during materializeConversation on a Team-visible multi-step fresh Session run and reuses teams.get once per claim (WR P1-1)', async () => {
+    const accountId = 'workflow-account-wr-p1-census';
+    const machineId = 'machine-1';
+    const runId = '00000000-0000-4000-8000-000000009111';
+    const token = makeToken(accountId);
+    const encryptionWitness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        conversation: { kind: 'fresh' },
+      },
+      blocks: [
+        { kind: 'step', id: 'step-1', document: { text: 'First step', references: [], attachments: [] } },
+        { kind: 'step', id: 'step-2', document: { text: 'Second step', references: [], attachments: [] } },
+      ],
+    });
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({
+      definition,
+      context: {
+        source: { kind: 'inline' },
+        inputs: {},
+        machineId,
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: process.cwd(), checkoutRootPath: process.cwd() } },
+        origin: { kind: 'direct' },
+        authorization: { principal: { kind: 'host' } },
+      },
+      admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!materialized.ok) throw new Error(materialized.error.code);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      acceptedSnapshot: materialized.snapshot,
+    }));
+    const storage = createWorkflowRunStorageTestkit({
+      runId,
+      accountId,
+      machineId,
+      origin: { kind: 'direct' },
+      acceptedEnvelope,
+      state: 'claimed',
+    });
+    let censusCalls = 0;
+    const wrappedStorage = {
+      observeChanges: () => () => undefined,
+      execute: async (operation: Record<string, unknown>, options?: { signal?: AbortSignal }) => {
+        const opName = String(operation.operation ?? '');
+        if (opName === 'run-key.census') censusCalls += 1;
+        const result = await storage.execute(operation, options);
+        if (opName === 'get' && result && typeof result === 'object' && 'keyCensus' in result) {
+          const rec = result as { keyCensus: Record<string, unknown>; run: Record<string, unknown> };
+          return {
+            ...rec,
+            run: { ...rec.run, visibleTeamId: 'team-visible-1' },
+            keyCensus: { ...rec.keyCensus, visibleTeamId: 'team-visible-1' },
+          };
+        }
+        return result;
+      },
+    };
+    let createdSessions = 0;
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token,
+      accountId,
+      machineId,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: encryptionWitness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      storage: wrappedStorage,
+      onCommittedTransition: vi.fn(),
+      workspaceScm: {
+        inspectLocation: async () => null,
+        verifyRecordedWorkspace: async () => 'available',
+      },
+      execution: {
+        credentials: { token, encryption: null },
+        serverId: 'server-1',
+        machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'local-1' }),
+        resolveExistingSessionConversation: async () => null,
+        sessionStartup: async () => ({ sessionId: `fresh-session-${++createdSessions}` }),
+        action: {
+          executor: createActionExecutor({}),
+          buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+          observeRun: async () => ({ kind: 'failed', code: 'unsupported' }),
+        },
+        sessionInput: {
+          enqueue: async ({ localInputId }) => ({ status: 'accepted', localId: localInputId ?? `local-${createdSessions}` }),
+          observe: async ({ sessionId, localId, onInputMaterialized }) => {
+            await onInputMaterialized?.(Date.now());
+            return { ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } };
+          },
+        },
+        detachedRun: {
+          actionExecutor: createActionExecutor({}),
+          buildActionContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+          observeRun: async () => ({ kind: 'failed', code: 'unsupported' }),
+        },
+      },
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      const sessionMatch = /^\/v2\/sessions\/([^/]+)$/.exec(path);
+      if (sessionMatch) {
+        return {
+          status: 200,
+          data: {
+            session: createSessionRecordFixture({
+              id: sessionMatch[1]!,
+              encryptionMode: 'plain',
+              metadata: JSON.stringify({
+                path: process.cwd(),
+                host: 'fixture',
+                machineId,
+                flavor: 'claude',
+              }),
+            }),
+          },
+        };
+      }
+      return { status: 404, data: { error: 'unsupported' } };
+    });
+    const requestSpy = vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+      if (new URL(String(url)).pathname === '/v1/teams/get') {
+        return {
+          status: 200,
+          data: TeamSummaryV1Schema.parse({
+            id: 'team-visible-1', name: 'Visible Team', description: null, logo: null, archivedAt: null, recovery: null,
+            policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
+              defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only',
+              authenticationPolicy: null, managedDefaults: null, homeDefaults: null },
+            managedDefaultsGroupIds: [], viewerRole: 'owner',
+            capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
+            admission: resolveTeamAdmissionProjectionV1(), counts: null,
+          }),
+        };
+      }
+      throw new Error(`Unexpected Home request: ${String(url)}`);
+    });
+    const outcome = await runWithServerHttpBaseUrl('https://workflow-home.example', () => coordinate({
+      runId,
+      attempt: 0,
+      expectedRevision: 0,
+      accountCurrentness: encryptionWitness,
+    }));
+    expect(outcome).toEqual({ state: 'succeeded' });
+    expect(createdSessions).toBe(2);
+    expect(censusCalls).toBe(0);
+    expect(requestSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -13,10 +13,23 @@ export { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions
 import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError, readWorkflowSessionStartupRefusal, rethrowWorkflowSessionStartupFailure } from './workflowSessionStartupFailure';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
-import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { TeamSummaryV1Schema, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
+import { buildBackendTargetKeyV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleEngineV1';
+import type { PermissionMode } from '@/api/types';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
+import { canReadPrivateSessionDefaults } from '@/session/creation/cliManagedSessionDefaultsContext';
+import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { enrichCliActionApprovalContext } from '@/session/actions/enrichCliActionApprovalContext';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
@@ -24,7 +37,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creati
 import type { MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { CurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
-import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 type WorkflowSessionStartupInvocationBinding = Readonly<{
   operationId: string;
@@ -33,6 +46,7 @@ type WorkflowSessionStartupInvocationBinding = Readonly<{
   readMachineMetadataSnapshot: NonNullable<CliActionDepsParams['sessionSpawnDirectTargetTransport']>['readMachineMetadataSnapshot'];
   spawnedSession: DirectSpawnedSessionTransport;
   featuresSnapshot?: CliServerFeaturesSnapshot;
+  savedSecretOperationContext?: SavedSecretOperationContextV1;
 }>;
 
 type CachedFeaturesEntry = Readonly<{
@@ -57,11 +71,53 @@ type CachedHarnessEntry = Readonly<{
   executor: ReturnType<typeof createCliActionExecutorHarness>['executor'];
 }>;
 
+type CachedTeamSummaryEntry = Readonly<{
+  serverHttpBaseUrl: string;
+  serverId: string;
+  credentials: StoredCredentials;
+  teamId: string;
+  promise: Promise<TeamSummaryV1>;
+}>;
+
+type CachedAccountSettingsEntry = Readonly<{
+  serverHttpBaseUrl: string;
+  credentials: StoredCredentials;
+  promise: Promise<Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>>;
+}>;
+
+type AuthorizedLeadSession = NonNullable<Awaited<ReturnType<typeof resolveWorkflowAuthorizedSession>>>;
+
+type CachedAuthorizedLeadSessionEntry = Readonly<{
+  serverHttpBaseUrl: string;
+  credentials: StoredCredentials;
+  sessionId: string;
+  promise: Promise<AuthorizedLeadSession>;
+}>;
+
+type WorkflowRoleResolverInvocationBinding = Readonly<{
+  signal?: AbortSignal;
+  workflowStepRoleDefaultEngine: RoleEngineV1;
+}>;
+
+type CachedRoleResolverEntry = Readonly<{
+  serverHttpBaseUrl: string;
+  serverId: string;
+  credentials: StoredCredentials;
+  sessionId: string;
+  lead: AuthorizedLeadSession;
+  invocationStorage: AsyncLocalStorage<WorkflowRoleResolverInvocationBinding>;
+  resolveAgentStartContext: NonNullable<ReturnType<typeof createCliActionDeps>['resolveAgentStartContext']>;
+}>;
+
 type WorkflowRunSessionStartupScopeState = {
   disposed: boolean;
   readonly signal?: AbortSignal;
   readonly features: CachedFeaturesEntry[];
   readonly harnesses: CachedHarnessEntry[];
+  readonly teamSummaries: CachedTeamSummaryEntry[];
+  readonly accountSettings: CachedAccountSettingsEntry[];
+  readonly leadSessions: CachedAuthorizedLeadSessionEntry[];
+  readonly roleResolvers: CachedRoleResolverEntry[];
 };
 
 /** Run-claim-scoped startup reuse boundary; cleared immediately on claim abort or dispose, never TTL-cached. */
@@ -80,11 +136,19 @@ export function createWorkflowRunSessionStartupScope(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
     features: [],
     harnesses: [],
+    teamSummaries: [],
+    accountSettings: [],
+    leadSessions: [],
+    roleResolvers: [],
   };
   const clearAndDispose = () => {
     state.disposed = true;
     state.features.length = 0;
     state.harnesses.length = 0;
+    state.teamSummaries.length = 0;
+    state.accountSettings.length = 0;
+    state.leadSessions.length = 0;
+    state.roleResolvers.length = 0;
     params.signal?.removeEventListener('abort', clearAndDispose);
   };
   if (params.signal && !state.disposed) {
@@ -113,6 +177,275 @@ function readActiveStartupScopeState(
   return state;
 }
 
+/** Run-claim-scoped `teams.get` reuse for fresh Workflow Session steps; never caches failures or archived teams. */
+export async function resolveScopedWorkflowTeamSummary(params: Readonly<{
+  credentials: StoredCredentials;
+  serverId: string;
+  teamId: string;
+  runStartupScope?: WorkflowRunSessionStartupScope;
+  signal?: AbortSignal;
+}>): Promise<TeamSummaryV1> {
+  params.signal?.throwIfAborted();
+  const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+  const scopeState = readActiveStartupScopeState(params.runStartupScope);
+  const existing = scopeState?.teamSummaries.find(entry =>
+    entry.serverHttpBaseUrl === serverHttpBaseUrl
+    && entry.serverId === params.serverId
+    && entry.teamId === params.teamId
+    && sameStoredCredentials(entry.credentials, params.credentials));
+  if (existing) {
+    const team = await existing.promise;
+    params.signal?.throwIfAborted();
+    return team;
+  }
+  const fetchSignal = scopeState?.signal ?? params.signal;
+  const promise = (async () => {
+    const parsed = TeamSummaryV1Schema.safeParse(await createAccountServerActionDeps({
+      token: params.credentials.token,
+      serverId: params.serverId,
+      serverHttpBaseUrl,
+    }).homeDomainAction!({
+      actionId: 'teams.get',
+      input: { v: 1, teamId: params.teamId },
+      context: {},
+      ...(fetchSignal ? { signal: fetchSignal } : {}),
+    }));
+    if (!parsed.success || parsed.data.id !== params.teamId || parsed.data.archivedAt !== null) {
+      throw new WorkflowSessionCompositionError('target_unavailable');
+    }
+    return parsed.data;
+  })();
+  if (scopeState && !scopeState.disposed && !scopeState.signal?.aborted) {
+    const entry: CachedTeamSummaryEntry = {
+      serverHttpBaseUrl,
+      serverId: params.serverId,
+      credentials: params.credentials,
+      teamId: params.teamId,
+      promise,
+    };
+    scopeState.teamSummaries.push(entry);
+    void promise.catch(() => {
+      const idx = scopeState.teamSummaries.indexOf(entry);
+      if (idx >= 0) scopeState.teamSummaries.splice(idx, 1);
+    });
+  }
+  const team = await promise;
+  params.signal?.throwIfAborted();
+  return team;
+}
+
+function buildWorkflowRoleResolver(params: Readonly<{
+  credentials: StoredCredentials;
+  serverId: string;
+  serverHttpBaseUrl: string;
+  originSessionId: string;
+  lead: AuthorizedLeadSession;
+  settingsContext: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>;
+  scopeSignal?: AbortSignal;
+}>): Pick<CachedRoleResolverEntry, 'lead' | 'invocationStorage' | 'resolveAgentStartContext'> {
+  const invocationStorage = new AsyncLocalStorage<WorkflowRoleResolverInvocationBinding>();
+  const roleOperationContext = createInvocationSavedSecretOperationContextV1({
+    credentials: params.credentials,
+    snapshot: params.settingsContext,
+    serverHttpBaseUrl: params.serverHttpBaseUrl,
+    isCurrent: async () => !(invocationStorage.getStore()?.signal?.aborted ?? params.scopeSignal?.aborted ?? false),
+  });
+  const leadTarget = resolveAgentExecutionTargetFromSessionMetadata(params.lead.metadata);
+  const leadAgent = leadTarget ? resolveSessionCreationAgentTarget(leadTarget) : null;
+  // Pass params directly with a getter for workflowStepRoleDefaultEngine so concurrent/sequential
+  // fresh Session steps in the same Run claim share one createCliActionDeps graph while preserving
+  // each step's exact agent/model default engine via AsyncLocalStorage.
+  const actionDepsParams: CliActionDepsParams = {
+    token: params.credentials.token,
+    credentials: params.credentials,
+    sessionId: params.originSessionId,
+    serverId: params.serverId,
+    serverHttpBaseUrl: params.serverHttpBaseUrl,
+    savedSecretOperationContext: roleOperationContext,
+    actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
+      const snapshot = roleOperationContext.readSnapshot();
+      if (!snapshot) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+      return snapshot;
+    }, roleOperationContext),
+    rawSession: params.lead.target.rawSession,
+    ...(params.lead.target.mode === 'plain'
+      ? { mode: 'plain' as const, ctx: null }
+      : { mode: 'e2ee' as const, ctx: params.lead.target.ctx }),
+    getCurrentSessionMetadata: () => params.lead.metadata,
+    getCurrentSessionBackendTarget: () => leadAgent?.backendTarget,
+    get workflowStepRoleDefaultEngine() {
+      return invocationStorage.getStore()?.workflowStepRoleDefaultEngine;
+    },
+  };
+  const resolveAgentStartContext = createCliActionDeps(actionDepsParams).resolveAgentStartContext!;
+  return { lead: params.lead, invocationStorage, resolveAgentStartContext };
+}
+
+function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  runStartupScope?: WorkflowRunSessionStartupScope;
+  signal?: AbortSignal;
+}>): Promise<Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>> {
+  const scopeState = readActiveStartupScopeState(params.runStartupScope);
+  const existing = scopeState?.accountSettings.find(entry =>
+    entry.serverHttpBaseUrl === params.serverHttpBaseUrl
+    && sameStoredCredentials(entry.credentials, params.credentials));
+  if (existing) return existing.promise;
+  const fetchSignal = scopeState?.signal ?? params.signal;
+  const promise = bootstrapAccountSettingsContext({
+    credentials: params.credentials,
+    mode: 'blocking',
+    publication: 'invocation',
+    ...(fetchSignal ? { signal: fetchSignal } : {}),
+  });
+  if (scopeState && !scopeState.disposed && !scopeState.signal?.aborted) {
+    const entry: CachedAccountSettingsEntry = {
+      serverHttpBaseUrl: params.serverHttpBaseUrl,
+      credentials: params.credentials,
+      promise,
+    };
+    scopeState.accountSettings.push(entry);
+    void promise.catch(() => {
+      const idx = scopeState.accountSettings.indexOf(entry);
+      if (idx >= 0) scopeState.accountSettings.splice(idx, 1);
+    });
+  }
+  return promise;
+}
+
+/**
+ * Run-claim-scoped lead Session, Account settings bootstrap, and role-resolution
+ * `createCliActionDeps` reuse for fresh Workflow Session steps. Never shared across
+ * distinct requesters, Sessions, or Run claims; cleared immediately on claim abort.
+ */
+export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
+  credentials: StoredCredentials;
+  serverId: string;
+  originSessionId: string;
+  resolvedAgentBackendTarget: BackendTargetRefV2;
+  authoredModelId?: string;
+  permissionMode: PermissionMode | null;
+  frozenRole?: ResolvedRoleV1;
+  runStartupScope?: WorkflowRunSessionStartupScope;
+  signal?: AbortSignal;
+}>): Promise<SessionRolesV1> {
+  params.signal?.throwIfAborted();
+  const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+  const scopeState = readActiveStartupScopeState(params.runStartupScope);
+  const fetchSignal = scopeState?.signal ?? params.signal;
+
+  let resolver = scopeState?.roleResolvers.find(entry =>
+    entry.serverHttpBaseUrl === serverHttpBaseUrl
+    && entry.serverId === params.serverId
+    && entry.sessionId === params.originSessionId
+    && sameStoredCredentials(entry.credentials, params.credentials));
+
+  if (!resolver) {
+    let leadEntry = scopeState?.leadSessions.find(entry =>
+      entry.serverHttpBaseUrl === serverHttpBaseUrl
+      && entry.sessionId === params.originSessionId
+      && sameStoredCredentials(entry.credentials, params.credentials));
+    if (!leadEntry) {
+      const leadPromise = (async () => {
+        const resolved = await resolveWorkflowAuthorizedSession({
+          credentials: params.credentials,
+          sessionId: params.originSessionId,
+          ...(fetchSignal ? { signal: fetchSignal } : {}),
+        });
+        if (!resolved) throw new WorkflowSessionCompositionError('role_target_unavailable');
+        return resolved;
+      })();
+      if (scopeState && !scopeState.disposed && !scopeState.signal?.aborted) {
+        leadEntry = {
+          serverHttpBaseUrl,
+          credentials: params.credentials,
+          sessionId: params.originSessionId,
+          promise: leadPromise,
+        };
+        scopeState.leadSessions.push(leadEntry);
+        const capturedLeadEntry = leadEntry;
+        void leadPromise.catch(() => {
+          const idx = scopeState.leadSessions.indexOf(capturedLeadEntry);
+          if (idx >= 0) scopeState.leadSessions.splice(idx, 1);
+        });
+      } else {
+        leadEntry = {
+          serverHttpBaseUrl,
+          credentials: params.credentials,
+          sessionId: params.originSessionId,
+          promise: leadPromise,
+        };
+      }
+    }
+
+    const [leadResult, settingsResult] = await Promise.allSettled([
+      leadEntry.promise,
+      resolveScopedWorkflowAccountSettingsSnapshot({
+        credentials: params.credentials,
+        serverHttpBaseUrl,
+        runStartupScope: params.runStartupScope,
+        ...(params.signal ? { signal: params.signal } : {}),
+      }),
+    ]);
+    if (leadResult.status === 'rejected') throw leadResult.reason;
+    if (settingsResult.status === 'rejected') throw settingsResult.reason;
+    params.signal?.throwIfAborted();
+
+    const activeAfterAwait = readActiveStartupScopeState(params.runStartupScope);
+    resolver = activeAfterAwait?.roleResolvers.find(entry =>
+      entry.serverHttpBaseUrl === serverHttpBaseUrl
+      && entry.serverId === params.serverId
+      && entry.sessionId === params.originSessionId
+      && sameStoredCredentials(entry.credentials, params.credentials));
+    if (!resolver) {
+      const built = buildWorkflowRoleResolver({
+        credentials: params.credentials,
+        serverId: params.serverId,
+        serverHttpBaseUrl,
+        originSessionId: params.originSessionId,
+        lead: leadResult.value,
+        settingsContext: settingsResult.value,
+        scopeSignal: activeAfterAwait?.signal,
+      });
+      const entry: CachedRoleResolverEntry = {
+        serverHttpBaseUrl,
+        serverId: params.serverId,
+        credentials: params.credentials,
+        sessionId: params.originSessionId,
+        ...built,
+      };
+      if (activeAfterAwait && !activeAfterAwait.disposed && !activeAfterAwait.signal?.aborted) {
+        activeAfterAwait.roleResolvers.push(entry);
+      }
+      resolver = entry;
+    }
+  }
+
+  const workflowStepRoleDefaultEngine: RoleEngineV1 = {
+    agentTargetKey: buildBackendTargetKeyV2(params.resolvedAgentBackendTarget),
+    ...(params.authoredModelId ? { modelId: params.authoredModelId } : {}),
+  };
+  const startContext = await resolver.invocationStorage.run(
+    { ...(params.signal ? { signal: params.signal } : {}), workflowStepRoleDefaultEngine },
+    () => resolver!.resolveAgentStartContext({
+      surface: 'agent',
+      defaultSessionId: params.originSessionId,
+      callerPermissionMode: params.permissionMode ?? 'default',
+      ...(params.signal ? { signal: params.signal } : {}),
+    }),
+  );
+  if (startContext && 'ok' in startContext) {
+    throw new WorkflowSessionCompositionError(startContext.errorCode, startContext.details.reason);
+  }
+  if (!startContext) throw new WorkflowSessionCompositionError('role_target_unavailable');
+  return snapshotSessionRolesAtSpawnV1({
+    leadSessionId: params.originSessionId,
+    roles: { ...startContext.roles, ...(params.frozenRole ? { [params.frozenRole.roleId]: params.frozenRole } : {}) },
+    notes: readSessionRolesV1(resolver.lead.metadata)?.notes,
+  });
+}
+
 function buildWorkflowStartupHarness(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
@@ -122,6 +455,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
   host: WorkflowSessionStartupHost;
   machineAdmissionTransport: Parameters<WorkflowSessionStartup>[0]['request']['machineAdmissionTransport'];
   resolveFeatures: (signal?: AbortSignal) => Promise<CliServerFeaturesSnapshot>;
+  useScopedAccountSettings?: boolean;
 }>): Readonly<{
   invocationStorage: AsyncLocalStorage<WorkflowSessionStartupInvocationBinding>;
   executor: ReturnType<typeof createCliActionExecutorHarness>['executor'];
@@ -161,6 +495,16 @@ function buildWorkflowStartupHarness(params: Readonly<{
     get operationId() { return invocationStorage.getStore()!.operationId; },
     get signal() { return invocationStorage.getStore()!.operationSignal; },
   };
+  const scopedSecretOperationContext: SavedSecretOperationContextV1 | undefined = params.useScopedAccountSettings
+    ? new Proxy({} as SavedSecretOperationContextV1, {
+        get(_target, prop) {
+          const current = invocationStorage.getStore()?.savedSecretOperationContext;
+          if (!current) return undefined;
+          const value = Reflect.get(current, prop, current);
+          return typeof value === 'function' ? value.bind(current) : value;
+        },
+      })
+    : undefined;
   const { executor } = createCliActionExecutorHarness({
     credentials: params.credentials,
     token: params.credentials.token,
@@ -170,6 +514,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
     serverHttpBaseUrl: params.serverHttpBaseUrl,
     mode: 'plain',
     ctx: null,
+    ...(scopedSecretOperationContext ? { savedSecretOperationContext: scopedSecretOperationContext } : {}),
     resolveServerFeaturesSnapshot: async () => {
       const current = invocationStorage.getStore();
       return current?.featuresSnapshot ?? await params.resolveFeatures(current?.operationSignal);
@@ -393,6 +738,7 @@ export async function runObservedWorkflowSessionStartup(
               host,
               machineAdmissionTransport: input.request.machineAdmissionTransport,
               resolveFeatures: resolveScopedFeatures,
+              useScopedAccountSettings: Boolean(activeScopeState),
             });
             if (!cachedHarness && activeScopeState && !activeScopeState.disposed && !activeScopeState.signal?.aborted) {
               activeScopeState.harnesses.push({
@@ -434,9 +780,31 @@ export async function runObservedWorkflowSessionStartup(
               spawnedSession: host.transport(operation),
               ...(observedFeaturesSnapshot?.status === 'ready' ? { featuresSnapshot: observedFeaturesSnapshot } : {}),
             };
-            const result = await harness.invocationStorage.run(binding, async () => {
+            const scopedSettingsSnapshot = readActiveStartupScopeState(input.runStartupScope)
+              && canReadPrivateSessionDefaults(input.request.credentials, context)
+              ? await resolveScopedWorkflowAccountSettingsSnapshot({
+                  credentials: input.request.credentials,
+                  serverHttpBaseUrl,
+                  runStartupScope: input.runStartupScope,
+                  signal: operation.signal,
+                })
+              : undefined;
+            const savedSecretOperationContext = scopedSettingsSnapshot
+              ? createInvocationSavedSecretOperationContextV1({
+                  credentials: input.request.credentials,
+                  snapshot: scopedSettingsSnapshot,
+                  serverHttpBaseUrl,
+                  isCurrent: async () => !operation.signal.aborted && !(activeScopeState?.signal?.aborted ?? false),
+                })
+              : undefined;
+            const bindingWithSettings: WorkflowSessionStartupInvocationBinding = savedSecretOperationContext
+              ? { ...binding, savedSecretOperationContext }
+              : binding;
+            const result = await harness.invocationStorage.run(bindingWithSettings, async () => {
               const prepared = await harness.executor.prepare('session.spawn_new', actionInput, {
-                ...context, ...operation, actionRequestId: input.creationKey,
+                ...context,
+                ...operation,
+                actionRequestId: input.creationKey,
                 agentStartWorkDepth: input.request.workDepth,
                 // This private admission reviews the immutable native birth recipe.
                 // Interception cannot replace it; ordinary approval policy still applies.

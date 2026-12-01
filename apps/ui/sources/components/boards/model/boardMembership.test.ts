@@ -162,4 +162,56 @@ describe('projectBoardMembership', () => {
         const membership = projectBoardMembership(value, { isHomeMounted: mounted(['home-a']), sections: {}, filtered: undefined });
         expect(resolveBoardPruneMembership(value, membership, mounted(['home-a'])).unavailableServerIds).toEqual(['home-off']);
     });
+
+    it('propagates sectionUndetermined for chosen sections and merges it with filterUndetermined (SEC55 M1)', () => {
+        const runningUndetermined = {
+            count: 1,
+            reasons: [{ kind: 'workflow_run' as const, reason: 'filter_facts_unavailable' as const, count: 1 }],
+        };
+        const filterUndetermined = {
+            count: 2,
+            reasons: [{ kind: 'workflow_run' as const, reason: 'filter_facts_unavailable' as const, count: 2 }],
+        };
+        const runningOnly = projectBoardMembership(board({ sections: ['running'], picked: [] }), {
+            isHomeMounted: mounted(['home-a']),
+            sections: { running: [] },
+            sectionComplete: { running: false },
+            sectionSettled: { running: true },
+            sectionUndetermined: { running: runningUndetermined },
+            filtered: undefined,
+        });
+        expect(runningOnly).toMatchObject({ settled: true, complete: false, undetermined: runningUndetermined });
+
+        const unchosenSection = projectBoardMembership(board({ sections: ['needs_you'], picked: [] }), {
+            isHomeMounted: mounted(['home-a']),
+            sections: { needs_you: [] },
+            sectionUndetermined: { running: runningUndetermined },
+            filtered: undefined,
+        });
+        expect(unchosenSection).toMatchObject({ settled: true, complete: true, undetermined: { count: 0, reasons: [] } });
+
+        const combined = projectBoardMembership(board({
+            sections: ['running'],
+            picked: [],
+            filter: normalizeSessionListFilterV1({ homeServerIds: ['home-a'] }),
+        }), {
+            isHomeMounted: mounted(['home-a']),
+            sections: { running: [] },
+            sectionComplete: { running: false },
+            sectionSettled: { running: true },
+            sectionUndetermined: { running: runningUndetermined },
+            filtered: [],
+            filterComplete: false,
+            filterSettled: true,
+            filterUndetermined,
+        });
+        expect(combined).toMatchObject({
+            settled: true,
+            complete: false,
+            undetermined: {
+                count: 3,
+                reasons: [{ kind: 'workflow_run', reason: 'filter_facts_unavailable', count: 3 }],
+            },
+        });
+    });
 });

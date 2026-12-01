@@ -58,6 +58,8 @@ export type BoardMembershipSources = Readonly<{
     sectionComplete?: Readonly<Partial<Record<WorkBoardSectionV1, boolean>>>;
     /** Readiness is separate from authoritative membership for layout pruning. */
     sectionSettled?: Readonly<Partial<Record<WorkBoardSectionV1, boolean>>>;
+    /** Unloaded pages or unreadable candidates on a bounded section keep membership counts as a floor ("N+"). */
+    sectionUndetermined?: Readonly<Partial<Record<WorkBoardSectionV1, BoardUndeterminedMembership>>>;
     /** Mounting a Home does not imply that an Account-scoped source serves it. */
     isSourceAvailable?: (ref: BoardItemRefV1) => boolean;
     filtered: readonly BoardItemRefV1[] | null | undefined;
@@ -126,7 +128,30 @@ export function projectBoardMembership(board: WorkBoardV1, sources: BoardMembers
         }
     }
     const members = [...byKey.values()].filter(member => member.ref.kind !== 'session' || member.picked || !represented.has(member.key));
-    const undetermined = board.source.filter ? sources.filterUndetermined ?? NO_UNDETERMINED_BOARD_MEMBERSHIP : NO_UNDETERMINED_BOARD_MEMBERSHIP;
+    const undeterminedSources: BoardUndeterminedMembership[] = [];
+    for (const section of WORK_BOARD_SECTIONS_V1) {
+        if (!chosenSections.has(section)) continue;
+        const sectionUndetermined = sources.sectionUndetermined?.[section];
+        if (sectionUndetermined && sectionUndetermined.count > 0) undeterminedSources.push(sectionUndetermined);
+    }
+    if (board.source.filter && sources.filterUndetermined && sources.filterUndetermined.count > 0) {
+        undeterminedSources.push(sources.filterUndetermined);
+    }
+    const undetermined: BoardUndeterminedMembership = undeterminedSources.length === 0
+        ? NO_UNDETERMINED_BOARD_MEMBERSHIP
+        : undeterminedSources.length === 1
+            ? undeterminedSources[0]!
+            : (() => {
+                const counts = new Map<string, BoardUndeterminedMembership['reasons'][number]>();
+                for (const source of undeterminedSources) {
+                    for (const reason of source.reasons) {
+                        const key = `${reason.kind}:${reason.reason}`;
+                        counts.set(key, { ...reason, count: (counts.get(key)?.count ?? 0) + reason.count });
+                    }
+                }
+                const reasons = [...counts.values()];
+                return { count: reasons.reduce((sum, reason) => sum + reason.count, 0), reasons };
+            })();
     return { members, complete: complete && undetermined.count === 0, settled, undetermined,
         taskItemsComplete: sources.taskItemsComplete,
         ...(represented.size > 0 ? { representedSessionKeys: [...represented] } : {}) };

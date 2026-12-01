@@ -20,16 +20,19 @@ import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSes
 import type { CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
-import { deriveWorkflowSessionCreationTag, type WorkflowRunSessionStartupScope } from './workflowSessionStartup';
+import {
+  deriveWorkflowSessionCreationTag,
+  resolveScopedWorkflowOriginSessionRoles,
+  resolveScopedWorkflowTeamSummary,
+  type WorkflowRunSessionStartupScope,
+} from './workflowSessionStartup';
 import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { rethrowWorkflowSessionStartupFailure } from './workflowSessionStartupFailure';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import type {
   WorkflowAuthoredProducerRef,
@@ -80,11 +83,6 @@ import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/w
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
-import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectSessionAuthoringTerminalForSpawn } from '@/terminal/runtime/terminalConfig';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -406,19 +404,15 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     if (selection.permissionMode && !permissionMode) {
       throw new WorkflowSessionCompositionError('target_unavailable');
     }
-    let team: ReturnType<typeof TeamSummaryV1Schema.parse> | null = null;
-    if (deps.visibleTeamId) {
-      const parsed = TeamSummaryV1Schema.safeParse(await createAccountServerActionDeps({
-        token: deps.credentials.token,
-        serverId: deps.serverId,
-        serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-      }).homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId: deps.visibleTeamId }, context: {}, ...(signal ? { signal } : {}) }));
-      if (!parsed.success) throw new WorkflowSessionCompositionError('target_unavailable');
-      team = parsed.data;
-    }
-    if (team && (team.id !== deps.visibleTeamId || team.archivedAt !== null)) {
-      throw new WorkflowSessionCompositionError('target_unavailable');
-    }
+    const team = deps.visibleTeamId
+      ? await resolveScopedWorkflowTeamSummary({
+          credentials: deps.credentials,
+          serverId: deps.serverId,
+          teamId: deps.visibleTeamId,
+          runStartupScope: deps.runStartupScope,
+          ...(signal ? { signal } : {}),
+        })
+      : null;
     const initialAccess: SessionInitialAccessDraftV1 | undefined = team
       ? { grants: [{ subject: { kind: 'team', teamId: team.id }, accessLevel: 'view', canApprovePermissions: false }] }
       : undefined;
@@ -426,57 +420,19 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       agentTarget: selection.agentTarget, modelSelection: selection.modelSelection,
       teamCredentialBindings: sessionChoices.teamCredentialBindings,
     });
-    let initialSessionRolesV1: SessionRolesV1 | undefined;
-    if (deps.originSessionId) {
-      const serverHttpBaseUrl = resolveServerHttpBaseUrl();
-      const [leadResult, settingsResult] = await Promise.allSettled([
-        resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId: deps.originSessionId,
-          ...(signal ? { signal } : {}) }),
-        bootstrapAccountSettingsContext({
+    let initialSessionRolesV1: SessionRolesV1 | undefined = deps.originSessionId
+      ? await resolveScopedWorkflowOriginSessionRoles({
           credentials: deps.credentials,
-          mode: 'blocking',
-          publication: 'invocation',
+          serverId: deps.serverId,
+          originSessionId: deps.originSessionId,
+          resolvedAgentBackendTarget: resolvedAgent.backendTarget,
+          ...(authoredModel ? { authoredModelId: authoredModel.ref.modelId } : {}),
+          permissionMode,
+          ...(frozenRole ? { frozenRole } : {}),
+          runStartupScope: deps.runStartupScope,
           ...(signal ? { signal } : {}),
-        }),
-      ]);
-      if (leadResult.status === 'rejected') throw leadResult.reason;
-      const lead = leadResult.value;
-      if (!lead) throw new WorkflowSessionCompositionError('role_target_unavailable');
-      if (settingsResult.status === 'rejected') throw settingsResult.reason;
-      const settingsContext = settingsResult.value;
-      const roleOperationContext = createInvocationSavedSecretOperationContextV1({
-        credentials: deps.credentials,
-        snapshot: settingsContext,
-        serverHttpBaseUrl,
-        isCurrent: async () => !(signal?.aborted ?? false),
-      });
-      const leadTarget = resolveAgentExecutionTargetFromSessionMetadata(lead.metadata);
-      const leadAgent = leadTarget ? resolveSessionCreationAgentTarget(leadTarget) : null;
-      // Use ordinary child admission's complete Role observation, including
-      // Account/plugin sources and the lead's per-field Session overrides.
-      const startContext = await createCliActionDeps({ token: deps.credentials.token, credentials: deps.credentials,
-        sessionId: deps.originSessionId, serverId: deps.serverId, serverHttpBaseUrl,
-        savedSecretOperationContext: roleOperationContext,
-        actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
-          const snapshot = roleOperationContext.readSnapshot();
-          if (!snapshot) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-          return snapshot;
-        }, roleOperationContext),
-        rawSession: lead.target.rawSession,
-        ...(lead.target.mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: lead.target.ctx }),
-        getCurrentSessionMetadata: () => lead.metadata,
-        getCurrentSessionBackendTarget: () => leadAgent?.backendTarget,
-        workflowStepRoleDefaultEngine: { agentTargetKey: buildBackendTargetKeyV2(resolvedAgent.backendTarget),
-          ...(authoredModel ? { modelId: authoredModel.ref.modelId } : {}) },
-      }).resolveAgentStartContext!({ surface: 'agent', defaultSessionId: deps.originSessionId,
-        callerPermissionMode: permissionMode ?? 'default', ...(signal ? { signal } : {}) });
-      if (startContext && 'ok' in startContext) throw new WorkflowSessionCompositionError(
-        startContext.errorCode, startContext.details.reason);
-      if (!startContext) throw new WorkflowSessionCompositionError('role_target_unavailable');
-      initialSessionRolesV1 = snapshotSessionRolesAtSpawnV1({ leadSessionId: deps.originSessionId,
-        roles: { ...startContext.roles, ...(frozenRole ? { [frozenRole.roleId]: frozenRole } : {}) },
-        notes: readSessionRolesV1(lead.metadata)?.notes });
-    }
+        })
+      : undefined;
     if (frozenRole) initialSessionRolesV1 = { ...(initialSessionRolesV1 ?? {
       overrides: {}, sessionRoles: { [frozenRole.roleId]: frozenRole }, notes: '',
     }), roleId: frozenRole.roleId };

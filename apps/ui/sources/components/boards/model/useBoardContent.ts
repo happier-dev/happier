@@ -16,7 +16,7 @@ import { useSessionListSelectionState } from '@/hooks/session/useSessionListSele
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { buildSessionListFilterQueryHomes } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { useWorkflowDefinitionLibrary, useWorkflowRunWindow, type WorkflowLibraryDefinition } from '@/components/workflows/library/workflowLibraryReads';
-import { exactWorkflowRunWindowId, filterValidWorkflowRunIds } from '@/sync/domains/workflows/workflowRunListActions';
+import { buildWorkflowRunListFilter, exactWorkflowRunWindowId, filterValidWorkflowRunIds } from '@/sync/domains/workflows/workflowRunListActions';
 import { useWorkflowLibrarySummaries, type WorkflowLibraryRunSummary } from '@/components/workflows/library/useWorkflowLibrarySummaries';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -168,20 +168,51 @@ function useNeedsYouRefs(enabled: boolean, activeServerId: string | null) {
     return { refs: stable, complete: refs !== null };
 }
 
+const ACTIVE_WORKFLOW_RUN_STATES = new Set(buildWorkflowRunListFilter('active').states ?? []);
+
 function useRunningRefs(enabled: boolean, activeServerId: string | null, needsYouOnly = false) {
     const runWindowId = needsYouOnly ? ('attention' as const) : ('active' as const);
     const window = useWorkflowRunWindow(runWindowId, { enabled, ...(needsYouOnly ? {} : { readMode: 'complete' as const }) });
     const lifetime = useActiveServerAccountScopeLifetime();
     const scope = React.useMemo(() => ({}), [enabled, activeServerId, lifetime, needsYouOnly]);
-    const refs = React.useMemo(() => {
-        if (!enabled || !activeServerId || window.status === 'loading') return null;
-        return window.rows.map((row) => runRef(activeServerId, row.id));
-    }, [activeServerId, enabled, window.rows, window.status]);
     const ready = activeServerId !== null && window.status === 'loaded'
         && !window.loadingMore && !window.loadMoreFailed && (needsYouOnly || !window.hasMore);
-    const complete = ready && !window.hasMore;
-    const stable = useStableRefs(refs, ready, scope);
-    return { refs: stable, complete, settled: stable !== null };
+    const answer = React.useMemo(() => {
+        if (!enabled || !activeServerId || window.status === 'loading') {
+            return { refs: null, undetermined: NO_UNDETERMINED_BOARD_MEMBERSHIP };
+        }
+        if (!needsYouOnly) {
+            return {
+                refs: window.rows.map((row) => runRef(activeServerId, row.id)),
+                undetermined: NO_UNDETERMINED_BOARD_MEMBERSHIP,
+            };
+        }
+        const refs: BoardItemRefV1[] = [];
+        let undeterminedCount = window.hasMore ? 1 : 0;
+        for (const row of window.rows) {
+            if (!row.summary) {
+                undeterminedCount += 1;
+                continue;
+            }
+            if (ACTIVE_WORKFLOW_RUN_STATES.has(row.summary.state)) {
+                refs.push(runRef(activeServerId, row.id));
+            }
+        }
+        return {
+            refs,
+            undetermined: undeterminedCount > 0
+                ? { count: undeterminedCount, reasons: [{ kind: 'workflow_run' as const, reason: 'filter_facts_unavailable' as const, count: undeterminedCount }] }
+                : NO_UNDETERMINED_BOARD_MEMBERSHIP,
+        };
+    }, [activeServerId, enabled, needsYouOnly, window.hasMore, window.rows, window.status]);
+    const complete = ready && !window.hasMore && answer.undetermined.count === 0;
+    const stable = useStableRefs(answer.refs, ready, scope);
+    return {
+        refs: stable,
+        complete,
+        settled: stable !== null,
+        undetermined: ready ? answer.undetermined : NO_UNDETERMINED_BOARD_MEMBERSHIP,
+    };
 }
 
 function useMachineRefs(enabled: boolean, homes: BoardHomes, machineLists: Readonly<Record<string, Machine[] | null>>) {
@@ -515,6 +546,7 @@ export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enable
         sections: { needs_you: needsYou.refs, running: running.refs, my_machines: myMachines.refs },
         sectionComplete: { needs_you: needsYou.complete, running: running.complete, my_machines: myMachines.complete },
         sectionSettled: { my_machines: myMachines.settled, running: running.settled },
+        sectionUndetermined: { running: running.undetermined },
         filtered: filtered.refs == null ? filtered.refs : [...filtered.refs, ...tasks.linkedRefs],
         filterComplete: filtered.complete && filtered.settled,
         filterSettled: filtered.settled,
@@ -523,7 +555,7 @@ export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enable
         taskItemsSettled: tasks.settled,
         linkedSessionsForTask: ref => tasks.items.get(buildWorkBoardItemKeyV1(ref))?.linkedSessions.map(link =>
             sessionRef(link.serverId, link.sessionId)) ?? null,
-    }), [filtered.complete, filtered.refs, filtered.settled, filtered.undetermined, homes.activeServerId, homes.isHomeMounted, myMachines.complete, myMachines.refs, myMachines.settled, needsYou.complete, needsYou.refs, running.complete, running.refs, running.settled, tasks]);
+    }), [filtered.complete, filtered.refs, filtered.settled, filtered.undetermined, homes.activeServerId, homes.isHomeMounted, myMachines.complete, myMachines.refs, myMachines.settled, needsYou.complete, needsYou.refs, running.complete, running.refs, running.settled, running.undetermined, tasks]);
     React.useLayoutEffect(() => {
         if (readsSources) shared.state.publish(shared.reader, board, sources,
             { taskItems: tasks.items, refreshTaskItems: tasks.refresh }, filtered.withdrawn);
