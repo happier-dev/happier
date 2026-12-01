@@ -218,6 +218,15 @@ async function tryRejoinProviderClaimInTx(params: Readonly<{
             };
 }
 
+async function areAllUnresolvedClaimsSteers(tx: Tx, sessionId: string): Promise<boolean> {
+    const unresolvedActions = await tx.sessionPendingMessage.findMany({
+        where: { sessionId, status: "queued", deliveryState: "delivering" },
+        select: { providerAction: true },
+    });
+    return unresolvedActions.length > 0
+        && unresolvedActions.every((claim) => claim.providerAction === "steer");
+}
+
 export async function materializeNextPendingMessageForCurrentPublisher(params: Readonly<{
     actorUserId: string;
     sessionId: string;
@@ -308,13 +317,23 @@ async function materializeNextPendingMessageInTx(
         sessionId,
         fence: params.trustedPublisherFence,
     })) return { ok: false, error: "forbidden" };
-    const rejoined = await tryRejoinProviderClaimInTx({
+    const rejoinUnresolvedClaim = () => tryRejoinProviderClaimInTx({
         tx,
         actorUserId,
         sessionId,
         trustedPublisherFence: params.trustedPublisherFence,
     });
-    if (rejoined !== null) return rejoined;
+    // An unresolved claim is normally rejoined before any new claim, so delivery stays one
+    // provider invocation at a time. Steers are the exception: the provider queues them natively
+    // and injects every queued steer together at its next input boundary, each with its own
+    // acceptance evidence. While every unresolved claim is a steer and the turn is still
+    // steerable, a further steer may be claimed; any other selection rejoins first (below).
+    const steerPipelineOpen = foregroundState === "active_steerable"
+        && await areAllUnresolvedClaimsSteers(tx, sessionId);
+    if (!steerPipelineOpen) {
+        const rejoined = await rejoinUnresolvedClaim();
+        if (rejoined !== null) return rejoined;
+    }
     if (
         foregroundState !== "ready"
         && foregroundState !== "active_steerable"
@@ -560,6 +579,10 @@ async function materializeNextPendingMessageInTx(
                 : requestedAction.kind === "send_now" && foregroundState !== "ready"
                     ? "interrupt_and_send"
                     : "send";
+            if (steerPipelineOpen && providerAction !== "steer") {
+                const rejoined = await rejoinUnresolvedClaim();
+                if (rejoined !== null) return rejoined;
+            }
             const consumesRuntimeActivity = deliveryTiming === "after_runtime_idle" && (
                 requestedAction.kind === "enqueue"
                 || (requestedAction.kind === "steer_if_active" && foregroundState !== "active_steerable")

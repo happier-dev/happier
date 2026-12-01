@@ -2123,7 +2123,10 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private hasMaterializationBlockingCanonicalPendingDelivery(): boolean {
-        for (const localId of this.canonicalPendingDeliveryByLocalId.keys()) {
+        for (const [localId, claim] of this.canonicalPendingDeliveryByLocalId) {
+            // A steer is queued by the provider itself until its next input boundary. The server
+            // claim rule decides whether a further steer may follow it or the claim is rejoined.
+            if (claim.providerAction === 'steer') continue;
             if (
                 this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
                 || !this.serverBlockedCanonicalPendingDeliveryLocalIds.has(localId)
