@@ -100,6 +100,12 @@ export const managedMachines: ManagedMachinesTranslations = {
         scopeControllerFallback: "Su controlador",
     },
     managedMachines: {
+        prewarm: {
+            title: "Iniciar el entorno aislado antes de enviar",
+            description: "Al seleccionarlo, se inicia de inmediato y el proveedor puede cobrarte antes de que envíes el mensaje.",
+            finished: "El entorno aislado ya se ha iniciado",
+            cleanupFailed: "No se pudo limpiar el entorno aislado. Puedes consultarlo en Máquinas.",
+        },
         resize: {
             title: "Cambiar tamaño",
             current: "Tamaño actual",

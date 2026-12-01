@@ -46,6 +46,7 @@ const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontD
 const { buildManagedMachineAcquireInput, runManagedMachineCreation } = await import('@/components/settings/machines/managed/managedMachineCreation');
 const { bindNewManagedMachineCreationScope, readManagedCreationScopeBirthSource, readManagedCreationScopeRule } =
     await import('@/sync/ops/actions/managedCreationScopeBinding');
+const { startManagedMachinePrewarm } = await import('./managedMachinePrewarm');
 const { runNewManagedWorkflowCreation } = await import('./newManagedWorkflowCreation');
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
@@ -403,7 +404,8 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     agentStartFailure?: { code: string; machineId: string; agentId: string };
     agentUpdate?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionAgentUpdateNoticeV1;
     createConfirmation?: boolean; pairingReview?: 'admitted' | 'absent' | 'forged' | 'unrelated';
-    machineSetup?: ManagedMachineFullV1['machineSetup'] }> = {}) {
+    machineSetup?: ManagedMachineFullV1['machineSetup'];
+    beforeAcceptance?: () => Promise<void>; settlePrewarm?: boolean }> = {}) {
     // Persisted actor policy is fixture input, not a mocked policy decision or production waiver.
     const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
         'machines.setup.apply': ['ui'], 'machines.managed.setup.skip': ['ui'],
@@ -471,14 +473,19 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
             actions.push(request);
             if (request.actionId === input.actionFailure?.actionId) throw input.actionFailure.error;
             if (request.actionId === 'machines.managed.get') return input.unreadableMachine ? null : machine;
-            if (request.actionId === 'machines.managed.delete') return {
-                kind: 'accepted', managedId: machine.id, intentRevision: machine.intentRevision + 1,
-                operation: { operationId: 'delete' }, machineReferences: {
-                    homeId: machine.homeId, machineId: machine.enrolledMachineId ?? null, coverage: 'complete',
-                    references: [{ kind: 'machine_pool', id: 'pool', name: 'Guest pool' }], unavailable: [],
-                },
-            };
+            if (request.actionId === 'machines.managed.delete') {
+                const machineId = machine.enrolledMachineId ?? null;
+                if (input.settlePrewarm) machine = { ...machine, enrolledMachineId: undefined, resource: undefined, allocation: 'confirmed-absent' };
+                return {
+                    kind: 'accepted', managedId: machine.id, intentRevision: machine.intentRevision + 1,
+                    operation: { operationId: 'delete' }, machineReferences: {
+                        homeId: machine.homeId, machineId, coverage: 'complete',
+                        references: [{ kind: 'machine_pool', id: 'pool', name: 'Guest pool' }], unavailable: [],
+                    },
+                };
+            }
             if (request.actionId === 'machines.managed.acquire' || request.actionId === 'machines.managed.bootstrap.retry') {
+                if (input.beforeAcceptance) await input.beforeAcceptance();
                 reviewedChild = request.context.hostReviewedChild;
                 if (input.accountExecution) {
                     expect(request.context.executionRunTargetMachineId).toBeUndefined();
@@ -487,7 +494,14 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                 }
                 return { managedId: machine.id, operation: { operationId: 'install' } };
             }
-            if (request.actionId === 'machines.managed.cancel') { administrator = 'cancelled'; return { machine }; }
+            if (request.actionId === 'machines.managed.cancel') {
+                administrator = 'cancelled';
+                if (input.settlePrewarm && !machine.enrolledMachineId) {
+                    machine = { ...machine, intentRevision: machine.intentRevision + 1,
+                        allocation: 'confirmed-absent', resource: undefined, creationState: 'canceled', desired: 'delete' };
+                }
+                return { machine };
+            }
             if (request.actionId === 'machines.managed.setup.skip' && machine.machineSetup) {
                 machine = { ...machine, machineSetup: { ...machine.machineSetup, state: 'skipped', errorCode: undefined } };
                 return machine;
@@ -631,7 +645,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
             },
         });
     };
-    return { run, runWorkflow, actions, progress, additionalConfirmations, establishPasswords, getAcquisition: () => acquisition, readMachine: () => machine,
+    return { run, runInput, runWorkflow, actions, progress, additionalConfirmations, establishPasswords, getAcquisition: () => acquisition, readMachine: () => machine,
         readReviewedChild: () => input.pairingReview === 'admitted' ? reviewedChild
             : input.pairingReview === 'forged' && reviewedChild ? { parent: reviewedChild.parent, invoke: reviewedChild.invoke }
             : input.pairingReview === 'unrelated' ? createHostReviewedChildPortV1({ actionId: 'machines.managed.inspect',
@@ -1321,4 +1335,63 @@ describe('ordinary managed creation continuation', () => {
         expect(boundary.getAcquisition().managedId).toBe('paid');
         expect(boundary.progress.some(value => typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'ready')).toBe(false);
     });
+});
+
+describe('composer Sandbox pre-warm', () => {
+    it('does not acquire when the reviewed selection is not opted in', async () => {
+        const boundary = transport();
+        expect(startManagedMachinePrewarm({ ...boundary.runInput(), enabled: false })).toBeNull();
+        expect(boundary.actions).toEqual([]);
+    });
+
+    it('starts on selection and Send resumes the exact admitted acquire', async () => {
+        const boundary = transport();
+        const prewarm = startManagedMachinePrewarm({ ...boundary.runInput(), enabled: true });
+        const acquisition = await prewarm?.acquisition;
+        expect(boundary.actions.map(value => value.actionId)).toEqual(['machines.managed.acquire']);
+        if (!acquisition) throw new Error('Pre-warm did not return the admitted acquire');
+        expect(await boundary.run({ acquisition })).toMatchObject({ kind: 'enrolled', machine: { id: 'paid', enrolledMachineId: 'guest' } });
+        expect(boundary.actions.filter(value => value.actionId === 'machines.managed.acquire')).toHaveLength(1);
+    });
+
+    it('abandons before acceptance, then cancels the exact retained revision', async () => {
+        const entered = createDeferred<void>();
+        const acceptance = createDeferred<void>();
+        const boundary = transport({ settlePrewarm: true, beforeAcceptance: () => { entered.resolve(); return acceptance.promise; } });
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+        const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+        try {
+            const prewarm = startManagedMachinePrewarm({ ...boundary.runInput(), enabled: true });
+            expect(prewarm).not.toBeNull();
+            await entered.promise;
+            const abandoned = prewarm!.abandon();
+            expect(boundary.actions.map(value => value.actionId)).toEqual(['machines.managed.acquire']);
+            now.mockReturnValue(13_000);
+            acceptance.resolve();
+            await abandoned;
+            expect(boundary.actions.find(value => value.actionId === 'machines.managed.cancel')?.input)
+                .toEqual({ homeId: 'home', managedId: 'paid', expectedIntentRevision: 1 });
+            expect(boundary.readMachine()).toMatchObject({ allocation: 'confirmed-absent', creationState: 'canceled' });
+            expect(info).toHaveBeenCalledWith('[managed-sandbox-prewarm]', { abandonedPrewarms: 1, wastedGuestSeconds: 3 });
+        } finally { info.mockRestore(); now.mockRestore(); }
+    });
+    it.each([false, true])('offers Keep or reviewed Delete after enrollment (Delete: %s)', async shouldDelete => {
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(shouldDelete).mockResolvedValueOnce(true);
+        const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+        const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+        try {
+            const boundary = transport({ enrolled: true, settlePrewarm: true });
+            const prewarm = startManagedMachinePrewarm({ ...boundary.runInput(), enabled: true });
+            expect(await prewarm?.acquisition).toMatchObject({ managedId: 'paid' });
+            now.mockReturnValue(15_000);
+            await prewarm?.abandon();
+            expect(confirm.mock.calls[0]?.[2]).toMatchObject({ cancelText: t('common.keep'), confirmText: t('common.delete') });
+            expect(boundary.actions.filter(value => value.actionId === 'machines.managed.cancel')).toEqual([]);
+            expect(boundary.actions.some(value => value.actionId === 'machines.managed.delete')).toBe(shouldDelete);
+            expect(boundary.readMachine().enrolledMachineId).toBe(shouldDelete ? undefined : 'guest');
+            expect(info).toHaveBeenCalledWith('[managed-sandbox-prewarm]', { abandonedPrewarms: 1, wastedGuestSeconds: 5 });
+        } finally { confirm.mockRestore(); info.mockRestore(); now.mockRestore(); }
+    });
+
 });

@@ -97,7 +97,7 @@ export type ManagedMachineCreationIntent =
         'deferredAuthorPreset' | 'selection' | 'presetContentOverride' | 'presetOrigin'>>;
 
 /** Display intent stays local; sealed acquire choices remain opaque on the Action wire. */
-export function readManagedMachineSelectionName(draft: ManagedMachineSelectionDraft | null | undefined): string | undefined {
+export function readManagedMachineSelectionName(draft: ManagedMachineCreationIntent | null | undefined): string | undefined {
     return draft ? isDeferredManagedMachineAuthorPresetDraft(draft) ? draft.presetOrigin.name : draft.receipt.launch.name : undefined;
 }
 

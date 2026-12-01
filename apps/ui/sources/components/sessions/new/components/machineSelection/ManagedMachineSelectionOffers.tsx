@@ -40,6 +40,7 @@ export type ManagedMachineConfigurationRequest = Readonly<{
     accountId: string;
     onUse: ManagedMachineUse;
     startsSession: boolean;
+    allowPrewarm?: boolean;
 }>;
 
 /**
@@ -62,6 +63,7 @@ type OffersProps = Readonly<{
     onConfigure?: () => void;
     /** The composer holds a drafted prompt: the receipt creates the machine and starts the session with it. */
     startsSession?: () => boolean;
+    allowPrewarm?: boolean;
 }>;
 
 /**
@@ -76,6 +78,7 @@ export function useManagedMachineConfigurator(input: Readonly<{
     onUse: ManagedMachineUse;
     onConfigure?: () => void;
     startsSession?: () => boolean;
+    allowPrewarm?: boolean;
     presentConfiguration?: PresentManagedMachineConfiguration;
 }>): (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null) => void {
     const { binding, serverId, initialConfiguration } = input;
@@ -92,11 +95,11 @@ export function useManagedMachineConfigurator(input: Readonly<{
         // for the same Account.
         // Whether a prompt is drafted is read once, as it opens: the review never subscribes to the composer's text.
         const request: ManagedMachineConfigurationRequest = {
-            serverId, preset, initialConfiguration, accountId: binding.accountId, onUse, startsSession: startsSession() === true,
+            serverId, preset, initialConfiguration, accountId: binding.accountId, onUse, startsSession: startsSession() === true, allowPrewarm: input.allowPrewarm,
         };
         if (hostPresents) presentInHost(request);
         else Modal.show({ component: ManagedMachineSelectionConfigurationModal, props: request });
-    }, [binding, serverId, initialConfiguration, onUse, onConfigure, startsSession, hostPresents, presentInHost]);
+    }, [binding, serverId, initialConfiguration, onUse, onConfigure, startsSession, input.allowPrewarm, hostPresents, presentInHost]);
 }
 
 /** Mounted only by an open creation-capable picker; Account opt-out precedes every preset read. */
@@ -178,7 +181,7 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
         key: 'approval.open', title: t('approvals.details'), invoke: openApproval,
     }] : [], { foregroundOverlay: props.currentUiContextForegroundOverlay, contextKey: scopeKey });
     const configure = useManagedMachineConfigurator({ serverId: props.serverId, binding,
-        initialConfiguration: props.initialConfiguration, onUse: props.onUse, onConfigure: props.onConfigure, startsSession: props.startsSession,
+        initialConfiguration: props.initialConfiguration, onUse: props.onUse, onConfigure: props.onConfigure, startsSession: props.startsSession, allowPrewarm: props.allowPrewarm,
         presentConfiguration: props.presentConfiguration });
     const offers = useManagedMachineSelectionOffers({ homeId, binding, serverId: props.serverId,
         presets: presets.presetsByServerId[props.serverId], configure });
@@ -227,6 +230,6 @@ export function ManagedMachineSelectionConfiguration(props: ManagedMachineConfig
         initialController={selected.controller} presetId={props.preset?.id}
         initialConnectPurpose={selected.connectPurpose}
         initialOptionsSelectors={!props.preset && selected === props.initialConfiguration ? props.initialConfiguration?.optionsSelectors : undefined}
-        onUse={use} startsSession={props.startsSession} />
+        onUse={use} startsSession={props.startsSession} allowPrewarm={props.allowPrewarm} />
         : <MachineProvisionerPicker serverId={props.serverId} onSelectProvisioner={setSelected} />;
 }

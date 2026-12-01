@@ -53,6 +53,7 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     onSelectManagedMachine?: ManagedMachineUse;
     /** The composer holds a drafted prompt, read as the configurator opens: its receipt then creates and starts the session. */
     managedMachineStartsSession?: () => boolean;
+    allowManagedMachinePrewarm?: boolean;
     /** Opens the Machines presets from the managed group's header. */
     onOpenManagedPresets?: () => void;
     /** Opens the Add a machine flow from the list's last row ("Connect a computer…"). */
@@ -194,6 +195,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
             <React.Suspense fallback={null}><ManagedMachineSelectionOffers key={props.selectedServerId} serverId={props.selectedServerId}
                 currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
                 onOffers={receiveOffers} onUse={props.onSelectManagedMachine} startsSession={props.managedMachineStartsSession}
+                allowPrewarm={props.allowManagedMachinePrewarm ?? props.managedMachineStartsSession !== undefined}
                 onConfigure={props.onConfigureManagedMachine} presentConfiguration={props.presentManagedMachineConfiguration} /></React.Suspense> : null}
         <SelectionList
             testID={props.testID ?? 'new-session-machine-list'}

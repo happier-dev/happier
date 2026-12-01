@@ -100,6 +100,12 @@ export const managedMachines: ManagedMachinesTranslations = {
         scopeControllerFallback: "コントローラー",
     },
     managedMachines: {
+        prewarm: {
+            title: "送信前にサンドボックスを起動",
+            description: "このサンドボックスを選択するとすぐに起動し、送信前にプロバイダーの料金が発生する場合があります。",
+            finished: "サンドボックスが起動しました",
+            cleanupFailed: "サンドボックスをクリーンアップできませんでした。「マシン」で確認できます。",
+        },
         resize: {
             title: "サイズを変更",
             current: "現在のサイズ",

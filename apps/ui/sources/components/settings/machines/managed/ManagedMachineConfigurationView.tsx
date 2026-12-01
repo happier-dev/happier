@@ -142,6 +142,7 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
      * a session", which uses the machine and asks the composer's own Send to run (`{ send: true }`).
      */
     startsSession?: boolean;
+    allowPrewarm?: boolean;
     /** Add-to-Preset hand-off: the editor starts from this draft plus the item, and returns after its own Save or Cancel. */
     presetContinuation?: MachinePresetEditContinuation;
     /** A host that embeds new-preset authoring (Machine Isolation's add flow) keeps the saved preset instead of opening its page. */
@@ -229,6 +230,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const [delegatedName, setDelegatedName] = React.useState<string | null>(null);
     const loadedPreset = React.useRef<OpenedManagedMachinePresetV1 | null>(null);
     const [busy, setBusy] = React.useState(false);
+    const [prewarm, setPrewarm] = React.useState(false);
     const [repairFailure, setRepairFailure] = React.useState<Readonly<{
         target: ProvisionerRepairTarget; outcome: ManagedProvisionerRepairFailure;
     }> | null>(null);
@@ -914,12 +916,15 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     controller: creationPreset.controller, controllerPoolId: creationPreset.controllerPoolId,
                     retention: creationPreset.retention, wakeOnAcceptedMessage: creationPreset.wakeOnAcceptedMessage } } : {}) });
     };
+    const canPrewarm = props.allowPrewarm === true && !props.presetOnly && !props.createOnUse;
     const commitUse = async () => {
         const input = await reviewedAcquireInput();
         const selected = input && reviewedSelection(input);
         if (!selected || !activeBinding?.isCurrent()) return;
         if (props.createOnUse) props.onUse?.(selected, { create: true });
-        else if (props.startsSession) props.onUse?.(selected, { send: true });
+        else if (canPrewarm && prewarm && !(selected.selection.kind === 'one-off' && selected.selection.attachWorkspace)) {
+            props.onUse?.(selected, { prewarmAccountId: activeBinding.accountId });
+        } else if (props.startsSession) props.onUse?.(selected, { send: true });
         else props.onUse?.(selected);
     };
     const create = async () => {
@@ -1018,7 +1023,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             onChange: policy => setDraft(current => current ? { ...current, override: policy } : current),
             onReset: () => setDraft(current => current ? { ...current, override: undefined,
                 preset: props.presetOnly && current.preset ? { id: current.preset.id, revision: current.preset.revision, name: current.preset.name } : current.preset } : current), disabled: !catalogPlacementAvailable || !catalogProvisioner || busy } : undefined,
-        primary: { label: reviewsSetup ? t('managedMachines.receipt.reviewAndCreate') : props.presetOnly ? t('common.save') : props.onUse && !props.createOnUse ? props.startsSession ? t('managedMachines.receipt.createAndStart') : t('common.use') : provisioner?.descriptor.kindTitle
+        primary: { label: reviewsSetup ? t('managedMachines.receipt.reviewAndCreate') : props.presetOnly ? t('common.save') : props.onUse && !props.createOnUse ? props.startsSession && !(canPrewarm && prewarm) ? t('managedMachines.receipt.createAndStart') : t('common.use') : provisioner?.descriptor.kindTitle
             ? t('managedMachines.receipt.createKind', { kind: localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) }) : t('managedMachines.add.create'),
             onPress: () => { if (props.presetOnly) void save(); else if (reviewsSetup) openCreationReview(); else if (props.onUse) void commitUse(); else void create(); },
             disabled: props.presetOnly ? !maySave : !mayCreate, loading: busy, testID: props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
@@ -1091,6 +1096,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 : 'managedMachines.actions.tryAgain'), onPress: error.code === 'conflict' ? presetQuery.refresh : retry } } : {})} />
         {repairRows(failurePrerequisites, refusalTarget, openRepairAccount)}
     </ItemGroup> : null;
+    const prewarmControl = (ready: boolean) => canPrewarm ? <ItemGroup>
+        <Item title={t('managedMachines.prewarm.title')} subtitle={t('managedMachines.prewarm.description')}
+            subtitleLines={0} showChevron={false}
+            rightElement={<Switch testID="managed-config.prewarm" accessibilityLabel={t('managedMachines.prewarm.title')}
+                value={prewarm} onValueChange={setPrewarm} disabled={!ready} />} />
+    </ItemGroup> : null;
     if (delegatedPreset && creationPreset && presetQuery.sameScope) {
         const name = delegatedName ?? creationPreset.launch.name;
         const maySubmit = !busy && !!activeBinding?.isCurrent() && creationPreset.archivedAt === undefined && !presetQuery.state.error && !poolUnavailableAtReview;
@@ -1110,6 +1121,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                         retention: creationPreset.retention, wakeOnAcceptedMessage: creationPreset.wakeOnAcceptedMessage } });
                 if (props.onUse) {
                     if (props.createOnUse) props.onUse(selected, { create: true });
+                    else if (canPrewarm && prewarm) props.onUse(selected, { prewarmAccountId: activeBinding.accountId });
                     else if (props.startsSession) props.onUse(selected, { send: true });
                     else props.onUse(selected);
                 } else {
@@ -1152,6 +1164,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         };
         return <ManagedMachineConfigurator title={title} mark={receiptMark} compact={compact} testID="managed-config" receiptIsBody
             receipt={delegatedReceipt} summary={{ value: '', unit: '', spec: creationPreset.name }}>
+            {prewarmControl(maySubmit)}
             {errorNotice}
         </ManagedMachineConfigurator>;
     }
@@ -1443,6 +1456,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             <ManagedFieldRow testID="managed-config.limit" row={managedPresetLimitRow({ limit, disabled: busy,
                 onChange: next => { if (activeBinding?.isCurrent()) setLimit(next); } })} />
         </ItemGroup> : null}
+        {prewarmControl(mayCreate)}
         {saved && !props.presetOnly ? <SurfaceStateCard testID="managed-config.saved" kind="success" size="line" title={t('machinePresets.saved', { name: saved.name })}
             action={{ label: t('machinePresets.openPreset'), onPress: () => router.push(`/settings/machines/presets/${encodeURIComponent(saved.id)}?serverId=${encodeURIComponent(saved.serverId)}` as never) }} /> : null}
         </>}

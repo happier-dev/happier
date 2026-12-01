@@ -108,6 +108,12 @@ export const managedMachinesEn = {
         scopeControllerFallback: "Its controller",
     },
     managedMachines: {
+        prewarm: {
+            title: "Start sandbox before Send",
+            description: "Selecting this sandbox starts it immediately and may incur provider charges before you send.",
+            finished: "Sandbox finished starting",
+            cleanupFailed: "Couldn’t clean up the sandbox. You can check it in Machines.",
+        },
         resize: {
             title: "Resize",
             current: "Current size",

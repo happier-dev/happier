@@ -481,6 +481,7 @@ export function useMachinePickerScreenModel() {
             temporaryComputers={temporaryComputerSelections}
             selectedManagedMachine={restoredManagedMachine}
             onSelectManagedMachine={handleSelectManagedMachine}
+            allowManagedMachinePrewarm
             onManagedMachineProjection={receiveManagedProjection}
             poolSelectionStatus={poolSelection.status}
             onRefreshMachines={handleRefreshMachinesPress}

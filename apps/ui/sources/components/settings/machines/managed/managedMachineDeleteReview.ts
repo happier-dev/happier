@@ -9,6 +9,8 @@ import { storage } from '@/sync/domains/state/storageStore';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { Modal } from '@/modal';
+import { readManagedMachineSelectionName, type ManagedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { t } from '@/text';
 
 export type ManagedMachineDeleteReview = Readonly<{ machine: ManagedMachineReadSnapshotV1; census: MachineReferenceCensusV1 }>;
@@ -49,4 +51,17 @@ export function buildReviewedManagedMachineDeleteInput(
         || !qualifyManagedMachineDeleteReview(machine, review.census)) return null;
     return ManagedDeleteInputV1Schema.parse({ homeId: machine.homeId, managedId: machine.id,
         when: 'now', expectedRevision: machine.intentRevision, intent: 'delete', reviewedDependencies: true });
+}
+
+/** Composer presentation of the same reviewed Delete contract as Machines. */
+export function confirmManagedMachineDeleteReview(
+    draft: ManagedMachineCreationIntent, scope: ServerAccountScope, census: MachineReferenceCensusV1,
+): Promise<boolean> {
+    return Modal.confirm(t('managedMachines.actions.deleteMachine'), [
+        readManagedMachineSelectionName(draft) ?? t('managedMachines.picker.newMachine'), t('managedMachines.dependencies.help'),
+        ...(census.machineId ? [describeManagedMachineDeleteWork(scope, census.machineId)] : []),
+        census.references.length ? census.references.map(reference => reference.name || reference.id).join('\n')
+            : t('managedMachines.dependencies.empty'),
+        ...(census.coverage === 'partial' ? [t('managedMachines.dependencies.partial')] : []),
+    ].join('\n\n'), { cancelText: t('common.cancel'), confirmText: t('common.delete'), destructive: true });
 }

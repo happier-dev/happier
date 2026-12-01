@@ -1333,12 +1333,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
         () => !tempSessionData?.managedMachineSelection && persistedTargetMatches ? persistedDraft?.managedMachineAcquisition ?? null : null,
     );
     const managedDraftTouchedRef = React.useRef(Boolean(tempSessionData?.managedMachineSelection));
+    const [managedMachinePrewarm, setManagedMachinePrewarm] = React.useState<Readonly<{
+        draft: ManagedMachineSelectionDraft; accountId: string;
+    }> | null>(null);
     const [managedMachineSubmission, setManagedMachineSubmission] = React.useState<Readonly<{
         draft: ManagedMachineSelectionDraft; createOnly: boolean;
     }> | null>(null);
     React.useEffect(() => {
         if (!tempSessionData?.managedMachineSelection) return;
         const options = tempSessionData.managedMachineUseOptions;
+        setManagedMachinePrewarm(options?.prewarmAccountId
+            ? { draft: tempSessionData.managedMachineSelection, accountId: options.prewarmAccountId } : null);
         setManagedMachineSubmission(options?.send === true || options?.create === true
             ? { draft: tempSessionData.managedMachineSelection, createOnly: options.create === true } : null);
         managedDraftTouchedRef.current = true;
@@ -2957,6 +2962,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const selectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, serverId = targetServerId, options?: NewSessionData['managedMachineUseOptions']) => {
         // A stable Home identity is never a local server-profile routing id.
         if (!serverId || getServerProfileById(serverId)?.serverIdentityId !== draft.selection.homeId) return;
+        setManagedMachinePrewarm(options?.prewarmAccountId ? { draft, accountId: options.prewarmAccountId } : null);
         setManagedMachineSubmission(options?.send === true || options?.create === true
             ? { draft, createOnly: options.create === true } : null);
         managedDraftTouchedRef.current = true;
@@ -4236,6 +4242,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const retireManagedMachineCreationDraft = React.useCallback(() => {
         managedDraftTouchedRef.current = true;
         setManagedMachineSubmission(null);
+        setManagedMachinePrewarm(null);
         cancelManagedMachineTarget();
         setManagedMachineAcquisition(null);
     }, [cancelManagedMachineTarget]);
@@ -4280,6 +4287,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedPath: rememberedPath,
         managedMachineSelection,
         managedMachineAcquisition,
+        managedMachinePrewarm,
         onManagedMachineAcquisitionChange,
         onManagedMachineEnrolled,
         onManagedMachineDeleteRequested: retireManagedMachineCreationDraft,

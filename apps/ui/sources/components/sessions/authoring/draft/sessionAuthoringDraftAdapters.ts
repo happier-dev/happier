@@ -1379,7 +1379,7 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
 
 /** Ordinary creation binds the real enrolled execution target. */
 export function buildSessionSpawnNewInputV2FromAuthoringDraft(
-    params: SessionSpawnNewInputFromAuthoringParams,
+    params: SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>,
 ): StrictSessionSpawnNewInputV2 {
     if (!params.draft.executionTarget) throw new Error('New Session authoring draft requires executionTarget');
     const executionTarget = requireMachineAuthoringTarget(params.draft.executionTarget);
@@ -1388,6 +1388,7 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
         executionTarget: executionTarget.target,
         ...(executionTarget.selectionOrigin ? { placementOrigin: executionTarget.selectionOrigin } : {}),
         ...resolveSessionAuthoringCreationInput(params),
+        ...(params.managedCreation ? { managedCreation: params.managedCreation } : {}),
         ...(params.draft.isolationOverride === undefined ? {} : { isolationOverride: params.draft.isolationOverride }),
     };
     const { organizationPlacement: _sectionPlacement, ...selection } = projectSessionSpawnNewActionAuthoringInputV2(authored);

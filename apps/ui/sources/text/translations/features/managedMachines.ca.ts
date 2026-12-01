@@ -100,6 +100,12 @@ export const managedMachines: ManagedMachinesTranslations = {
         scopeControllerFallback: "El seu controlador",
     },
     managedMachines: {
+        prewarm: {
+            title: "Inicia l’entorn aïllat abans d’enviar",
+            description: "En seleccionar-lo, s’inicia immediatament i pot generar càrrecs abans d’enviar el missatge.",
+            finished: "L’entorn aïllat s’ha iniciat",
+            cleanupFailed: "No s’ha pogut netejar l’entorn aïllat. El pots consultar a Màquines.",
+        },
         resize: {
             title: "Canvia la mida",
             current: "Mida actual",

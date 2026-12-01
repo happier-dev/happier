@@ -100,6 +100,12 @@ export const managedMachines: ManagedMachinesTranslations = {
         scopeControllerFallback: "Ihr Controller",
     },
     managedMachines: {
+        prewarm: {
+            title: "Sandbox vor dem Senden starten",
+            description: "Diese Sandbox startet sofort nach der Auswahl. Schon vor dem Senden können Anbieterkosten entstehen.",
+            finished: "Sandbox ist gestartet",
+            cleanupFailed: "Die Sandbox konnte nicht bereinigt werden. Du findest sie unter Maschinen.",
+        },
         resize: {
             title: "Größe ändern",
             current: "Aktuelle Größe",

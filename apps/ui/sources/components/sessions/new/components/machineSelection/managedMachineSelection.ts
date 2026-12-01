@@ -16,7 +16,7 @@ export {
 } from '@/sync/domains/state/newSessionManagedMachineDraft';
 
 /** A reviewed receipt may continue through the composer's ordinary creation owner. */
-export type ManagedMachineUseOptions = Readonly<{ send?: boolean; create?: boolean }>;
+export type ManagedMachineUseOptions = Readonly<{ send?: boolean; create?: boolean; prewarmAccountId?: string }>;
 export type ManagedMachineUse = (draft: ManagedMachineSelectionDraft, options?: ManagedMachineUseOptions) => void;
 
 /** Preset offers are presentation, never enrolled Machines or published Runner artifacts. */

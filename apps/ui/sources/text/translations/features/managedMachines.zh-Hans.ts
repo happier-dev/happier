@@ -100,6 +100,12 @@ export const managedMachines: ManagedMachinesTranslations = {
         scopeControllerFallback: "其控制器",
     },
     managedMachines: {
+        prewarm: {
+            title: "发送前启动沙盒",
+            description: "选中此沙盒后会立即启动，提供商可能在你发送消息之前开始计费。",
+            finished: "沙盒已启动",
+            cleanupFailed: "无法清理沙盒，你可以在「机器」中查看。",
+        },
         resize: {
             title: "调整大小",
             current: "当前大小",

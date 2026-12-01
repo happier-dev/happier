@@ -100,6 +100,12 @@ export const managedMachines: ManagedMachinesTranslations = {
         scopeControllerFallback: "Её контроллер",
     },
     managedMachines: {
+        prewarm: {
+            title: "Запускать песочницу до отправки",
+            description: "Песочница запускается сразу после выбора. Провайдер может начать списывать средства до отправки сообщения.",
+            finished: "Песочница запущена",
+            cleanupFailed: "Не удалось очистить песочницу. Проверьте её в разделе «Машины».",
+        },
         resize: {
             title: "Изменить размер",
             current: "Текущий размер",

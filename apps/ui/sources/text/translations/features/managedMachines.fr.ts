@@ -100,6 +100,12 @@ export const managedMachines: ManagedMachinesTranslations = {
         scopeControllerFallback: "Son contrôleur",
     },
     managedMachines: {
+        prewarm: {
+            title: "Démarrer le bac à sable avant l’envoi",
+            description: "Le sélectionner le démarre immédiatement. Le fournisseur peut facturer son utilisation dès la sélection.",
+            finished: "Le bac à sable a démarré",
+            cleanupFailed: "Impossible de nettoyer le bac à sable. Vous pouvez le retrouver dans Machines.",
+        },
         resize: {
             title: "Redimensionner",
             current: "Taille actuelle",

@@ -99,6 +99,8 @@ export async function runManagedMachineCreation(input: Readonly<{
     draft: ManagedMachineCreationDraft;
     acquisition: ManagedMachineAcquisitionDraft;
     agentStart?: ManagedAcquireAgentStartV1;
+    acquireOnly?: true;
+    reviewEnrolledDelete?: true;
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
     scope: ServerAccountScope;
     signal: AbortSignal;
@@ -244,6 +246,7 @@ export async function runManagedMachineCreation(input: Readonly<{
         // A retired draft must not write the accepted row into its replacement.
         // The admitted Account row remains the paid-resource recovery authority.
         if (current()) input.onAcquisitionChange(acquisition);
+        if (input.acquireOnly) return { kind: 'pending', managedId: accepted.value.managedId };
     }
     if (!current()) return fail('continuation_retired');
     const awaitingSetupWithoutGuestOperation = alreadyAdmitted?.machineSetup
@@ -327,8 +330,9 @@ export async function runManagedMachineCreation(input: Readonly<{
     const bootstrapFailure = isManagedMachineBootstrapIncomplete(machine) ? machine.observation : undefined;
     const bootstrapFailureCode = bootstrapFailure ? bootstrapFailure.reason?.slice('bootstrap.'.length) || 'installation_failed' : undefined;
     let setup = managedCreationSetup(machine);
-    if (input.setupRecovery === 'delete') {
-        if (!bootstrapFailure && !setup?.recoveryActions.includes('delete')) return fail('setup_recovery_unavailable');
+    if (input.reviewEnrolledDelete || input.setupRecovery === 'delete') {
+        if (input.reviewEnrolledDelete && !machine.enrolledMachineId) return fail('intent_changed');
+        if (!input.reviewEnrolledDelete && !bootstrapFailure && !setup?.recoveryActions.includes('delete')) return fail('setup_recovery_unavailable');
         const census = await executeApproved('machines.managed.references.get', { homeId: machine.homeId, managedId: machine.id });
         if (!current()) return fail('continuation_retired');
         if (census.kind === 'failed') return fail(census.code, undefined, undefined, census.failure);

@@ -85,6 +85,7 @@ import { bindPluginUiNewSessionPostCreateActionV1 } from '@happier-dev/protocol/
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { randomUUID } from '@/platform/randomUUID';
+import { startManagedMachinePrewarm } from '../modules/managedMachinePrewarm';
 import {
     classifyLaunchRetryFailure,
     promptDaemonUnavailableRetry,
@@ -191,7 +192,7 @@ import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionR
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { runManagedMachineCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
-import { describeManagedMachineDeleteWork } from '@/components/settings/machines/managed/managedMachineDeleteReview';
+import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { prepareNewSessionSpaceMembership } from '../organization/prepareNewSessionSpaceMembership';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -417,6 +418,7 @@ export function useCreateNewSession(params: Readonly<{
     selectedMachine: any;
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
     managedMachineAcquisition?: ManagedMachineAcquisitionDraft | null;
+    managedMachinePrewarm?: Readonly<{ draft: ManagedMachineSelectionDraft; accountId: string }> | null;
     onManagedMachineAcquisitionChange?: (value: ManagedMachineAcquisitionDraft | null) => void;
     /** Session continuation waits for the enrolled Agent; Machine-only creation just adopts the target. */
     onManagedMachineEnrolled?: (machineId: string, signal: AbortSignal, options?: Readonly<{ waitForAgent?: boolean }>) => Promise<void>;
@@ -660,6 +662,33 @@ export function useCreateNewSession(params: Readonly<{
         serverId: params.targetAccountScope?.serverId ?? params.targetServerId ?? params.draftScope?.serverId ?? '',
         onExecuted: onManagedApprovalExecuted,
     });
+    const prewarmRef = React.useRef<ReturnType<typeof startManagedMachinePrewarm>>(null);
+    const prewarmSelection = params.managedMachinePrewarm;
+    const startedPrewarmSelection = React.useRef<typeof prewarmSelection>(null);
+    const prewarmScope = params.targetAccountScope ?? params.draftScope;
+    const prewarmEligible = prewarmSelection != null && prewarmScope?.accountId === prewarmSelection.accountId
+        && !params.managedMachineAcquisition
+        && sameStrictJsonValue(managedMachineCreationIntent(prewarmSelection.draft), managedMachineCreationIntent(params.managedMachineSelection));
+    const requestPrewarmApproval = React.useRef(managedApproval.requestApproval);
+    requestPrewarmApproval.current = managedApproval.requestApproval;
+    React.useLayoutEffect(() => {
+        if (!prewarmEligible || !prewarmSelection || !prewarmScope || startedPrewarmSelection.current === prewarmSelection) return;
+        const prewarm = startManagedMachinePrewarm({
+            enabled: true, draft: prewarmSelection.draft, scope: prewarmScope,
+            teamCredentialPresentation: latestParamsRef.current.teamCredentialPresentation,
+            onApprovalPending: value => requestPrewarmApproval.current(value),
+            onProgress: value => {
+                startedPrewarmSelection.current = prewarmSelection;
+                setManagedProgress({ signature: readLaunchIntent(latestParamsRef.current), value });
+            },
+        });
+        prewarmRef.current = prewarm;
+        return () => {
+            if (prewarmRef.current !== prewarm) return;
+            prewarmRef.current = null;
+            void prewarm?.abandon();
+        };
+    }, [prewarmEligible, prewarmSelection, prewarmScope?.serverId, prewarmScope?.accountId, params.draftId]);
     // Compare against what Send read synchronously, rather than aborting from
     // the previous render's cleanup when the first Starting render catches up.
     React.useEffect(() => {
@@ -916,7 +945,18 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
                 accountRetirement = account.accountLifetime.onRetire(() => cancellation.abort());
-                const retained = managedAcquisitionRef.current;
+                const prewarm = prewarmRef.current;
+                const warmed = prewarm ? await prewarm.acquisition : null;
+                if (!isCurrent()) return;
+                if (prewarm && prewarmRef.current !== prewarm) return;
+                if (prewarm) {
+                    prewarmRef.current = null;
+                    if (!warmed) {
+                        reportAfterCreatedSettlement({ status: 'rejected' });
+                        return;
+                    }
+                }
+                const retained = warmed ?? managedAcquisitionRef.current;
                 if (retained && !sameStrictJsonValue(retained.selection, managedDraft.selection)) {
                     progress({ kind: 'failed', code: 'request_conflict' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
@@ -968,13 +1008,7 @@ export function useCreateNewSession(params: Readonly<{
                     } : {}),
                     retryInstallation: opts.managedMachineRetryInstallation,
                     setupRecovery: opts.managedMachineSetupRecovery,
-                    reviewDelete: census => Modal.confirm(t('managedMachines.actions.deleteMachine'), [
-                        readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine'), t('managedMachines.dependencies.help'),
-                        ...(census.machineId ? [describeManagedMachineDeleteWork(scope, census.machineId)] : []),
-                        census.references.length ? census.references.map(reference => reference.name || reference.id).join('\n')
-                            : t('managedMachines.dependencies.empty'),
-                        ...(census.coverage === 'partial' ? [t('managedMachines.dependencies.partial')] : []),
-                    ].join('\n\n'), { cancelText: t('common.cancel'), confirmText: t('common.delete'), destructive: true }),
+                    reviewDelete: census => confirmManagedMachineDeleteReview(managedDraft, scope, census),
                     onAcquisitionChange: value => {
                         managedAcquisitionRef.current = value;
                         if (isCurrent()) submitted.onManagedMachineAcquisitionChange?.(value);
@@ -1906,11 +1940,12 @@ export function useCreateNewSession(params: Readonly<{
                         } : null,
                         agentInstallConsent,
                         secretReferenceOverlay,
+                        managedCreation,
                     });
                 const birthOrigin = current.authoringOrigin && supportsMachineOperationProtocolCapabilityV1(
                     current.selectedMachine?.operationProtocolCapabilities, 'sessionSpawnAuthoringOrigin',
                 ) ? current.authoringOrigin : undefined;
-                const spawnInput = { ...authoredSpawnInput, ...(managedCreation ? { managedCreation } : {}),
+                const spawnInput = { ...authoredSpawnInput,
                     ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}) };
                 // Readiness and strict input construction may refuse before dispatch.
                 // Publish spawning only after those synchronous admissions succeed.
@@ -2865,6 +2900,9 @@ export function useCreateNewSession(params: Readonly<{
         // Local cancellation must retire custody before a late install can settle,
         // not wait for React to commit removal of the selected draft.
         launchAbortRef.current?.abort();
+        const prewarm = prewarmRef.current;
+        prewarmRef.current = null;
+        void prewarm?.abandon();
         latestParamsRef.current.setIsCreating(false);
     }, []);
     const visibleManagedProgress: ManagedMachineCreationProgress = managedProgress.signature === launchIntentSignature
