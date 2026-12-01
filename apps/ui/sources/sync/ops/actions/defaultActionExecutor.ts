@@ -2185,12 +2185,12 @@ type VoiceActionExecutorBinding = Readonly<{
       },
       isFeatureEnabled: async (featureId) => {
         const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext?.serverId });
-        const settings = accountContext ? await accountContext.readSettings() : storage.getState().settings;
+        const settings = readAccountSettingsSnapshot();
         return resolveRuntimeFeatureDecisionFromSnapshot({ featureId, settings, snapshot })?.state === 'enabled';
       },
       readAccountSettings: async () => {
         if (!accountContext) throw new Error('Account settings context is unavailable');
-        return await accountContext.readSettings();
+        return readAccountSettingsSnapshot();
       },
       ...(accountContext ? { setClientEncryptionRequirement: (enabled: boolean) =>
         setClientEncryptionRequirement(accountContext, enabled) } : {}),
@@ -2506,7 +2506,7 @@ type VoiceActionExecutorBinding = Readonly<{
         if ('ok' in candidates) throw Object.assign(new Error(candidates.error), { code: candidates.errorCode });
         const referenced = new Set(layout ? flattenWidgetLayoutWidgetsV1(layout.items).flatMap(({ instance }) => instance.definition.kind === 'artifact' ? [instance.definition.artifactId] : []) : []);
         if (referenced.size === 0) return candidates;
-        const definitions = await widgetDefinitionDeps.widgetDefinitionArtifacts?.summaries([...referenced], signal) ?? [];
+        const definitions = await readWidgetActionDeps().widgetDefinitionArtifacts?.summaries([...referenced], signal) ?? [];
         accountContext.assertCurrent();
         const { describeWidgetDefinitionSummaryV1 } = await import('@/components/widgets/widgetCatalog');
         return [...candidates, ...definitions.map(summary => describeWidgetDefinitionSummaryV1(summary,
@@ -5607,13 +5607,32 @@ type VoiceActionExecutorBinding = Readonly<{
       }) };
   }
 
-  const companionDeps = accountContext ? createWidgetCompanionActionDepsV1(accountContext) : {};
-  const areaDeps = createWidgetAreaActionDepsV1(accountContext, opts?.resolveWidgetAreaPresets, opts?.widgetAreaIsCurrent);
-  const widgetSurfaceDeps = { ...deps, ...areaDeps, widgetSurfaceActions: { ...deps.widgetSurfaceActions, ...companionDeps.widgetSurfaceActions, ...areaDeps.widgetSurfaceActions } };
-  const widgetDefinitionDeps = { ...widgetSurfaceDeps, ...createWidgetDefinitionActionDepsV1(accountContext, widgetSurfaceDeps) };
-  const widgetHostDeps = { ...widgetDefinitionDeps, ...createWidgetCatalogActionDepsV1(accountContext, widgetDefinitionDeps) };
-  const widgetInputDeps = { ...widgetHostDeps, ...createWidgetInputActionDepsV1(accountContext, widgetHostDeps) };
-  const executor = createActionExecutor({ ...widgetInputDeps, ...createWidgetRefreshActionDepsV1(accountContext, widgetInputDeps),
+  const buildWidgetActionDeps = () => {
+    const companion = accountContext ? createWidgetCompanionActionDepsV1(accountContext) : undefined;
+    const area = createWidgetAreaActionDepsV1(accountContext, opts?.resolveWidgetAreaPresets, opts?.widgetAreaIsCurrent);
+    const surfaces = { ...deps, ...area,
+      widgetSurfaceActions: { ...deps.widgetSurfaceActions, ...companion?.widgetSurfaceActions, ...area.widgetSurfaceActions } };
+    const definitions = { ...surfaces, ...createWidgetDefinitionActionDepsV1(accountContext, surfaces) };
+    const catalog = { ...definitions, ...createWidgetCatalogActionDepsV1(accountContext, definitions) };
+    const inputs = { ...catalog, ...createWidgetInputActionDepsV1(accountContext, catalog) };
+    return { ...inputs, ...createWidgetRefreshActionDepsV1(accountContext, inputs) };
+  };
+  let widgetActionDeps: ReturnType<typeof buildWidgetActionDeps> | undefined;
+  const readWidgetActionDeps = () => widgetActionDeps ??= buildWidgetActionDeps();
+  const executor = createActionExecutor({ ...deps,
+    get widgetSurfaceActions() { return readWidgetActionDeps().widgetSurfaceActions; },
+    get widgetAreaLayouts() { return readWidgetActionDeps().widgetAreaLayouts; },
+    get widgetAreaLayoutSelect() { return readWidgetActionDeps().widgetAreaLayoutSelect; },
+    get widgetDefinitionArtifacts() { return readWidgetActionDeps().widgetDefinitionArtifacts; },
+    get widgetLayoutFragmentArtifacts() { return readWidgetActionDeps().widgetLayoutFragmentArtifacts; },
+    get readSessionWidgetDefinitionSource() { return readWidgetActionDeps().readSessionWidgetDefinitionSource; },
+    get describeWidgetDefinitionPlacements() { return readWidgetActionDeps().describeWidgetDefinitionPlacements; },
+    get widgetAccountScope() { return readWidgetActionDeps().widgetAccountScope; },
+    get widgetCatalog() { return readWidgetActionDeps().widgetCatalog; },
+    get widgetInputs() { return readWidgetActionDeps().widgetInputs; },
+    get widgetConnectedAccountOptions() { return readWidgetActionDeps().widgetConnectedAccountOptions; },
+    get widgetRefresh() { return readWidgetActionDeps().widgetRefresh; },
+    planActions: createPlanActionDeps(accountContext),
     ...(accountContext ? { actionAutomations: createUiActionAutomationPortV1(accountContext, ownedWorkflowAction?.actionAutomationChecks) } : {}),
     resolveServerProfileScopeId: resolveServerProfileScopeIdForIdentifier,
     ...(opts?.projectWorkerAction ? { projectWorkerAction: opts.projectWorkerAction }
@@ -5761,7 +5780,7 @@ type VoiceActionExecutorBinding = Readonly<{
     const resolved = resolveContext(context, input, actionId);
     if (opts?.admittedClientActionId !== actionId && !isSessionSpawnNewActionIdV1(actionId)) {
       const unavailable = await readNewWorkFeatureAdmission(actionId, input, resolved, accountContext?.serverId ?? resolved.serverId ?? undefined,
-        () => accountContext ? accountContext.readSettings() : storage.getState().settings);
+        readAccountSettingsSnapshot);
       if (unavailable) return unavailable;
     }
     if (opts?.admittedClientActionId === actionId) {
@@ -5812,6 +5831,7 @@ type VoiceActionExecutorBinding = Readonly<{
       return projectVoiceApprovalGuidance(resolvedContext, actionId, result);
     },
     readWidgetInputDescriptor: async request => {
+      const widgetInputDeps = readWidgetActionDeps();
       const port = readWidgetActionSurfacePortV1(widgetInputDeps, request.ref.surface);
       if (!port || !widgetInputDeps.readWidgetInputDescriptor) return null;
       const current = await port.read(request.ref.surface, request.context, request.signal);
@@ -5819,14 +5839,14 @@ type VoiceActionExecutorBinding = Readonly<{
       return widgetInputDeps.readWidgetInputDescriptor(request);
     },
     readWidgetMovementAdmission: (ref: WidgetInstanceRefV1, surface: WidgetSurfaceRefV1, context: ActionExecutorContext) =>
-      readWidgetEntityMovementAdmission(widgetInputDeps, ref, surface, resolveContext(context, { ref })),
+      readWidgetEntityMovementAdmission(readWidgetActionDeps(), ref, surface, resolveContext(context, { ref })),
     prepare: async (actionId, input, context, options) => {
       input = normalizeTerminalHomeInput(actionId, input);
       const resolved = resolveContext(context, input, actionId);
       const project = (result: ActionExecuteResult) => projectVoiceApprovalGuidance(resolved, actionId, result);
       if (opts?.admittedClientActionId !== actionId && !isSessionSpawnNewActionIdV1(actionId)) {
         const unavailable = await readNewWorkFeatureAdmission(actionId, input, resolved, accountContext?.serverId ?? resolved.serverId ?? undefined,
-          () => accountContext ? accountContext.readSettings() : storage.getState().settings);
+          readAccountSettingsSnapshot);
         if (unavailable) return { kind: 'settled', result: unavailable };
       }
       // The daemon owns implicit and explicit review for its admitted Actions.

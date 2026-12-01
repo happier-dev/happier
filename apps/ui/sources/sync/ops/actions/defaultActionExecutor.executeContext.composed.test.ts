@@ -323,6 +323,26 @@ describe('withDefaultActionExecuteContext', () => {
         expect(harness.requestsFor('/v1/artifacts')).toHaveLength(0);
     });
 
+    it('uses one Home settings read for a scoped settings Action', async () => {
+        const serverId = await addHome();
+        const result = await executorModule.createDefaultActionExecutor().execute('settings.get',
+            { anchor: 'appearance.glassTint' }, { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: ACCOUNT_ID });
+        expect(result).toMatchObject({ ok: true });
+        expect(harness.requestsFor('/v2/account/settings').filter(request => request.serverId === serverId)).toHaveLength(1);
+    });
+
+    it('does not construct widget domain ports for a scoped settings Action', async () => {
+        const serverId = await addHome();
+        const widgets = await import('./widgetDefinitionActionDeps');
+        const createWidgetPorts = vi.spyOn(widgets, 'createWidgetDefinitionActionDepsV1');
+        try {
+            const result = await executorModule.createDefaultActionExecutor().execute('settings.get',
+                { anchor: 'appearance.glassTint' }, { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: ACCOUNT_ID });
+            expect(result).toMatchObject({ ok: true });
+            expect(createWidgetPorts).not.toHaveBeenCalled();
+        } finally { createWidgetPorts.mockRestore(); }
+    });
+
     it('executes storage reads and sizing through the captured Home and Account family', async () => {
         const serverId = await addHome();
         const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
