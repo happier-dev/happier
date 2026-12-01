@@ -1,24 +1,29 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import Animated, { cancelAnimation, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated';
+import { Canvas, Image, type SkImage } from '@shopify/react-native-skia';
+import Animated, { cancelAnimation, useAnimatedStyle, useDerivedValue, useSharedValue, type SharedValue } from 'react-native-reanimated';
 
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 
 import type { BotFaceLook, BotFaceLoop } from './botFaceIdle';
+import type { BotFaceRasterDrawing } from './botFaceRaster';
+import { botFaceSampling, makeBotFaceSkImage } from './BotFaceRasterView.native';
 import { botFaceLoopSteps, startBotFaceSteps } from './botFaceSteps';
 
 /**
- * Plays a working face's loop on the UI thread (Reanimated): each distinct drawing is painted once into its own layer,
- * and one shared value steps through the frames (the layer track of `startBotFaceSteps`; a pet face plays the offset
- * track of the same timing). React renders the layers once.
+ * Plays a working face's loop on the UI thread (Reanimated): each distinct drawing is made once, and one shared value
+ * steps through the frames (the layer track of `startBotFaceSteps`; a pet face plays the offset track of the same
+ * timing). A raster face (`raster`) paints every drawing on one Skia surface, each image shown by a UI-thread opacity;
+ * other faces keep one layer per drawing. React renders the drawings once.
  */
 export function BotFaceLoopPlayer(props: Readonly<{
   loop: BotFaceLoop;
   seed: number;
   size: number;
   children: (look: BotFaceLook) => React.ReactNode;
+  raster?: (look: BotFaceLook) => BotFaceRasterDrawing;
 }>) {
-  const { loop, seed } = props;
+  const { loop, seed, raster } = props;
   const step = useSharedValue(0);
   // Nobody viewing the app: the UI-thread loop stops on its current drawing; viewing it again resumes in phase.
   useHostActivelyViewedEffect((viewed) => {
@@ -27,6 +32,8 @@ export function BotFaceLoopPlayer(props: Readonly<{
     return () => cancelAnimation(step);
   }, [loop, seed, step]);
   const shown = React.useMemo(() => loop.frames.map(frame => frame.drawing), [loop]);
+  const drawings = React.useMemo(() => (raster ? loop.drawings.map(look => raster(look)) : null), [loop, raster]);
+  if (drawings) return <BotFaceLoopSurface drawings={drawings} step={step} shown={shown} size={props.size} />;
   return (
     <View style={{ width: props.size, height: props.size }}>
       {loop.drawings.map((look, drawing) => (
@@ -34,6 +41,56 @@ export function BotFaceLoopPlayer(props: Readonly<{
       ))}
     </View>
   );
+}
+
+/**
+ * The loop's drawings on one canvas the size of its widest stage, placed where each drawing's own stage stands (a turned
+ * drawing is `pad` wider each side than the face). Their Skia images live as long as these drawings.
+ */
+function BotFaceLoopSurface(props: Readonly<{
+  drawings: readonly BotFaceRasterDrawing[];
+  step: SharedValue<number>;
+  shown: readonly number[];
+  size: number;
+}>) {
+  const { drawings, step, shown, size } = props;
+  const images = React.useMemo(() => drawings.map(drawing => makeBotFaceSkImage(drawing.image)), [drawings]);
+  React.useEffect(() => () => { for (const image of images) image?.dispose(); }, [images]);
+  const stage = drawings.reduce((widest, drawing) => Math.max(widest, drawing.pad), 0);
+  return (
+    <View style={{ width: size, height: size }}>
+      <Canvas
+        pointerEvents="none"
+        accessible={false}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={{ position: 'absolute', left: -stage, top: -stage, width: size + 2 * stage, height: size + 2 * stage }}
+      >
+        {drawings.map((drawing, index) => {
+          const image = images[index];
+          return image ? (
+            <BotFaceLoopImage key={index} image={image} step={step} shown={shown} drawing={index}
+              at={stage - drawing.pad} side={size + 2 * drawing.pad} smooth={drawing.image.smooth === true} />
+          ) : null;
+        })}
+      </Canvas>
+    </View>
+  );
+}
+
+function BotFaceLoopImage(props: Readonly<{
+  image: SkImage;
+  step: SharedValue<number>;
+  shown: readonly number[];
+  drawing: number;
+  at: number;
+  side: number;
+  smooth: boolean;
+}>) {
+  const { step, shown, drawing } = props;
+  const opacity = useDerivedValue(() => ((shown[step.get()] ?? shown[0]) === drawing ? 1 : 0));
+  return <Image image={props.image} x={props.at} y={props.at} width={props.side} height={props.side} fit="fill"
+    sampling={botFaceSampling(props.smooth)} opacity={opacity} />;
 }
 
 function BotFaceLoopLayer(props: Readonly<{ step: SharedValue<number>; shown: readonly number[]; drawing: number; children: React.ReactNode }>) {

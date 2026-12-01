@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { useHostActivelyViewedLayoutEffect } from '@/utils/runtime/useHostActivelyViewed';
 
 import type { BotFaceLook, BotFaceLoop } from './botFaceIdle';
+import type { BotFaceRasterDrawing } from './botFaceRaster';
 import { botFaceLoopSteps, playBotFaceSteps } from './botFaceSteps';
 
 /**
@@ -17,6 +18,8 @@ export function BotFaceLoopPlayer(props: Readonly<{
   seed: number;
   size: number;
   children: (look: BotFaceLook) => React.ReactNode;
+  /** Native paints a raster loop on one surface; the browser composites its layers' opacity, so it draws the layers. */
+  raster?: (look: BotFaceLook) => BotFaceRasterDrawing;
 }>) {
   const { loop, seed } = props;
   const layers = React.useRef<(unknown | null)[]>([]);

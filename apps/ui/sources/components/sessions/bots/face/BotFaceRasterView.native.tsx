@@ -13,31 +13,37 @@ const PIXEL_SAMPLING = { filter: FilterMode.Nearest, mipmap: MipmapMode.None } a
 const SMOOTH_SAMPLING = { filter: FilterMode.Linear, mipmap: MipmapMode.None } as const;
 import type { BotFaceRasterImage } from './botFaceRaster';
 
+/** A raster face's device pixels as a Skia image (its original buffer, no copy on this side). */
+export function makeBotFaceSkImage(image: BotFaceRasterImage) {
+  return Skia.Image.MakeImage(
+    {
+      width: image.width,
+      height: image.height,
+      colorType: ColorType.RGBA_8888,
+      alphaType: AlphaType.Unpremul,
+    },
+    Skia.Data.fromBytes(
+      new Uint8Array(
+        image.data.buffer,
+        image.data.byteOffset,
+        image.data.byteLength,
+      ),
+    ),
+    image.width * 4,
+  );
+}
+
+/** How a raster face is sampled when painted at its logical size: pixel-snapped unless shaded below device pixels. */
+export function botFaceSampling(smooth: boolean | undefined) {
+  return smooth ? SMOOTH_SAMPLING : PIXEL_SAMPLING;
+}
+
 /** Paints a raster face (device pixels) through Skia at its logical size. */
 export function BotFaceRasterView(
   props: Readonly<{ image: BotFaceRasterImage; size: number; testID?: string }>,
 ) {
   const { image } = props;
-  const skImage = React.useMemo(
-    () =>
-      Skia.Image.MakeImage(
-        {
-          width: image.width,
-          height: image.height,
-          colorType: ColorType.RGBA_8888,
-          alphaType: AlphaType.Unpremul,
-        },
-        Skia.Data.fromBytes(
-          new Uint8Array(
-            image.data.buffer,
-            image.data.byteOffset,
-            image.data.byteLength,
-          ),
-        ),
-        image.width * 4,
-      ),
-    [image],
-  );
+  const skImage = React.useMemo(() => makeBotFaceSkImage(image), [image]);
   React.useEffect(
     () => () => {
       skImage?.dispose();
@@ -61,7 +67,7 @@ export function BotFaceRasterView(
           width={props.size}
           height={props.size}
           fit="fill"
-          sampling={image.smooth ? SMOOTH_SAMPLING : PIXEL_SAMPLING}
+          sampling={botFaceSampling(image.smooth)}
         />
       ) : null}
     </Canvas>

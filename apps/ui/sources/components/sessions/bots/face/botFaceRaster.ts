@@ -23,6 +23,8 @@ import { botFaceMomentTurn, type BotFaceChannels } from './botFaceMotionTokens';
 /** The head turn the attention brain adds to a list face (R10 A), radians, on top of the moment's own turn. */
 export type BotFaceTurn = Readonly<{ yaw: number; pitch: number; roll: number }>;
 export type BotFaceRasterImage = Readonly<{ width: number; height: number; data: Uint8ClampedArray<ArrayBuffer>; smooth?: boolean }>;
+/** One drawing of a moving rail face: its image and the stage it stands in, `pad` css px wider than the face each side. */
+export type BotFaceRasterDrawing = Readonly<{ image: BotFaceRasterImage; pad: number }>;
 
 /** Pixel storage stays opaque to prop inspection; painters still read the original bytes. */
 class BotFaceRasterResource implements BotFaceRasterImage {

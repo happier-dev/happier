@@ -3,6 +3,7 @@ import type { View } from 'react-native';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import type { BotMotion } from '@happier-dev/protocol/account/settings/accountSettings';
 
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
@@ -23,6 +24,9 @@ export function useBotFaceMotionEligibility(visible: boolean, mode: BotMotion): 
   const ref = React.useRef<View>(null);
   const id = React.useId();
   const { near, measure } = useMeasuredNearViewport(tracker, ref, visible, id);
-  const presented = visible && near;
+  // The shared presentation owner: a retained or hidden surface (a parked pane, a hidden route stack) holds its faces
+  // still through its provider, whatever its own `visible` prop says.
+  const layoutPresented = useLayoutPresentationActive();
+  const presented = visible && near && layoutPresented;
   return { ref, id, measure, presented, eligible: presented && !reduced && mode !== 'still' };
 }

@@ -11,7 +11,7 @@ import { BOT_FACE_LOOK_REST, botFaceRestLoop, registerBotFaceBrain, type BotFace
 import { BotFaceLoopPlayer } from './BotFaceLoopPlayer';
 import { type BotFaceIdentity, type BotFaceStyle } from './botFaceIdentity';
 import { useBotFaceDrawings } from './useBotFaceDrawings';
-import { botFaceRasterStep, drawBotFaceRaster, type BotFaceRasterImage, type BotFaceRasterInput, type BotFaceTurn } from './botFaceRaster';
+import { botFaceRasterStep, drawBotFaceRaster, type BotFaceRasterDrawing, type BotFaceRasterImage, type BotFaceRasterInput, type BotFaceTurn } from './botFaceRaster';
 import { createBotFaceScene } from './botFaceScene';
 import { BotFaceRasterView } from './BotFaceRasterView';
 import { BOT_FACE_REST, botFaceMotionTokens } from './botFaceMotionTokens';
@@ -72,6 +72,18 @@ export const BotFace = React.memo(function BotFace(props: BotFaceProps) {
     theme: theme.dark ? 'dark' : 'light',
     dpr: PixelRatio.get(),
   };
+  const themeName = frame.theme, dpr = frame.dpr, monochrome = frame.monochrome;
+  // A raster face's resting loop draws each of its looks from the same cached rasters as the live leaf, so the native
+  // player paints them all on one surface.
+  const loopRaster = React.useMemo(() => {
+    const style = props.style;
+    if (!isRasterStyle(style)) return undefined;
+    const at: Frame = { drawRaster, identity: props.identity, style, size: props.size, mood: props.mood, monochrome, theme: themeName, dpr };
+    return (mouth: BotFaceMood, layers: BotFaceMotionLayers): BotFaceRasterDrawing => {
+      const { input, pad } = railDrawingInput(at, style, mouth, null, layers);
+      return { image: drawRaster(input), pad };
+    };
+  }, [drawRaster, props.identity, props.style, props.size, props.mood, monochrome, themeName, dpr]);
   return (
     <View
       testID={props.testID}
@@ -84,14 +96,12 @@ export const BotFace = React.memo(function BotFace(props: BotFaceProps) {
         <BotFaceMotion mood={props.mood} mode={props.motionMode ?? 'lively'} size={props.size}
           interactionOnly={props.motion === 'interaction'}
           identity={props.identity.seed} {...motionDrawing(frame)}
-          marker={props.marker}
+          marker={props.marker} loopRaster={loopRaster}
           visible={props.visible !== false} completedAt={props.completedAt} failedAt={props.failedAt}>
           {/* A raster face is one leaf whether it rests, turns or plays a moment, so its canvas stays mounted and only
               its drawing changes (a component-type flip here remounted the canvas on every turn and moment). */}
-          {(mouth, moment, layers) => frame.style === 'dither' || frame.style === 'solid' || frame.style === 'pixel'
-            ? (moment || layers.turn) && frame.style !== 'pixel'
-              ? <BotFacePosed frame={frame} style={frame.style} moment={moment ?? restingMoment(mouth)} turn={layers.turn} mutter={layers.mutter} />
-              : <BotFacePosed frame={{ ...frame, mood: mouth }} style={frame.style} moment={null} turn={null} look={layers.look} mutter={layers.mutter} />
+          {(mouth, moment, layers) => isRasterStyle(frame.style)
+            ? <BotFacePosed frame={frame} style={frame.style} mouth={mouth} moment={moment} turn={layers.turn} look={layers.look} mutter={layers.mutter} />
             : layers.smile ? <BotFaceLayered frame={{ ...frame, mood: mouth }} smile={layers.smile} mutter={layers.mutter} />
             : <BotFaceStill frame={{ ...frame, mood: mouth }} look={layers.look} mutter={layers.mutter} />}
         </BotFaceMotion>
@@ -140,31 +150,56 @@ function stagePad(frame: Frame): number {
   return Math.round(frame.size * ((botFaceMotionTokens.stageScale - 1) / 2) * frame.dpr) / frame.dpr;
 }
 
+type RasterStyle = 'dither' | 'solid' | 'pixel';
+const isRasterStyle = (style: BotFaceStyle): style is RasterStyle => style === 'dither' || style === 'solid' || style === 'pixel';
+
 /**
- * A moving raster face: mid-moment or turned by its brain (Dither, Solid), redrawn at its pose; at rest (`moment` null)
- * its still list drawing, looking (Pixel) or muttering. It paints only when the drawing visibly changes, and each
- * drawing is one of the face's cached rasters.
+ * What a raster rail face draws for a mouth, a moment and its brain's layers: mid-moment or turned (Dither, Solid), the
+ * body redrawn at its pose in the moving stage (`pad` css px each side, mood from the face, mouth morphing in the
+ * moment); otherwise its still list drawing in that mouth, looking (Pixel) or muttering. The live leaf and the resting
+ * loop's drawings both come from here.
+ */
+function railDrawingInput(
+  frame: Frame,
+  style: RasterStyle,
+  mouth: BotFaceMood,
+  moment: BotFaceMotionMoment | null,
+  layers: Pick<BotFaceMotionLayers, 'turn' | 'look' | 'mutter'>,
+): Readonly<{ input: BotFaceRasterInput; pad: number }> {
+  const { identity, size, monochrome, theme, dpr } = frame;
+  const mutter = layers.mutter ?? undefined;
+  if ((moment || layers.turn) && style !== 'pixel') {
+    const { channels, from, to, u } = moment ?? restingMoment(mouth);
+    const pad = stagePad(frame);
+    return { pad, input: { identity, style, size, monochrome, theme, dpr, mood: frame.mood, mutter,
+      moment: { channels, from, to, u, pad, ...(layers.turn ? { turn: layers.turn } : {}) } } };
+  }
+  return { pad: 0, input: { identity, style, size, monochrome, theme, dpr, mood: mouth,
+    ...(layers.look ? { look: layers.look } : {}), ...(mutter !== undefined ? { mutter } : {}) } };
+}
+
+/**
+ * A moving raster face: mid-moment or turned by its brain (Dither, Solid), redrawn at its pose; at rest its still list
+ * drawing, looking (Pixel) or muttering. It paints only when the drawing visibly changes, and each drawing is one of the
+ * face's cached rasters.
  */
 function BotFacePosed(props: Readonly<{
   frame: Frame;
-  style: 'dither' | 'solid' | 'pixel';
+  style: RasterStyle;
+  mouth: BotFaceMood;
   moment: BotFaceMotionMoment | null;
   turn: BotFaceTurn | null;
-  look?: -1 | 0 | 1;
+  look: -1 | 0 | 1;
   mutter: BotFaceMutter | null;
 }>) {
   const { identity, size, monochrome, theme, dpr, mood, drawRaster } = props.frame;
-  const { style, turn } = props;
-  const look = props.look ?? 0;
-  const mutter = props.mutter ?? undefined;
+  const { style, mouth, turn, look, mutter } = props;
   const channels = props.moment?.channels, from = props.moment?.from, to = props.moment?.to, u = props.moment?.u;
-  const pad = props.moment ? stagePad(props.frame) : 0;
-  const image = React.useMemo(() => {
-    const input: BotFaceRasterInput = channels && from && to && u !== undefined
-      ? { identity, style, size, monochrome, theme, dpr, mood, mutter, moment: { channels, from, to, u, pad, ...(turn ? { turn } : {}) } }
-      : { identity, style, size, monochrome, theme, dpr, mood, ...(look ? { look } : {}), ...(mutter !== undefined ? { mutter } : {}) };
-    return drawRaster(input);
-  }, [identity, style, size, monochrome, theme, dpr, mood, mutter, look, channels, from, to, u, pad, turn, drawRaster]);
+  const { image, pad } = React.useMemo(() => {
+    const moment = channels && from && to && u !== undefined ? { channels, from, to, u } : null;
+    const drawing = railDrawingInput({ drawRaster, identity, style, size, mood, monochrome, theme, dpr }, style, mouth, moment, { turn, look, mutter });
+    return { image: drawRaster(drawing.input), pad: drawing.pad };
+  }, [identity, style, size, monochrome, theme, dpr, mood, mouth, mutter, look, channels, from, to, u, turn, drawRaster]);
   const frame = props.frame;
   return (
     <View style={{ width: frame.size, height: frame.size }}>

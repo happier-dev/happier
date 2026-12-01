@@ -25,8 +25,10 @@ const router = vi.hoisted(() => ({ routes: [] as unknown[] }));
 // Skia is the native paint boundary: each image made is one raster handed to the GPU.
 const skia = vi.hoisted(() => ({ images: 0 }));
 
+// A phone window: the row of faces is the phone's, and a shown New Session dock holds its composer seat.
+const PHONE_WINDOW = { width: 390, height: 844, scale: 3, fontScale: 1 };
 vi.mock('react-native', async () =>
-  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ useWindowDimensions: () => PHONE_WINDOW }),
 );
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
@@ -236,6 +238,39 @@ it('moves only the faces inside the strip, and nothing moves or paints while the
     expect(vi.getTimerCount()).toBe(0);
   } finally {
     await screen.unmount();
+  }
+});
+
+it('holds every face still while the phone New Session dock holds the composer seat, and moves them again when it closes', async () => {
+  await seedBots(103);
+  const before = storage.getState();
+  storage.setState({ settings: { ...before.settings, newSessionPresentationModeV1: 'docked' } });
+  const { NewSessionShellHostProvider, useNewSessionShellHost } = await import('@/components/sessions/new/navigation/newSessionEntry');
+  const shell: { current: ReturnType<typeof useNewSessionShellHost> } = { current: null };
+  function ShellProbe() { shell.current = useNewSessionShellHost(); return null; }
+  const screen = await renderScreen(
+    <InjectedAuthProvider credentials={null}>
+      <NewSessionShellHostProvider>
+        <ShellProbe />
+        <HomeBotFaces presentation="phoneList" />
+      </NewSessionShellHostProvider>
+    </InjectedAuthProvider>,
+  );
+  const moving = () => screen.findAllByType(BotFaceMarker).filter((marker) => marker.props.visible !== false).length;
+  try {
+    await act(async () => { screen.findByTestId('home-bot-faces')!.props.onLayout(PHONE_STRIP_LAYOUT); });
+    expect(moving()).toBeGreaterThan(0);
+    await act(async () => { shell.current!.open(); });
+    expect(shell.current?.visible).toBe(true);
+    console.info('BOTFACE_DOCK_MOVING_FACES', JSON.stringify({ moving: moving(), mounted: screen.findAllByType(BotFaceMarker).length }));
+    // The page stays painted under the dock; nothing on it moves while the composer holds its seat.
+    expect(moving()).toBe(0);
+    expect(screen.findAllByType(BotFaceMarker).length).toBeGreaterThan(0);
+    await act(async () => { shell.current!.close(); });
+    expect(moving()).toBeGreaterThan(0);
+  } finally {
+    await screen.unmount();
+    storage.setState(before, true);
   }
 });
 

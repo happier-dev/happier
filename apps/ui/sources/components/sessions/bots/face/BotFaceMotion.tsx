@@ -11,7 +11,7 @@ import type { BotFaceMutter } from './botFaceGeometry';
 import { BOT_FACE_LOOK_REST, botFaceLoopLookAt, botFaceRestLoop, registerBotFaceBrain, type BotFaceBrainHandle, type BotFaceLook, type BotFaceTurnKind } from './botFaceIdle';
 import { BotFaceLoopPlayer } from './BotFaceLoopPlayer';
 import { BOT_FACE_REST, botFaceMoment, botFaceMotionChannels, botFaceMomentMs, botFaceMotionPose, botFaceMotionTokens, botFaceMouthLayers, botFacePixelLook, botFaceSmileSlide, type BotFaceChannels, type BotFaceReaction } from './botFaceMotionTokens';
-import type { BotFaceTurn } from './botFaceRaster';
+import type { BotFaceRasterDrawing, BotFaceTurn } from './botFaceRaster';
 import { useBotFaceMotionEligibility } from './useBotFaceMotionEligibility';
 
 /** A moment drawn as a pose (Dither, Solid): the R7 channels and how far the mouth has morphed `from` → `to`. */
@@ -91,6 +91,8 @@ export function BotFaceMotion(props: Readonly<{
   marker?: React.ReactNode;
   completedAt?: number | null;
   failedAt?: number | null;
+  /** A raster face's drawing for a mouth and layers, so its resting loop can be painted on one native surface. */
+  loopRaster?: (mouth: BotFaceMood, layers: BotFaceMotionLayers) => BotFaceRasterDrawing;
   children: (mouth: BotFaceMood, moment: BotFaceMotionMoment | null, layers: BotFaceMotionLayers) => React.ReactNode;
 }>) {
   const { ref, id, measure, presented, eligible } = useBotFaceMotionEligibility(props.visible, props.mode);
@@ -324,6 +326,9 @@ export function BotFaceMotion(props: Readonly<{
   const render = props.children;
   const loopFrame = React.useCallback((look: BotFaceLook) => render(mouths.to, null, loopLayers(look, turns, slides)),
     [render, mouths.to, turns, slides]);
+  const { loopRaster } = props;
+  const loopDrawing = React.useMemo(() => (loopRaster ? (look: BotFaceLook) => loopRaster(mouths.to, loopLayers(look, turns, slides)) : undefined),
+    [loopRaster, mouths.to, turns, slides]);
   const showsLoop = loop !== null && pose === null && !playing && mouths.from === mouths.to;
   const fading = pose === null && mouths.from !== mouths.to;
   const markerStyle = useAnimatedStyle(() => {
@@ -336,7 +341,7 @@ export function BotFaceMotion(props: Readonly<{
       onPointerDown={event => perk(event, true)}>
     {/* One keyed live layer holds the face through rest, a posed moment and a mouth cross-fade, so the drawing leaf
         (its canvas) stays mounted; the outgoing mouth is an extra layer under it only while it fades. */}
-    {showsLoop && loop ? <BotFaceLoopPlayer key="loop" loop={loop} seed={seed} size={size}>{loopFrame}</BotFaceLoopPlayer> : null}
+    {showsLoop && loop ? <BotFaceLoopPlayer key="loop" loop={loop} seed={seed} size={size} raster={loopDrawing}>{loopFrame}</BotFaceLoopPlayer> : null}
     {!showsLoop && fading ? <View key="from" style={{ position: 'absolute' }}>{props.children(mouths.from, null, layers)}</View> : null}
     {!showsLoop ? <Animated.View key="live" style={fading ? newMouthStyle : OPAQUE}>
       {props.children(mouths.to, pose ? { channels: pose.channels, from: mouths.from, to: mouths.to, u: pose.u } : null, layers)}

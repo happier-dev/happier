@@ -317,6 +317,25 @@ it('reacts once per activity change and never replays a reaction missed while hi
   expect(driveMotionFrames(6000, 120)).toBe(0);
 });
 
+it('holds still under a surface its presentation owner hides, and moves again when it is presented', async () => {
+  vi.useFakeTimers();
+  const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+  const face = (presented: boolean) => (
+    <PluginSurfaceFocusEligibilityProvider active={presented}>
+      <BotFace identity={identity} style="solid" size={24} mood="quiet" motion motionMode="lively" />
+    </PluginSurfaceFocusEligibilityProvider>
+  );
+  const screen = await mount(face(false));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  // The face's own `visible` defaults to true; only the presentation owner says it is hidden.
+  expect(vi.getTimerCount()).toBe(0);
+  await screen.update(face(true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(vi.getTimerCount()).toBe(1);
+  await screen.update(face(false));
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('stops the attention clock when hidden, Still or Reduce motion wins', async () => {
   vi.useFakeTimers();
   const face = (mode: 'lively' | 'still', visible = true) =>
