@@ -110,7 +110,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
     const accepts = (target: EntityDropTarget, item: EntityDragItemV1) => target.acceptedKinds.includes(entityDragKindV1(item));
     const matchesScope = (target: EntityDropTarget, item: EntityDragItemV1) => target.scopeMode === 'source'
         || entityDragScopesEqualV1(item.scope, target.scope);
-    const resolve = (active: Carry, target: EntityDropTarget): EntityDropAdmissionV1 => {
+    const resolve = (active: Carry, target: EntityDropTarget, hitBounds?: WindowBounds): EntityDropAdmissionV1 => {
         if (!targetCurrent(target)) return refused('target-retired');
         if (!matchesScope(target, active.item)) return refused('scope-mismatch');
         if (!accepts(target, active.item)) return refused('kind-not-accepted');
@@ -118,6 +118,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
             const parent = target.parentId === undefined ? undefined : targets.get(target.parentId);
             return target.resolve({
                 item: active.item, pointer: active.input === 'pointer' ? pointer : null,
+                ...(hitBounds ? { hitBounds } : {}),
                 destination: active.destination, input: active.input,
                 parentTargetInput: parent && targetCurrent(parent) && matchesScope(parent, active.item) ? parent.input ?? null : null,
             });
@@ -136,7 +137,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
     };
     const hitTarget = (active: Carry) => {
         if (!pointer) return null;
-        let selected: EntityDropTarget | null = null;
+        let selected: { target: EntityDropTarget; bounds: WindowBounds } | null = null;
         let selectedDepth = -1;
         let selectedArea = Infinity;
         let selectedCapturesKind = false;
@@ -150,7 +151,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
                 inside = !!bounds && isFiniteRect(bounds) && bounds.width > 0 && bounds.height > 0
                     && pointer.x >= bounds.x && pointer.x <= bounds.x + bounds.width
                     && pointer.y >= bounds.y && pointer.y <= bounds.y + bounds.height
-                    && target.containsPointer?.(pointer) !== false;
+                    && target.containsPointer?.(pointer, bounds) !== false;
             } catch { inside = false; }
             if (!inside || !bounds) continue;
             const targetDepth = depth(target);
@@ -161,7 +162,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
             // its composer. Keep pointer input/feedback intact rather than selecting a keyboard target.
             if ((capturesKind && !selectedCapturesKind) || (capturesKind === selectedCapturesKind
                 && (targetDepth > selectedDepth || (targetDepth === selectedDepth && area < selectedArea)))) {
-                selected = target;
+                selected = { target, bounds };
                 selectedDepth = targetDepth;
                 selectedArea = area;
                 selectedCapturesKind = capturesKind;
@@ -173,10 +174,11 @@ export function createEntityDragDropRuntime(options: Readonly<{
         const active = carry;
         if (!active || active.dispatched) return;
         if (!sourceCurrent(active)) { cancel('source-retired'); return; }
-        const target = active.input === 'pointer' ? hitTarget(active) : active.selected;
+        const hit = active.input === 'pointer' ? hitTarget(active) : null;
+        const target = active.input === 'pointer' ? hit?.target ?? null : active.selected;
         if (target && !targetCurrent(target)) { cancel('target-retired'); return; }
         active.selected = target;
-        const admission = target ? resolve(active, target) : null;
+        const admission = target ? resolve(active, target, hit?.bounds) : null;
         if (carry !== active) return;
         const destinationKey = target && admission?.status === 'allowed'
             ? target.getDestinationKey ? target.getDestinationKey({ item: active.item,

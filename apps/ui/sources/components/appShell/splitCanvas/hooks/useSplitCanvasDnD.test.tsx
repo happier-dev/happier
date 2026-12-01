@@ -88,16 +88,34 @@ describe('useSplitCanvasDnD shared entity admission', () => {
         const hook = await renderHook(() => useSplitCanvasDnD({ entityDrop, isLeafCurrent: () => true,
             readSplitMeasurement: () => ({ availableSizePx: 300, minimumExistingSizePx: 200 }),
             isSplitOffered: () => wide }));
-        act(() => hook.getCurrent().registerLeafHost('leaf', { getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 600 }) }));
+        const leafIds = ['leaf', 'neighbor-1', 'neighbor-2'];
+        let boundsReads = 0;
+        act(() => {
+            leafIds.forEach((id, index) => {
+                hook.getCurrent().registerLeafHost(id, { getBoundingClientRect: () => {
+                    boundsReads++;
+                    return { left: index * 300, top: 0, width: 300, height: 600 };
+                } });
+            });
+        });
         const carry = runtime.begin('session');
+        const placementReadsPerPass = leafIds.length * 5;
+        boundsReads = 0;
         act(() => carry?.move({ x: 290, y: 300 }));
         expect(runtime.getSnapshot()).toMatchObject({ targetId: hook.getCurrent().targetId('leaf', 'center'),
             admission: { status: 'allowed', effect: { input: { placement: 'center' } } } });
         expect(resolved.at(-1)).toEqual({ placement: 'center', declinedSplit: 'right' });
+        expect(boundsReads).toBe(placementReadsPerPass);
+
+        // A release at the same pointer must see the edge become available.
         wide = true;
-        act(() => carry?.move({ x: 291, y: 300 }));
-        expect(runtime.getSnapshot().targetId).toBe(hook.getCurrent().targetId('leaf', 'right'));
-        act(() => carry?.cancel());
+        boundsReads = 0;
+        await act(async () => { await carry?.release(); });
+        expect(runtime.getSnapshot()).toMatchObject({
+            targetId: hook.getCurrent().targetId('leaf', 'right'),
+            outcome: { status: 'applied' },
+        });
+        expect(boundsReads).toBe(placementReadsPerPass);
         await hook.unmount();
     });
 });

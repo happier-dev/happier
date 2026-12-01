@@ -9,6 +9,8 @@ export type EntityDragInput = 'pointer' | 'keyboard' | 'chooser' | 'action';
 export type EntityDropResolveContext = Readonly<{
     item: EntityDragItemV1;
     pointer: WindowPointer | null;
+    /** Bounds read by the pointer hit test for this admission. */
+    hitBounds?: WindowBounds;
     destination: PluginUiJsonValueV1 | null;
     input: EntityDragInput;
     parentTargetInput?: PluginUiJsonValueV1 | null;
@@ -52,7 +54,7 @@ export type EntityDropTarget = EntityDropTargetScope & Readonly<{
     /** Native/hosted measurement at pointer release, before final hit testing and dispatch. */
     measureBounds?: (pointer: WindowPointer | null) => Promise<void>;
     /** Shape strategies may reject points within an enclosing rectangle. */
-    containsPointer?: (pointer: WindowPointer) => boolean;
+    containsPointer?: (pointer: WindowPointer, bounds: WindowBounds) => boolean;
     isCurrent?: () => boolean;
     /** Current domain destinations, including virtualized/unmounted rows. Admission stays in resolve. */
     listDestinations?: (item: EntityDragItemV1) => readonly EntityDropSemanticDestination[];

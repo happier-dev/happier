@@ -112,7 +112,7 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
             execute: (effect, context) => effect.actionId === 'widgets.item.move' ? (latest.current?.widgetMovement?.execute ?? executeWidgetEntityMovement)(effect, scope)
                 : latest.current?.target?.execute(effect, context) ?? Promise.resolve({ status: 'refused', reason: { code: 'target-gone', message: t('entityDragDrop.reasons.gone') } }),
             autoscroll: pointer => latest.current?.target?.autoscroll?.(pointer),
-            containsPointer: pointer => latest.current?.target?.containsPointer?.(pointer) !== false,
+            containsPointer: (pointer, bounds) => latest.current?.target?.containsPointer?.(pointer, bounds) !== false,
         }) : null;
         return () => { source(); target?.(); };
     }, [runtime, sourceId, targetId, binding?.scope.serverId, binding?.scope.accountId, binding !== null, binding?.target !== undefined, aimBounds]);
