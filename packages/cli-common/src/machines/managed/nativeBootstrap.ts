@@ -242,14 +242,32 @@ export async function ensureManagedGuestSessionHolder(input: Readonly<{
     const digests = await run(`umask 077; mkdir -p ${q(directory)} ${q(socketDirectory)} && chmod 700 ${q(socketDirectory)} && { (${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(directory)} && sha256_files ${Object.values(SESSION_HOLDER_FILES).map(q).join(' ')} 2>/dev/null) || :; }`);
     const present = new Map(digests.split('\n').map(line => line.trim().split(/\s+/u))
         .filter(parts => parts.length === 2).map(([digest, name]) => [name!, digest!]));
-    for (const [key, name] of Object.entries(SESSION_HOLDER_FILES) as [keyof typeof SESSION_HOLDER_FILES, string][]) {
-        const artifact = artifacts[key];
-        if (present.get(name) === artifact.sha256) continue;
-        const staged = `${directory}/.${name}.${stagingSuffix()}`;
-        await input.io.putFile({ path: staged, bytes: artifact.bytes, signal: input.signal });
-        const verified = await run(`${REMOTE_SHA256_FILE_FUNCTION}; if [ "$(sha256_file ${q(staged)})" = ${q(artifact.sha256)} ]; then chmod 755 ${q(staged)} && mv -f ${q(staged)} ${q(`${directory}/${name}`)} && echo promoted; else rm -f ${q(staged)}; echo mismatch; fi`);
-        if (verified.trim() !== 'promoted') {
-            throw Object.assign(new Error(`The ${name} payload did not verify in the guest`), { code: 'session_holder_digest_mismatch' });
+    const stagedFiles = (Object.keys(SESSION_HOLDER_FILES) as (keyof typeof SESSION_HOLDER_FILES)[])
+        .filter(key => present.get(SESSION_HOLDER_FILES[key]) !== artifacts[key].sha256)
+        .map(key => {
+            const name = SESSION_HOLDER_FILES[key];
+            return { name, path: `${directory}/.${name}.${stagingSuffix()}`, ...artifacts[key] };
+        });
+    if (stagedFiles.length > 0) {
+        // Verify each private staged file before renaming it. Use one guest exec
+        // for the whole batch and remove any staging paths left on refusal.
+        const cleanup = `rm -f ${stagedFiles.map(file => q(file.path)).join(' ')}`;
+        try {
+            for (const { path, bytes } of stagedFiles) {
+                await input.io.putFile({ path, bytes, signal: input.signal });
+            }
+        } catch (error) {
+            if (!input.signal?.aborted) await run(cleanup).catch(() => undefined);
+            throw error;
+        }
+        const promotions = stagedFiles.map(({ name, path, sha256 }) =>
+            `if [ "$(sha256_file ${q(path)})" != ${q(sha256)} ]; then echo ${q(name)}; exit 0; fi; `
+            + `chmod 755 ${q(path)} && mv -f ${q(path)} ${q(`${directory}/${name}`)} || exit $?`);
+        input.signal?.throwIfAborted();
+        const verified = (await run(`( trap ${q(cleanup)} 0; ${REMOTE_SHA256_FILE_FUNCTION}; ${promotions.join('; ')}; trap - 0; echo promoted )`)).trim();
+        if (verified !== 'promoted') {
+            const name = stagedFiles.find(file => file.name === verified)?.name;
+            throw Object.assign(new Error(`The ${name ?? 'Session holder'} payload did not verify in the guest`), { code: 'session_holder_digest_mismatch' });
         }
     }
     return { holderPath: `${directory}/${SESSION_HOLDER_FILES.holder}`, helperPath: `${directory}/${SESSION_HOLDER_FILES.helper}`, socketDirectory, platform };

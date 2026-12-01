@@ -171,11 +171,11 @@ describe('Session holder bootstrap in a managed guest', () => {
         const home = await mkdtemp(join(tmpdir(), 'holder-guest-'));
         const puts: string[] = [];
         let placementCommands = 0;
-        let tamperUpload = false;
+        let tamperedFile: string | null = null;
         const io: ManagedNativeBootstrapIO = {
             putFile: async ({ path, bytes }) => {
                 puts.push(path);
-                await writeFile(path, tamperUpload ? Buffer.from('tampered') : bytes);
+                await writeFile(path, tamperedFile !== null && path.includes(tamperedFile) ? Buffer.from('tampered') : bytes);
             },
             exec: ({ command }) => command.startsWith('uname')
                 ? Promise.resolve({ status: 0, stdout: `${os === 'darwin' ? 'Darwin' : 'Linux'}\nx86_64\n${home}\n`, stderr: '' })
@@ -189,7 +189,8 @@ describe('Session holder bootstrap in a managed guest', () => {
                 child.once('close', status => resolve({ status: status ?? 1, stdout, stderr }));
             }),
         };
-        return { home, io, puts, placementCommands: () => placementCommands, tamper: () => { tamperUpload = true; }, dispose: () => rm(home, { recursive: true, force: true }) };
+        return { home, io, puts, placementCommands: () => placementCommands,
+            tamper: (file: string | null = '') => { tamperedFile = file; }, dispose: () => rm(home, { recursive: true, force: true }) };
     }
     const artifact = (text: string) => ({ bytes: new TextEncoder().encode(text), sha256: createHash('sha256').update(text).digest('hex') });
     const artifacts = { holder: artifact('#!/bin/sh\necho holder\n'), helper: artifact('#!/bin/sh\necho helper\n') };
@@ -209,7 +210,7 @@ describe('Session holder bootstrap in a managed guest', () => {
             const beforeWarm = g.placementCommands() + g.puts.length;
             await ensureManagedGuestSessionHolder({ io: g.io, version: '0.3.0-test', resolveArtifacts: resolve });
             expect(g.puts).toHaveLength(2);
-            expect({ cold: coldOperations, warm: g.placementCommands() + g.puts.length - beforeWarm }).toEqual({ cold: 5, warm: 1 });
+            expect({ cold: coldOperations, warm: g.placementCommands() + g.puts.length - beforeWarm }).toEqual({ cold: 4, warm: 1 });
         } finally { await g.dispose(); }
     });
 
@@ -221,6 +222,36 @@ describe('Session holder bootstrap in a managed guest', () => {
                 .rejects.toMatchObject({ code: 'session_holder_digest_mismatch' });
             const listed = await g.io.exec({ command: `ls -A "${g.home}/.happier/holder/v"` });
             expect(listed.stdout).toBe('');
+        } finally { await g.dispose(); }
+    });
+
+    it('keeps the verified holder when its helper is corrupt and retries only the missing helper', async () => {
+        const g = await guest();
+        try {
+            const input = { io: g.io, version: 'v', resolveArtifacts: async () => artifacts };
+            g.tamper('happier-process-custody');
+            await expect(ensureManagedGuestSessionHolder(input)).rejects.toMatchObject({ code: 'session_holder_digest_mismatch' });
+            expect((await g.io.exec({ command: `ls -A "${g.home}/.happier/holder/v"` })).stdout).toBe('happier-session-holder\n');
+
+            g.tamper(null);
+            const repaired = await ensureManagedGuestSessionHolder(input);
+            expect(g.puts).toHaveLength(3);
+            expect(g.puts[2]).toContain('.happier-process-custody.');
+            expect((await g.io.exec({ command: `"${repaired.helperPath}"` })).stdout).toBe('helper\n');
+        } finally { await g.dispose(); }
+    });
+
+    it('preserves the upload refusal and clears staged bytes when the helper upload fails', async () => {
+        const g = await guest();
+        try {
+            const refusal = Object.assign(new Error('Guest disconnected during upload'), { code: 'provider_unavailable' });
+            await expect(ensureManagedGuestSessionHolder({ version: 'v', resolveArtifacts: async () => artifacts,
+                io: { ...g.io, putFile: async request => {
+                    await g.io.putFile(request);
+                    if (request.path.includes('happier-process-custody')) throw refusal;
+                } },
+            })).rejects.toBe(refusal);
+            expect((await g.io.exec({ command: `ls -A "${g.home}/.happier/holder/v"` })).stdout).toBe('');
         } finally { await g.dispose(); }
     });
 });
