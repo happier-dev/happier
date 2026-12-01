@@ -3633,6 +3633,11 @@ Scalar v2 and retained v1 readers continue through the same accounting owner.
 Finite NDJSON batch responses participate in the API owner's existing Brotli/gzip
 negotiation; decoding preserves the same batch members and contribution pages.
 
+Private accounting can request full filter identities through
+`scopeKeyDimensions`. This demand is independent of ranked `breakdowns` and
+`topLimit`. Omitting `scopeKeyDimensions` retains scope keys for compatible
+breakdown dimensions.
+
 The existing `/v1/features` advertisement publishes
 `features.usage.compactBatch.enabled: true` for this complete compact/grouped
 representation. The Usage batch API owner consults the captured Home's existing

@@ -1,3 +1,4 @@
+import { getUsageAnalyticsScopeKeyDimensions } from '@happier-dev/protocol/usage/usageFilterOptions';
 import type { UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { hasCompleteUsageCostEvidence } from '@happier-dev/protocol/usage/usageCost';
@@ -37,6 +38,7 @@ export function unionUsageAnalyticsProjectionDemands(queries: readonly UsageAnal
         includeMessageStats: queries.some(query => query.includeMessageStats),
         activityResolution: queries[0]!.population === 'public_eligible_personal' ? queries[0]!.activityResolution : 'both',
         breakdowns: [...new Set(queries.flatMap(query => query.breakdowns ?? []))],
+        scopeKeyDimensions: [...new Set(queries.flatMap(getUsageAnalyticsScopeKeyDimensions))],
     };
 }
 

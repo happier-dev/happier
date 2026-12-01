@@ -1988,12 +1988,16 @@ charts retain `topLimit`; filter membership uses the full admitted population,
 without event detail. The existing client Project display-key owner groups these
 identities for both the filter and ledger, including absent Project usage.
 
-Matching Protocol, server and UI readers load together. Older strict development
-readers reject the extra response field; new readers accept its absence. Requests,
-persisted formats and the V1 wire epoch remain unchanged. The inspected `../0.2`
-frontier at `7b37d65ca75e58560f8f3ca850958ac5407d2e75`, including scoped local
-changes, has no current Usage analytics contract or query-service path. No
-predecessor adapter or capability gate is introduced.
+The toolbar and Action options query request these identities through the
+optional `scopeKeyDimensions` field. Requests that omit it retain the scope keys
+for their requested breakdowns. The inventory query can use compact grouped
+pricing, with ranking demand handled separately.
+
+Matching Protocol, server and client readers load together on this unreleased
+0.3 cut. Older strict development readers reject the additional field. The
+persisted formats and V1 wire epoch stay the same. The inspected `../0.2` frontier
+at `7b37d65ca75e58560f8f3ca850958ac5407d2e75`, including scoped local changes,
+has no current Usage analytics contract or query-service path.
 
 ## Combined Machine Setup admission (unreleased 0.3)
 

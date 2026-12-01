@@ -1,4 +1,4 @@
-import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
+import { buildUsageScopeInventoryQuery, normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
 import { describe, expect, it, vi } from 'vitest';
 import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -263,8 +263,10 @@ describe('captured usage query projection', () => {
         expect(population.totalContributions.reduce<number | null>((total, row) => addUsageMeasurements(total, row.tokens.total), null)).toBe(rows.length);
         expect(subjectIdentities, 'one subject identity per admitted event, shared by fold and evidence selection').toBe(rows.length);
     });
-    it('prices compact activity by rendered populations while preserving requested Session membership', async () => {
-        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 200 },
+    it.each(['activity', 'inventory'] as const)('prices compact %s by rendered populations while preserving requested Session membership', async demand => {
+        const query = demand === 'inventory' ? usageQueryToAnalyticsRequest(buildUsageScopeInventoryQuery({
+            period: { startMs: 0, endMs: 200 }, topLimit: 1,
+        }), 200) : UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 200 },
             includeActivity: true, activityResolution: 'both', includeSeries: false, includeInsights: false,
             includeLeaders: false, includeMessageStats: false, includeModelTimeline: false, breakdowns: [] });
         const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: [query], includeContributions: false,
@@ -315,15 +317,20 @@ describe('captured usage query projection', () => {
         if (!result || !('value' in result)) throw new Error('Expected compact accounting');
         expect(result.value.sessionIds).toHaveLength(3_623);
         const summary = result.value.summary!;
-        const calendar = summary.accountingCalendar!.value;
-        const cells = [calendar.periodSummary, ...calendar.days, ...calendar.weeks, ...calendar.hours,
-            ...calendar.weekdayHourBuckets, ...calendar.hourOfDayBuckets];
+        const calendar = summary.accountingCalendar?.value;
+        const cells = calendar ? [calendar.periodSummary, ...calendar.days, ...calendar.weeks, ...calendar.hours,
+            ...calendar.weekdayHourBuckets, ...calendar.hourOfDayBuckets] : [];
         const groupedPriceUnits = summary.pricing!.totals!.groups.length
             * (1 + cells.reduce((count, cell) => count + 1 + cell.agents.length, 0));
+        console.log(JSON.stringify({ boundary: 'usage-tariff-evaluations', demand, events: rows.length, prices, groupedPriceUnits }));
         expect(prices, 'precise V8 coverage must witness actual tariff evaluation').toBeGreaterThan(0);
         expect(prices, 'tariff evaluation follows compact rendered populations rather than historical rows').toBeLessThanOrEqual(groupedPriceUnits);
         expect(eventCostFacts, 'compact money facts are produced from delivered pricing groups, without discarded per-event facts').toBe(0);
         expect(eventCostTotals, 'compact totals use the summary money owner, without a discarded event-money fold').toBe(0);
+        if (demand === 'inventory') {
+            expect(result.value.breakdowns).toBeUndefined();
+            expect(result.value.scopeKeys?.map(({ dimension }) => dimension).sort()).toEqual(['agent', 'machine', 'project', 'source']);
+        }
     }, 120_000);
     it('preserves compact money and series across cost modes and leaves requested detail and ranked candidates priced', async () => {
         const rows = [
@@ -339,8 +346,12 @@ describe('captured usage query projection', () => {
             const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 200 },
                 costMode, includeActivity: true, includeSeries: true, includeLeaders: false, breakdowns: [] });
             const ranked = { ...query, includeLeaders: true, breakdowns: ['model'] as const };
-            for (const variant of ['compact', 'detail', 'ranked'] as const) {
-                const queries = variant === 'ranked' ? [query, { ...ranked, breakdowns: [...ranked.breakdowns] }] : [query];
+            for (const variant of ['compact', 'detail', 'ranked', 'inventory'] as const) {
+                const inventory = usageQueryToAnalyticsRequest(buildUsageScopeInventoryQuery({
+                    period: { startMs: 0, endMs: 200 }, costBasis: costMode, topLimit: 1,
+                }), 200);
+                const queries = variant === 'ranked' ? [query, { ...ranked, breakdowns: [...ranked.breakdowns] }]
+                    : variant === 'inventory' ? [inventory] : [query];
                 const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries,
                     contributionQueries: variant === 'detail' ? [query] : [], sessionQueries: queries });
                 const capture = () => ({ priceCatalog, snapshots: new Map(queries.map(demand =>
@@ -352,6 +363,13 @@ describe('captured usage query projection', () => {
                 const actual = deliver(await projectUsageAnalyticsBatch(capture(), queries, true, true, undefined, input));
                 expect(JSON.parse(JSON.stringify(actual)), `${costMode} ${variant}`).toEqual(JSON.parse(JSON.stringify(control)));
                 if (variant === 'detail') expect(actual.contributionPages?.[0]?.rows.some(row => row.cost.apiEquivalentUsd !== undefined)).toBe(true);
+                if (variant === 'inventory') {
+                    const result = actual.results[0];
+                    if (!result || !('value' in result)) throw new Error('Expected compact inventory');
+                    expect(result.value.totals.tokens.total).toBe(55);
+                    expect(result.value.breakdowns).toBeUndefined();
+                    expect(result.value.scopeKeys?.map(({ dimension }) => dimension).sort()).toEqual(['agent', 'machine', 'project', 'source']);
+                }
             }
         }
     });

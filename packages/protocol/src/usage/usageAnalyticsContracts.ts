@@ -283,6 +283,9 @@ export const UsageAnalyticsQueryRequestSchema = lazyZodSchema(() => z.strictObje
   costMode: z.optional(UsageAnalyticsCostModeSchema),
   breakdowns: z.optional(z.array(UsageAnalyticsBreakdownDimensionSchema).check(z.refine(
     dimensions => new Set(dimensions).size === dimensions.length, 'Breakdown dimensions must be unique'))),
+  /** Complete private scope keys. Omission retains inventory for requested breakdowns. */
+  scopeKeyDimensions: z.optional(z.array(UsageAnalyticsBreakdownDimensionSchema).check(z.refine(
+    dimensions => new Set(dimensions).size === dimensions.length, 'Scope key dimensions must be unique'))),
   filters: z.optional(UsageAnalyticsQueryFiltersSchema),
   includeSeries: z._default(z.boolean(), true),
   /** Delivery demand only; server pricing always uses its captured catalog. */

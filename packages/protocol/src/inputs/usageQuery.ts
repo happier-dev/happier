@@ -1,3 +1,4 @@
+import { usageScopeFilterDimensions } from '../usage/usageFilterOptions.js';
 import { USAGE_ANALYTICS_COST_MODES } from '../usage/usageVocabularyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -87,6 +88,7 @@ export function normalizeUsageQuery(value: unknown): UsageQuery {
     sources: sortedSet(query.sources), session: sessions.length ? sortedSet(sessions) : null,
     modelIds: sortedSet(query.modelIds), workspaceIds: sortedSet(query.workspaceIds), backendModes: sortedSet(query.backendModes),
     breakdown: [...new Set(query.breakdown)].sort(),
+    scopeKeyDimensions: query.scopeKeyDimensions?.slice().sort(),
     includeInsights: query.includeInsights ?? false, includeActivity: query.includeActivity ?? false,
     includeLeaders: query.includeLeaders ?? false, includeModelTimeline: query.includeModelTimeline ?? false,
     includeMessageStats: query.includeMessageStats ?? false,
@@ -95,6 +97,7 @@ export function normalizeUsageQuery(value: unknown): UsageQuery {
   Object.freeze(normalized.period);
   for (const values of [normalized.agents, normalized.machines, normalized.projects, normalized.sources,
     normalized.modelIds, normalized.workspaceIds, normalized.backendModes, normalized.breakdown]) Object.freeze(values);
+  if (normalized.scopeKeyDimensions) Object.freeze(normalized.scopeKeyDimensions);
   if (normalized.session !== null && Array.isArray(normalized.session)) Object.freeze(normalized.session);
   Object.freeze(normalized);
   normalizedQueryKeys.set(normalized, null);
@@ -115,7 +118,7 @@ export function buildUsageScopeInventoryQuery(input: Readonly<Record<string, unk
   return normalizeUsageQuery({
     ...scope,
     agents: [], machines: [], projects: [], sources: [],
-    metric: 'tokens', breakdown: ['agent', 'machine', 'project', 'source'], includeAccounting: true,
+    metric: 'tokens', breakdown: [], scopeKeyDimensions: Object.values(usageScopeFilterDimensions), includeAccounting: true,
     includeContributions: false, includeSeries: false, includeInsights: false, includeActivity: false,
     includeLeaders: false, includeModelTimeline: false, includeMessageStats: false,
     includeComparison: false, includeQuotaHistory: false, includeQuotaExactHistory: false, includeQuota: false,

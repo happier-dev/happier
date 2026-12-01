@@ -1,4 +1,4 @@
-import type { UsageAnalyticsBreakdownDimension, UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
+import type { UsageAnalyticsBreakdownDimension, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import type { UsageQueryResultSlice } from './resolveUsagePageAggregation.js';
 import type { ProjectListGroupV1, ProjectListOrganizationV1 } from '../projects/projectListProjectionV1.js';
 import { isEarlierProjectBaselineRefV1, resolveQualifiedProjectTitlesV1, resolveWorkspacePathBasenameV1 } from '../workspaces/workspaceRefResolutionV1.js';
@@ -7,6 +7,13 @@ export type UsageScopeFilterField = 'sources' | 'agents' | 'machines' | 'project
 export const usageScopeFilterDimensions = {
   sources: 'source', agents: 'agent', machines: 'machine', projects: 'project',
 } as const satisfies Readonly<Record<UsageScopeFilterField, UsageAnalyticsBreakdownDimension>>;
+
+const scopeDimensions = new Set<UsageAnalyticsBreakdownDimension>(Object.values(usageScopeFilterDimensions));
+
+/** Established breakdown requests still include the filter identities for those dimensions. */
+export function getUsageAnalyticsScopeKeyDimensions(request: UsageAnalyticsQueryRequest): UsageAnalyticsBreakdownDimension[] {
+  return (request.scopeKeyDimensions ?? request.breakdowns ?? []).filter(dimension => scopeDimensions.has(dimension));
+}
 
 /** Reused results keep the same scope metadata and dimension order as a direct query. */
 export function selectUsageScopeKeys(inventory: UsageAnalyticsQueryResponse['scopeKeys'],

@@ -24,9 +24,8 @@ import { projectUsageAnalyticsPopulation, type UsageAnalyticsPopulation } from '
 import type { UsageQueryTiming } from './query/usageQueryTiming';
 import type { ScopedUsageEvidenceRow } from './query/scopedUsageEventRow';
 import { captureUsageAnalyticsBatch, captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
-import { selectUsageScopeKeys, usageScopeFilterDimensions } from '@happier-dev/protocol/usage/usageFilterOptions';
+import { getUsageAnalyticsScopeKeyDimensions, selectUsageScopeKeys } from '@happier-dev/protocol/usage/usageFilterOptions';
 
-const scopeDimensions = new Set<UsageAnalyticsBreakdownDimension>(Object.values(usageScopeFilterDimensions));
 
 function readContributionContext(row: ScopedUsageContribution): UsageObservationContext | undefined {
     if (row.contextUsedTokens == null && row.contextWindowTokens == null) return undefined;
@@ -214,8 +213,9 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     const timelineTruncatedFor = (limit: number) => [...timelineCardinalities.values()].some((counts) => counts.models.size > limit || counts.engines.size > limit);
     const dimensionCounts = new Map<UsageAnalyticsBreakdownDimension, number>();
     const scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']> = [];
-    for (const dimension of new Set([...rankedDimensions, ...(request.includeModelTimeline ? ['model' as const] : [])])) {
-        const includeScope = !publicPopulation && request.breakdowns?.includes(dimension) && scopeDimensions.has(dimension);
+    const scopeDemand = new Set(publicPopulation ? [] : getUsageAnalyticsScopeKeyDimensions(request));
+    for (const dimension of new Set([...rankedDimensions, ...scopeDemand, ...(request.includeModelTimeline ? ['model' as const] : [])])) {
+        const includeScope = scopeDemand.has(dimension);
         const projectMachines = includeScope && dimension === 'project' ? new Map<string, Set<string>>() : undefined;
         const keys = new Set<string>();
         for (const row of totalContributions) {
@@ -321,7 +321,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
             costFacts: value.costFacts?.map(fact => ({ ...fact, complete: fact.kind !== 'unpriced' && complete })),
             series: selected.includeSeries ? value.series : undefined,
             breakdowns: selected.breakdowns?.length ? Object.fromEntries(selected.breakdowns.map(dimension => [dimension, value.breakdowns?.[dimension]?.slice(0, selected.topLimit)])) : undefined,
-            scopeKeys: selectUsageScopeKeys(value.scopeKeys, selected.breakdowns),
+            scopeKeys: selectUsageScopeKeys(value.scopeKeys, getUsageAnalyticsScopeKeyDimensions(selected)),
             insights: selected.includeInsights && hasMessages ? value.insights : undefined,
             activity: selected.includeActivity && value.activity ? { ...value.activity,
                 calendarDays: selected.activityResolution === 'weekdayHour' ? undefined : value.activity.calendarDays,

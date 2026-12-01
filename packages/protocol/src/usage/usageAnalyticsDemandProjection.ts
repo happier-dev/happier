@@ -1,6 +1,6 @@
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsBreakdownDimension, type UsageAnalyticsCoverage,
     type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
-import { selectUsageScopeKeys } from './usageFilterOptions.js';
+import { getUsageAnalyticsScopeKeyDimensions, selectUsageScopeKeys } from './usageFilterOptions.js';
 
 /** Price availability does not change the completeness of the acquired money evidence. */
 export function hasCompleteUsageCostEvidence(value: Pick<UsageAnalyticsQueryResponse, 'coverage'>): boolean {
@@ -44,7 +44,10 @@ export function projectUsageAnalyticsResponseDemand(value: UsageAnalyticsQueryRe
         && admitted.activityResolution === 'both'
         && (requested.activityResolution === 'calendar' || requested.activityResolution === 'weekdayHour');
     if (admitted.activityResolution !== requested.activityResolution && !selectActivity) return undefined;
-    if (getUsageAnalyticsQueryRequestKey({ ...admitted, includeInsights: requested.includeInsights,
+    const requestedScopes = getUsageAnalyticsScopeKeyDimensions(requested);
+    const suppliedScopes = new Set(getUsageAnalyticsScopeKeyDimensions(admitted));
+    if (requestedScopes.some(dimension => !suppliedScopes.has(dimension))) return undefined;
+    if (getUsageAnalyticsQueryRequestKey({ ...admitted, includeInsights: requested.includeInsights, scopeKeyDimensions: requested.scopeKeyDimensions,
         activityResolution: requested.activityResolution, breakdowns: requested.breakdowns })
         !== getUsageAnalyticsQueryRequestKey(requested)) return undefined;
     const supplied = new Set(admitted.breakdowns ?? []);
@@ -72,7 +75,7 @@ export function projectUsageAnalyticsResponseDemand(value: UsageAnalyticsQueryRe
     }
     const rankedPricing = value.summary?.rankedPricing;
     return { ...value, coverage,
-        scopeKeys: selectUsageScopeKeys(value.scopeKeys, requested.breakdowns),
+        scopeKeys: selectUsageScopeKeys(value.scopeKeys, requestedScopes),
         ...(selectActivity ? { activity: value.activity && (requested.activityResolution === 'calendar'
             ? { calendarDays: value.activity.calendarDays } : { weekdayHourBuckets: value.activity.weekdayHourBuckets }) } : {}),
         insights: requested.includeInsights ? value.insights : undefined,
