@@ -83,7 +83,7 @@ describe('WorkSection', () => {
         }
     });
 
-    it('draws a configuration section flat on the pane: a full-width hairline, title · quiet count · ⓘ · one action, rows on the list inset with no hairlines', async () => {
+    it('draws a configuration section flat on the pane: title · quiet count · ⓘ · one action, rows on the list inset with no hairlines', async () => {
         const screen = await renderScreen(
             <WorkSection
                 testID="triggers"
@@ -131,7 +131,7 @@ describe('WorkSection', () => {
         // Core draws its Work sections through the one shared owner plugin authors use.
         expect(screen.findAll((node) => rendersThrough(node, HappierWorkSection))).toHaveLength(1);
         expect(screen.findByTestId('working-info')).toBeNull();
-        const section = StyleSheet.flatten(screen.findHostByTestId('working')?.props.style);
+        const section = StyleSheet.flatten(screen.findHostByTestId('working')?.props.style) ?? {};
         expect(section.borderTopColor).toBeUndefined();
         // Not a sheet: its rows keep their own list anatomy.
         expect(screen.getTextContent()).toContain('api|inset:undefined');

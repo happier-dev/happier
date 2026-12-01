@@ -8,6 +8,8 @@ import {
 } from '../../environment/context.js';
 import type { HappierUiPalette, HappierUiTheme } from '../../environment/types.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierTextStepStyle, type HappierPageTextStep } from '../layout/pageText.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '../collection/CollectionList.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { HappierText } from '../text/Text.js';
 import { softenHappierWorkColor, type HappierWorkStateColors, type HappierWorkStatusColors } from './workStatus.js';
@@ -105,11 +107,12 @@ export function useHappierWorkTheme(explicit: HappierWorkTheme | undefined): Hap
 
 /**
  * Geometry of a Work pane's one column, so the live list (Needs you, Working, …) and the
- * configuration sections under it share one left edge.
+ * configuration sections under it share one left edge: the column's text edge (`pageTextInsetPx`), with
+ * row fills on the column's gutter, as the sidebar's rows (owner 2026-12-01: one text edge).
  */
-const contentInsetPx = 8;
+const contentInsetPx = HAPPIER_COLLECTION_LIST_METRICS.rowInset;
 const rowRingPx = 1;
-const rowPaddingPx = 8;
+const rowPaddingPx = HAPPIER_PAGE_METRICS.pageTextInsetPx - contentInsetPx - rowRingPx;
 
 export const HAPPIER_WORK_PANE_METRICS = Object.freeze({
   /** From the pane's edge to the column its rows sit in. */

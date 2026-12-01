@@ -458,7 +458,6 @@ export function SessionGoalValueItem(props: Readonly<{
             testID={props.testID ?? 'session-goal.value'}
             title={t('session.workState.goal.title')}
             detail={value}
-            density="compact"
             accessibilityLabel={`${t('session.workState.goal.title')}, ${value}`}
             pressableRef={rowRef}
             onPress={() => props.entry.open(rowRef)}

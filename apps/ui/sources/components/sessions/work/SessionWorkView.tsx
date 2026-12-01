@@ -586,7 +586,6 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             testID="session-work-managed-by"
                             title={t('sessionWork.managedBy')}
                             detail={manager ? manager.title : t('entityDragDrop.keyboard.topLevel')}
-                            density="compact"
                             onPress={manager ? openManager : openPutUnder}
                         />
                         {/* FIN 04's slot: the Goal row opens the one Goal control, the composer's. */}

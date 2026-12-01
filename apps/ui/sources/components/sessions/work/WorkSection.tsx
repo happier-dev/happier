@@ -20,7 +20,8 @@ import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Item } from '@/components/ui/lists/Item';
 import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { usePageRowLeadingSpanPx } from '@/components/ui/lists/listPresentation';
+import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -135,6 +136,8 @@ function WorkSectionAsSetupRow(props: WorkSectionProps) {
     // The closed row is a one-line sheet row like Role beside it, so it parts by spacing (the one list-row rule);
     // an open section's body is parted from the next row, and the sheet's last row draws none.
     const rowPosition = useItemGroupRowPosition();
+    const leadingSpanPx = usePageRowLeadingSpanPx();
+    const setupBodyStyle = React.useMemo(() => [stylesheet.setupBody, { paddingLeft: leadingSpanPx }], [leadingSpanPx]);
     return (
         <View nativeID={props.nativeID} collapsable={false}>
             <ExpandableItem
@@ -169,7 +172,7 @@ function WorkSectionAsSetupRow(props: WorkSectionProps) {
                     />
                 )}
             >
-                <View style={stylesheet.setupBody}>
+                <View style={setupBodyStyle}>
                     {/* The body is its own section: its rows reserve no glyph column of the row above. */}
                     <SectionLeadingColumnProvider>
                         {props.loading ? <SkeletonRows testID={`${props.testID}-loading`} rows={2} accessibilityLabel={props.title} /> : props.children}
@@ -241,23 +244,24 @@ const WorkSectionOnPane = React.memo((props: WorkSectionProps) => {
             {props.children}
         </HappierWorkSection>
     );
-    // A configuration section's rows are configuration-page rows (core `Item` reads the page anatomy from
-    // the list presentation). The scope opens outside the section's sheet, which supplies the inset.
-    return anatomy === 'page' ? <ListPresentationProvider value="page">{section}</ListPresentationProvider> : section;
+    // A configuration section's rows are the side pane's inspector rows (core `Item` reads the page anatomy and the
+    // inspector density from here), as Session Info's are. The scope opens outside the section's sheet, which
+    // supplies the inset.
+    return anatomy === 'page' ? <SidePaneInspectorSections>{section}</SidePaneInspectorSections> : section;
 });
 
 /**
  * The Work pane's flat sheet: rows laid on the pane (no sheet, edge or radius), on the Work list's own
  * inset and with no hairlines between them (lab `convo-W8/W9`). A page section's body, and the top
- * value rows (Role, Goal) that open the tab. Its rows are configuration-page rows, like a page
- * section's.
+ * value rows (Role, Goal) that open the tab. Its rows are the side pane's inspector rows, like a page
+ * section's and Session Info's.
  */
 export function WorkFlatSheet(props: Readonly<{ testID?: string; children?: React.ReactNode }>) {
     const theme = useWorkTheme();
     return (
-        <ListPresentationProvider value="page">
+        <SidePaneInspectorSections>
             <HappierWorkFlatSheet testID={props.testID} theme={theme}>{props.children}</HappierWorkFlatSheet>
-        </ListPresentationProvider>
+        </SidePaneInspectorSections>
     );
 }
 
@@ -307,9 +311,8 @@ function useWorkSectionBlockInset(): Readonly<{ paddingHorizontal: number; paddi
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
-    // A Setup row's body starts on the row's text edge, past the glyph column.
+    // A Setup row's body starts on the row's text edge, past the glyph column (`usePageRowLeadingSpanPx`).
     setupBody: {
-        paddingLeft: HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
         paddingBottom: theme.space.s8,
     },
     setupTrailing: {

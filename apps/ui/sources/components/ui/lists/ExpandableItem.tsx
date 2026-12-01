@@ -23,7 +23,7 @@ import {
 
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { ItemRevealContext } from './ItemRevealContext';
-import { PAGE_LIST_METRICS } from './pageListMetrics';
+import { usePageRowLeadingSpanPx } from './listPresentation';
 import { useSectionLeadingColumn } from './sectionLeadingColumn';
 
 /**
@@ -123,11 +123,12 @@ export const ExpandableItem = React.memo(function ExpandableItem(props: Expandab
     // inset on a flat sheet. Elsewhere the disclosure keeps its own faint line.
     const pageSheet = useHappierPageSection();
     const reservesLeadingColumn = useSectionLeadingColumn(false);
+    const leadingSpanPx = usePageRowLeadingSpanPx();
     const pageSeparatorStyle = React.useMemo(() => {
         if (!pageSheet) return null;
         const inset = happierPageRowDividerInset({
             rowInsetPx: pageSheet.rowInsetPx,
-            leadingPx: reservesLeadingColumn ? PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx : 0,
+            leadingPx: reservesLeadingColumn ? leadingSpanPx : 0,
             framed: pageSheet.framed,
         });
         return {
@@ -137,7 +138,7 @@ export const ExpandableItem = React.memo(function ExpandableItem(props: Expandab
             marginLeft: inset.marginStart,
             marginRight: inset.marginEnd,
         };
-    }, [pageSheet, reservesLeadingColumn]);
+    }, [leadingSpanPx, pageSheet, reservesLeadingColumn]);
     return (
         <HappierDisclosure
             {...props}

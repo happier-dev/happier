@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierBodyEdgeContext, HappierPageSectionContext } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierBodyEdgeContext, HappierPageSectionContext } from '@happier-dev/plugin-ui/presentation';
 
 import type { PageColumn } from '@/components/ui/layout/contentWidthMode';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
@@ -69,6 +69,24 @@ export function useSidePaneTextEdge(): boolean {
  */
 export function useWidgetBodyRowEdge(): boolean {
     return React.useContext(HappierBodyEdgeContext);
+}
+
+/**
+ * A side pane is a column: its page rows take the column's glyph box and gap (the sidebar's 16 px glyph 8 px from
+ * its label), the box on the pane's text edge, so a pane's headings, row glyphs and row titles stand on the
+ * sidebar's lines (owner 2026-12-01). Elsewhere a page row keeps the page's leading column.
+ */
+export const SIDE_PANE_ROW_GLYPH_BOX_PX = HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox;
+export const SIDE_PANE_ROW_GLYPH_GAP_PX = HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap;
+
+/**
+ * From a page row's text edge to its title (its leading column and gap) where this content stands: what a
+ * description, an open row's body or a divider under a row with a mark aligns to.
+ */
+export function usePageRowLeadingSpanPx(): number {
+    return useSidePaneTextEdge()
+        ? SIDE_PANE_ROW_GLYPH_BOX_PX + SIDE_PANE_ROW_GLYPH_GAP_PX
+        : PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx;
 }
 
 /**

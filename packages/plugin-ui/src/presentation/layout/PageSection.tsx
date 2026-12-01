@@ -102,6 +102,12 @@ export type HappierPageSectionHeaderProps = Readonly<{
   /** The enclosing page column's width, before this heading draws its own insets. */
   columnWidthPx?: number;
   /**
+   * `page` (default): a page section's air above its title and before its sheet. `column`: a section of a
+   * column or side pane (Session Info, Work, People), where headings stand close to their rows
+   * (`sectionHeadingGapAbovePx` above, `sectionHeadingGapBelowPx` below), as a sidebar's section labels do.
+   */
+  rhythm?: 'page' | 'column';
+  /**
    * From the section's own edge to its title — the sheet's inset plus the
    * heading's optical inset — so the title sits on the page title's line.
    */
@@ -207,8 +213,8 @@ export function HappierPageSectionHeader(props: HappierPageSectionHeaderProps) {
           flexDirection: 'row',
           alignItems: 'flex-start',
           gap: SECTION_ACTION_GAP_PX,
-          paddingTop: HAPPIER_PAGE_METRICS.sectionGapPx,
-          paddingBottom: HAPPIER_PAGE_METRICS.sectionHeaderGapPx,
+          paddingTop: props.rhythm === 'column' ? HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx : HAPPIER_PAGE_METRICS.sectionGapPx,
+          paddingBottom: props.rhythm === 'column' ? HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx : HAPPIER_PAGE_METRICS.sectionHeaderGapPx,
           paddingHorizontal: props.insetPx,
         },
         stacked ? { flexDirection: 'column', alignItems: 'flex-start', gap: 8 } : null,

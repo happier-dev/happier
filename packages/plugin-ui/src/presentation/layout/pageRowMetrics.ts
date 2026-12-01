@@ -16,7 +16,7 @@ function roleMetrics(role: Parameters<typeof resolveHappierTypeScale>[0]): PageR
  *
  * `inspector` is not a preference: a page hosted as a side-pane inspector (Session Info beside its
  * conversation, lab csinfo I2) draws its rows at it whatever the preference — small type, regular-weight
- * titles, 36px rows with right-aligned values — so the pane reads as a dense inspector, not a settings page.
+ * titles, 32px rows with right-aligned values — so the pane reads as a dense inspector, not a settings page.
  */
 export type HappierPageRowDensity = 'comfortable' | 'cozy' | 'compact' | 'inspector';
 
@@ -62,6 +62,9 @@ export type HappierPageRowMetrics = Readonly<{
 export const HAPPIER_PAGE_ROW_TOUCH_MIN_HEIGHT_PX = 44;
 
 
+/** A side-pane inspector's one-line row: the column's navigation row (`HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight`). */
+const INSPECTOR_ROW_MIN_HEIGHT_PX = 32;
+
 /**
  * The configuration-page row at each density: the lab's desktop scale, where the default (`cozy`) is
  * exactly the shared page anatomy plugin pages draw (`HAPPIER_PAGE_METRICS` / `HAPPIER_PAGE_TEXT`), and
@@ -98,7 +101,9 @@ const PAGE_ROW_DENSITY_METRICS: Record<HappierPageRowDensity, Readonly<{
         iconGlyphPx: resolveHappierIconSize('small'),
     },
     inspector: {
-        standard: { minHeightPx: 36, paddingVerticalPx: 5 },
+        // A side pane is a column: a one-line row is the column's navigation row (32, title 18 + 7 above and below),
+        // a described one adds its line (owner 2026-12-01: pane rows read tall at 36–40).
+        standard: { minHeightPx: INSPECTOR_ROW_MIN_HEIGHT_PX, paddingVerticalPx: (INSPECTOR_ROW_MIN_HEIGHT_PX - roleMetrics('body').lineHeight) / 2 },
         list: { minHeightPx: 32, paddingVerticalPx: 4 },
         title: roleMetrics('body'),
         titleWeight: 'regular',

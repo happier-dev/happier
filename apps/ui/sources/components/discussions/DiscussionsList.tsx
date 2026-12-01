@@ -76,8 +76,8 @@ const styles = StyleSheet.create((theme) => ({
     listContentFlow: { paddingBottom: theme.space.s8 },
     stateLine: { paddingHorizontal: theme.space.s8 },
     invite: { paddingTop: theme.space.s20, paddingHorizontal: theme.space.s12 },
-    // The pane's invite opens right under its section label; the state's own frame holds its air.
-    paneInvite: { paddingHorizontal: theme.space.s12 },
+    // The pane's invite opens right under its section label; the state line stands on the pane's text edge itself.
+    paneInvite: {},
     freshness: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s6 },
     archivedDisclosure: {
         minHeight: HAPPIER_PAGE_METRICS.controlHeightPx,

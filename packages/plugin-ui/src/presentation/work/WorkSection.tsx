@@ -15,16 +15,17 @@ import {
 } from './workTheme.js';
 
 /**
- * One section of a Work pane. Two anatomies, one frame:
+ * One section of a Work pane. Two anatomies, one heading:
  *
- * - `list` (default): a group of the live work list (Needs you, Working, …): a compact sentence-case
- *   title with a quiet tabular count, then its rows.
- * - `page`: a configuration section under the list (Triggers, Roles, Notes; lab `convo-W8/W9`): the
- *   configuration-surfaces section anatomy laid flat on the pane. A full-width hairline opens it; the
- *   header is title · quiet count · ⓘ · one icon action; its rows sit on the shared page sheet with
- *   no sheet, on the Work list's own inset and with no hairlines between them. Group its rows with
- *   `HappierPageSheetGroup` (a `HappierCollectionListGroupLabel` header); the sheet draws the light
- *   separator between groups.
+ * - `list` (default): a group of the live work list (Needs you, Working, …), then its rows.
+ * - `page`: a configuration section under the list (Triggers, Roles, Notes; lab `convo-W8/W9`): its
+ *   rows sit on the shared page sheet laid flat on the pane, on the Work list's own inset and with no
+ *   hairlines between them. Group its rows with `HappierPageSheetGroup` (a
+ *   `HappierCollectionListGroupLabel` header); the sheet draws the light separator between groups.
+ *
+ * Both open with the pane's one section heading (`HappierPageSectionHeader`, column rhythm): the
+ * section-title step on the pane's text edge, a quiet count, then ⓘ and one icon action centred on the
+ * title's line. A column groups by proximity, so no rule opens a section (owner 2026-12-01).
  *
  * While the section's source is still hydrating it keeps its title and reserves skeleton rows of its
  * own shape rather than claiming it is empty.
@@ -69,27 +70,8 @@ export type HappierWorkSectionProps = Readonly<{
 const LOADING_SKELETON_ROWS = 2;
 
 const styles = StyleSheet.create({
-  section: { gap: 2 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-start',
-    gap: 8,
-    paddingLeft: HAPPIER_WORK_PANE_METRICS.rowPaddingPx,
-    paddingBottom: 4,
-  },
-  headerAction: { marginLeft: 'auto' },
-  // A configuration section spans the whole pane so its hairline does; its content keeps the
-  // pane's column.
-  pageSection: {
-    marginHorizontal: -HAPPIER_WORK_PANE_METRICS.contentInsetPx,
-    paddingHorizontal: HAPPIER_WORK_PANE_METRICS.contentInsetPx,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    paddingTop: 16,
-  },
-  pageHeader: { paddingTop: 0, paddingBottom: 12 },
-  pageTitleRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, minWidth: 0 },
-  pageActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  titleRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, minWidth: 0 },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
 });
 
 export const HappierWorkSection = memo(function HappierWorkSection(props: HappierWorkSectionProps) {
@@ -101,28 +83,58 @@ function readCount(props: HappierWorkSectionProps): string | null {
   return props.count.length > 0 ? props.count : null;
 }
 
-function WorkListSection(props: HappierWorkSectionProps) {
-  const theme = useHappierWorkTheme(props.theme);
+/** A Work section's heading: the pane's one section heading, with the section's count and its controls. */
+function WorkSectionHeading(props: HappierWorkSectionProps & Readonly<{ theme: HappierWorkTheme }>) {
+  const { theme } = props;
   const { Text } = resolveHappierWorkHost(props.host);
   const count = readCount(props);
   const attention = props.countTone === 'attention';
+  const hasActions = Boolean(props.info) || Boolean(props.action);
+  return (
+    <HappierPageSectionHeader
+      rhythm="column"
+      insetPx={HAPPIER_WORK_PANE_METRICS.rowInsetPx}
+      // ⓘ and the one icon action stay on the title line at the pane's narrowest width.
+      actionLayout="trailing"
+      title={(
+        <View style={styles.titleRow}>
+          <Text
+            role="pageSectionTitle"
+            accessibilityRole="header"
+            numberOfLines={1}
+            style={{ color: theme.colors.text, flexShrink: 1 }}
+          >
+            {props.title}
+          </Text>
+          {count === null ? null : (
+            <Text
+              role="pageSectionCount"
+              strong={attention}
+              testID={props.countTestID ?? `${props.testID}-count`}
+              numberOfLines={1}
+              style={{ color: attention ? resolveHappierWorkStatusWordColor('attention', theme.colors) : theme.colors.mutedText, flexShrink: 1 }}
+            >
+              {count}
+            </Text>
+          )}
+        </View>
+      )}
+      action={hasActions ? (
+        <View style={styles.actions}>
+          {props.info ?? null}
+          {props.action ?? null}
+        </View>
+      ) : undefined}
+    />
+  );
+}
+
+function WorkListSection(props: HappierWorkSectionProps) {
+  const theme = useHappierWorkTheme(props.theme);
 
   return (
-    <View testID={props.testID} nativeID={props.nativeID} style={styles.section}>
-      <View style={styles.header}>
-        <Text role="sectionTitle" accessibilityRole="header" style={{ color: theme.colors.text }}>{props.title}</Text>
-        {count === null ? null : (
-          <Text
-            role="sectionCount"
-            strong={attention}
-            testID={props.countTestID ?? `${props.testID}-count`}
-            style={{ color: attention ? resolveHappierWorkStatusWordColor('attention', theme.colors) : theme.colors.mutedText }}
-          >
-            {count}
-          </Text>
-        )}
-        {props.action ? <View style={styles.headerAction}>{props.action}</View> : null}
-      </View>
+    <View testID={props.testID} nativeID={props.nativeID}>
+      <WorkSectionHeading {...props} theme={theme} />
       {props.loading ? (
         <WorkSectionSkeleton
           testID={`${props.testID}-loading`}
@@ -161,50 +173,10 @@ export function HappierWorkFlatSheet(props: Readonly<{
 
 function WorkPageSection(props: HappierWorkSectionProps) {
   const theme = useHappierWorkTheme(props.theme);
-  const { Text } = resolveHappierWorkHost(props.host);
-  const count = readCount(props);
-  const hasActions = Boolean(props.info) || Boolean(props.action);
 
   return (
-    <View
-      testID={props.testID}
-      nativeID={props.nativeID}
-      style={[styles.pageSection, { borderTopColor: theme.colors.sectionRule }]}
-    >
-      <HappierPageSectionHeader
-        insetPx={HAPPIER_WORK_PANE_METRICS.rowInsetPx}
-        style={styles.pageHeader}
-        // ⓘ and the one icon action stay on the title line at the pane's narrowest width.
-        actionLayout="trailing"
-        title={(
-          <View style={styles.pageTitleRow}>
-            <Text
-              role="pageSectionTitle"
-              accessibilityRole="header"
-              numberOfLines={1}
-              style={{ color: theme.colors.text, flexShrink: 1 }}
-            >
-              {props.title}
-            </Text>
-            {count === null ? null : (
-              <Text
-                role="pageSectionCount"
-                testID={props.countTestID ?? `${props.testID}-count`}
-                numberOfLines={1}
-                style={{ color: theme.colors.mutedText, flexShrink: 1 }}
-              >
-                {count}
-              </Text>
-            )}
-          </View>
-        )}
-        action={hasActions ? (
-          <View style={styles.pageActions}>
-            {props.info ?? null}
-            {props.action ?? null}
-          </View>
-        ) : undefined}
-      />
+    <View testID={props.testID} nativeID={props.nativeID}>
+      <WorkSectionHeading {...props} theme={theme} />
       {props.loading ? (
         <WorkSectionSkeleton
           testID={`${props.testID}-loading`}

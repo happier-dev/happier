@@ -58,7 +58,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { DisclosureCaret } from './DisclosureCaret';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { SectionRowBleedContext, useSectionRowBleedStyle } from './bareRowBleed';
-import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
+import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from './pageListMetrics';
 import { HAPPIER_RADIUS_V1 } from '@happier-dev/plugin-ui/environment';
@@ -452,11 +452,29 @@ const PAGE_IDENTITY_MARK_STYLE = {
     marginLeft: -PAGE_IDENTITY_MARK_OVERHANG_PX,
     marginRight: PAGE_LIST_METRICS.rowLeadingGapPx - PAGE_IDENTITY_MARK_OVERHANG_PX,
 } as const;
-/** In a side pane the mark stands on the pane's text edge, so all of its overhang goes into the gap. */
+/** A side pane's page row: the column's glyph box on the pane's text edge (`SIDE_PANE_ROW_GLYPH_BOX_PX`). */
+const SIDE_PANE_LEADING_COLUMN_STYLE = {
+    width: SIDE_PANE_ROW_GLYPH_BOX_PX,
+    height: 'auto',
+    minHeight: 0,
+    marginRight: SIDE_PANE_ROW_GLYPH_GAP_PX,
+} as const;
+/** An identity mark (drawn at `rowIdentityMarkPx`) overhangs the side pane's glyph box evenly, on the same axis. */
+const SIDE_PANE_IDENTITY_MARK_OVERHANG_PX = (PAGE_LIST_METRICS.rowIdentityMarkPx - SIDE_PANE_ROW_GLYPH_BOX_PX) / 2;
 const PAGE_IDENTITY_MARK_SIDE_PANE_STYLE = {
-    ...PAGE_IDENTITY_MARK_STYLE,
-    marginLeft: 0,
-    marginRight: PAGE_LIST_METRICS.rowLeadingGapPx - 2 * PAGE_IDENTITY_MARK_OVERHANG_PX,
+    width: 'auto',
+    minWidth: PAGE_LIST_METRICS.rowIdentityMarkPx,
+    height: 'auto',
+    minHeight: 0,
+    marginLeft: -SIDE_PANE_IDENTITY_MARK_OVERHANG_PX,
+    marginRight: SIDE_PANE_ROW_GLYPH_GAP_PX - SIDE_PANE_IDENTITY_MARK_OVERHANG_PX,
+} as const;
+
+const PAGE_LEADING_COLUMN_STYLE = {
+    width: PAGE_LIST_METRICS.rowLeadingColumnPx,
+    height: 'auto',
+    minHeight: PAGE_LIST_METRICS.rowLeadingColumnPx,
+    marginRight: PAGE_LIST_METRICS.rowLeadingGapPx,
 } as const;
 
 const pageRowStylesByMetrics = new WeakMap<PageRowMetrics, PageRowStyles>();
@@ -1398,6 +1416,9 @@ function ItemRow(props: ItemProps & Readonly<{
     const chevronSlotShown = showAccessory || reservesChevron;
     const detailTrailingPx = theme.space.s8 + (rightElement != null || chevronSlotShown ? 8 : 0)
         + (chevronSlotShown ? ITEM_CHEVRON_SIZE[resolvedIconDensity] + theme.space.s4 : 0);
+    // A page row's leading column and its gap to the title: a side pane's are the column's (see `SIDE_PANE_*`).
+    const pageLeadingColumnPx = sidePaneTextEdge ? SIDE_PANE_ROW_GLYPH_BOX_PX : PAGE_LIST_METRICS.rowLeadingColumnPx;
+    const pageLeadingGapPx = sidePaneTextEdge ? SIDE_PANE_ROW_GLYPH_GAP_PX : PAGE_LIST_METRICS.rowLeadingGapPx;
     // A page section reserves the leading column for all its rows when any row has an icon or mark.
     const reservesLeadingColumn = useSectionLeadingColumn(isPageRow && reservesSectionLeadingColumn && (icon != null || leftElement != null));
     const { beneath: detailBeneath, inlineMaxWidthPx: detailInlineMaxWidthPx } = resolveHappierPageRowDetailLayout({
@@ -1406,7 +1427,7 @@ function ItemRow(props: ItemProps & Readonly<{
         titleNaturalWidthPx: measuresTitle ? titleNaturalWidthPx : null,
         rowInsetPx: pageRowInsetPx ?? PAGE_LIST_METRICS.rowPaddingHorizontalPx,
         leadingColumnWidthPx: reservesLeadingColumn || (isPageRow && (icon != null || leftElement != null))
-            ? iconBoxSize ?? PAGE_LIST_METRICS.rowLeadingColumnPx : 0,
+            ? iconBoxSize ?? pageLeadingColumnPx : 0,
         trailingWidthPx: detailTrailingPx,
         detailGapPx: theme.space.s8,
         described,
@@ -1562,13 +1583,7 @@ function ItemRow(props: ItemProps & Readonly<{
     // In a side pane the glyph stands on the pane's text edge (start of the column), the line the pane's title
     // and section headings start on; on a page sheet it sits centred in the column.
     const pageLeadingColumnStyle = isPageRow
-        ? {
-            width: PAGE_LIST_METRICS.rowLeadingColumnPx,
-            height: 'auto',
-            minHeight: PAGE_LIST_METRICS.rowLeadingColumnPx,
-            marginRight: PAGE_LIST_METRICS.rowLeadingGapPx,
-            ...(sidePaneTextEdge ? { alignItems: 'flex-start' as const } : null),
-        } as const
+        ? sidePaneTextEdge ? SIDE_PANE_LEADING_COLUMN_STYLE : PAGE_LEADING_COLUMN_STYLE
         : null;
     const catalogLeadingColumnStyle = catalogGeometry ? {
         width: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox,
@@ -1599,6 +1614,16 @@ function ItemRow(props: ItemProps & Readonly<{
         : undefined;
     const firstLineLeadingStyle = titleLineHeightPx === undefined ? null : { height: titleLineHeightPx };
     const firstLineTrailingStyle = titleLineHeightPx === undefined ? null : { minHeight: titleLineHeightPx };
+    // A page row's trailing box bleeds into the row's padding band (`accessoryBleed`), so on a first-line row it spans
+    // that band around the first line: a value, chevron or switch then centres on the title's line rather than a band
+    // above it (owner 2026-12-01: values sat a padding above their labels). One line of value is held to the band, so
+    // a taller control (a switch's 44 px hit box) overflows it evenly; a wrapped value grows downward.
+    const pageTrailingBleedPx = pageRowMetrics?.paddingVerticalPx ?? 0;
+    const firstLineBleedTrailingStyle = React.useMemo(() => (titleLineHeightPx === undefined || pageTrailingBleedPx === 0
+        ? null
+        : wrapDetail
+            ? { minHeight: titleLineHeightPx + 2 * pageTrailingBleedPx }
+            : { height: titleLineHeightPx + 2 * pageTrailingBleedPx }), [pageTrailingBleedPx, titleLineHeightPx, wrapDetail]);
     const iconContainerBaseStyle = isTight
         ? [styles.iconContainer, styles.iconContainerTight, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null]
         : isCompact
@@ -1659,9 +1684,9 @@ function ItemRow(props: ItemProps & Readonly<{
     // have no fixed width here; they retain their anatomy.
     const stackedLabelEdgeStyle = React.useMemo(() => (
         stackAccessory && isPageRow && leadingMarkFitStyle === null && (leftAccessory || reservesLeadingColumn)
-            ? { marginLeft: (iconBoxSize ?? PAGE_LIST_METRICS.rowLeadingColumnPx) + PAGE_LIST_METRICS.rowLeadingGapPx }
+            ? { marginLeft: (iconBoxSize ?? pageLeadingColumnPx) + pageLeadingGapPx }
             : null
-    ), [iconBoxSize, isPageRow, leadingMarkFitStyle, leftAccessory, reservesLeadingColumn, stackAccessory]);
+    ), [iconBoxSize, isPageRow, leadingMarkFitStyle, leftAccessory, pageLeadingColumnPx, pageLeadingGapPx, reservesLeadingColumn, stackAccessory]);
     /**
      * The name this row lends to an accessory control that has none of its own.
      *
@@ -1777,7 +1802,7 @@ function ItemRow(props: ItemProps & Readonly<{
     const flatDividerInsetBase = flatDividerColor === null ? null : happierPageRowDividerInset({
         rowInsetPx: pageRowInsetPx ?? PAGE_LIST_METRICS.rowPaddingHorizontalPx,
         leadingPx: isPageRow
-            ? (reservesLeadingColumn || hasLeading ? (iconBoxSize ?? PAGE_LIST_METRICS.rowLeadingColumnPx) + PAGE_LIST_METRICS.rowLeadingGapPx : 0)
+            ? (reservesLeadingColumn || hasLeading ? (iconBoxSize ?? pageLeadingColumnPx) + pageLeadingGapPx : 0)
             : (hasLeading ? (iconBoxSize ?? resolvedIconBoxSize) + resolvedIconMarginRight : 0),
         framed: pageSheet?.framed,
     });
@@ -2129,7 +2154,7 @@ function ItemRow(props: ItemProps & Readonly<{
                 // An empty trailing cell takes no gap, so a directory row's own end stands on its section's edge.
                 directoryEdges && !(detail && !detailBeneath) && !loading && !(includeRightAccessory && rightAccessory != null)
                     && chevronAccessory == null ? EMPTY_TRAILING_CELL_STYLE : null,
-                firstLineTrailingStyle]}>
+                stackContentAccessory || !pageRowStyles ? firstLineTrailingStyle : firstLineBleedTrailingStyle ?? firstLineTrailingStyle]}>
                 {copyFeedback.isCopied() ? (
                     <CopiedPill visible testID="item-copy-feedback" />
                 ) : detail && !detailBeneath ? (
@@ -2282,6 +2307,7 @@ function ItemRow(props: ItemProps & Readonly<{
         styles.containerAlignStart,
         alignsToFirstLine,
         firstLineTrailingStyle,
+        firstLineBleedTrailingStyle,
         styles.subtitle,
         style,
         title,
@@ -2304,7 +2330,7 @@ function ItemRow(props: ItemProps & Readonly<{
         : null;
     const bottomTextInset = bottomElementInset === 'text' && isPageRow && (icon != null || leftElement != null || reservesLeadingColumn)
         // The page row's leading column and its gap (`pageLeadingColumnStyle`), the edge its title starts on.
-        ? PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx
+        ? pageLeadingColumnPx + pageLeadingGapPx
         : 0;
     const bottomPaddingLeft = menuBottomText
         ? MENU_ROW_SHAPE.paddingHorizontal + MENU_ROW_METRICS.iconBoxSizePx + MENU_ROW_METRICS.iconMarginRightPx

@@ -5,10 +5,11 @@ import { Typography } from '@/constants/Typography';
 
 /**
  * A side pane's one text edge: its header title, every section label in its body and every row's
- * leading mark start this far from the pane's edge (calm-shell lab `.cs-phd` / `.cs-pbody`). It is the
- * page row inset, so a pane reads like a page's sheet; the body reads it through `useSidePaneTextEdge`.
+ * leading mark start this far from the pane's edge (calm-shell lab `.cs-phd` / `.cs-pbody`). It is every
+ * column's text edge (`pageTextInsetPx`, owner 2026-12-01), so a side pane, the sidebar and the page beside
+ * them start their text the same distance from their edges; the body reads it through `useSidePaneTextEdge`.
  */
-export const PANE_TEXT_INSET_PX = HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
+export const PANE_TEXT_INSET_PX = HAPPIER_PAGE_METRICS.pageTextInsetPx;
 
 /**
  * The top band a column opens with: the session header over the transcript and the header of a
