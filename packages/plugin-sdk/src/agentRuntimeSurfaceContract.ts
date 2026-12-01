@@ -672,6 +672,7 @@ type _SessionHostServicesMustStayNarrowAndProviderNeutral = AssertTrue<
     | 'sessionHooks'
     | 'nativeLaunch'
     | 'startsRemote'
+    | 'adoptsHeldAgent'
     | 'transcripts'
     | 'accountUsage'
     | 'mcp'

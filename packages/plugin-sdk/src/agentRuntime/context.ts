@@ -703,6 +703,15 @@ export type AgentSessionHostServices = Readonly<{
    * its boot overlaps the host's startup instead of following the first prompt.
    */
   startsRemote?: true;
+  /**
+   * Present when this runner was respawned to adopt the Agent its crashed
+   * predecessor left running in the Session holder. The Session's first Agent
+   * launch attaches to that Agent, which may still be answering the turn the
+   * predecessor admitted: a runtime that declared `adoptsHeldAgentTurns` opens
+   * its Agent at session open and surfaces output that arrives before any turn
+   * it started as a provider-started turn.
+   */
+  adoptsHeldAgent?: true;
   features: AgentFeatureDecisionService;
   /** Host-bound native authentication; it grants no general Session capability. */
   auth?: SessionAuthService;

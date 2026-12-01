@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 
 import { writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
-import type { AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
+import type { AgentExternalSessionsResult, AgentLocalHistoryContribution } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS,
   CLAUDE_SESSION_RETENTION_SETTING_ID,
@@ -90,7 +90,10 @@ function retentionValue(currentDays: number | null) {
   return { currentDays, never: currentDays === CLAUDE_NEVER_CLEANUP_PERIOD_DAYS };
 }
 
-export async function readClaudeLocalHistoryRetention(target: LocalHistoryRetentionTarget) {
+type LocalHistoryRetentionRead = NonNullable<AgentLocalHistoryContribution['retention']>['read'];
+type LocalHistoryRetention = Extract<Awaited<ReturnType<LocalHistoryRetentionRead>>, { ok: true }>['value'];
+
+export async function readClaudeLocalHistoryRetention(target: LocalHistoryRetentionTarget): Promise<LocalHistoryRetention> {
   const managed = await readClaudeManagedRetention(target.systemDir);
   const facts = {
     defaultDays: CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS,
@@ -100,18 +103,18 @@ export async function readClaudeLocalHistoryRetention(target: LocalHistoryRetent
   };
   if (managed.status === 'present') {
     return { ...facts, ...retentionValue(readClaudeCleanupPeriodDays(managed.rawDays) ?? null),
-      writable: false, blockedReason: 'managed' as const };
+      writable: false, blockedReason: 'managed' };
   }
   const userSettings = managed.status === 'absent'
     ? await applyClaudeSessionRetentionSettings({ configDir: target.configDir, id: 'local_history', policy: null })
     : null;
   if (userSettings?.status !== 'unmanaged') {
-    return { ...facts, ...retentionValue(null), writable: false, blockedReason: 'unreadable' as const };
+    return { ...facts, ...retentionValue(null), writable: false, blockedReason: 'unreadable' };
   }
   const effective = { ...facts, ...retentionValue(userSettings.currentDays ?? facts.defaultDays) };
-  if (target.accountSettings === null) return { ...effective, writable: false, blockedReason: 'unreadable' as const };
+  if (target.accountSettings === null) return { ...effective, writable: false, blockedReason: 'unreadable' };
   if (readClaudeSessionRetentionPolicy(target.accountSettings ?? {})) {
-    return { ...effective, writable: false, blockedReason: 'managed' as const };
+    return { ...effective, writable: false, blockedReason: 'managed' };
   }
   return { ...effective, writable: false };
 }
