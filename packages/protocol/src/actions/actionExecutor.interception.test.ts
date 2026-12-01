@@ -507,20 +507,21 @@ describe('createActionExecutor execution interception', () => {
     }
   });
 
-  it.each(['direct', 'observed', 'unchanged hook'] as const)('admits an unchanged %s input once and adds no parses on run', async mode => {
+  it.each(['direct', 'observed', 'no hook consumer', 'hook return'] as const)('admits %s input and adds no parses on run', async mode => {
     const schema = getActionSpec('session.list').inputSchema;
     // Instrument the real parser without replacing its validation behavior.
     const parses = vi.spyOn(schema, 'safeParse');
     const sessionList = vi.fn(async () => ({ sessions: [] }));
     const executor = createExecutor({ sessionList,
       ...(mode === 'observed' ? { observeActionExecution: async () => undefined } : {}),
-      ...(mode === 'unchanged hook' ? { interceptActionExecution: async ({ input }) => ({ status: 'continue' as const, input }) } : {}),
+      ...(mode === 'no hook consumer' ? { interceptActionExecution: async () => ({ status: 'unchanged' as const }) } : {}),
+      ...(mode === 'hook return' ? { interceptActionExecution: async ({ input }) => ({ status: 'continue' as const, input }) } : {}),
     });
     try {
       const prepared = await executor.prepare('session.list', {}, { surface: 'cli' });
       expect(prepared.kind).toBe('ready');
       // A hook can mutate its operand in place, so its return remains an ingress.
-      expect(parses).toHaveBeenCalledTimes(mode === 'unchanged hook' ? 2 : 1);
+      expect(parses).toHaveBeenCalledTimes(mode === 'hook return' ? 2 : 1);
       if (prepared.kind !== 'ready') throw new Error('Expected admitted list');
       parses.mockClear();
       await expect(prepared.invocation.run()).resolves.toMatchObject({ ok: true, result: { sessions: [] } });

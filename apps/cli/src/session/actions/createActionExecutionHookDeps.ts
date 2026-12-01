@@ -109,10 +109,10 @@ export function createActionExecutionHookDeps(): Pick<
   return Object.freeze({
     interceptActionExecution: async (request) => {
       const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
-      if (!lease) return { status: 'continue' as const, input: request.input };
+      if (!lease) return { status: 'unchanged' as const };
       try {
         if (!hasActionHookConsumer(lease.registry, 'action.execute.before')) {
-          return { status: 'continue' as const, input: request.input };
+          return { status: 'unchanged' as const };
         }
         let payload: ActionExecuteBeforeHookPayload;
         try {

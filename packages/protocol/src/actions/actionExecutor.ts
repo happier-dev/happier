@@ -2948,9 +2948,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const actionGrantFailure = options?.sessionTargetLeaf || existingAdmission ? null : credentialScopeFailure(actionId, ctx, actionId === 'action.invoke' || hostInternal ? input : undefined,
       true, undefined, hostInternal);
     if (actionGrantFailure) return actionGrantFailure;
-    // A direct Account press has no stamped Session or Voice binding to resolve.
+    // A present-user host press has no caller Session binding. Its default
+    // Session selects the target and does not supply approval policy.
     const accountOnly = (ctx.surface === 'ui' || ctx.surface === 'cli') && isPresentUserHostInvocation(ctx)
-      && !ctx.defaultSessionId && ctx.approvalProfileId === undefined && ctx.approvalProfile === undefined;
+      && ctx.approvalProfileId === undefined && ctx.approvalProfile === undefined;
     let accountSettings: { settings: ReturnType<typeof readHostActionsSettings> } | undefined;
     // Workflow and Automation discovery may use a different policy surface than their own read admission.
     const discoverySettings = actionId === 'action.spec.search'
@@ -9066,7 +9067,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (admissionFailure) return settlePrepareResult(actionId, admissionFailure);
       if (ctx.signal?.aborted) return settlePrepareResult(actionId, { ok: false, errorCode: 'cancelled', error: 'cancelled' });
     }
-    let transformedInput: unknown = parsedInitialInput.data;
+    let parsedTransformedInput = parsedInitialInput;
     if (deps.interceptActionExecution) {
       let intercepted;
       try {
@@ -9110,18 +9111,18 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           details: { code: intercepted.code },
         }));
       }
-      transformedInput = intercepted.input;
-    }
-
-    // The hook may mutate its operand in place. Its return is a real ingress;
-    // observation alone leaves the already parsed caller value unchanged.
-    const parsedTransformedInput = deps.interceptActionExecution
-      ? inputSchema.safeParse(transformedInput) : parsedInitialInput;
-    if (!parsedTransformedInput.success) {
-      return settlePrepareResult(actionId, classifyExecutionRunStartPreDispatchFailure(
-        actionId,
-        actionInputValidationFailure(parsedTransformedInput.error),
-      ));
+      if (intercepted.status === 'continue') {
+        // A hook can mutate its input in place. Validate every hook return,
+        // including one with the same object identity as the admitted input.
+        const parsed = inputSchema.safeParse(intercepted.input);
+        if (!parsed.success) {
+          return settlePrepareResult(actionId, classifyExecutionRunStartPreDispatchFailure(
+            actionId,
+            actionInputValidationFailure(parsed.error),
+          ));
+        }
+        parsedTransformedInput = parsed;
+      }
     }
 
     const bound = await bindCallerInput(spec, parsedTransformedInput.data, ctx, hostInternal, inputSchema);

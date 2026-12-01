@@ -63,6 +63,23 @@ describe('Account approval profiles at Action admission', () => {
     }
   });
 
+  it('uses only Account policy for a present-user Session screen action', async () => {
+    let sessionReads = 0;
+    let settingsReads = 0;
+    const executor = createActionExecutor({
+      readActionsSettings: () => { settingsReads++; return settings; },
+      readActionApprovalProfileId: async () => { sessionReads++; return undefined; },
+      readSessionApprovalConsents: async () => { sessionReads++; return null; },
+      sessionStateFieldSet: async () => ({ updated: true }),
+    });
+
+    await expect(executor.execute('session.title.set', { sessionId: 'target-session', title: 'Title' }, {
+      surface: 'ui', authority: 'present_user', defaultSessionId: 'target-session',
+    })).resolves.toMatchObject({ ok: true });
+    expect(sessionReads).toBe(0);
+    expect(settingsReads).toBe(1);
+  });
+
   it.each([
     { profileId: 'off', accountOff: false, derived: false, allowed: false },
     { profileId: 'allow', accountOff: true, derived: false, allowed: true },

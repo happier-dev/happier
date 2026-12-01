@@ -1818,6 +1818,8 @@ export type ActionExecutorDeps = Readonly<{
     caller: NonNullable<ActionExecutorContext['actionCaller']>;
     signal?: AbortSignal;
   }>) => Promise<Readonly<
+    /** The trusted host did not pass the admitted input to an interceptor. */
+    | { status: 'unchanged' }
     | { status: 'continue'; input: unknown }
     | { status: 'rejected'; code?: string; message?: string }
     | { status: 'failed'; code: string }
