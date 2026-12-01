@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,7 @@ const nativeHookState = vi.hoisted(() => ({
     keyboardListeners: new Map<string, (event?: { endCoordinates?: { height?: number; screenY?: number } }) => void>(),
     platformOS: 'android' as 'android' | 'ios',
     reanimatedKeyboardHeight: 0,
+    bridgeCalls: 0,
     windowHeight: 800,
 }));
 
@@ -66,7 +68,10 @@ vi.mock('react-native-keyboard-controller', () => ({
 vi.mock('react-native-reanimated', async () => {
     const React = await import('react');
     return {
-        runOnJS: (callback: (...args: readonly unknown[]) => void) => callback,
+        runOnJS: (callback: (...args: readonly unknown[]) => void) => (...args: readonly unknown[]) => {
+            nativeHookState.bridgeCalls += 1;
+            callback(...args);
+        },
         useSharedValue: <T,>(value: T) => React.useRef({ value }).current,
     };
 });
@@ -83,6 +88,50 @@ describe('useComposerKeyboardLayout native', () => {
         nativeHookState.platformOS = 'android';
         nativeHookState.reanimatedKeyboardHeight = 0;
         nativeHookState.windowHeight = 800;
+    });
+
+    it('updates native geometry on every frame without committing JS layout consumers until the keyboard settles', async () => {
+        nativeHookState.platformOS = 'ios';
+        const { useComposerKeyboardLayout } = await import('./useComposerKeyboardLayout.native');
+        const hook = await renderHook(() => {
+            const layout = useComposerKeyboardLayout({ headerHeight: 100, layoutBottomInset: 40 });
+            const [height, setHeight] = React.useState(0);
+            const [room, setRoom] = React.useState(0);
+            const [inset, setInset] = React.useState(0);
+            React.useEffect(() => layout.subscribeKeyboardHeight?.(setHeight), [layout]);
+            React.useEffect(() => layout.subscribeAvailablePanelHeight?.(setRoom), [layout]);
+            React.useEffect(() => layout.subscribeListBottomInset?.(setInset), [layout]);
+            return { layout, height, room, inset };
+        });
+        const { layout } = hook.getCurrent();
+        act(() => layout.setComposerMeasuredHeight(100));
+        act(() => nativeHookState.keyboardHandlers?.onStart?.({ height: 300, progress: 0 }));
+        let commits = 0;
+        const unsubscribe = hook.subscribe(() => { commits++; });
+        nativeHookState.bridgeCalls = 0;
+        for (const height of [80, 120, 160, 200, 240, 280]) {
+            act(() => nativeHookState.keyboardHandlers?.onMove?.({ height, progress: height / 300 }));
+            expect(layout.bottomInset.value).toBe(height - 40);
+            expect(layout.listBottomInset.value).toBe(height + 60);
+        }
+        for (const height of [250, 210, 170, 130, 90, 50]) {
+            act(() => nativeHookState.keyboardHandlers?.onInteractive?.({ height, progress: height / 300 }));
+            expect(layout.bottomInset.value).toBe(height - 40);
+            expect(layout.listBottomInset.value).toBe(340);
+        }
+        expect({ commits, bridgeCalls: nativeHookState.bridgeCalls }).toEqual({ commits: 0, bridgeCalls: 12 });
+
+        // A JS-side measurement during a drag must use the live keyboard frame, including the held list inset.
+        act(() => layout.setComposerMeasuredHeight(125));
+        expect(layout.bottomInset.value).toBe(10);
+        expect(layout.listBottomInset.value).toBe(365);
+
+        commits = 0;
+        nativeHookState.bridgeCalls = 0;
+        act(() => nativeHookState.keyboardHandlers?.onEnd?.({ height: 0, progress: 0 }));
+        expect({ commits, bridgeCalls: nativeHookState.bridgeCalls }).toEqual({ commits: 1, bridgeCalls: 1 });
+        expect(hook.getCurrent()).toMatchObject({ height: 0, room: 660, inset: 125 });
+        unsubscribe();
     });
 
     it.each(['ios', 'android'] as const)('seats a newly mounted %s scaffold above a keyboard that is already shown', async (platform) => {

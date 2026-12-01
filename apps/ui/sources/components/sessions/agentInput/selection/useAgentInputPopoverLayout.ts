@@ -106,14 +106,15 @@ export function useAgentInputPopoverLayout(input: Readonly<{
     const normalizedKeyboardHeight = Number.isFinite(keyboardHeight)
         ? Math.max(0, keyboardHeight)
         : 0;
-    const [composerKeyboardHeight, setComposerKeyboardHeight] = React.useState(
-        () => composerKeyboardLayout?.getKeyboardHeight?.() ?? 0,
-    );
-
-    React.useEffect(() => {
-        setComposerKeyboardHeight(composerKeyboardLayout?.getKeyboardHeight?.() ?? 0);
-        return composerKeyboardLayout?.subscribeKeyboardHeight?.(setComposerKeyboardHeight);
-    }, [composerKeyboardLayout]);
+    const observeComposerKeyboard = input.open && Platform.OS !== 'web';
+    const subscribeComposerKeyboard = React.useCallback((listener: () => void) => {
+        if (!observeComposerKeyboard) return () => {};
+        return composerKeyboardLayout?.subscribeKeyboardHeight?.(listener) ?? (() => {});
+    }, [composerKeyboardLayout, observeComposerKeyboard]);
+    const readComposerKeyboardHeight = React.useCallback(() => (
+        observeComposerKeyboard ? composerKeyboardLayout?.getKeyboardHeight?.() ?? 0 : 0
+    ), [composerKeyboardLayout, observeComposerKeyboard]);
+    const composerKeyboardHeight = React.useSyncExternalStore(subscribeComposerKeyboard, readComposerKeyboardHeight, readComposerKeyboardHeight);
 
     // Every composer popover keeps the keyboard and the field's focus (owner 2026-11-11, reversing the 2026-11-10
     // dismissal): it opens above the keyboard, and the composer stays lifted where it was, so nothing jumps.

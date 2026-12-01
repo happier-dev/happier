@@ -47,16 +47,20 @@ type ComposerStaticLayoutInputs = Readonly<{
     viewportHeight: number;
 }>;
 
-// The keyboard-owned slice of that record. These fields are written by the keyboard worklets on
-// the UI thread, so the JS record cannot observe them any other way. The worklets already cross
-// to JS once per frame to notify the keyboard height; that same crossing carries the slice, so
-// keeping the record authoritative costs no additional UI-thread work.
+// A live snapshot lets a JS-side measurement or retention release use the latest
+// geometry without a shared-value readback. React consumers only need phase boundaries.
 type KeyboardFrameState = Readonly<{
     absoluteHeight: number;
     insetHeight: number;
     interactiveDismissActive: boolean;
     lastEventHeight: number;
+}>;
+
+type KeyboardLayoutPublication = Readonly<{
     liveHeight: number;
+    listInset: number;
+    panelHeight: number;
+    scheduleRetainedHideDrop?: boolean;
 }>;
 
 function resolveAndroidFinalFrameKeyboardHeight(
@@ -161,7 +165,10 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
     const keyboardRetentionCountRef = React.useRef(0);
     const retainedKeyboardHideDropTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
+    const availablePanelHeightSnapshotRef = React.useRef<number | null>(null);
     const notifyAvailablePanelHeight = React.useCallback((height: number) => {
+        if (availablePanelHeightSnapshotRef.current === height) return;
+        availablePanelHeightSnapshotRef.current = height;
         for (const listener of availablePanelHeightSubscribersRef.current) {
             listener(height);
         }
@@ -169,7 +176,7 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
 
     const subscribeAvailablePanelHeight = React.useCallback((listener: (height: number) => void) => {
         availablePanelHeightSubscribersRef.current.add(listener);
-        listener(availablePanelHeight.value);
+        listener(availablePanelHeightSnapshotRef.current ?? availablePanelHeight.value);
         return () => {
             availablePanelHeightSubscribersRef.current.delete(listener);
         };
@@ -196,6 +203,7 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
 
     const listBottomInsetSnapshotRef = React.useRef<number | null>(null);
     const notifyListBottomInset = React.useCallback((height: number) => {
+        if (listBottomInsetSnapshotRef.current === height) return;
         listBottomInsetSnapshotRef.current = height;
         for (const listener of listBottomInsetSubscribersRef.current) {
             listener(height);
@@ -230,17 +238,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
     // release and the retained-hide settle both read it to decide whether the keyboard is
     // genuinely gone, and a stale read there holds the composer at the retained lift for good.
     const lastKeyboardEventHeightAbsoluteRef = React.useRef(0);
-
-    const applyKeyboardFrameFromUI = React.useCallback((frame: KeyboardFrameState) => {
-        lastKeyboardEventHeightAbsoluteRef.current = frame.lastEventHeight;
-        staticLayoutInputsRef.current = {
-            ...staticLayoutInputsRef.current,
-            isInteractiveDismissActive: frame.interactiveDismissActive,
-            keyboardHeightAbsolute: frame.absoluteHeight,
-            keyboardHeightForInset: frame.insetHeight,
-        };
-        notifyKeyboardHeight(frame.liveHeight);
-    }, [notifyKeyboardHeight]);
 
     const recomputeStaticLayout = React.useCallback((overrides: Partial<ComposerStaticLayoutInputs> = {}) => {
         // Reads nothing back: every input comes from the JS-owned record, which each writer
@@ -342,6 +339,26 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
         applyFinalKeyboardHeightFromJS,
         cancelRetainedKeyboardHideDrop,
     ]);
+
+    const applyKeyboardFrameFromUI = React.useCallback((
+        frame: KeyboardFrameState,
+        publication?: KeyboardLayoutPublication,
+    ) => {
+        if (frame.lastEventHeight > 0) cancelRetainedKeyboardHideDrop();
+        lastKeyboardEventHeightAbsoluteRef.current = frame.lastEventHeight;
+        staticLayoutInputsRef.current = {
+            ...staticLayoutInputsRef.current,
+            isInteractiveDismissActive: frame.interactiveDismissActive,
+            keyboardHeightAbsolute: frame.absoluteHeight,
+            keyboardHeightForInset: frame.insetHeight,
+        };
+        if (publication) {
+            notifyKeyboardHeight(publication.liveHeight);
+            notifyListBottomInset(publication.listInset);
+            notifyAvailablePanelHeight(publication.panelHeight);
+            if (publication.scheduleRetainedHideDrop) scheduleRetainedKeyboardHideDrop();
+        }
+    }, [cancelRetainedKeyboardHideDrop, notifyAvailablePanelHeight, notifyKeyboardHeight, notifyListBottomInset, scheduleRetainedKeyboardHideDrop]);
 
     React.useEffect(() => cancelRetainedKeyboardHideDrop, [cancelRetainedKeyboardHideDrop]);
 
@@ -477,9 +494,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
             if (shouldIgnoreKeyboardFrame(ignoreKeyboardFramesUntilComposerFocus, isComposerInputFocused)) return;
             isInteractiveDismissActive.value = false;
             const nextHeight = Math.max(0, Math.abs(event.height));
-            if (nextHeight > 0) {
-                runOnJS(cancelRetainedKeyboardHideDrop)();
-            }
             const nextProgress = typeof event.progress === 'number' && Number.isFinite(event.progress)
                 ? Math.max(0, event.progress)
                 : 0;
@@ -499,13 +513,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                 : resolveKeyboardHeightWithinScaffold(retainedHeight, layoutBottomInsetValue.value);
             keyboardHeightLive.value = storedHeight;
             keyboardHeightForInset.value = storedHeight;
-            runOnJS(applyKeyboardFrameFromUI)({
-                absoluteHeight,
-                insetHeight: storedHeight,
-                interactiveDismissActive: false,
-                lastEventHeight: nextHeight,
-                liveHeight: storedHeight,
-            });
             keyboardProgress.value = isKeyboardLiftSuppressed.value ? 0 : nextProgress;
             const startFrameLiveHeight = nextProgress <= 0 && !shouldRetainOpenKeyboardStartFrame
                 ? 0
@@ -513,7 +520,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
             bottomInset.value = Math.max(safeAreaBottomValue.value, startFrameLiveHeight);
             const nextListBottomInset = composerHeight.value + Math.max(safeAreaBottomValue.value, storedHeight);
             listBottomInset.value = nextListBottomInset;
-            runOnJS(notifyListBottomInset)(nextListBottomInset);
             const nextAvailablePanelHeight = clampAvailablePanelHeightToMax(Math.max(
                 0,
                 viewportHeight.value
@@ -522,7 +528,16 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                     - (keyboardHeightAbsolute.value > 0 ? 0 : layoutBottomInsetValue.value),
             ), availablePanelMaxHeightValue.value);
             availablePanelHeight.value = nextAvailablePanelHeight;
-            runOnJS(notifyAvailablePanelHeight)(nextAvailablePanelHeight);
+            runOnJS(applyKeyboardFrameFromUI)({
+                absoluteHeight,
+                insetHeight: storedHeight,
+                interactiveDismissActive: false,
+                lastEventHeight: nextHeight,
+            }, {
+                liveHeight: storedHeight,
+                listInset: nextListBottomInset,
+                panelHeight: nextAvailablePanelHeight,
+            });
         },
         onMove: (event) => {
             'worklet';
@@ -540,9 +555,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
             const rawAbsoluteLiveHeight = eventReportsClosedFrame
                 ? 0
                 : Math.max(eventHeight, reanimatedHeight);
-            if (rawAbsoluteLiveHeight > 0) {
-                runOnJS(cancelRetainedKeyboardHideDrop)();
-            }
             const absoluteLiveHeight = !keyboardLiftIsSuppressed && isKeyboardLiftRetained.value
                 ? Math.max(rawAbsoluteLiveHeight, keyboardHeightAbsolute.value)
                 : rawAbsoluteLiveHeight;
@@ -557,13 +569,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
             if (!interactiveDismissActive) {
                 keyboardHeightForInset.value = insetHeight;
             }
-            runOnJS(applyKeyboardFrameFromUI)({
-                absoluteHeight,
-                insetHeight,
-                interactiveDismissActive,
-                lastEventHeight: rawAbsoluteLiveHeight,
-                liveHeight,
-            });
             keyboardProgress.value = keyboardLiftIsSuppressed ? 0 : eventProgress;
             bottomInset.value = Math.max(safeAreaBottomValue.value, liveHeight);
             const nextListBottomInset = composerHeight.value + Math.max(
@@ -571,7 +576,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                 keyboardLiftIsSuppressed ? 0 : insetHeight,
             );
             listBottomInset.value = nextListBottomInset;
-            runOnJS(notifyListBottomInset)(nextListBottomInset);
             const nextAvailablePanelHeight = clampAvailablePanelHeightToMax(Math.max(
                 0,
                 viewportHeight.value
@@ -580,7 +584,12 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                     - (keyboardHeightAbsolute.value > 0 ? 0 : layoutBottomInsetValue.value),
             ), availablePanelMaxHeightValue.value);
             availablePanelHeight.value = nextAvailablePanelHeight;
-            runOnJS(notifyAvailablePanelHeight)(nextAvailablePanelHeight);
+            runOnJS(applyKeyboardFrameFromUI)({
+                absoluteHeight,
+                insetHeight,
+                interactiveDismissActive,
+                lastEventHeight: rawAbsoluteLiveHeight,
+            });
         },
         onInteractive: (event) => {
             'worklet';
@@ -589,9 +598,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
             const interactiveDismissActive = !keyboardLiftIsSuppressed;
             isInteractiveDismissActive.value = interactiveDismissActive;
             const eventHeight = Math.max(0, Math.abs(event.height));
-            if (eventHeight > 0) {
-                runOnJS(cancelRetainedKeyboardHideDrop)();
-            }
             const liveHeight = !keyboardLiftIsSuppressed && isKeyboardLiftRetained.value
                 ? Math.max(eventHeight, keyboardHeightAbsolute.value)
                 : eventHeight;
@@ -604,13 +610,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
             if (keyboardLiftIsSuppressed) {
                 keyboardHeightForInset.value = 0;
             }
-            runOnJS(applyKeyboardFrameFromUI)({
-                absoluteHeight,
-                insetHeight: keyboardLiftIsSuppressed ? 0 : keyboardHeightForInset.value,
-                interactiveDismissActive,
-                lastEventHeight: eventHeight,
-                liveHeight: effectiveLiveHeight,
-            });
             keyboardProgress.value = keyboardLiftIsSuppressed ? 0 : event.progress;
             bottomInset.value = Math.max(safeAreaBottomValue.value, effectiveLiveHeight);
             const nextListBottomInset = composerHeight.value + Math.max(
@@ -618,7 +617,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                 keyboardLiftIsSuppressed ? 0 : keyboardHeightForInset.value,
             );
             listBottomInset.value = nextListBottomInset;
-            runOnJS(notifyListBottomInset)(nextListBottomInset);
             const nextAvailablePanelHeight = clampAvailablePanelHeightToMax(Math.max(
                 0,
                 viewportHeight.value
@@ -627,7 +625,12 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                     - (keyboardHeightAbsolute.value > 0 ? 0 : layoutBottomInsetValue.value),
             ), availablePanelMaxHeightValue.value);
             availablePanelHeight.value = nextAvailablePanelHeight;
-            runOnJS(notifyAvailablePanelHeight)(nextAvailablePanelHeight);
+            runOnJS(applyKeyboardFrameFromUI)({
+                absoluteHeight,
+                insetHeight: keyboardLiftIsSuppressed ? 0 : keyboardHeightForInset.value,
+                interactiveDismissActive,
+                lastEventHeight: eventHeight,
+            });
         },
         onEnd: (event) => {
             'worklet';
@@ -638,9 +641,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                 !isKeyboardLiftSuppressed.value
                 && isKeyboardLiftRetained.value
                 && nextHeight === 0;
-            if (nextHeight > 0) {
-                runOnJS(cancelRetainedKeyboardHideDrop)();
-            }
             const retainedHeight = !isKeyboardLiftSuppressed.value && isKeyboardLiftRetained.value
                 ? Math.max(nextHeight, keyboardHeightAbsolute.value)
                 : nextHeight;
@@ -651,18 +651,10 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                 : resolveKeyboardHeightWithinScaffold(retainedHeight, layoutBottomInsetValue.value);
             keyboardHeightLive.value = effectiveHeight;
             keyboardHeightForInset.value = effectiveHeight;
-            runOnJS(applyKeyboardFrameFromUI)({
-                absoluteHeight,
-                insetHeight: effectiveHeight,
-                interactiveDismissActive: false,
-                lastEventHeight: nextHeight,
-                liveHeight: effectiveHeight,
-            });
             keyboardProgress.value = isKeyboardLiftSuppressed.value ? 0 : event.progress;
             bottomInset.value = Math.max(safeAreaBottomValue.value, effectiveHeight);
             const nextListBottomInset = composerHeight.value + Math.max(safeAreaBottomValue.value, effectiveHeight);
             listBottomInset.value = nextListBottomInset;
-            runOnJS(notifyListBottomInset)(nextListBottomInset);
             const nextAvailablePanelHeight = clampAvailablePanelHeightToMax(Math.max(
                 0,
                 viewportHeight.value
@@ -671,20 +663,23 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                     - (keyboardHeightAbsolute.value > 0 ? 0 : layoutBottomInsetValue.value),
             ), availablePanelMaxHeightValue.value);
             availablePanelHeight.value = nextAvailablePanelHeight;
-            runOnJS(notifyAvailablePanelHeight)(nextAvailablePanelHeight);
-            if (shouldScheduleRetainedHideDrop) {
-                runOnJS(scheduleRetainedKeyboardHideDrop)();
-            }
+            runOnJS(applyKeyboardFrameFromUI)({
+                absoluteHeight,
+                insetHeight: effectiveHeight,
+                interactiveDismissActive: false,
+                lastEventHeight: nextHeight,
+            }, {
+                liveHeight: effectiveHeight,
+                listInset: nextListBottomInset,
+                panelHeight: nextAvailablePanelHeight,
+                scheduleRetainedHideDrop: shouldScheduleRetainedHideDrop,
+            });
         },
     }, [
         applyKeyboardFrameFromUI,
         availablePanelMaxHeightValue,
-        cancelRetainedKeyboardHideDrop,
         ignoreKeyboardFramesUntilComposerFocus,
         keyboardAnimation.height,
-        notifyAvailablePanelHeight,
-        notifyListBottomInset,
-        scheduleRetainedKeyboardHideDrop,
         shouldRetainAndroidZeroProgressStartFrame,
     ]);
 

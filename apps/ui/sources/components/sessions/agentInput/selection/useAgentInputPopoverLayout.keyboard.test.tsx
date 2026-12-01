@@ -57,7 +57,7 @@ type ComposerLayout = React.ComponentProps<
 
 /** The composer's keyboard as its owner publishes it: a height, its subscribers and the lifts held on it. */
 function composerKeyboard(initialHeight: number) {
-  const height = initialHeight;
+  let height = initialHeight;
   const listeners = new Set<(height: number) => void>();
   const shared = { value: 0 } as never;
   const state = { lifts: 0 };
@@ -83,7 +83,13 @@ function composerKeyboard(initialHeight: number) {
       };
     },
   };
-  return { layout, state };
+  return {
+    layout, state,
+    publishHeight(next: number) {
+      height = next;
+      for (const listener of listeners) listener(height);
+    },
+  };
 }
 
 async function openPicker(anchor: 'chip' | 'caret') {
@@ -112,6 +118,36 @@ async function openPicker(anchor: 'chip' | 'caret') {
 // Owner 2026-11-11 (phone 05–07), reversing the 2026-11-10 dismissal ruling: tapping a chip while writing closed the
 // keyboard and the whole composer jumped down. A chip picker opens above the keyboard; the field keeps it.
 describe('composer popover layout and the keyboard on iOS', () => {
+  it('only commits scaffold keyboard updates while a picker is open', async () => {
+    const composer = composerKeyboard(0);
+    let commits = 0;
+    let inset: number | undefined;
+    function Picker({ open }: { open: boolean }) {
+      const layout = useAgentInputPopoverLayout({ open });
+      React.useLayoutEffect(() => { commits++; inset = layout.keyboardBottomInset; });
+      return null;
+    }
+    const picker = (open: boolean) => <ComposerKeyboardProvider layout={composer.layout}>
+      <Picker open={open} />
+    </ComposerKeyboardProvider>;
+    const screen = await renderScreen(picker(false));
+
+    const closedCommits = commits;
+    act(() => composer.publishHeight(300));
+    expect(commits - closedCommits).toBe(0);
+    await screen.update(picker(true));
+    expect(inset).toBe(300);
+    expect(composer.state.lifts).toBe(1);
+
+    act(() => composer.publishHeight(320));
+    expect(inset).toBe(320);
+    await screen.update(picker(false));
+    expect(composer.state.lifts).toBe(0);
+    const reclosedCommits = commits;
+    act(() => composer.publishHeight(0));
+    expect(commits - reclosedCommits).toBe(0);
+  });
+
   it.each(['chip', 'caret'] as const)('keeps the keyboard, and the composer lifted, when a %s popover opens', async (anchor) => {
     const { composer, latest } = await openPicker(anchor);
     expect(nativeDismissCalls()).toBe(0);
