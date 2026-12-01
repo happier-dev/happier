@@ -3,6 +3,7 @@ import type { CaptureRuntime } from '../runtime.js';
 import { createTelemetryAssignments, telemetryPartition, TELEMETRY_PARTITION_PREFIX, type TelemetryAssignment } from './assignments.js';
 
 export interface TelemetryCollectorOptions {
+    signal?: AbortSignal;
     port: number;
     host?: '127.0.0.1' | '0.0.0.0';
     runtime: CaptureRuntime;
@@ -89,6 +90,7 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
                 // the authenticated Environment context before any body is read.
                 context: { partition: '' },
                 admit: request => admission.admit(request, refreshOnMiss),
+                writerAvailable: () => !stopped && options.signal?.aborted !== true,
                 onExceptionsCommitted: (context, fingerprints) => options.onExceptionsCommitted?.({ partition: context.partition,
                     environmentId: context.partition.slice(TELEMETRY_PARTITION_PREFIX.length) }, fingerprints),
                 onTraceBatchCommitted: (context, traceIds) => options.onTraceBatchCommitted?.(context.partition, traceIds),

@@ -75,7 +75,10 @@ describe('capture runtime through real HTTP and SQLite', () => {
                 id: 'wire-while-uploading', kind: 'transaction', connectionId: 'wire', startedAt: 1,
                 durationMs: 1, outcome: 'commit', executionIds: [],
             }], { partition });
-            expect(f.runtime.ingest.coverage(partition).lostObservations).toBe(0);
+            await vi.waitFor(async () => {
+                expect(await f.runtime.store.list({ worktree: partition, kind: 'transaction', limit: 1 }))
+                    .toMatchObject([{ id: 'wire-while-uploading' }]);
+            });
         } finally {
             upload.end('}');
             try { await received.promise; }

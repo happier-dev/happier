@@ -60,19 +60,20 @@ summaries, while `analysis/requests.ts` owns request ancestry, explicit executio
 correlation and cautious repeated-SELECT evidence. Raw URL paths never substitute
 for `http.route`, and timing or matching SQL shapes never establish correlation.
 
-Ingestion admits one persistence batch at a time. Authenticated collector OTLP
-requests wait for the writer before reading their bodies. Workspace-local OTLP
-requests acquire the same writer after decoding so a slow local upload leaves
-it available for wire observations. OTLP requests settle over their open HTTP
-connections. PostgreSQL wire capture offers observations synchronously, and busy or failed storage produces
+Ingestion admits one persistence batch at a time. The authenticated collector
+queues requests before reading their bodies so only one payload is resident.
+It checks writer readiness and known storage exhaustion before reading. Both
+collector and Workspace-local requests read and decode outside the writer, so
+wire observations can commit during a slow upload. OTLP requests settle over
+their open HTTP connections. PostgreSQL wire capture offers observations synchronously, and busy or failed storage produces
 partition-scoped loss notifications. Workspace-local HTTP partial success
 reports refused records. For the authenticated collector, native allocation
-failure returns HTTP 507 with `collector storage full`, and other store failures
-return HTTP 503.
+failure returns HTTP 507 with `collector storage full`. Known exhaustion and a
+writer that becomes unavailable before the commit return retryable HTTP 503.
 The Environment’s Telemetry tab shows quota failure from the selected `capture.status`
 coverage and keeps previously retained evidence readable.
-A disconnected waiting exporter releases its turn without retaining the writer.
-An explicit Retry or successful scoped Clear clears the retained native failure. A later admitted batch
+A disconnected waiting exporter releases its payload turn. Retention and scoped
+Clear let the collector test real writes again after a quota failure. A later admitted batch
 persists the current coverage marker. Daemon storage owns quotas and row/byte
 limits; ingestion starts no retention or maintenance work. Repeated-query evidence does not prove an ORM
 association problem. General application log bodies are retained as supplied,

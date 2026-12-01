@@ -45,7 +45,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
             databaseFindings = startDatabaseFindingProjection({ ...context.findings, runtime: acquisition.runtime,
                 context: { ...context.findings.context, signal: context.signal }, source: databaseBindings });
         }
-        collector = await startTelemetryCollector({ port: deployedAppPort ?? 0,
+        collector = await startTelemetryCollector({ port: deployedAppPort ?? 0, signal: context.signal,
             host: deployedAppPort === undefined ? '127.0.0.1' : '0.0.0.0', runtime: acquisition.runtime,
             readAssignments: () => context.services.deploymentTelemetry.readAssignments({ signal: context.signal }),
             subscribeAssignmentsChanged: refresh => context.services.deploymentTelemetry.subscribeAssignmentsChanged(refresh),

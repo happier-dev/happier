@@ -57,6 +57,8 @@ function readBody(request: IncomingMessage, compressed: boolean, maximumBytes: n
 }
 
 export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<Context>) {
+    // Keep at most one authenticated payload resident, independently of the SQLite writer.
+    let payloads = Promise.resolve();
     return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
         const contentType = request.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
         const json = contentType !== 'application/x-protobuf';
@@ -71,6 +73,8 @@ export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<C
             if (!admission.accepted) { failure(response, admission.status, admission.message, json); return; }
             const consume = async () => {
                 if (response.destroyed) return;
+                const refusal = options.checkWriter?.(admission.context);
+                if (refusal) { failure(response, refusal.status, refusal.message, json); return; }
                 const body = await readBody(request, encoding === 'gzip', options.maximumRequestBytes ?? OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES);
                 const batch = normalizeOtlpEnvelope(signal, decodeOtlpRequest(signal, body, json), options.normalizeStatement);
                 const result = await options.onBatch(batch, admission.context);
@@ -80,8 +84,11 @@ export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<C
                 response.setHeader('content-type', json ? 'application/json' : 'application/x-protobuf');
                 response.end(encodeOtlpResponse(signal, rejected, result.message ?? batch.rejectionMessage ?? (rejected > 0 ? 'Invalid telemetry records were rejected' : undefined), json));
             };
-            if (options.withWriter) await options.withWriter(consume);
-            else await consume();
+            if (options.checkWriter) {
+                const operation = payloads.then(consume);
+                payloads = operation.catch(() => {});
+                await operation;
+            } else await consume();
         } catch (error) {
             if (response.destroyed) return;
             failure(response, error instanceof OtlpPayloadTooLargeError ? 413 : error instanceof OtlpDecodeError ? 400 : 503,

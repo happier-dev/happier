@@ -142,14 +142,14 @@ export type OtlpAdmission<Context> =
 
 export type OtlpIngestResult =
     | { accepted: true; rejectedRecords?: number; message?: string }
-    | { accepted: false; retryable: boolean; message: string; status?: 507 };
+    | { accepted: false; retryable: boolean; message: string; status?: 503 | 507 };
 
 export interface OtlpReceiverOptions<Context> {
     context: Context;
     /** OTLP/HTTP 1.11.1 requires raw and decompressed body bounds. The ingress owner may override its 64 MiB default. */
     maximumRequestBytes?: number;
-    /** Production collector admission holds the store writer from body read through commit. */
-    withWriter?: (operation: () => Promise<void>) => Promise<void>;
+    /** Enables the production payload queue and checks writer readiness before consuming a body. */
+    checkWriter?: (context: Context) => Readonly<{ status: 503; message: string }> | undefined;
     normalizeStatement: NormalizeDatabaseStatement;
     onBatch: (batch: NormalizedTelemetryBatch, context: Context) => OtlpIngestResult | Promise<OtlpIngestResult>;
     /** P6 extends this receiver's ingress admission, without another parser or listener implementation. */

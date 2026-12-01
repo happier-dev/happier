@@ -226,13 +226,22 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
 
     it('recovers authenticated exports after successful Clear frees an exhausted allocation', async () => {
         const f = await fixture();
-        const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition }, admit: request => f.assignments.admit(request) });
+        const reads: number[] = [];
+        const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition }, admit: request => {
+            const index = reads.push(0) - 1;
+            request.on('newListener', event => { if (event === 'data') reads[index]++; });
+            return f.assignments.admit(request);
+        } });
         try {
             expect((await post(receiver.endpoint, 1)).status).toBe(200);
             f.failWrites('daemon_database_quota_exceeded');
             const failed = await post(receiver.endpoint, 2);
             expect(failed.status).toBe(507);
             expect(await failed.json()).toMatchObject({ code: 8, message: 'collector storage full' });
+            const refused = await post(receiver.endpoint, 3);
+            expect(refused.status).toBe(503);
+            expect(await refused.json()).toMatchObject({ code: 14, message: 'collector storage full' });
+            expect(reads.slice(0, 3)).toEqual([2, 2, 0]);
             expect(f.runtime.ingest.coverage(partition)).toEqual({ lostObservations: 1, reason: 'daemon_database_quota_exceeded' });
             f.failWrites(null);
             await f.runtime.clear(partition);
@@ -252,5 +261,29 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
             expect((await post(receiver.endpoint, 2)).status).toBe(503);
             expect(f.runtime.ingest.coverage(partition)).toEqual({ lostObservations: 1, reason: 'SQLITE_IOERR' });
         } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
+    });
+
+    it('refuses a retired Environment at commit after its admitted upload has started', async () => {
+        const f = await fixture();
+        const reading = Promise.withResolvers<void>();
+        const received = Promise.withResolvers<number | undefined>();
+        const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition }, admit: request => {
+            request.on('newListener', event => { if (event === 'data') reading.resolve(); });
+            return f.assignments.admit(request);
+        } });
+        const upload = httpRequest(`${receiver.endpoint}/v1/traces`, { method: 'POST', headers: {
+            'content-type': 'application/json', authorization: 'Bearer ' + token,
+        } }, response => { response.resume(); received.resolve(response.statusCode); });
+        upload.on('error', received.reject);
+        const payload = JSON.stringify(body(1));
+        upload.write(payload.slice(0, 10));
+        try {
+            await reading.promise;
+            f.assignments.replace([]);
+            await f.runtime.clear(partition);
+            upload.end(payload.slice(10));
+            expect(await received.promise).toBe(503);
+            expect(await f.runtime.store.list({ worktree: partition, limit: 10 })).toEqual([]);
+        } finally { upload.destroy(); await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
     });
 });

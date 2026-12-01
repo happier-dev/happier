@@ -20,6 +20,7 @@ export function createCaptureIngest(
  let pending: Promise<void> | null = null;
  let nextBatch: PendingCaptureBatch | null = null;
  let pendingBytes = 0;
+ let storageFull = false;
  const partitions = new Map<string, PartitionCoverage>(retainedCoverage.map(({ partition, ...marker }) => [partition, marker]));
  const dirtyPartitions = new Set<string>();
  function coverage(partition?: string): CaptureCoverage {
@@ -69,11 +70,13 @@ export function createCaptureIngest(
    physicalRootIdentity: snapshot.physicalRootIdentity, detail: snapshot.coverage }));
   try {
    const changedTraceIds = await write(markers.length ? [...events, ...markers] : events, rejected?.partition);
+   storageFull = false;
    // A loss arriving while this batch commits belongs to the next snapshot.
    for (const { partition, snapshot } of snapshots) if (partitions.get(partition) === snapshot) dirtyPartitions.delete(partition);
    return { accepted: true, changedTraceIds };
   } catch (error: unknown) {
    const code = error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
+   if (code === 'daemon_database_quota_exceeded') storageFull = true;
    if (events.length) {
     const counts = new Map<string, ObservationLoss>();
     countLoss(counts, events);
@@ -91,8 +94,10 @@ export function createCaptureIngest(
   return result;
  }
  return {
-  /** Called inside exclusive admission. */
+  /** Called inside the exclusive writer. */
   write: persist,
+  isStorageFull: () => storageFull,
+  storageFreed() { storageFull = false; },
   /** The relay never waits. Only adjacent offers can share a queue slot. */
   offer(events: readonly CaptureEvent[]): boolean {
    if (!events.length) return true;

@@ -12,7 +12,10 @@ import { DATABASE_EXECUTION_ID_ATTRIBUTE, readSqlCommenterExecutionIdentity, typ
 import { databaseEndpointKey } from './telemetry/databaseEndpoint.js';
 
 /** `capabilities` are the Environment's opt-ins, admitted once with the exporter token. */
-export type CapturePartition = Readonly<{ partition: string; physicalRootIdentity?: string; capabilities?: DeploymentTelemetryAssignmentV1['capabilities'] }>;
+export type CapturePartition = Readonly<{ partition: string; physicalRootIdentity?: string;
+ capabilities?: DeploymentTelemetryAssignmentV1['capabilities']; isAssigned?: () => boolean }>;
+const writerUnavailable = { status: 503, message: 'OTLP store write failed' } as const;
+const storageFull = { status: 503, message: 'collector storage full' } as const;
 
 function exceptionEvent(input: Readonly<{ id: string; context: CapturePartition; origin: 'span' | 'log';
  resource: NormalizedResourceIdentity; exception: NormalizedException; traceId?: string; spanId?: string }>): CaptureExceptionEvent {
@@ -78,6 +81,7 @@ export async function createCaptureRuntime(input: {
     const partitions = new Set([...persistedPartitions, ...ingest.pendingWorktreePartitions(physicalRoot)]);
     for (const partition of partitions) {
      await store.clear(partition);
+    ingest.storageFreed();
      ingest.clearCoverage(partition, ingest.coverage(partition).lostObservations);
      await store.forgetWorktree(partition);
     }
@@ -118,10 +122,13 @@ export async function createCaptureRuntime(input: {
   /** P6 uses the same receiver/parser and supplies its token-hash admission. */
   async acquireReceiver(options: { port: number; host?: '127.0.0.1' | '0.0.0.0'; context: CapturePartition;
    admit?: (request: IncomingMessage, signal: OtlpSignal) => OtlpAdmission<CapturePartition> | Promise<OtlpAdmission<CapturePartition>>;
+   writerAvailable?: () => boolean;
    /** Affected exception groups after their occurrences committed; the issue writer runs after the response. */
    onExceptionsCommitted?: (context: CapturePartition, fingerprints: readonly string[]) => void;
    onTraceBatchCommitted?: (context: CapturePartition, traceIds: readonly string[]) => void }) {
    const { startOtlpReceiver } = await import('./otlp/receiver.js');
+   const checkWriter = (context: CapturePartition) => options.writerAvailable?.() === false || context.isAssigned?.() === false
+    ? writerUnavailable : ingest.isStorageFull() ? storageFull : undefined;
    const receiver = await startOtlpReceiver({ ...options, normalizeStatement: input.normalizeStatement,
     async admit(request, signal): Promise<OtlpAdmission<CapturePartition>> {
      const admission = options.admit ? await options.admit(request, signal) : { accepted: true as const, context: options.context };
@@ -130,13 +137,16 @@ export async function createCaptureRuntime(input: {
      }
      return admission;
     },
-    withWriter: options.admit && ingest.exclusive,
+    checkWriter: options.admit && checkWriter,
     async onBatch(batch, context) {
      const events = normalizeBatch(batch, context, options.admit !== undefined);
-     const write = () => ingest.write(events, batch.rejectedRecords ? {
-      partition: context.partition, count: batch.rejectedRecords, physicalRootIdentity: context.physicalRootIdentity,
-     } : undefined);
-     const result = await (options.admit ? write() : ingest.exclusive(write));
+     const result = await ingest.exclusive(async () => {
+      const refusal = options.admit && checkWriter(context);
+      if (refusal) return { accepted: false as const, retryable: true, ...refusal };
+      return ingest.write(events, batch.rejectedRecords ? {
+       partition: context.partition, count: batch.rejectedRecords, physicalRootIdentity: context.physicalRootIdentity,
+      } : undefined);
+     });
      if (result.accepted) {
       if (options.admit) {
        const fingerprints = [...new Set(events.flatMap(event => event.kind === 'exception' ? [event.fingerprint] : []))];
@@ -145,6 +155,7 @@ export async function createCaptureRuntime(input: {
       if (result.changedTraceIds.length) options.onTraceBatchCommitted?.(context, result.changedTraceIds);
       return { accepted: true as const };
      }
+     if ('status' in result) return result;
      if (options.admit) {
       const full = result.code === 'daemon_database_quota_exceeded';
       return { accepted: false as const, retryable: !full, ...(full ? { status: 507 as const } : {}),
@@ -159,6 +170,7 @@ export async function createCaptureRuntime(input: {
   clear(partition: string) { return ingest.exclusive(async () => {
    const before = ingest.coverage(partition).lostObservations;
    await store.clear(partition);
+   ingest.storageFreed();
    ingest.clearCoverage(partition, before);
   }); },
  };

@@ -59,7 +59,10 @@ export function createCaptureBackgroundOwner() {
   }
   for (const listener of affected) listener();
  };
- const databaseDefinition = { ...captureDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) { publish(change.keys); } };
+ const databaseDefinition = { ...captureDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) {
+  if (change.keys.length) shared?.runtime?.ingest.storageFreed();
+  publish(change.keys);
+ } };
  async function acquireRuntime(context: CaptureRuntimeContext): Promise<{ runtime: CaptureRuntime; release(): Promise<void> }> {
   const binding: Binding = { daemon: context.services.storage.daemon, signal: context.signal };
   if (!shared) {
