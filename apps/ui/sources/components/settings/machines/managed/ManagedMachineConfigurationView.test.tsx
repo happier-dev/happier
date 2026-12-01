@@ -60,7 +60,6 @@ import { type PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plug
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { defineProtocolObject, defineProtocolNumber, defineProtocolString, defineProtocolUnion, defineProtocolLiteral } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
-import { t } from '@/text';
 
 function ApprovalCommandPublication() {
   const commands = useCurrentUiContextComposedCommands();
@@ -132,6 +131,7 @@ installApprovalCommonModuleMocks({
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 // Install configurable platform boundaries before these modules capture them.
+const { t } = await import('@/text');
 const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
 const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
 const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
@@ -539,7 +539,9 @@ describe('mounted managed configurator', () => {
         // charge beside the receipt's No bill (L12 review 2, A-1).
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.prepare.switch')).not.toBeNull());
         expect(screen.getTextContent()).toContain(t('machinePresets.prepareSection'));
-        expect(screen.getTextContent()).not.toContain(t('machinePresets.prepareSectionHelp'));
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        expect(screen.findAllByType(ItemGroup).find(group => group.props.testID === 'managed-config.prepare')?.props.description)
+          .toBe(t('machinePresets.prepareSectionHelpLocal'));
       }
       if (presetFor === 'isolation') {
         // In a sheet the form is one column, and its Save is the sheet's footer rather than an aside card's.
@@ -860,6 +862,11 @@ describe('mounted managed configurator', () => {
     'projects shared availability into delegated pool $surface review ($availability.state, $disabled)', async ({ availability, disabled, surface }) => {
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://delegated-pool.example.test',
       serverIdentityId: 'srv_delegated_pool', accountId: 'owner', currentAccount: true, teamsEnabled: true, machinePoolsEnabled: true });
+    const { teamSummaryFixture, teamCapabilitiesFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+    const { machinePoolActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/pools/actionsV1');
+    harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
+      id: 'team-1', viewerRole: 'member', capabilities: teamCapabilitiesFixture({}),
+    }) });
     const poolId = '6be84651-2df7-4125-aac4-0d093217b198';
     const saved = createPlainManagedMachinePresetFixture({ id: 'delegated-pool', homeId: 'srv_delegated_pool', revision: 0,
       name: 'Shared machine', owner: { kind: 'team', teamId: 'team-1' }, controllerPoolId: poolId,
@@ -868,7 +875,7 @@ describe('mounted managed configurator', () => {
       preset: { ...saved.opened, launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } } },
       descriptor: provisioner.descriptor, installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey, 'base64url'), custodianAccountId: 'custodian' }) } });
     const { MachinePoolListOutputV1Schema } = await import('@happier-dev/protocol/machines/pools/v1');
-    harness.answer(serverId, '/v1/machines/pools/list', availability === null ? { status: 503, body: { error: 'unavailable' } } : { body: MachinePoolListOutputV1Schema.parse({ pools: [{ pool: { id: poolId,
+    harness.answer(serverId, machinePoolActionEndpointPathV1('machines.pools.list'), availability === null ? { status: 503, body: { error: 'unavailable' } } : { body: MachinePoolListOutputV1Schema.parse({ pools: [{ pool: { id: poolId,
       name: { kind: 'available', label: { content: { t: 'plain', v: 'Shared pool' }, recipientEnvelope: null } }, description: null,
       revision: 0, createdAt: 1, updatedAt: 1, audience: { kind: 'team', teamId: 'team-1' }, members: [] },
       availability, access: { canManage: false, canResolve: false, canViewMembers: false } }] }) });
@@ -882,9 +889,10 @@ describe('mounted managed configurator', () => {
       if (availability === null) {
         const { storage } = await import('@/sync/domains/state/storage');
         const scopeServerId = resolveServerProfileScopeIdForIdentifier(serverId) ?? serverId;
-        await waitForHomeGovernance(() => expect(storage.getState().machinePoolListStatusByServerId[scopeServerId]).toBe('error'));
+        await waitForHomeGovernance(() => expect(storage.getState().machinePoolListStatusByServerId[scopeServerId],
+          JSON.stringify(harness.requests.map(request => request.path))).toBe('error'));
       }
-      await waitForHomeGovernance(() => expect(screen.findByTestId(primaryTestId)?.props.disabled).toBe(disabled));
+      await waitForHomeGovernance(() => expect(screen.findByTestId(primaryTestId)?.props.disabled, screen.getTextContent()).toBe(disabled));
       // Nothing is left to choose: the receipt is the page body, never an aside beside an empty column (TH MB-4).
       expect(screen.findByTestId('managed-config.receipt')).not.toBeNull();
       expect(screen.findByTestId('managed-config.receipt-aside')).toBeNull();
@@ -1573,14 +1581,17 @@ describe('mounted managed configurator', () => {
   });
   it.each(['published', 'private', 'private-after-catalog', 'catalog-location-first'])('retains the Lume native-image editor through options settling (%s)', imageKind => withPopoverWebGlobals(async () => {
     const { PLUGIN_MANIFEST: manifest } = await import('../../../../../../../packages/plugins/machine-lume/src/manifest');
-    const { LumeOptionsInputV1Schema } = await import('../../../../../../../packages/plugins/machine-lume/src/machine/schemas');
+    const { LumeOptionsInputV1Schema, resolveLumeOptionsImageCandidate } =
+      await import('../../../../../../../packages/plugins/machine-lume/src/machine/schemas');
+    const { projectPluginActionInputDefinition, projectPluginActionLocalizedPresentation } =
+      await import('../../../../../../cli/src/plugins/projection/registry/normalize/actionInput');
     const descriptor = MachineProvisionerContributionV1Schema.parse(manifest.contributes.machineProvisioners?.[0]);
     const declaration = PluginActionContributionV2Schema.parse(manifest.contributes.actions?.find(action => action.id === descriptor.actions.options));
     const contribution = { pluginId: manifest.id, localId: descriptor.id };
-    const action = PluginProjectedActionV2Schema.parse({ id: declaration.id, title: declaration.title, pluginId: manifest.id,
+    const action = PluginProjectedActionV2Schema.parse({ id: declaration.id, pluginId: manifest.id,
       scopes: declaration.scopes, surfaces: declaration.surfaces, execution: declaration.execution, dangerLevel: declaration.dangerLevel,
       occurrenceId: 'lume-image-editor', available: true,
-      inputHints: normalizePluginActionInputHintsV2(declaration.inputHints, declaration.inputSchema) });
+      ...projectPluginActionLocalizedPresentation(declaration, projectPluginActionInputDefinition(declaration)) });
     const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
       ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {}, diagnostics: [],
       installedPackagesById: { [manifest.id]: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.installedPackagesById['acme.review'], id: manifest.id } },
@@ -1643,8 +1654,9 @@ describe('mounted managed configurator', () => {
       }
       // A catalog tile supplies its id; it cannot choose the declaration's custom-image representation.
       expect(screen.findByTestId('managed-config.field:image.id')).toBeNull();
+      const fieldAt = (path: string) => screen.tree.findAllByType(HappierInputField).find(node => node.props.field.path === path);
       const select = async (path: string, value: string) => {
-        const field = screen.tree.findAllByType(HappierInputField).find(node => node.props.field.path === path);
+        const field = fieldAt(path);
         expect(field, `Expected the declared ${path} choice to remain reachable`).toBeDefined();
         const option = field?.props.options.find((entry: { value: unknown }) => entry.value === value);
         expect(option).toBeDefined();
@@ -1665,6 +1677,7 @@ describe('mounted managed configurator', () => {
       const nativeReference = imageKind === 'published' ? catalogReference : 'ghcr.io/example/prepared-linux:latest';
       await act(async () => screen.changeTextByTestId('managed-config.field:image.reference', nativeReference));
       if (imageKind !== 'published') {
+        if (!fieldAt('image.privateCarrier.kind')) await screen.pressByTestIdAsync('managed-config.advanced.header');
         await select('image.privateCarrier.kind', 'lume-default-password');
         await select('image.privateCarrier.guestOs', 'linux');
         await act(async () => screen.changeTextByTestId('managed-config.field:image.privateCarrier.user', 'developer'));
@@ -1690,7 +1703,13 @@ describe('mounted managed configurator', () => {
       await waitForHomeGovernance(() => {
         const request = harness.requestsFor('/v1/actions/machines.provisioners.options').at(-1);
         const input = ProvisionerOptionsInputV1Schema.parse(readProvisionerRequest(request?.input).input);
-        expect(LumeOptionsInputV1Schema.parse(input.selectors).image).toMatchObject({ kind: 'native-image', reference: nativeReference });
+        const selectedImage = resolveLumeOptionsImageCandidate(LumeOptionsInputV1Schema.parse(input.selectors));
+        expect(selectedImage).toEqual({ success: true, data: {
+          kind: 'native-image', reference: nativeReference,
+          ...(imageKind === 'published' ? {} : {
+            privateCarrier: { kind: 'lume-default-password', guestOs: 'linux', user: 'developer' },
+          }),
+        } });
         expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false);
       });
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
@@ -3210,6 +3229,8 @@ describe('mounted managed configurator', () => {
       screen.pressByTestIdAsync('managed-config.admin-access:ask'),
     );
     expect(createDisabled(screen)).toBe(true);
+    expect(screen.findByTestId('managed-config.administrator')).not.toBeNull();
+    expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
     await act(async () =>
       screen.changeTextByTestId('managed-config.administrator', 'root'),
     );
@@ -3220,6 +3241,7 @@ describe('mounted managed configurator', () => {
     await waitForHomeGovernance(() =>
       expect(createDisabled(screen)).toBe(false),
     );
+    expect(screen.getTextContent()).toContain(t('machineSignIn.consequence'));
     await act(async () => screen.pressByTestIdAsync('managed-config.create'));
     await waitForHomeGovernance(() =>
       expect(
@@ -4615,9 +4637,7 @@ describe('mounted managed configurator', () => {
       expect(errorCards().length).toBeGreaterThan(0),
     );
     expect(errorCards()[0]!.props.action?.label).toBeTruthy();
-    const text = await import('@/text');
-    expect(String(errorCards()[0]!.props.title), JSON.stringify({ language: text.getPreferredLanguage(),
-      translationType: typeof text.getTranslationValue('managedMachines.add.controllerUnreadable') })).toContain('tester.local');
+    expect(errorCards()[0]!.props.title).toContain('tester.local');
     await screen.unmount();
   });
   it('refuses a schema-less options Action without probing native options or losing the configurator', async () => {

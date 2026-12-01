@@ -92,7 +92,7 @@ import { ManagedFieldRow, managedPresetLimitRow } from './MachinePresetDetail';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
-    managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorMissingDimension, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
+    managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
     type ManagedConfiguratorDraft } from './managedConfiguratorModel';
 import { describeKeepCosts, describeRetentionConsequence } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
@@ -639,13 +639,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const projection = React.useMemo(() => effectiveDraft ? managedConfiguratorProjection(effectiveDraft) : null, [effectiveDraft]);
     const facts = React.useMemo(() => effectiveDraft ? managedConfiguratorFacts(effectiveDraft, projection) : null, [effectiveDraft, projection]);
     // The Create's own selection says whether it signs the new machine into the person's account (BL63).
-    const accountSignInLine = React.useMemo(() => {
+    const accountSignInLine = (() => {
         if (props.presetOnly || !effectiveDraft || !catalog.homeId) return null;
         const selection = effectiveDraft.preset
             ? { kind: 'preset' as const, homeId: catalog.homeId, id: effectiveDraft.preset.id, revision: effectiveDraft.preset.revision }
-            : managedConfiguratorAcquireInput(effectiveDraft, catalog.homeId)?.selection;
+            : facts?.optionStatus === 'current' && effectiveDraft.check?.available !== false
+                ? managedConfiguratorOneOffSelection(facts, catalog.homeId) : null;
         return selection && readManagedAcquireAccountSignInReviewV1(selection) === 'requester_confirms' ? t('machineSignIn.consequence') : null;
-    }, [props.presetOnly, effectiveDraft, catalog.homeId]);
+    })();
     const presetLaunch = React.useMemo(() => props.presetOnly && presetQuery.sameScope && draft
         ? managedConfiguratorPresetLaunch(draft, fieldInput) : null, [props.presetOnly, presetQuery.sameScope, draft, fieldInput]);
     const launchRefusal = effectiveDraft?.optionStatus === 'current' ? projection?.unavailableReason : undefined;

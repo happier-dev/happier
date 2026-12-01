@@ -148,6 +148,8 @@ beforeEach(async () => {
   await harness.reset();
   runtimeHost.current = null;
   const { storage } = await import('@/sync/domains/state/storage');
+  // The persistence reset leaves the live Account snapshot intact. Each scenario reuses the Home id.
+  storage.getState().clearSettingsScope();
   // The inventory's ordered rows and exact-id index are one fixture lifetime.
   storage.setState({ machines: {}, machineListByServerId: {}, machineRecordsByServerId: {}, machineListStatusByServerId: {} });
   route.push.mockReset();
@@ -839,9 +841,7 @@ describe('reachable preset detail', () => {
     if (!preparedContent) throw new Error('Expected the operational preparation writer');
     let current = { ...stored, content: preparedContent.content };
     harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: current } }) });
-    harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
-      actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'action.operations.cancel': ['ui'] } },
-    } }, version: 1 } });
+    await harness.setActionPolicy(serverId, 'action.operations.cancel', 'ui', 'allowed');
     const inputs: unknown[] = [];
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const previousOwnerAnswer = createDeferred<unknown>();
@@ -1597,7 +1597,7 @@ describe('reachable preset detail', () => {
       else
         await waitForHomeGovernance(() =>
           expect(route.replace, JSON.stringify({ errors: screen.tree.findAll(node => node.props.testID === 'managed-config.error').map(node => ({ code: node.props.diagnosticCode, detail: node.props.diagnosticDetail })), paths: harness.requests.map(row => row.path) })).toHaveBeenCalledWith(
-            `/settings/machines/managed/delegated-created?serverId=${encodeURIComponent(scopeId)}`,
+            `/settings/machines/managed/delegated-created?serverId=${encodeURIComponent(scopeId)}&arrival=1`,
           ),
         );
       expect(harness.requestsFor('/v1/machines/presets/resolve-acquire')).toHaveLength(intent === 'create' ? 1 : 0);
@@ -1905,17 +1905,9 @@ describe('reachable preset detail', () => {
   it('hides Create one on the addressed Account opt-out while keeping edits and history available', async () => {
     const serverId = await seed();
     const scopeId = await seedConfiguration(serverId);
-    harness.answer(serverId, '/v2/account/settings', {
-      body: {
-        content: {
-          t: 'plain',
-          v: {
-            managedMachineCreationEnabled: false,
-          },
-        },
-        version: 1,
-      },
-    });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const scope = { serverId: scopeId, accountId: 'owner' };
+    storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, managedMachineCreationEnabled: false }, 1);
     const screen = await renderSettingsView(
       <MachinePresetView serverId={scopeId} presetId="preset" />,
     );
@@ -1933,20 +1925,7 @@ describe('reachable preset detail', () => {
     ).not.toBeNull();
     expect(screen.findByTestId('machine-preset.edit')).not.toBeNull();
     expect(screen.findByTestId('machine-preset.detail.archive')).not.toBeNull();
-    harness.answer(serverId, '/v2/account/settings', {
-      body: {
-        content: {
-          t: 'plain',
-          v: {
-            managedMachineCreationEnabled: true,
-          },
-        },
-        version: 2,
-      },
-    });
-    const { publishHomeAccountChange } =
-      await import('@/sync/runtime/orchestration/homeAccountChange');
-    await act(async () => publishHomeAccountChange(scopeId));
+    await act(async () => storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, managedMachineCreationEnabled: true }, 2));
     await waitForHomeGovernance(() =>
       expect(
         screen.findByTestId('machine-preset.detail.createOne'),
@@ -3421,6 +3400,45 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('edits Prepare ahead in place: When Happier updates and the switch save the preset through the one editor draft', async () => {
+    const serverId = await seed();
+    // The launch is re-sealed with the content, so its provisioner must be declared here.
+    await seedConfiguration(serverId);
+    let stored = createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } });
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+    harness.answer(serverId, '/v1/machines/presets/update', { select: body => {
+      const input = body as { patch: { content?: { t: string; v: { preparation?: unknown } } } };
+      stored = createPlainManagedMachinePresetFixture({ ...preset, revision: stored.revision + 1,
+        preparation: input.patch.content?.v.preparation as { enabled: boolean } });
+      return { body: { kind: 'saved', preset: stored } };
+    } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={preset.id} />);
+    const savedPreparations = () => harness.requestsFor('/v1/machines/presets/update')
+      .map(request => (request.input as { patch: { content?: { v: { preparation?: unknown; name?: string; launch?: unknown } } } }).patch.content?.v);
+    try {
+      const keep = () => screen.tree.findByProps({ testID: 'machine-preset.prepare.keep.switch' }).props as { disabled?: boolean; onValueChange: (next: boolean) => void };
+      // Editable once the page knows this Account manages the preset.
+      await waitForHomeGovernance(() => expect(keep().disabled).toBe(false));
+      // The row's own choice handler: the segmented bar may fold into a field select at the test's width.
+      await act(async () => {
+        (screen.tree.findByProps({ testID: 'machine-preset.prepare.updates', testIDPrefix: 'machine-preset.prepare.updates' }).props as
+          { onChange: (next: string) => void }).onChange('rebuild-automatically');
+      });
+      await waitForHomeGovernance(() => expect(savedPreparations()).toHaveLength(1));
+      expect(savedPreparations()[0]).toMatchObject({ name: preset.name, launch: preset.launch,
+        preparation: { enabled: true, whenHappierUpdates: 'rebuild-automatically' } });
+      await waitForHomeGovernance(() => expect(stored.revision).toBe(preset.revision + 1));
+      await act(async () => {
+        keep().onValueChange(false);
+      });
+      await waitForHomeGovernance(() => expect(savedPreparations()).toHaveLength(2));
+      expect(savedPreparations()[1]).toMatchObject({ preparation: { enabled: false, whenHappierUpdates: 'rebuild-automatically' } });
+      // Off, the switch says it all: no image row, no update choice.
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.prepare.updates')).toBeNull());
+      expect(screen.findByTestId('machine-preset.preparation')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('a local sandbox preset leaves out the cloud-only sections, and Archive is a row with its own button (lab decision 3)', async () => {
     const serverId = await seed();
     await seedConfiguration(serverId, false, { enrollmentRole: 'sandbox', billing: { location: 'local', stoppedBilling: 'not-billed' } });
@@ -3501,45 +3519,6 @@ describe('reachable preset detail', () => {
   it('archives and restores the preset with its reviewed revision: explains retained image cleanup after opting out of Prepare', async () => {
     const serverId = await seed();
     const { replaceManagedMachinePresetPreparationV1, replaceManagedMachinePresetAuthorContentV1 } =
-  it('edits Prepare ahead in place: When Happier updates and the switch save the preset through the one editor draft', async () => {
-    const serverId = await seed();
-    // The launch is re-sealed with the content, so its provisioner must be declared here.
-    await seedConfiguration(serverId);
-    let stored = createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } });
-    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
-    harness.answer(serverId, '/v1/machines/presets/update', { select: body => {
-      const input = body as { patch: { content?: { t: string; v: { preparation?: unknown } } } };
-      stored = createPlainManagedMachinePresetFixture({ ...preset, revision: stored.revision + 1,
-        preparation: input.patch.content?.v.preparation as { enabled: boolean } });
-      return { body: { kind: 'saved', preset: stored } };
-    } });
-    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={preset.id} />);
-    const savedPreparations = () => harness.requestsFor('/v1/machines/presets/update')
-      .map(request => (request.input as { patch: { content?: { v: { preparation?: unknown; name?: string; launch?: unknown } } } }).patch.content?.v);
-    try {
-      const keep = () => screen.tree.findByProps({ testID: 'machine-preset.prepare.keep.switch' }).props as { disabled?: boolean; onValueChange: (next: boolean) => void };
-      // Editable once the page knows this Account manages the preset.
-      await waitForHomeGovernance(() => expect(keep().disabled).toBe(false));
-      // The row's own choice handler: the segmented bar may fold into a field select at the test's width.
-      await act(async () => {
-        (screen.tree.findByProps({ testID: 'machine-preset.prepare.updates', testIDPrefix: 'machine-preset.prepare.updates' }).props as
-          { onChange: (next: string) => void }).onChange('rebuild-automatically');
-      });
-      await waitForHomeGovernance(() => expect(savedPreparations()).toHaveLength(1));
-      expect(savedPreparations()[0]).toMatchObject({ name: preset.name, launch: preset.launch,
-        preparation: { enabled: true, whenHappierUpdates: 'rebuild-automatically' } });
-      await waitForHomeGovernance(() => expect(stored.revision).toBe(preset.revision + 1));
-      await act(async () => {
-        keep().onValueChange(false);
-      });
-      await waitForHomeGovernance(() => expect(savedPreparations()).toHaveLength(2));
-      expect(savedPreparations()[1]).toMatchObject({ preparation: { enabled: false, whenHappierUpdates: 'rebuild-automatically' } });
-      // Off, the switch says it all: no image row, no update choice.
-      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.prepare.updates')).toBeNull());
-      expect(screen.findByTestId('machine-preset.preparation')).toBeNull();
-    } finally { await screen.unmount(); }
-  });
-
       await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
     const stored = createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } });
     const built = replaceManagedMachinePresetPreparationV1({ presetId: preset.id, mode: 'plain', content: stored.content,
@@ -4238,8 +4217,9 @@ describe('reachable preset detail', () => {
       owner: { kind: 'team', teamId: 'team-1' },
       teamAcquireDelegated: false,
     } as const;
+    let storedPreset = createPlainManagedMachinePresetFixture(teamPreset);
     harness.answer(serverId, '/v1/machines/presets/get', {
-      body: { kind: 'found', preset: createPlainManagedMachinePresetFixture(teamPreset) },
+      select: () => ({ body: { kind: 'found', preset: storedPreset } }),
     });
     const { bindHomeDomainActionHttpRequestV1 } =
       await import('@happier-dev/protocol/actions/homeDomainActionFamily');
@@ -4259,19 +4239,18 @@ describe('reachable preset detail', () => {
     const toggle = () =>
       screen.findByTestId('machine-preset.detail.memberCreate.switch');
     await waitForHomeGovernance(() =>
-      expect(toggle()?.props.value).toBe(false),
+      expect(toggle()?.props).toMatchObject({ value: false, disabled: false }),
     );
-    expect(toggle()?.props.disabled).toBeFalsy();
     const enabled = {
       ...teamPreset,
       revision: preset.revision + 1,
       teamAcquireDelegated: true,
     } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
     harness.answer(serverId, '/v1/machines/presets/update', {
-      body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(enabled) },
-    });
-    harness.answer(serverId, '/v1/machines/presets/get', {
-      body: { kind: 'found', preset: createPlainManagedMachinePresetFixture(enabled) },
+      select: () => {
+        storedPreset = createPlainManagedMachinePresetFixture(enabled);
+        return { body: { kind: 'saved', preset: storedPreset } };
+      },
     });
     await act(async () => {
       await toggle()!.props.onValueChange(true);
@@ -4286,10 +4265,10 @@ describe('reachable preset detail', () => {
       teamAcquireDelegated: false,
     } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
     harness.answer(serverId, '/v1/machines/presets/update', {
-      body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(withdrawn) },
-    });
-    harness.answer(serverId, '/v1/machines/presets/get', {
-      body: { kind: 'found', preset: createPlainManagedMachinePresetFixture(withdrawn) },
+      select: () => {
+        storedPreset = createPlainManagedMachinePresetFixture(withdrawn);
+        return { body: { kind: 'saved', preset: storedPreset } };
+      },
     });
     await act(async () => {
       await toggle()!.props.onValueChange(false);
@@ -4315,28 +4294,21 @@ describe('reachable preset detail', () => {
         patch: { teamAcquireDelegated: false },
       },
     ]);
-    await screen.unmount();
-
     harness.answer(serverId, request.path, {
       body: teamSummaryFixture({
         name: 'Platform',
         capabilities: teamCapabilitiesFixture({ manageSettings: false }),
       }),
     });
-    const viewer = await renderSettingsView(
-      <MachinePresetView serverId={serverId} presetId="preset" />,
-    );
-    await waitForHomeGovernance(() =>
-      expect(
-        viewer.findByTestId('machine-preset.detail.memberCreate.switch')?.props
-          .disabled,
-      ).toBe(true),
-    );
+    const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+    await waitForHomeGovernance(() => expect(toggle()?.props.disabled).toBe(true));
     expect(
-      viewer.findRowByTitle(t('machinePresets.memberCreateRow'))?.props
+      screen.findRowByTitle(t('machinePresets.memberCreateRow'))?.props
         .subtitle,
     ).toBe(t('machinePresets.memberCreateManagersOnly', { team: 'Platform' }));
-    await viewer.unmount();
+    await screen.unmount();
   });
 
   it.each(['memberCreate', 'limit', 'controller'] as const)('persists the latest %s choice after an in-flight preset save', async field => {

@@ -334,6 +334,11 @@ export function resolveManagedConfiguratorAcquireDraft(draft: ManagedConfigurato
         ...draft.override,
     } };
 }
+/** Project the launch choice for review without requiring a submitted enrollment identity. */
+export function managedConfiguratorOneOffSelection(facts: ManagedConfigurationFactsV1, homeId: string) {
+    return { kind: 'one-off' as const, homeId, launch: facts.launch, controller: facts.controller,
+        retention: facts.retention, wakeOnAcceptedMessage: facts.wakeOnAcceptedMessage };
+}
 export function managedConfiguratorAcquireInput(draft: ManagedConfiguratorDraft, homeId: string,
     presetContentOverride?: ManagedMachinePresetLaunchNameOverrideV1): ManagedAcquireInputV1 | null {
     const facts = managedConfiguratorFacts(draft);
@@ -342,6 +347,6 @@ export function managedConfiguratorAcquireInput(draft: ManagedConfiguratorDraft,
         selection: { kind: 'preset', homeId, id: draft.preset.id, revision: draft.preset.revision },
         controller: facts.controller, retention: facts.retention, wakeOnAcceptedMessage: facts.wakeOnAcceptedMessage, presetContentOverride }) : null;
     const { setup: _environment, ...oneOffFacts } = facts;
-    return ManagedAcquireInputV1Schema.parse({ enrollmentIdentity: draft.enrollmentIdentity, selection: { kind: 'one-off', homeId, launch: facts.launch,
-        controller: facts.controller, retention: facts.retention, wakeOnAcceptedMessage: facts.wakeOnAcceptedMessage }, reviewedFacts: oneOffFacts });
+    return ManagedAcquireInputV1Schema.parse({ enrollmentIdentity: draft.enrollmentIdentity,
+        selection: managedConfiguratorOneOffSelection(facts, homeId), reviewedFacts: oneOffFacts });
 }

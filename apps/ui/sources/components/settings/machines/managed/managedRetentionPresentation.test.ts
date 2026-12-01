@@ -25,7 +25,7 @@ describe('describeRetentionConsequence', () => {
     const stop = { kind: 'unused', afterMs: HOUR, effect: 'stop' } as const;
     expect(keepOffersWake(stop)).toBe(true);
     expect(describeRetentionPolicy({ retention: stop, wakeOnAcceptedMessage: true }))
-      .toBe(`${describeRetention(stop)} · ${t('managedRetention.wakes')}`);
+      .toBe(`${describeRetention(stop)} ·\u00a0${t('managedRetention.wakes')}`);
     const destruction = { kind: 'unused', afterMs: HOUR, effect: 'delete' } as const;
     expect(describeRetentionPolicy({ retention: destruction, wakeOnAcceptedMessage: true }))
       .toBe(describeRetention(destruction));

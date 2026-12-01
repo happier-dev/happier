@@ -25,11 +25,11 @@ const stopAfterHour: MachineRetentionPolicyV1 = {
   wakeOnAcceptedMessage: true,
 };
 
+const { MachineConfigurationReceipt } = await import('./MachineConfigurationReceipt');
+
 async function renderReceipt(
   model: Partial<import('./MachineConfigurationReceipt').ManagedReceiptModel>,
 ) {
-  const { MachineConfigurationReceipt } =
-    await import('./MachineConfigurationReceipt');
   return renderScreen(
     <MachineConfigurationReceipt
       testID="receipt"
@@ -88,14 +88,14 @@ describe('MachineConfigurationReceipt', () => {
     const unpriced = await renderReceipt({
       cost: { kind: 'unpriced', provider: 'Crabbox' },
     });
+    const { t } = await import('@/text');
     expect(textContent(unpriced, 'receipt:cost')).toContain(
-      'Price unavailable · billed directly by Crabbox',
+      t('managedMachines.price.unavailable', { provider: 'Crabbox' }),
     );
     expect(textContent(unpriced, 'receipt:cost')).not.toContain('No bill');
-    unpriced.unmount();
+    await unpriced.unmount();
 
     const unnamed = await renderReceipt({ cost: { kind: 'unpriced', provider: null } });
-    const { t } = await import('@/text');
     expect(textContent(unnamed, 'receipt:cost')).toBe(t('managedMachines.price.unavailable', { provider: null }));
     expect(textContent(unnamed, 'receipt:cost')).not.toContain('null');
     expect(textContent(unnamed, 'receipt:cost')).not.toContain('Unknown');
