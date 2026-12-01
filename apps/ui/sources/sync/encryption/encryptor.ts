@@ -17,7 +17,7 @@ import {
     type NativeJsonDecryptWorkerBinding,
 } from './nativeCryptoWorker/nativeJsonDecryptBatch';
 
-import { encodeSessionMessageContent, decodeSessionMessageContent, sealSessionMessageContent, openSessionMessageContent } from './sessionMessageContent';
+import { createWebSessionDataKeyOpener, encodeSessionMessageContent, decodeSessionMessageContent, sealSessionMessageContent, openSessionMessageContent } from './sessionMessageContent';
 
 export type EncryptOptions = Readonly<{ contentCodec?: 'session-message' }>;
 
@@ -302,12 +302,14 @@ export class AES256Encryption implements Encryptor, Decryptor {
     private readonly batchConcurrencyLimit: number;
     private readonly encryptString: AesStringCryptoAdapter['encryptString'];
     private readonly decryptString: AesStringCryptoAdapter['decryptString'];
+    private readonly webOpener: ReturnType<typeof createWebSessionDataKeyOpener>;
     private readonly nativeCryptoWorker?: NativeJsonDecryptWorkerBinding;
     readonly decryptBase64?: Base64DecryptFunction;
 
     constructor(secretKey: Uint8Array, options: AES256EncryptionOptions = {}) {
-        this.secretKey = secretKey;
-        this.secretKeyB64 = encodeBase64(secretKey);
+        this.webOpener = createWebSessionDataKeyOpener(secretKey);
+        this.secretKey = this.webOpener ? new Uint8Array(secretKey) : secretKey;
+        this.secretKeyB64 = encodeBase64(this.secretKey);
         this.batchConcurrencyLimit = normalizeAesBatchConcurrencyLimit(options.batchConcurrencyLimit);
         this.encryptString = options.encryptString ?? encryptAESGCMString;
         this.decryptString = options.decryptString ?? decryptAESGCMString;
@@ -388,11 +390,15 @@ export class AES256Encryption implements Encryptor, Decryptor {
                     return null;
                 }
                 if (parts.version === 1) {
-                    const opened = await openSessionMessageContent(item, this.secretKey);
+                    const opened = this.webOpener
+                        ? await this.webOpener.openBundle(parts)
+                        : await openSessionMessageContent(item, this.secretKey);
                     if (opened.status === 'authentication_failed' || opened.status === 'unsupported') options.onAuthenticationFailure?.(index);
                     return opened.status === 'authenticated' ? opened.value : null;
                 }
-                decryptedString = await this.decryptString(encodeBase64(parts.payload), this.secretKeyB64);
+                decryptedString = this.webOpener && this.decryptString === decryptAESGCMString
+                    ? new TextDecoder().decode(await this.webOpener.openPayload(parts.payload)).trim()
+                    : await this.decryptString(encodeBase64(parts.payload), this.secretKeyB64);
             } catch (error) {
                 options.onAuthenticationFailure?.(index);
                 return null;

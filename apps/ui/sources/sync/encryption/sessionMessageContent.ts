@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { serializeContentValue, parseContentValue, type ContentValueResult } from '@happier-dev/protocol/crypto/contentByteCodec';
 import { encodeContentValueWeb, decodeLegacyContentValueWeb } from '@happier-dev/protocol/crypto/contentByteCodecWeb';
-import { openSessionDataKeyBundle, sealSessionMessageDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { createSessionDataKeyBundleWebCryptoOpener, openSessionDataKeyBundle, sealSessionMessageDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { SESSION_DATA_KEY_NONCE_BYTES, type SessionDataKeyOpenResult } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { encodeNativeContentValue, decodeNativeContentValue, sealNativeSessionMessageContent, openNativeSessionMessageContent } from './nativeCryptoWorker/nativeCryptoWorker.native';
@@ -21,6 +21,10 @@ export async function sealSessionMessageContent(value: unknown, key: Uint8Array)
     return Platform.OS === 'web'
         ? await sealSessionMessageDataKeyBundle(value, key)
         : await sealNativeSessionMessageContent(serializeContentValue(value), key, getRandomBytes(SESSION_DATA_KEY_NONCE_BYTES));
+}
+
+export function createWebSessionDataKeyOpener(key: Uint8Array) {
+    return Platform.OS === 'web' ? createSessionDataKeyBundleWebCryptoOpener(key) : undefined;
 }
 
 export async function openSessionMessageContent(bundle: Uint8Array, key: Uint8Array): Promise<SessionDataKeyOpenResult> {
