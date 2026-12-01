@@ -2,6 +2,7 @@ import * as React from 'react';
 import { shallow } from 'zustand/shallow';
 import { findConnectedAccountRefForService } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
@@ -22,7 +23,7 @@ import { buildPluginDetailRoute, type PluginsSurfaceHost } from './pluginsSurfac
 
 /** The daemon declaration wins; the Account declaration is the same fallback in listing and detail. */
 export function usePluginSetupSettingsDeclaration(pluginId: string, projection: PluginProjectionEntry | null,
-    reader: PluginAccountAvailabilityReader | null) {
+    reader: PluginAccountAvailabilityReader | null): PluginPortableReleaseManifestV1 | null {
     return React.useMemo(() => {
         if (projection || !pluginId || !reader) return null;
         const admission = reader.readCurrentSettingsDeclaration({ pluginId });

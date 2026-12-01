@@ -1,14 +1,19 @@
 import * as React from 'react';
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { createMachinePresetCollectionClient, type MachinePresetCollectionOptions } from '@/components/settings/machines/managed/machinePresetCollectionClient';
-import { useMachinePresetQuery } from '@/components/settings/machines/managed/useMachinePresets';
+import { useMachinePresetQuery, type MachinePresetQueryState } from '@/components/settings/machines/managed/useMachinePresets';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
 /** Exact preset content, without the managed-machine history requested by the Settings detail page. */
 export function useStorePresetEditor(input: Readonly<{ serverId: string; presetId?: string;
-    onApprovalPending?: (approval: ActionApprovalRegistration) => void }>) {
+    onApprovalPending?: (approval: ActionApprovalRegistration) => void }>): {
+    state: MachinePresetQueryState<OpenedManagedMachinePresetV1> & { queryKey?: string };
+    client: ReturnType<typeof createMachinePresetCollectionClient> | null;
+    homeId: string | null;
+    refresh: ReturnType<typeof useMachinePresetQuery<OpenedManagedMachinePresetV1>>['refresh'];
+} {
     const { serverId, presetId } = input;
     const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
     const homeId = getServerProfileById(serverId)?.serverIdentityId ?? null;

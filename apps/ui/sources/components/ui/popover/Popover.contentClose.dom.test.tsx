@@ -41,7 +41,7 @@ it.each(['unmount', 'closed'] as const)(
     const root = createRoot(container);
     function Harness() {
       const [open, setOpen] = React.useState(false);
-      const anchorRef = React.useRef<View>(null);
+      const anchorRef = React.useRef<React.ComponentRef<typeof View>>(null);
       const popover = (
         <Popover
           open={open}
@@ -122,7 +122,7 @@ it('lets focus move on when a trigger blur unmounts a popover that never held fo
   const root = createRoot(container);
   function Harness() {
     const [focused, setFocused] = React.useState(false);
-    const anchorRef = React.useRef<View>(null);
+    const anchorRef = React.useRef<React.ComponentRef<typeof View>>(null);
     return (
       <>
         <View ref={anchorRef}>

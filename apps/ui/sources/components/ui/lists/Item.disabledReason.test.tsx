@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, type PressableStateCallbackType, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -20,9 +20,10 @@ vi.mock('react-native', async () => {
 const { Item } = await import('./Item');
 
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
-const flat = (style: unknown) =>
-  StyleSheet.flatten(
-    (typeof style === 'function' ? style({ pressed: false }) : style) as never,
+type ObservedItemStyle = Pick<ViewStyle, 'opacity' | 'backgroundColor'> & Pick<TextStyle, 'color'>;
+const flat = (style: StyleProp<ObservedItemStyle> | ((state: PressableStateCallbackType) => StyleProp<ObservedItemStyle>)) =>
+  StyleSheet.flatten<ObservedItemStyle>(
+    (typeof style === 'function' ? style({ pressed: false }) : style),
   ) ?? {};
 const rowOpacity = (screen: Screen, testID: string) =>
   flat(screen.findHostByTestId(testID)?.props.style).opacity ?? 1;
@@ -34,7 +35,7 @@ const textColor = (screen: Screen, value: string) =>
   ).color;
 /** The opacity a node shows: the product of its own and every ancestor's opacity up to the row. */
 function shownOpacity(screen: Screen, testID: string): number {
-  let node =
+  let node: ReturnType<Screen['findAll']>[number] | null =
     screen.findAll(
       (candidate) =>
         candidate.props?.testID === testID && typeof candidate.type === 'string',

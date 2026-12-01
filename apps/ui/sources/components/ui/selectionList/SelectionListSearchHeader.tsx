@@ -129,7 +129,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingVertical: 0,
         // A placeholder longer than the field (Search's beside its scope chip on a phone) ends in an ellipsis
         // instead of being cut mid-word; native single-line inputs already do this.
-        ...(IS_WEB ? (WEB_PLACEHOLDER_OVERFLOW as TextStyle) : null),
+        ...(IS_WEB ? WEB_PLACEHOLDER_OVERFLOW : null),
     },
     /**
      * Standard native/web input: an opaque, flexing TextInput with no visual

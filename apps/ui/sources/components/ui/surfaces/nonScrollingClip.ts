@@ -7,6 +7,6 @@ import { Platform, type ViewStyle } from 'react-native';
  * Owners: floating surfaces (a filter field focused inside a menu shifted its body, owner 11-15 A7) and the
  * desktop notch island (a focused control past the rest width carried the open panel off the island, Round 7).
  */
-export function nonScrollingClipStyle(): ViewStyle {
+export function nonScrollingClipStyle(): Pick<ViewStyle, 'overflow'> {
     return (Platform.OS === 'web' ? { overflow: 'clip' } : { overflow: 'hidden' }) as ViewStyle;
 }

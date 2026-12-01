@@ -81,7 +81,7 @@ export type ProjectsTreeLiveCheckoutsInput = Readonly<{
 }>;
 type ProjectsTreeLiveCheckouts = ProjectsTreeLiveCheckoutsInput & Readonly<{ projectsByKey: ReadonlyMap<string, ProjectsTreeProject> }>;
 
-export type ProjectsTreeHiddenItem = Readonly<{ key: string; title: string; subtitle: string; refId?: string; workspaceAddress?: WorkspaceAddressV1 }>;
+export type ProjectsTreeHiddenItem = Readonly<{ key: string; title: string; subtitle: string; refId?: string; workspaceAddress?: WorkspaceAddressV2 }>;
 export type ProjectsTreeSavedItem = Readonly<{ key: string; title: string; subtitle?: string }>;
 
 type ProjectsTreeProps = Readonly<{
@@ -98,7 +98,7 @@ type ProjectsTreeProps = Readonly<{
     onOpenHref?: ((href: string) => void) | null;
     /** A row's own menu (New session here, Save as a source, Hide project). */
     renderRowMenu?: ((row: ProjectsTreeRow) => React.ReactNode) | null;
-    hrefForRef?: ((refId: string, address?: WorkspaceAddressV1) => string | null) | null;
+    hrefForRef?: ((refId: string, address?: WorkspaceAddressV2) => string | null) | null;
     saved?: Readonly<{ items: readonly ProjectsTreeSavedItem[]; onOpen: (key: string) => void }> | null;
     hidden?: Readonly<{
         items: readonly ProjectsTreeHiddenItem[];
@@ -331,7 +331,7 @@ type ProjectsTreeRowListProps = Readonly<{
     testID: string;
     getRowProps: ReturnType<typeof useCollectionTreeKeyboard<ProjectsTreeRow>>['getRowPropsForActiveKey'];
     renderRowMenu?: ((row: ProjectsTreeRow) => React.ReactNode) | null;
-    hrefForRef?: ((refId: string, address?: WorkspaceAddressV1) => string | null) | null;
+    hrefForRef?: ((refId: string, address?: WorkspaceAddressV2) => string | null) | null;
     onOpenRef: ProjectsTreeOpenRef;
     onToggle: (key: string) => void;
     onOpenHref: (href: string) => void;

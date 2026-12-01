@@ -6,6 +6,7 @@ import type { AppShellPluginUiProjectionRead } from './committedPluginUiProjecti
 import {
     createAppShellPluginUiProjectionPublication,
     EMPTY_APP_SHELL_PLUGIN_UI_PROJECTION_SNAPSHOT,
+    type AppShellPluginProjectionTarget,
     type AppShellPluginUiProjectionPublication,
     type AppShellPluginUiProjectionSnapshot,
 } from './appShellPluginUiProjectionPublication';
