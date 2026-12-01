@@ -398,6 +398,11 @@ describe('real-loader External Session hook aggregate conformance', () => {
         async (_label, order) => {
             const manifest = externalSessionManifest();
             const mutableHooks = createHooks();
+            const mutableCommand =
+                mutableHooks.installationVariants[0]!.events[0]!.command as {
+                    timeoutMs?: number;
+                };
+            mutableCommand.timeoutMs = 37;
             const result = await activateContributionModule({
                 pluginId: PLUGIN_ID,
                 occurrenceId: 'generation-7',
@@ -431,10 +436,6 @@ describe('real-loader External Session hook aggregate conformance', () => {
                 },
             });
 
-            const mutableCommand =
-                mutableHooks.installationVariants[0]!.events[0]!.command as {
-                    timeoutMs?: number;
-                };
             mutableCommand.timeoutMs = 99;
             const retirement = new AbortController();
             const registry = await createTargetAgentRuntimeRegistry({
@@ -468,7 +469,7 @@ describe('real-loader External Session hook aggregate conformance', () => {
             expect(
                 lease?.externalSessionHooks
                     ?.installationVariants[0]?.events[0]?.command.timeoutMs,
-            ).toBe(99);
+            ).toBe(37);
             await result.dispose();
         },
     );
