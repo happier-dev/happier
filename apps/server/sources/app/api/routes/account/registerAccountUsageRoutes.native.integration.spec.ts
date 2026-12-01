@@ -2,10 +2,14 @@ import type { FastifyRequest } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerAccountUsageRoutes } from './registerAccountUsageRoutes';
 import { eventRouter } from '@/app/events/eventRouter';
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import { UsageNativeEventIngestBatchResponseSchema, UsageAnalyticsQueryBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
@@ -24,7 +28,10 @@ describe('native usage HTTP admission', () => {
     });
     afterEach(async () => {
         harness.resetEnv();
-        await harness.resetDbTables([() => db.usageEvent.deleteMany(), () => db.session.deleteMany(), () => db.machine.deleteMany(), () => db.account.deleteMany()]);
+        await harness.resetDbTables([
+            () => db.usageEvent.deleteMany(), () => db.accessKey.deleteMany(), () => db.ephemeralRunnerActivation.deleteMany(),
+            () => db.session.deleteMany(), () => db.machine.deleteMany(), () => db.account.deleteMany(),
+        ]);
     });
 
     it.each(['json', 'ndjson', 'compact-json', 'compact-ndjson'])('reports duration-only batch phases with unchanged %s results', async format => {
@@ -88,26 +95,152 @@ describe('native usage HTTP admission', () => {
             expect(laterDbError.statusCode).toBe(200);
             expect(laterDbError.json()).toEqual({ acknowledgedCount: 1, failure: { status: 500, error: 'Failed to save usage event' } });
             expect(await keys()).toEqual(['accepted', 'durable']);
+
+            await db.$executeRaw`CREATE TRIGGER "reject_usage_fixture" BEFORE INSERT ON "UsageEvent"
+                WHEN NEW."externalKey" = 'db-rejected' BEGIN SELECT RAISE(ABORT, 'fixture row refused'); END`;
+            try {
+                const rejected = await post([event('sql-prefix'), event('db-rejected'), event('tail')]);
+                expect(rejected.statusCode).toBe(200);
+                expect(UsageNativeEventIngestBatchResponseSchema.parse(rejected.json()))
+                    .toEqual({ acknowledgedCount: 1, failure: { status: 500, error: 'Failed to save usage event' } });
+                expect(await keys()).toEqual(['accepted', 'durable', 'sql-prefix']);
+            } finally {
+                await db.$executeRaw`DROP TRIGGER "reject_usage_fixture"`;
+            }
             const events = [event('accepted'), ...Array.from({ length: 64 }, (_, index) => event(`batch-${index}`))];
             const newer = { ...events[1], tokens: { ...events[1].tokens, input: 8, total: 8 }, accounting: { status: 'available', asOfMs: 20 } };
             const old = { ...events[1], accounting: { status: 'partial', asOfMs: 10 } };
-            let replayLookups = 0;
-            let machineLookups = 0;
-            const stop = observeSqliteRequests({ before(request) {
-                if (request.model === 'UsageEvent' && (request.action === 'findMany' || request.action === 'findFirst')) replayLookups++;
-                if (request.model === 'Machine' && (request.action === 'findMany' || request.action === 'findFirst')) machineLookups++;
-            } });
-            try {
-                const replay = await post([...events, newer, old, {}, event('tail')]);
-                expect(UsageNativeEventIngestBatchResponseSchema.parse(replay.json())).toEqual({
-                    acknowledgedCount: events.length + 2, failure: { status: 400, error: 'Invalid parameters' },
-                });
-            } finally { stop(); }
-            expect(await keys()).toEqual([...events.map(row => row.externalKey), 'durable'].sort());
+            const countBatchReads = async (rows: unknown[]) => {
+                let replayLookups = 0;
+                let machineLookups = 0;
+                const transactions = new Set<string | undefined>();
+                const stop = observeSqliteRequests({ before(request) {
+                    if (request.model === 'UsageEvent' && (request.action === 'findMany' || request.action === 'findFirst')) {
+                        replayLookups++;
+                        transactions.add(request.transactionId);
+                    }
+                    if (request.model === 'Machine' && (request.action === 'findMany' || request.action === 'findFirst')) {
+                        machineLookups++;
+                        transactions.add(request.transactionId);
+                    }
+                    if (request.model === 'UsageEvent' && (request.action === 'createOne' || request.action === 'updateOne')) {
+                        transactions.add(request.transactionId);
+                    }
+                } });
+                try {
+                    const response = await post(rows);
+                    expect({ replayLookups, machineLookups, transactions: transactions.size })
+                        .toEqual({ replayLookups: 1, machineLookups: 1, transactions: 1 });
+                    expect(transactions.has(undefined)).toBe(false);
+                    return UsageNativeEventIngestBatchResponseSchema.parse(response.json());
+                } finally {
+                    stop();
+                }
+            };
+            expect(await countBatchReads([event('accepted')])).toEqual({ acknowledgedCount: 1 });
+            expect(await countBatchReads([...events, newer, old, {}, event('tail')])).toEqual({
+                acknowledgedCount: events.length + 2, failure: { status: 400, error: 'Invalid parameters' },
+            });
+            expect(await keys()).toEqual([...events.map(row => row.externalKey), 'durable', 'sql-prefix'].sort());
             expect(await db.usageEvent.findFirst({ where: { accountId: account.id, externalKey: newer.externalKey } }))
                 .toMatchObject({ totalTokens: 8 });
-            console.log(JSON.stringify({ boundary: 'native-batch-replay-reads', rows: events.length + 2, replayLookups, machineLookups }));
-            expect({ replayLookups, machineLookups }).toEqual({ replayLookups: 1, machineLookups: 1 });
+        });
+    });
+
+    // Pause before the write transaction acquires the database. The former read
+    // snapshot has completed here, and the deletion can commit normally.
+    async function beforeBatchWrite<T>(remove: () => Promise<void>, ingest: () => Promise<T>): Promise<T> {
+        // Observe the writer engine before BEGIN. Overriding db.$transaction
+        // changes how Prisma's nested savepoint client inherits that method.
+        const engine: { transaction: (...args: unknown[]) => Promise<unknown> } = Reflect.get(db, '_engine');
+        const transaction = engine.transaction.bind(engine);
+        let removed = false;
+        const spy = vi.spyOn(engine, 'transaction').mockImplementation(async (...args) => {
+            if (args[0] === 'start' && !removed) {
+                removed = true;
+                await remove();
+            }
+            return transaction(...args);
+        });
+        try {
+            const result = await ingest();
+            expect(removed).toBe(true);
+            return result;
+        } finally {
+            spy.mockRestore();
+        }
+    }
+
+    function nativeEvent(machineId: string, externalKey: string) {
+        return {
+            subject: { kind: 'native', machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                sourceRootKey: 'root', nativeSessionKey: 'thread' },
+            observedAt: 10, agentId: 'codex', source: 'codex-native', scope: 'turn_delta', externalKey, isCumulative: false,
+            tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        };
+    }
+
+    it('refuses a late observation when Session teardown removes its Runner before the batch write', async () => {
+        const account = await db.account.create({ data: { publicKey: 'runner-owner', encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'runner', metadata: '{}', encryptionMode: 'plain' } });
+        const runner = await db.machine.create({ data: {
+            id: 'runner', accountId: account.id, kind: 'ephemeral_session_runner',
+            metadata: encodePlainMachineStoredContent({ v: 1 }),
+            dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
+            installationId: 'runner-installation', installationPublicKey: new Uint8Array(32).fill(7),
+        } });
+        const machine = await db.machine.create({ data: { id: 'persistent', accountId: account.id, metadata: '{}' } });
+        await inTx(async tx => expect(await createSessionMachineAccessKeyInTx(tx, {
+            accountId: account.id, sessionId: session.id, machineId: runner.id, data: 'test-fixture',
+        })).toMatchObject({ ok: true }));
+        await db.ephemeralRunnerActivation.create({ data: {
+            id: '00000000-0000-4000-8000-000000000013', creatorAccountId: account.id, creatorTokenEpoch: 0, draftId: 'runner-draft',
+            sessionId: session.id, machineId: runner.id, state: 'materialized', workspacePolicy: 'choose_on_endpoint',
+            activationExpiresAt: null, homeServerIdentityId: 'runner-home', activationSigningPublicKey: 'a'.repeat(43),
+            authoringCommitment: 'b'.repeat(43), artifact: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'c'.repeat(64) },
+            endpointFactsRecipient: { mode: 'plain', creatorAccountId: account.id },
+        } });
+
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const response = await beforeBatchWrite(async () => {
+                await expect(deleteOwnedSession({ reason: 'user_request', ownerAccountId: account.id, sessionId: session.id }))
+                    .resolves.toEqual({ ok: true });
+                expect(await db.machine.count({ where: { id: runner.id } })).toBe(0);
+                expect(await db.accessKey.count({ where: { machineId: runner.id } })).toBe(0);
+            }, () => app.inject({
+                method: 'POST', url: '/v2/usage-events/batch', headers: { 'x-test-user-id': account.id },
+                payload: { events: [nativeEvent(machine.id, 'prefix'), nativeEvent(runner.id, 'runner'), nativeEvent(machine.id, 'suffix')] },
+            }));
+            expect(response.statusCode).toBe(200);
+            expect(await db.usageEvent.findMany({ where: { accountId: account.id }, select: { externalKey: true } }))
+                .toEqual([{ externalKey: 'prefix' }]);
+            expect(UsageNativeEventIngestBatchResponseSchema.parse(response.json()))
+                .toEqual({ acknowledgedCount: 1, failure: { status: 404, error: 'Machine not found' } });
+        });
+    });
+
+    it('persists a replay whose newer settlement was deleted before the batch write', async () => {
+        const account = await db.account.create({ data: { publicKey: 'history-owner' } });
+        const machine = await db.machine.create({ data: { id: 'history-machine', accountId: account.id, metadata: 'ciphertext' } });
+        const event = nativeEvent(machine.id, 'replay');
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const post = (url: string, payload: object) => app.inject({
+                method: 'POST', url, headers: { 'x-test-user-id': account.id }, payload,
+            });
+            const newer = { ...event, observedAt: event.observedAt + 1, tokens: { ...event.tokens, input: 2, total: 2 } };
+            expect((await post('/v2/usage-events', newer)).statusCode).toBe(200);
+            const response = await beforeBatchWrite(async () => {
+                const deletion = await post('/v2/usage-events/delete-native-history', {
+                    machineId: machine.id, sourceRootKey: event.subject.sourceRootKey,
+                });
+                expect(deletion.statusCode).toBe(200);
+                expect(deletion.json()).toMatchObject({ deletedEventCount: 1 });
+            }, () => post('/v2/usage-events/batch', { events: [event] }));
+            expect(response.statusCode).toBe(200);
+            expect(UsageNativeEventIngestBatchResponseSchema.parse(response.json())).toEqual({ acknowledgedCount: 1 });
+            expect(await db.usageEvent.findMany({ where: { accountId: account.id }, select: { externalKey: true, totalTokens: true } }))
+                .toEqual([{ externalKey: event.externalKey, totalTokens: 1 }]);
         });
     });
 
