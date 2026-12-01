@@ -931,26 +931,38 @@ export async function listExecutionRunMarkers(scope?: Readonly<{
 export async function gcExecutionRunMarkers(params: Readonly<{
   nowMs: number;
   terminalTtlMs: number;
+  expiredEphemeralRunsOnly?: boolean;
   isPidAlive: (pid: number) => boolean | Promise<boolean>;
   isPidSafeHappyProcess: (pid: number) => boolean | Promise<boolean>;
 }>): Promise<{ removedRunIds: string[] }> {
   let retainedStateUnavailable = false;
-  const retainedRecords = await reconcileRetainedExecutionRunRecords(params, () => { retainedStateUnavailable = true; });
+  const markStateUnavailable = () => { retainedStateUnavailable = true; };
+  const retainedRecords = params.expiredEphemeralRunsOnly
+    ? await readRetainedExecutionRunRecords(markStateUnavailable)
+    : await reconcileRetainedExecutionRunRecords(params, markStateUnavailable);
   // A skipped record is not evidence that its Run/home custody can be collected.
   if (retainedStateUnavailable) return { removedRunIds: [] };
-  const markers = await listExecutionRunMarkersRaw();
+  let markerUnavailable = false;
+  const markers = await listExecutionRunMarkersRaw(() => { markerUnavailable = true; });
+  // A visibility-only sweep has no exit observation to establish custody.
+  if (params.expiredEphemeralRunsOnly && markerUnavailable) return { removedRunIds: [] };
   let pendingCustodyUnavailable = false;
   const pending = await readPendingExecutionRunWorkerUpdates(() => { pendingCustodyUnavailable = true; });
   // A sealed payload owns its identity; an unreadable observation cannot prove
   // which Run is safe to collect. Preserve custody until it can be opened.
   if (pendingCustodyUnavailable) return { removedRunIds: [] };
   const pendingRunIds = new Set(pending.map((entry) => entry.update.workerId));
+  for (const record of retainedRecords) {
+    if (record.terminalEventId) pendingRunIds.add(record.state.runId);
+  }
   const removedRunIds: string[] = [];
 
   for (const marker of markers) {
     // Pending parent delivery is retained terminal state, independent of process liveness or visibility TTL.
     if (pendingRunIds.has(marker.runId)) continue;
     const isTerminal = typeof marker.finishedAtMs === 'number' || marker.status !== 'running';
+    if (params.expiredEphemeralRunsOnly
+      && (marker.retentionPolicy !== 'ephemeral' || typeof marker.finishedAtMs !== 'number')) continue;
     if (isTerminal && marker.executionRunConnectedServicesCleanupReceiptV1) {
       continue;
     }
@@ -987,7 +999,8 @@ export async function gcExecutionRunMarkers(params: Readonly<{
       || markers.some((marker) => marker.runId === run.runId && marker.executionRunConnectedServicesCleanupReceiptV1)) continue;
     await serializeRetainedStateWrite(run.runId, async () => {
       const current = await readRetainedExecutionRunRecord(run.runId);
-      if (current?.state.status === run.status && current.state.finishedAtMs === run.finishedAtMs) {
+      if (!current?.terminalEventId && current?.state.retentionPolicy === 'ephemeral'
+        && current.state.status === run.status && current.state.finishedAtMs === run.finishedAtMs) {
         await removeProtectedLocalStateFile(retainedStatePath(run.runId));
         notifyExecutionRunLiveWorkChanged();
       }

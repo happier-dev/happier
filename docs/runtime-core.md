@@ -5349,6 +5349,7 @@ existing acceptance-ACKed WorkerUpdate path. Neither an unpaired transcript
 call nor a historical `running` result proves current liveness. Resumable control
 state survives marker collection; ephemeral terminal state follows the existing
 terminal visibility lifetime once pending parent delivery is settled.
+The daemon also checks for expired ephemeral records through its existing retirement queue at intervals of the visibility lifetime, even when a Session host keeps running. The sweep preserves pending delivery, cleanup receipts and records with incomplete custody. Startup and runner exit still reconcile process loss.
 
 In 0.3 development source, a successful detached Run Stop confirms exit of the
 Agent processes owned by that Run. On Windows, process supervision terminates

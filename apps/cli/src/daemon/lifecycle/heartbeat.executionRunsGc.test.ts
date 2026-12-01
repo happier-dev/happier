@@ -47,6 +47,59 @@ describe('ended-runner execution run marker gc', () => {
     vi.restoreAllMocks();
   });
 
+  it('expires retained ephemeral Run files without a daemon restart or runner exit', async () => {
+    const { collectEndedExecutionRunMarkers, startDaemonHeartbeatLoop } = await import('./heartbeat');
+    const { listExecutionRunMarkers, readRetainedExecutionRunRecord, retainExecutionRunState, writeExecutionRunMarker }
+      = await import('@/daemon/executionRunRegistry');
+    let heartbeat: (() => Promise<void>) | undefined;
+    vi.spyOn(global, 'setInterval').mockImplementation(((tick: () => Promise<void>) => {
+      heartbeat = tick;
+      return 1;
+    }) as typeof setInterval);
+    const trackedSessionsByKey = new Map();
+    const retire = vi.fn((reason?: 'expired_ephemeral_runs') =>
+      collectEndedExecutionRunMarkers(trackedSessionsByKey, reason));
+    const startedAtMs = Date.now();
+    startDaemonHeartbeatLoop({
+      trackedSessionsByKey,
+      spawnResourceCleanupByKey: new Map(),
+      sessionAttachCleanupByKey: new Map(),
+      getApiMachineForSessions: () => null,
+      retireEndedRunnerOwnedState: retire,
+      fileState: { pid: process.pid, httpPort: 4001, startedAt: startedAtMs, startedWithCliVersion: '1.0.0' },
+      currentCliVersion: '1.0.0',
+    });
+    await retire.mock.results[0]?.value;
+    if (!heartbeat) throw new Error('Missing daemon heartbeat');
+
+    const runId = 'terminal-without-runner-exit';
+    const finishedAtMs = startedAtMs + 1;
+    const run = {
+      runId, callId: 'call', sidechainId: 'side', sessionId: 'session', depth: 0,
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude',
+      intent: 'agent', instructions: '', permissionMode: 'default', status: 'succeeded',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
+      startedAtMs, finishedAtMs, resumeHandle: null,
+    } as const;
+    vi.setSystemTime(finishedAtMs);
+    await retainExecutionRunState(run);
+    await writeExecutionRunMarker({
+      pid: process.pid, happySessionId: run.sessionId, runId,
+      callId: run.callId, sidechainId: run.sidechainId, intent: run.intent,
+      backendTarget: { kind: 'backend', backendId: 'claude' }, status: run.status, retentionPolicy: run.retentionPolicy,
+      startedAtMs, updatedAtMs: finishedAtMs, finishedAtMs,
+    });
+
+    await heartbeat();
+    expect((await listExecutionRunMarkers()).map(marker => marker.runId)).toContain(runId);
+    expect(await readRetainedExecutionRunRecord(runId)).not.toBeNull();
+
+    vi.setSystemTime(finishedAtMs + 4);
+    await heartbeat();
+    expect(await listExecutionRunMarkers()).toEqual([]);
+    expect(await readRetainedExecutionRunRecord(runId)).toBeNull();
+  });
+
   it('removes stale terminal execution run markers in the ended-runner retirement pass', async () => {
     vi.mocked(readDaemonState).mockResolvedValue({
       pid: process.pid,

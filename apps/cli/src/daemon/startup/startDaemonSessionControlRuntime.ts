@@ -455,7 +455,7 @@ import { getTemporaryRelayAccessOffer, inspectTemporaryRelayAccess, openTemporar
 import { resolveCloudflaredExecutable } from '@/packagedRuntime/installables/sourceAdapters/cloudflared';
 import { resolveHostedWebStaticAssetLifecycleSource } from '../local/services/plugins/staticAssets/source';
 import { createOnChildExited, type ChildExit, type SessionNativeCredentialLifetimeAccount } from '../sessions/onChildExited';
-import { collectEndedExecutionRunMarkers } from '../lifecycle/heartbeat';
+import { collectEndedExecutionRunMarkers, type RetireRunnerOwnedState } from '../lifecycle/heartbeat';
 import { isSessionTerminalPermanentlyUnavailable } from '../sessions/sessionTerminalSettlement';
 import type { MachineSessionTerminalCaptureResponseV1 } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
@@ -1498,8 +1498,8 @@ export async function startDaemonSessionControlRuntime(
     processActionLifecycle: SessionProcessActionLifecycle;
     processActionOwnerAdapters: ReturnType<typeof createProcessActionOwnerAdapters>;
     readManagedServiceCurrentLogPaths: () => Promise<readonly string[]>;
-    /** Retires state owned by ended runners; runs on every runner exit edge and once at daemon startup. */
-    retireEndedRunnerOwnedState: () => Promise<void>;
+    /** Serializes Run expiry with the startup and exit retirement passes. */
+    retireEndedRunnerOwnedState: RetireRunnerOwnedState;
     /** An owner ended: the next heartbeat's managed-service recovery re-reads native ownership. */
     requestManagedServiceRecovery: () => void;
     managedMachinePolicyAdapter: ReturnType<
@@ -3245,7 +3245,7 @@ export async function startDaemonSessionControlRuntime(
   });
   let onChildExited: (pid: number, exit: ChildExit) => Promise<void> = async () => {};
   // Assigned once the managed-service durability owner exists; exits before that retire at startup.
-  let retireEndedRunnerOwnedState: () => Promise<void> = async () => {};
+  let retireEndedRunnerOwnedState: RetireRunnerOwnedState = async () => {};
   let endedRunnerStateRetirement: Promise<void> = Promise.resolve();
   let releaseExecutionRunAuthorityForRunnerExit: (
     input: Readonly<{
@@ -11527,12 +11527,14 @@ export async function startDaemonSessionControlRuntime(
     rootDir: managedServiceEndpointProjectionRoot,
     observeProcessStartIdentity: observeManagedServiceProcessStartIdentity,
   });
-  retireEndedRunnerOwnedState = () => {
+  retireEndedRunnerOwnedState = (reason) => {
     if (controlRuntimeResourcesDisposed || isRuntimePublicationQuiescing()) return Promise.resolve();
     const retirement = endedRunnerStateRetirement.then(async () => {
-      const retiredPids = await managedServiceDurabilityOwner!.retireEndedSessionRunnerOwnedProjections({ processOwnership: processOwnershipRuntime });
-      if (retiredPids.length) logger.infoFile('[DAEMON RUN] Retired retained managed services of ended owners', { retiredPids });
-      await collectEndedExecutionRunMarkers(params.trackedSessionsByKey);
+      if (reason !== 'expired_ephemeral_runs') {
+        const retiredPids = await managedServiceDurabilityOwner!.retireEndedSessionRunnerOwnedProjections({ processOwnership: processOwnershipRuntime });
+        if (retiredPids.length) logger.infoFile('[DAEMON RUN] Retired retained managed services of ended owners', { retiredPids });
+      }
+      await collectEndedExecutionRunMarkers(params.trackedSessionsByKey, reason);
     });
     endedRunnerStateRetirement = retirement.catch(() => undefined);
     return retirement;
@@ -16150,7 +16152,7 @@ export async function startDaemonSessionControlRuntime(
     dispatchSessionFollowOccurrence,
     processActionOwnerAdapters,
     readManagedServiceCurrentLogPaths: () => managedServiceDurabilityOwner!.getCurrentLogPaths(),
-    retireEndedRunnerOwnedState: () => retireEndedRunnerOwnedState(),
+    retireEndedRunnerOwnedState: reason => retireEndedRunnerOwnedState(reason),
     requestManagedServiceRecovery: () => managedServiceDurabilityOwner?.requestRecovery(),
     guardSources: {
       readIdleSessionHost: sessionHostPlacement.readIdleHost,

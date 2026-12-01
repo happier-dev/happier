@@ -36,14 +36,21 @@ function parseNonNegativeInt(rawValue: string | undefined, fallback: number): nu
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-/**
- * Removes execution-run markers whose runner is gone or whose terminal visibility window passed.
- * Part of the ended-runner retirement the daemon runs at startup and on each runner exit edge.
- */
-export async function collectEndedExecutionRunMarkers(trackedSessionsByKey: TrackedSessionMap): Promise<void> {
+export type RetireRunnerOwnedState = (reason?: 'expired_ephemeral_runs') => Promise<void>;
+
+function readRunTerminalTtlMs(): number {
+  return parseNonNegativeInt(process.env.HAPPIER_DAEMON_EXECUTION_RUN_TERMINAL_TTL_MS, 6 * 60 * 60 * 1000);
+}
+
+/** Run visibility retirement at daemon startup, runner exit and terminal expiry. */
+export async function collectEndedExecutionRunMarkers(
+  trackedSessionsByKey: TrackedSessionMap,
+  reason?: Parameters<RetireRunnerOwnedState>[0],
+): Promise<void> {
   await gcExecutionRunMarkers({
     nowMs: Date.now(),
-    terminalTtlMs: parseNonNegativeInt(process.env.HAPPIER_DAEMON_EXECUTION_RUN_TERMINAL_TTL_MS, 6 * 60 * 60 * 1000),
+    terminalTtlMs: readRunTerminalTtlMs(),
+    expiredEphemeralRunsOnly: reason === 'expired_ephemeral_runs',
     isPidAlive: isPidPresent,
     isPidSafeHappyProcess: async (pid) => {
       if (trackedSessionsForProcess(trackedSessionsByKey, pid).length > 0) return true;
@@ -67,9 +74,10 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   /**
    * Retires state owned by runners that ended (managed-service projections, execution-run markers).
    * The daemon runs it on every runner exit edge; the heartbeat runs it once at startup for runners
-   * that ended while no daemon was watching.
+   * that ended while no daemon was watching. The visibility pass handles
+   * terminal ephemeral Runs while a reused runner stays alive.
    */
-  retireEndedRunnerOwnedState?: () => Promise<void>;
+  retireEndedRunnerOwnedState?: RetireRunnerOwnedState;
   allocatorMaintenance?: Readonly<{
     activity: Pick<ManagedActivityInventory, 'readDecision'>;
     trim: () => Promise<boolean>;
@@ -120,6 +128,8 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   const readInstalledCliVersion = createInstalledCliVersionReader({ fallbackVersion: currentCliVersion });
   const restartVerifyTimeoutMs = readDaemonRestartVerifyTimeoutMs();
   const restartVerifyPollMs = readDaemonRestartVerifyPollMs();
+  const runTerminalTtlMs = readRunTerminalTtlMs();
+  let nextRunExpirySweepAtMs = Date.now() + runTerminalTtlMs;
   let heartbeatRunning = false;
   let lastAllocatorTrimAt: number | null = null;
   let sessionHandoffPrepareTargetRecoveryPromise: Promise<void> | null = null;
@@ -291,6 +301,13 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
 
       await cleanupKeyMapIfUntracked(spawnResourceCleanupByKey);
       await cleanupKeyMapIfUntracked(sessionAttachCleanupByKey);
+
+      if (params.retireEndedRunnerOwnedState && Date.now() >= nextRunExpirySweepAtMs) {
+        nextRunExpirySweepAtMs = Date.now() + runTerminalTtlMs;
+        await params.retireEndedRunnerOwnedState('expired_ephemeral_runs').catch(error => {
+          logger.warn('[DAEMON RUN] Expired ephemeral Run retirement failed', { error });
+        });
+      }
 
       const projectVersion = readInstalledCliVersion();
 
