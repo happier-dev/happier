@@ -19,9 +19,9 @@ import {
 const exec = Object.freeze({}) as ExecService;
 
 type TestFetchBoundary = (
-    input: Parameters<typeof globalThis.fetch>[0],
-    init?: Parameters<typeof globalThis.fetch>[1],
-) => ReturnType<typeof globalThis.fetch>;
+    input: RequestInfo | URL,
+    init?: RequestInit,
+) => Promise<Response>;
 
 function asGlobalFetch(fetch: TestFetchBoundary): typeof globalThis.fetch {
     return (input, init) => fetch(input, init);
@@ -195,7 +195,7 @@ describe('managed-service attach client access', () => {
     });
 
     it('authenticates an attached service and its health probe from the declared user secret', async () => {
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async () =>
+        const hostFetch = vi.fn<TestFetchBoundary>(async () =>
             new Response('[]', { status: 200 }));
         const resolveDeclaredSecret = vi.fn(async () => declaredSecretLease('hunter2'));
         const harness = createAttachHarness({
@@ -379,7 +379,7 @@ describe('managed-service attach client access', () => {
 
     it('keeps an unconfigured attach unauthenticated while re-resolving its declared secret', async () => {
         let recorded: string | null = null;
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async () =>
+        const hostFetch = vi.fn<TestFetchBoundary>(async () =>
             new Response('[]', { status: 200 }));
         const harness = createAttachHarness({
             hostFetch,
@@ -519,7 +519,7 @@ describe('managed-service attach client access', () => {
 
     it('re-resolves a declared secret for every exact request and health probe', async () => {
         let recorded: string | null = 'first-recorded-secret';
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async () =>
+        const hostFetch = vi.fn<TestFetchBoundary>(async () =>
             new Response('[]', { status: 200 }));
         const resolveDeclaredSecret = vi.fn(async () => declaredSecretLease(recorded));
         const harness = createAttachHarness({
@@ -648,7 +648,7 @@ describe('managed-service attach client access', () => {
             }
             return newerLease;
         });
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async () =>
+        const hostFetch = vi.fn<TestFetchBoundary>(async () =>
             new Response('[]', { status: 200 }));
         const harness = createAttachHarness({
             hostFetch,
@@ -704,7 +704,7 @@ describe('managed-service attach client access', () => {
     });
 
     it('fails closed when the real declared-secret resolver has no bound daemon read port', async () => {
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async () =>
+        const hostFetch = vi.fn<TestFetchBoundary>(async () =>
             new Response('[]', { status: 200 }));
         const harness = createAttachHarness({
             hostFetch,

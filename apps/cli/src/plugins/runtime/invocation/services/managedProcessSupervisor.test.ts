@@ -57,6 +57,11 @@ const CLEAN_EXIT: PluginProcessResult = Object.freeze({
     stderrTruncated: false,
 });
 
+type TestFetchBoundary = (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+) => Promise<Response>;
+
 function createManagedServiceProcessSupervisorHost(
     params: Parameters<typeof createProductionManagedServiceProcessSupervisorHost>[0] = {},
 ) {
@@ -175,7 +180,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
     });
 
     it('runs authored health values beyond the former policy ranges through the real supervisor', async () => {
-        const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
+        const fetch = vi.fn<TestFetchBoundary>(async () => new Response('{}'));
         const servers = createManagedServiceProcessSupervisorHost({
             fetch: (input, init) => fetch(input, init),
         }).bind({
@@ -1901,7 +1906,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         ['authentication rejection', new Response('', { status: 401 })],
     ])('does not admit an ordered health alternative from %s', async (_label, firstResponse) => {
         let fetchCalls = 0;
-        const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+        const fetch = vi.fn<TestFetchBoundary>(async () => {
             fetchCalls += 1;
             return fetchCalls === 1
                 ? firstResponse

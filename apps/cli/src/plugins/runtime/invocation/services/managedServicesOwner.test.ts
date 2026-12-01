@@ -145,9 +145,9 @@ import { createXaiConnectedAccountRuntime } from '../../../../../../../packages/
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 
 type TestFetchBoundary = (
-    input: Parameters<typeof globalThis.fetch>[0],
-    init?: Parameters<typeof globalThis.fetch>[1],
-) => ReturnType<typeof globalThis.fetch>;
+    input: RequestInfo | URL,
+    init?: RequestInit,
+) => Promise<Response>;
 
 type TestFetchSignal = NonNullable<Parameters<typeof globalThis.fetch>[1]>['signal'];
 
@@ -3240,7 +3240,7 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it('owns Session-scoped host-Basic occurrenceId, spawn injection, redaction, and exact-handle requests without disclosure', async () => {
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async (
+        const hostFetch = vi.fn<TestFetchBoundary>(async (
             request,
             init,
         ) => {
@@ -3358,7 +3358,7 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it('routes an External Sessions projection read through the canonical Session handle request owner', async () => {
-        const canonicalFetch = vi.fn<typeof globalThis.fetch>(async (
+        const canonicalFetch = vi.fn<TestFetchBoundary>(async (
             request,
             init,
         ) => {
@@ -3375,7 +3375,7 @@ describe('managed-services SVC09 owner', () => {
                 },
             });
         });
-        const directFetch = vi.fn<typeof globalThis.fetch>(async () => {
+        const directFetch = vi.fn<TestFetchBoundary>(async () => {
             throw new Error('projection direct fetch must not execute');
         });
         vi.stubGlobal('fetch', directFetch);
@@ -3755,7 +3755,7 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it('rejects invalid requests and stale handles while following an ordinary endpoint redirect', async () => {
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 204 }))
+        const hostFetch = vi.fn<TestFetchBoundary>(async () => new Response(null, { status: 204 }))
             .mockResolvedValueOnce(
             new Response(null, {
                 status: 302,
@@ -3862,7 +3862,7 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it('revalidates final request header count and bytes after injecting host-Basic authorization', async () => {
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async () =>
+        const hostFetch = vi.fn<TestFetchBoundary>(async () =>
             new Response(null, { status: 200 }));
         const harness = createHarness(hostFetch);
         const handle = await harness.owner.bindScope(harness.scope, exec)
@@ -3908,7 +3908,7 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it('admits a complete request at the SVC09 body boundary and rejects contract violations before transport', async () => {
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 204 }));
+        const hostFetch = vi.fn<TestFetchBoundary>(async () => new Response(null, { status: 204 }));
         const harness = createHarness(hostFetch);
         const handle = await harness.owner.bindScope(harness.scope, exec).supervise({
             id: 'gateway',
@@ -3961,7 +3961,7 @@ describe('managed-services SVC09 owner', () => {
         },
     ])('preserves finite admission and caller cancellation when $label', async ({ expectedCode, end }) => {
         let settleFetch!: () => void;
-        const hostFetch = vi.fn<typeof globalThis.fetch>((_request, init) =>
+        const hostFetch = vi.fn<TestFetchBoundary>((_request, init) =>
             new Promise<Response>((resolve, reject) => {
                 settleFetch = () => resolve(new Response(null, { status: 204 }));
                 init?.signal?.addEventListener(
@@ -4011,7 +4011,7 @@ describe('managed-services SVC09 owner', () => {
         'cancels an active exact-handle response stream when %s retires the handle',
         async (operation) => {
             const cancel = vi.fn(async () => undefined);
-            const hostFetch = vi.fn<typeof globalThis.fetch>(async () =>
+            const hostFetch = vi.fn<TestFetchBoundary>(async () =>
                 new Response(new ReadableStream<Uint8Array>({
                     cancel,
                 })));
@@ -4051,7 +4051,7 @@ describe('managed-services SVC09 owner', () => {
             | undefined;
         let handle: ManagedServiceHandle | undefined;
         try {
-            const hostFetch = vi.fn<typeof globalThis.fetch>(async () =>
+            const hostFetch = vi.fn<TestFetchBoundary>(async () =>
                 new Response(new ReadableStream<Uint8Array>({
                     start(controller) {
                         sourceController = controller;
@@ -4301,7 +4301,7 @@ describe('managed-services SVC09 owner', () => {
             // disable_timeout in src/bun.js/webcore/fetch.zig:511-535, then
             // disables socket timers in src/http.zig:1731-1737. Its idle
             // deadline cannot be shortened through the newer environment knob.
-            const hostFetch = vi.fn<typeof globalThis.fetch>(async (
+            const hostFetch = vi.fn<TestFetchBoundary>(async (
                 _request,
                 init,
             ) => await new Promise<Response>((resolve, reject) => {
@@ -4321,7 +4321,7 @@ describe('managed-services SVC09 owner', () => {
                 }
                 const abort = (): void => {
                     clearTimeout(nativeTimeout);
-                    reject(fetchSignal?.reason);
+                    reject(fetchSignal && 'reason' in fetchSignal ? fetchSignal.reason : undefined);
                 };
                 fetchSignal.addEventListener('abort', abort, { once: true });
                 if (fetchSignal.aborted) abort();
@@ -4365,7 +4365,7 @@ describe('managed-services SVC09 owner', () => {
         let fetchSignal: TestFetchSignal | undefined;
         let handle: ManagedServiceHandle | undefined;
         try {
-            const hostFetch = vi.fn<typeof globalThis.fetch>(async (
+            const hostFetch = vi.fn<TestFetchBoundary>(async (
                 _request,
                 init,
             ) => {
@@ -4418,7 +4418,7 @@ describe('managed-services SVC09 owner', () => {
         let sourceController:
             | ReadableStreamDefaultController<Uint8Array>
             | undefined;
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async () =>
+        const hostFetch = vi.fn<TestFetchBoundary>(async () =>
             new Response(new ReadableStream<Uint8Array>({
                 start(controller) {
                     sourceController = controller;
@@ -4504,7 +4504,7 @@ describe('managed-services SVC09 owner', () => {
         const caller = new AbortController();
         const retirement = new AbortController();
         const encoder = new TextEncoder();
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async target => {
+        const hostFetch = vi.fn<TestFetchBoundary>(async target => {
             if (new URL(String(target)).pathname === '/global/event') {
                 return new Response(new ReadableStream<Uint8Array>({
                     start(controller) { controller.enqueue(encoder.encode('data: {"type":"server.connected"}\n\n')); },
@@ -4736,7 +4736,7 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it('projects repeatable authenticated endpoint access without restricting trusted requests to declared paths', async () => {
-        const hostFetch = vi.fn<typeof globalThis.fetch>(async (
+        const hostFetch = vi.fn<TestFetchBoundary>(async (
             _input: string | URL | Request,
             _init?: RequestInit,
         ) => new Response('{}', {
@@ -4842,7 +4842,7 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it('projects repeatable authenticated trusted requests through the real supervisor', async () => {
-        const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
+        const fetch = vi.fn<TestFetchBoundary>(async () => new Response('{}'));
         const { owner, exec: lifecycleExec } = createLifecycleHarness([createLifecycleProcess(4_617)], 'sessionRunner', { fetch });
         const scope = lifecycleScope({ occurrenceId: 'real-endpoint-projection', sessionId: 'real-endpoint-session' });
         const handle = await owner.bindScope(scope, lifecycleExec, { managedProvider: createManagedProviderBinding() }).supervise({
@@ -5991,7 +5991,7 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it('registers credential invalidation before materialization without stopping the admitted process', async () => {
-        const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
+        const fetch = vi.fn<TestFetchBoundary>(async () => new Response('{}'));
         const harness = createHarness(fetch);
         let deliverResync: ((authorityChanged: boolean) => void) | null = null;
         const disposeWatch = vi.fn();
@@ -6063,7 +6063,7 @@ describe('managed-services SVC09 owner', () => {
 
     it('retains a real supervised process across canonical credential withdrawal and refuses the next request', async () => {
         const process = createLifecycleProcess(4_613);
-        const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
+        const fetch = vi.fn<TestFetchBoundary>(async () => new Response('{}'));
         const { owner, exec: lifecycleExec } = createLifecycleHarness([process], 'sessionRunner', { fetch });
         const scope = lifecycleScope({ occurrenceId: 'canonical-credential-retirement', sessionId: 'canonical-credential-session' });
         const service = { pluginId: 'acme.accounts', localId: 'upstream' };
