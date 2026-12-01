@@ -8,12 +8,13 @@ import { withAgentCliUpdates } from './agentCliUpdates';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 
 type GitHubReleaseFetch = NonNullable<Parameters<typeof fetchGitHubLatestRelease>[0]['fetchImpl']>;
+type GitHubReleaseFetchMock = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 describe('GitHub release lookup demand and cost', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
   it.each(['latest', 'tag'] as const)('settles a credential redirect loop for a %s lookup', async kind => {
-    const fetchMock = vi.fn<GitHubReleaseFetch>(async () => new Response(null, { status: 307,
+    const fetchMock = vi.fn<GitHubReleaseFetchMock>(async () => new Response(null, { status: 307,
       headers: { location: 'https://other.example.test/?token=hidden' } }));
     const fetchImpl: GitHubReleaseFetch = (input, init) => fetchMock(input, init);
     const request = { githubRepo: `fixture/redirect-${kind}`, githubToken: 'fixture', fetchImpl };
@@ -60,7 +61,7 @@ describe('GitHub release lookup demand and cost', () => {
   it('shares authenticated action and view reads until the configured update interval expires', async () => {
     let now = 1_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
-    const fetchMock = vi.fn<GitHubReleaseFetch>(async () => new Response(JSON.stringify({ tag_name: 'v2.0.0' })));
+    const fetchMock = vi.fn<GitHubReleaseFetchMock>(async () => new Response(JSON.stringify({ tag_name: 'v2.0.0' })));
     const fetchImpl: GitHubReleaseFetch = (input, init) => fetchMock(input, init);
     const request = { githubRepo: 'fixture/cost', fetchImpl, githubToken: 'fixture-github-token',
       cacheTtlMs: configuration.installablesRuntimeAutoUpdateCheckIntervalMs };
@@ -151,7 +152,7 @@ describe('GitHub release lookup demand and cost', () => {
     let finish!: () => void;
     let transportSignal: NonNullable<Parameters<GitHubReleaseFetch>[1]>['signal'] | undefined;
     const response = new Promise<void>((resolve) => { finish = resolve; });
-    const fetchMock = vi.fn<GitHubReleaseFetch>(async (_input, init) => {
+    const fetchMock = vi.fn<GitHubReleaseFetchMock>(async (_input, init) => {
       transportSignal = init?.signal ?? undefined;
       await response;
       return new Response(JSON.stringify({ tag_name: 'v2.0.0' }));
