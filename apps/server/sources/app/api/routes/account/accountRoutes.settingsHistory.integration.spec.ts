@@ -28,12 +28,43 @@ import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_AC
 
 const encryptedContent = (value: string) => ({ t: "encrypted" as const, c: value });
 
-const snapshotSettlement = vi.hoisted(() => ({ error: null as Error | null }));
+const snapshotSettlement = vi.hoisted(() => ({
+    error: null as Error | null,
+    historyRows: null as Array<{ textBytes: number; blobBytes: number }> | null,
+}));
 // Fail the database adapter after the real reader finishes; transaction and HTTP owners stay real.
 vi.mock("@/storage/prisma", async importOriginal => {
     const actual = await importOriginal<typeof import("@/storage/prisma")>();
     return { ...actual, withSqliteReadSnapshot: async (...args: Parameters<typeof actual.withSqliteReadSnapshot>) => {
-        const result = await actual.withSqliteReadSnapshot(...args);
+        const [read, options] = args;
+        const observed = snapshotSettlement.historyRows;
+        const result = await actual.withSqliteReadSnapshot(observed === null ? read : tx => {
+            const observe = (rows: unknown) => {
+                if (!Array.isArray(rows)) return rows;
+                for (const row of rows) {
+                    if (row === null || typeof row !== "object" || typeof row.version !== "number" || !row.createdAt) continue;
+                    observed.push({
+                        textBytes: typeof row.settingsDbValue === "string" ? Buffer.byteLength(row.settingsDbValue) : 0,
+                        blobBytes: row.settingsDbValueBytes instanceof Uint8Array ? row.settingsDbValueBytes.byteLength : 0,
+                    });
+                }
+                return rows;
+            };
+            return read(new Proxy(tx, {
+                get(target, property, receiver) {
+                    if (property === "accountSettingsSnapshot") return new Proxy(target.accountSettingsSnapshot, {
+                        get(delegate, method, delegateReceiver) {
+                            if (method === "findMany") return async (...parameters: Parameters<typeof delegate.findMany>) =>
+                                observe(await delegate.findMany(...parameters));
+                            return Reflect.get(delegate, method, delegateReceiver);
+                        },
+                    });
+                    if (property === "$queryRaw") return async (...parameters: Parameters<typeof target.$queryRaw>) =>
+                        observe(await target.$queryRaw(...parameters));
+                    return Reflect.get(target, property, receiver);
+                },
+            }));
+        }, options);
         if (snapshotSettlement.error) throw snapshotSettlement.error;
         return result;
     } };
@@ -562,6 +593,46 @@ describe("accountRoutes (/v2/account/settings/history) (integration)", () => {
                 expect(history.json()).toEqual({ snapshots: [] });
             },
         );
+    });
+
+    it("lists exact snapshot byte lengths without transferring retained Settings payloads", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const legacy = JSON.stringify({ t: "plain", v: { name: "𐐷é".repeat(10_000) } });
+        const bytes = new Uint8Array(50_001).fill(0xc3);
+        const shell = '{ "t": "encrypted", "c": "prefix", "label": "é" }';
+        const rows = [
+            { version: 1, encryptionMode: "plain", contentKind: "plain", settingsDbValue: legacy },
+            { version: 2, encryptionMode: "e2ee", contentKind: "encrypted", settingsDbValue: "", settingsDbValueBytes: bytes },
+            { version: 3, encryptionMode: "e2ee", contentKind: "encrypted", settingsDbValue: shell, settingsDbValueBytes: bytes },
+            { version: 4, encryptionMode: "e2ee", contentKind: "empty", settingsDbValue: null },
+        ];
+        await db.accountSettingsSnapshot.createMany({ data: rows.map(row => ({ accountId: account.id, ...row })) });
+
+        const transferred: { textBytes: number; blobBytes: number }[] = [];
+        snapshotSettlement.historyRows = transferred;
+        try {
+            await withAuthenticatedTestApp(accountRoutes, async app => {
+                const response = await app.inject({ method: "GET", url: "/v2/account/settings/history",
+                    headers: { "x-test-user-id": account.id } });
+                expect(response.statusCode).toBe(200);
+                const base64Bytes = Buffer.from(bytes).toString("base64").length;
+                expect(response.json()).toEqual({ snapshots: [
+                    { version: 4, createdAt: expect.any(String), contentKind: "empty", byteLength: 0 },
+                    { version: 3, createdAt: expect.any(String), contentKind: "encrypted",
+                        byteLength: Buffer.byteLength(JSON.stringify(JSON.parse(shell))) + base64Bytes },
+                    { version: 2, createdAt: expect.any(String), contentKind: "encrypted", byteLength: base64Bytes },
+                    { version: 1, createdAt: expect.any(String), contentKind: "plain", byteLength: Buffer.byteLength(legacy) },
+                ] });
+            });
+        } finally {
+            snapshotSettlement.historyRows = null;
+        }
+        expect(transferred).toHaveLength(4);
+        const totals = transferred.reduce((sum, row) => ({
+            textBytes: sum.textBytes + row.textBytes, blobBytes: sum.blobBytes + row.blobBytes,
+        }), { textBytes: 0, blobBytes: 0 });
+        console.info("SETTINGS_HISTORY_LIST_TRANSFER", JSON.stringify(totals));
+        expect(totals).toEqual({ textBytes: Buffer.byteLength(shell), blobBytes: 0 });
     });
 
     it("returns snapshot content only from the version detail route", async () => {

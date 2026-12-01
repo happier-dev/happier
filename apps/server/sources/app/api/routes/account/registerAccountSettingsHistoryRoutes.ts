@@ -7,15 +7,13 @@ import {
     AccountSettingsV2HistoryMutationResponseSchema,
     type AccountSettingsV2HistoryMutationRequest,
 } from "@happier-dev/protocol/account/settings/accountSettingsApiV2";
-import { mutateAccountSettingsHistorySnapshotInTx } from "@/app/accountSettings/accountSettingsHistoryRepository";
+import { listAccountSettingsSnapshotMetadataInTx, mutateAccountSettingsHistorySnapshotInTx } from "@/app/accountSettings/accountSettingsHistoryRepository";
 import { ACCOUNT_SETTINGS_HISTORY_MAX_AGGREGATE_BYTES } from "@/app/accountSettings/accountSettingsHistoryConfig";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
 
 import {
     accountSettingsSnapshotToContent,
-    resolveAccountSettingsSnapshotContentKind,
-    readAccountSettingsSnapshotDbValue,
 } from "@/app/accountSettings/accountSettingsHistoryContent";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import {
@@ -105,29 +103,8 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
                         error: "account_settings_storage_unavailable",
                     } } as const;
                 }
-                const snapshots = await tx.accountSettingsSnapshot.findMany({
-                    where: { accountId: request.userId },
-                    orderBy: [
-                        { version: "desc" },
-                        { createdAt: "desc" },
-                    ],
-                    select: {
-                        version: true,
-                        createdAt: true,
-                        encryptionMode: true,
-                        settingsDbValue: true,
-                        settingsDbValueBytes: true,
-                    },
-                });
-
-                return { statusCode: 200, body: {
-                    snapshots: snapshots.map((snapshot) => ({
-                        version: snapshot.version,
-                        createdAt: snapshot.createdAt.toISOString(),
-                        contentKind: resolveAccountSettingsSnapshotContentKind(snapshot),
-                        byteLength: Buffer.byteLength(readAccountSettingsSnapshotDbValue(snapshot) ?? "", "utf8"),
-                    })),
-                } } as const;
+                const snapshots = await listAccountSettingsSnapshotMetadataInTx(tx, request.userId);
+                return { statusCode: 200, body: { snapshots } } as const;
             }, { transactionClass: "account-settings-history-list" });
             // Sending inside the callback commits HTTP before the database settles.
             return reply.code(result.statusCode).send(result.body);

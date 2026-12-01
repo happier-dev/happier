@@ -21,8 +21,13 @@ export type AccountSettingsSnapshotStorage = Readonly<{
 export function resolveAccountSettingsSnapshotContentKind(
     snapshot: Pick<AccountSettingsSnapshotStorage, "encryptionMode" | "settingsDbValue" | "settingsDbValueBytes">,
 ): AccountSettingsSnapshotContentKind {
-    const mode = requireAccountSettingsSnapshotEncryptionMode(snapshot.encryptionMode);
-    if (!readAccountSettingsSnapshotDbValue(snapshot)) return "empty";
+    return classifyAccountSettingsSnapshotContent(snapshot.encryptionMode, () => Boolean(readAccountSettingsSnapshotDbValue(snapshot)));
+}
+
+/** A metadata-only read can determine whether the exact storage value is empty by its byte count. */
+export function classifyAccountSettingsSnapshotContent(encryptionMode: unknown, hasContent: () => boolean): AccountSettingsSnapshotContentKind {
+    const mode = requireAccountSettingsSnapshotEncryptionMode(encryptionMode);
+    if (!hasContent()) return "empty";
     return mode === "plain" ? "plain" : "encrypted";
 }
 

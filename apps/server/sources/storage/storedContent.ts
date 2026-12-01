@@ -64,7 +64,21 @@ export function encodeStoredText<T extends string | null>(value: T): { value: T;
 
 export function decodeStoredText<T extends string | null>(value: T, bytes?: Uint8Array | null): T {
     if (bytes == null) return value;
-    const base64 = privacyKit.encodeBase64(bytes);
+    return attachStoredCiphertextBase64(value, privacyKit.encodeBase64(bytes));
+}
+
+/** The SQL projection supplies the complete legacy length or the retained encrypted shell and BLOB length. */
+export function readStoredTextByteLength(
+    shell: string | null,
+    legacyTextLength: number | bigint | null,
+    ciphertextLength: number | bigint | null,
+): number {
+    if (ciphertextLength === null) return Number(legacyTextLength ?? 0);
+    // Base64 is ASCII and contains no JSON escape characters. Only the shell needs decoding.
+    return Buffer.byteLength(attachStoredCiphertextBase64(shell, '') ?? '') + 4 * Math.ceil(Number(ciphertextLength) / 3);
+}
+
+function attachStoredCiphertextBase64<T extends string | null>(value: T, base64: string): T {
     if (value === '' || value === WORKFLOW_RUN_CIPHERTEXT_PREFIX) return (value + base64) as T;
     if (value === null) throw new Error('Stored text representation is unavailable');
     const content: unknown = JSON.parse(value);

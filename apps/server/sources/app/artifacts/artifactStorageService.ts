@@ -1,6 +1,7 @@
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
-import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { getDbProviderFromEnv } from "@/storage/prisma";
+import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
 import { resolveLimitTable } from "@/app/plans/accountLimits";
@@ -39,18 +40,7 @@ export function storageSize(value: bigint | number | string): number {
     return size;
 }
 
-export function storageSql() {
-    const sql = getActivePrismaRuntime();
-    const provider = getDbProviderFromEnv(process.env, "postgres");
-    const mysql = provider === "mysql";
-    const identifier = (value: string) => sql.raw(mysql ? `\`${value}\`` : `"${value}"`);
-    const bytes = (column: string, alias?: "r") => sql.sql`${sql.raw(provider === "sqlite" ? "LENGTH" : "OCTET_LENGTH")}(${sql.raw(alias ? `${alias}.` : "")}${identifier(column)})`;
-    return { sql, identifier, bytes, mysql };
-}
-
-export function storedDateTimestamp(date: Date | bigint | number | string): number {
-    return new Date(typeof date === 'bigint' ? Number(date) : date).getTime();
-}
+export { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 
 type Sql = ReturnType<ReturnType<typeof storageSql>['sql']['sql']>;
 type ByteCount = bigint | number | string;

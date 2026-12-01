@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import { getDbProviderFromEnv, type TransactionClient } from "@/storage/prisma";
+import { readStoredTextByteLength } from "@/storage/storedContent";
+import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import {
     AccountSettingsV2HistoryMutationRequestSchema,
     type AccountSettingsV2HistoryMutationRequest,
@@ -40,9 +42,9 @@ import {
     resolveAccountSettingsHistoryLimitFromEnv,
 } from "./accountSettingsHistoryConfig";
 import {
+    classifyAccountSettingsSnapshotContent,
     resolveAccountSettingsSnapshotContentKind,
     encodeAccountSettingsSnapshotDbValue,
-    readAccountSettingsSnapshotDbValue,
     accountSettingsSnapshotToContent,
     type AccountSettingsSnapshotEncryptionMode,
 } from "./accountSettingsHistoryContent";
@@ -320,28 +322,57 @@ async function ensureAccountSettingsSnapshot(
     });
 }
 
+type SnapshotLengthRow = Readonly<{
+    id: string;
+    version: number;
+    createdAt: Date | bigint | number | string;
+    encryptionMode: string;
+    settingsDbValue: string | null;
+    legacyTextLength: number | bigint | null;
+    ciphertextLength: number | bigint | null;
+}>;
+
+function readSnapshotLengthsInTx(tx: TransactionClient, accountId: string): Promise<SnapshotLengthRow[]> {
+    const { sql, identifier: name, bytes, textBytes } = storageSql();
+    const text = name("settingsDbValue");
+    const ciphertext = name("settingsDbValueBytes");
+    return tx.$queryRaw<SnapshotLengthRow[]>(sql.sql`
+        SELECT ${name("id")}, ${name("version")}, ${name("createdAt")}, ${name("encryptionMode")},
+            CASE WHEN ${ciphertext} IS NULL THEN NULL ELSE ${text} END AS ${name("settingsDbValue")},
+            CASE WHEN ${ciphertext} IS NULL THEN ${textBytes("settingsDbValue")} ELSE NULL END AS ${name("legacyTextLength")},
+            ${bytes("settingsDbValueBytes")} AS ${name("ciphertextLength")}
+        FROM ${name("AccountSettingsSnapshot")}
+        WHERE ${name("accountId")} = ${accountId}
+        ORDER BY ${name("version")} DESC, ${name("createdAt")} DESC
+    `);
+}
+
+function readSnapshotLength(row: SnapshotLengthRow): number {
+    return readStoredTextByteLength(row.settingsDbValue, row.legacyTextLength, row.ciphertextLength);
+}
+
+export async function listAccountSettingsSnapshotMetadataInTx(tx: TransactionClient, accountId: string) {
+    return (await readSnapshotLengthsInTx(tx, accountId)).map(row => {
+        let byteLength = 0;
+        const contentKind = classifyAccountSettingsSnapshotContent(row.encryptionMode, () => {
+            byteLength = readSnapshotLength(row);
+            return byteLength > 0;
+        });
+        return { version: Number(row.version), createdAt: new Date(storedDateTimestamp(row.createdAt)).toISOString(), contentKind, byteLength };
+    });
+}
+
 async function pruneAccountSettingsSnapshots(
     tx: TransactionClient,
     params: Readonly<{ accountId: string; limit: number }>,
 ): Promise<void> {
-    const snapshots = await tx.accountSettingsSnapshot.findMany({
-        where: { accountId: params.accountId },
-        orderBy: [
-            { version: "desc" },
-            { createdAt: "desc" },
-        ],
-        select: {
-            id: true,
-            settingsDbValue: true,
-            settingsDbValueBytes: true,
-        },
-    });
+    const snapshots = await readSnapshotLengthsInTx(tx, params.accountId);
     const stale: string[] = [];
     let retainedCount = 0;
     let retainedBytes = 0;
     let pruningOlderSnapshots = false;
     for (const snapshot of snapshots) {
-        const snapshotBytes = Buffer.byteLength(readAccountSettingsSnapshotDbValue(snapshot) ?? "", "utf8");
+        const snapshotBytes = readSnapshotLength(snapshot);
         if (
             // Snapshots are newest first: once one cannot stay, retaining an older
             // row would create a hole instead of one contiguous newest suffix.
