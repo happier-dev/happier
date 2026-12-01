@@ -5,7 +5,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
-import { projectDeploymentCheckoutDestinationOccupiedV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { projectDeploymentCheckoutDestinationOccupiedV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
@@ -17,6 +17,15 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
 import { buildProjectOpenDraft, buildProjectOpenInput, suggestProjectOpenDestination, type ProjectOpenChoiceState } from '../activation/projectOpenChoices';
+
+export type DeploymentCheckoutLocationRequest = Readonly<{
+  input: OpenProjectInputV1;
+  title: string;
+}>;
+type CheckoutInteraction = Readonly<{
+  confirm: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
+  chooseLocation: (request: DeploymentCheckoutLocationRequest) => Promise<OpenProjectInputV1 | null>;
+}>;
 
 /** The app's Deploy gesture prepares its Source through Open's ordinary destination review, never deploy authority. */
 /**
@@ -39,6 +48,7 @@ export async function prepareDeploymentSourceCheckout(
   detail: DeploymentSourceCheckoutSubject,
   resolveSource: () => Promise<ProjectSourceV1 | null>,
   sourceMethod?: DeploymentSourceMethodV1,
+  interaction?: CheckoutInteraction,
 ): Promise<void> {
   if (detail.content.definition.kind !== 'repository') return;
   const target = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId);
@@ -66,7 +76,7 @@ export async function prepareDeploymentSourceCheckout(
     };
     const input = buildProjectOpenInput(buildProjectOpenDraft({ ...choice, destination: suggestProjectOpenDestination(choice) }), checkouts);
     if (!input) throw new HappyError('invalid_parameters', false, { code: 'invalid_parameters' });
-    await openThroughProjectOpen(lifetime, input);
+    await openRepositoryCheckout(lifetime, input, interaction);
   } finally { account.dispose(); }
 }
 
@@ -88,7 +98,7 @@ export async function openDeploymentSourceCheckoutAfterRefusal(
   lifetime: ServerAccountScopeLifetime,
   failure: ActionExecuteFailure,
   controllerMachineId: string,
-  presentUserActionConfirmation: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>,
+  interaction: CheckoutInteraction,
 ): Promise<boolean> {
   if (failure.errorCode !== 'deployment_source_checkout_required' || failure.effectAttempted === true) return false;
   const action = readRecord(readRecord(failure.details).nextAction);
@@ -96,8 +106,27 @@ export async function openDeploymentSourceCheckoutAfterRefusal(
   const parsed = OpenProjectInputV1Schema.safeParse(action.input);
   if (!parsed.success || parsed.data.machineId !== controllerMachineId
     || parsed.data.source.kind !== 'source' || parsed.data.materialization.kind !== 'clone') return false;
-  await openThroughProjectOpen(lifetime, parsed.data, presentUserActionConfirmation);
+  await openRepositoryCheckout(lifetime, parsed.data, interaction);
   return true;
+}
+
+async function openRepositoryCheckout(lifetime: ServerAccountScopeLifetime, initial: OpenProjectInputV1,
+  interaction?: CheckoutInteraction): Promise<void> {
+  let input = initial;
+  for (;;) {
+    try {
+      await openThroughProjectOpen(lifetime, input, interaction?.confirm);
+      return;
+    } catch (error) {
+      if (!interaction || !(error instanceof HappyError) || !error.code) throw error;
+      const recovery = readDeploymentRefusalRecoveryV1(error.code, error.details);
+      const checkout = recovery?.nextAction.openProject;
+      if (!checkout) throw error;
+      const replacement = await interaction.chooseLocation({ input: checkout, title: recovery.nextAction.label });
+      if (!replacement) throw new HappyError('approval_canceled', false, { code: 'approval_canceled', effectAttempted: false });
+      input = replacement;
+    }
+  }
 }
 
 async function openThroughProjectOpen(lifetime: ServerAccountScopeLifetime, input: OpenProjectInputV1,

@@ -151,7 +151,7 @@ async function readSelectedDatabase(account: LazyActionAccountContext, signal: A
     return { ok: true, value: { kind: detached ? 'detached' : 'managed', link } };
 }
 type EnvironmentPage = Extract<ReturnType<typeof DeploymentEnvironmentListResultV1Schema.parse>, { ok: true }>;
-export type DeploymentEnvironmentNamePage = Readonly<Pick<EnvironmentPage, 'nextCursor' | 'coverage' | 'totalCount'> & {
+export type DeploymentEnvironmentNamePage = Readonly<Pick<EnvironmentPage, 'nextCursor' | 'coverage' | 'totalCount' | 'runtimeTargetLinks'> & {
     items: readonly (EnvironmentPage['items'][number] & Readonly<{ name: string }>)[];
 }>;
 function readEnvironmentName(environment: EnvironmentPage['items'][number],
@@ -313,6 +313,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             items.push({ ...environment, name: label.title });
         }
         return { ok: true, value: { items, nextCursor: page.nextCursor, coverage,
+            ...(page.runtimeTargetLinks === undefined ? {} : { runtimeTargetLinks: page.runtimeTargetLinks }),
             ...(page.totalCount === undefined ? {} : { totalCount: page.totalCount }) } };
     }
     const readReceiptHeaders = async (environmentId: string,

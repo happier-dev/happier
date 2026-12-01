@@ -53,6 +53,10 @@ paths. Those paths continue through Details and Review without opening a build
 Session. For a catalog app, fill in the addresses and variables its template
 requires. Review becomes available once those inputs are complete.
 
+In 0.3 development, running Setup again for the same Project, place, Environment
+name, and protection opens the saved Environment. Continue deploying or finish
+linking it there.
+
 Setup cards, **Where it runs**, and Review show each platform's declared plans:
 the plan's price, its other facts, and the provider page and date they were
 checked. When a connected Vercel or Cloudflare account reports a plan that matches
@@ -108,8 +112,9 @@ the reviewed commit is on the connected branch. If Happier couldn't confirm the
 outcome, check Railway's deployment history before trying again.
 
 If Setup asks to open the project on its controller Machine, review the clone
-destination and choose **Open project**. Happier continues deploying to the
-Environment and Railway service it already saved.
+destination and choose **Open project**. If the suggested folder is in use, enter
+another checkout location in Setup and review it there. Happier continues
+deploying to the Environment and Railway service it already saved.
 
 If a Railway-assigned address stays pending after you add it, copy the assigned
 hostname from the linked service and environment in Railway. Open **Domains**,

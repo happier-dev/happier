@@ -42,8 +42,9 @@ import { deploymentBackupCaptureChoices } from '@/components/projects/deployment
 import { DeploymentFirstDeployCardView } from '@/components/projects/deployments/DeploymentFirstDeployCard';
 import { createDeploymentMysqlRestoreFixture } from '@/dev/testkit/fixtures/deploymentMysqlRestoreFixture';
 import { DeploymentPartialProgress } from '@/components/projects/deployments/DeploymentPartialProgress';
+import { DeploymentCheckoutLocation } from '@/components/projects/deployments/DeploymentCheckoutLocation';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
-import { projectDeploymentCheckoutDestinationOccupiedV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { projectDeploymentCheckoutDestinationOccupiedV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 
 /**
@@ -977,6 +978,7 @@ type WizardRecoveryState = 'wizard-public-branch' | 'wizard-compose-missing' | '
 /** First-deploy recovery and the public-repository Branch field, through their regular presenters. */
 function WizardRecoverySpecimen({ state }: Readonly<{ state: WizardRecoveryState }>) {
   const [ref, setRef] = React.useState<string | null>(null);
+  const [destination, setDestination] = React.useState('');
   if (state === 'wizard-public-branch') return <ItemGroup>
     <ProjectRefSelect testID="specimen.wizard.branch" title={t('projects.deployments.branch')}
       value={ref} onChange={setRef} defaultLabel={t('projects.deployments.branchDefault', { ref: 'main' })} placeholder="main" />
@@ -996,15 +998,19 @@ function WizardRecoverySpecimen({ state }: Readonly<{ state: WizardRecoveryState
         preview={{ summary }} summaryPlacement="host" testID="specimen.wizard.confirmation" />
     </ItemGroup>;
   }
-  const compose = state === 'wizard-compose-missing';
-  const errorCode = compose ? 'deployment_source_unavailable' : 'destination_exists';
-  const details = compose ? undefined : projectDeploymentCheckoutDestinationOccupiedV1(checkout,
-    { kind: 'refused', code: 'destination_exists', effectAttempted: false });
+  if (state === 'wizard-checkout-occupied') {
+    const details = projectDeploymentCheckoutDestinationOccupiedV1(checkout,
+      { kind: 'refused', code: 'destination_exists', effectAttempted: false });
+    const recovery = readDeploymentRefusalRecoveryV1('destination_exists', details);
+    if (!recovery?.nextAction.openProject) return null;
+    return <DeploymentCheckoutLocation request={{ input: recovery.nextAction.openProject,
+      title: recovery.nextAction.label }} destination={destination} onChange={setDestination} />;
+  }
+  const errorCode = 'deployment_source_unavailable';
   return <DeploymentPartialProgress testID="specimen.wizard.progress"
     progress={{ kind: 'partial', phase: 'deploy', environmentId: 'store-production', savedSecrets: [], errorCode }}
-    failure={{ errorCode, error: errorCode, details, ...(compose ? {
-      failureCause: { phase: 'deployment.source.compose_file.absent', errorCode: 'ENOENT', errorClass: 'Error', httpStatus: null },
-    } : {}) }} />;
+    failure={{ errorCode, error: errorCode,
+      failureCause: { phase: 'deployment.source.compose_file.absent', errorCode: 'ENOENT', errorClass: 'Error', httpStatus: null } }} />;
 }
 
 export function DeploymentsSpecimen(

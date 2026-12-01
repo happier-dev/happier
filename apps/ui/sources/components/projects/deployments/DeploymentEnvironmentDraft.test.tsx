@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { act, createMachineFixture, flushHookEffects, renderScreen, standardCleanup, teamGroupFixture, teamSummaryFixture, teamCapabilitiesFixture, waitForTestEvent } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -1638,7 +1640,9 @@ describe('Environment draft Machine Home', () => {
   async function refusePlatformCreateAfterSave(host: string, failureCause: PlatformRefusalCause,
     check: (screen: PlatformRefusalScreen) => Promise<void>,
     refusal: { code: string; details?: unknown } = { code: 'provider_request_failed' },
-    checkout?: 'approve' | 'decline') {
+    continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace') {
+    const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
+    const repeat = continuation === 'existing' || continuation === 'unlinked' || continuation === 'otherPlace' ? continuation : undefined;
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -1682,9 +1686,34 @@ describe('Environment draft Machine Home', () => {
           return { ok: true, environmentId: 'created-environment', revision: 1 };
         } });
       const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+      const existing = createDeploymentEnvironmentHeaderV1({ id: 'existing-environment', projectSourceId: 'source-app',
+        serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime', protection: 'production',
+        runtimeTargetLinkId: repeat === 'unlinked' ? undefined : 'existing-link',
+        contentArtifactId: 'existing-environment-content', contentHeaderVersion: 1, contentBodyVersion: 1 });
+      const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+      if (repeat) {
+        const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+        const { t } = await import('@/text');
+        const name = t('newApp.deploy.defaultEnvironmentName');
+        const content = { ...createDeploymentEnvironmentDetailV1().content, name };
+        await account.createArtifactDocument({ artifactId: existing.contentArtifactId,
+          header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: name }, body: JSON.stringify(content) });
+      }
+      const runtimeTargetLinks = existing.runtimeTargetLinkId && repeat ? [createDeploymentTargetLinkHeaderV1({
+        id: existing.runtimeTargetLinkId, environmentId: existing.id, targetKind: repeat === 'otherPlace' ? 'alpha' : 'beta',
+        source: { kind: 'plugin', contribution: { pluginId, localId: repeat === 'otherPlace' ? 'alpha' : 'beta' } },
+        machines: [], members: [], machineId: undefined, installationId: undefined,
+      })] : [];
+      homes.answer(serverId, 'GET /v1/deployments/environments', { body: { ok: true,
+        items: repeat ? [existing] : [], runtimeTargetLinks, nextCursor: null, coverage: 'complete' } });
       homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { body: { ok: true,
         environment: createDeploymentEnvironmentHeaderV1({ id: 'created-environment', projectSourceId: 'source-app',
-          serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime' }), targetLinks: [] } });
+          serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime',
+          ...(checkout ? { runtimeTargetLinkId: 'railway-link' } : {}) }),
+        targetLinks: checkout ? [createDeploymentTargetLinkHeaderV1({ id: 'railway-link', environmentId: 'created-environment',
+          targetKind: 'beta', source: { kind: 'plugin', contribution: { pluginId, localId: 'beta' } },
+          machines: [], members: [], machineId: undefined, installationId: undefined,
+        })] : [] } });
       homes.answer(serverId, 'POST /v1/deployments/targets/list', {
         body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
       // The provider refuses to create its resource after the Home has saved the Environment.
@@ -1702,26 +1731,42 @@ describe('Environment draft Machine Home', () => {
         failure: result => typeof result === 'object' && result !== null && 'reviewRequired' in result
           ? { errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
             details: { review: { actionArgs: result.reviewRequired, preview: { summary: 'Clone /work/app on runtime' } },
-              reviewDigest: 'R'.repeat(43) } } : null,
+              reviewDigest: 'R'.repeat(43) } }
+          : typeof result === 'object' && result !== null && 'code' in result && result.code === 'destination_exists'
+            ? { errorCode: 'destination_exists', error: 'destination_exists', effectAttempted: false, details: result } : null,
         execute: (input, context) => {
           const { serverId: _serverId, ...expectedCheckout } = openInput;
-          expect(input).toMatchObject(expectedCheckout);
+          const parsed = OpenProjectInputV1Schema.parse({ ...readRecord(input), serverId });
+          if (checkout === 'occupied' && parsed.materialization.kind === 'clone' && parsed.materialization.destinationDirectoryName === 'app') {
+            return { kind: 'refused', code: 'destination_exists', effectAttempted: false };
+          }
+          const directory = checkout === 'occupied' ? 'app-recovery' : 'app';
+          expect(input).toMatchObject({ ...expectedCheckout, materialization: {
+            ...expectedCheckout.materialization, destinationDirectoryName: directory,
+          } });
           if (context.invocation?.presentUserConfirmation?.reviewDigest !== 'R'.repeat(43)) return { reviewRequired: input };
           attempts.push('open');
-          return { kind: 'opened', directory: '/work/app', setup: 'notRequired',
-            workspace: { serverId, machineId: 'runtime', workspaceId: 'checkout', rootPath: '/work/app' } };
+          return { kind: 'opened', directory: `/work/${directory}`, setup: 'notRequired',
+            workspace: { serverId, machineId: 'runtime', workspaceId: 'checkout', rootPath: `/work/${directory}` } };
         },
       });
-      const realActions = createDeploymentActions(account.accountLifetime, 'source-app');
       const { projectDeploymentSourceCheckoutRequiredV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
-      const actions = checkout ? { ...realActions, deploy: async (input: Parameters<typeof realActions.deploy>[0]) => {
-        expect(input).toMatchObject({ environmentId: 'created-environment', targetLinkId: 'railway-link', sourceMethod: 'gitIntegration' });
-        attempts.push('deploy');
-        if (attempts.length === 1) return { ok: false as const, error: 'deployment_source_checkout_required',
-          details: projectDeploymentSourceCheckoutRequiredV1(openInput), effectAttempted: false };
-        return { ok: true as const, environmentId: input.environmentId, revision: 2,
-          deploymentId: 'receipt', deploymentRevision: 1, state: 'succeeded' as const };
-      } } : realActions;
+      if (checkout) await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'runtime', installationId: 'runtime-installation', actionId: 'deployments.deploy', tokenEpoch: 0,
+        deploymentSource: { id: 'source-app', revision: 3 },
+        failure: result => readRecord(result).checkoutRequired === true ? {
+          errorCode: 'deployment_source_checkout_required', error: 'deployment_source_checkout_required',
+          details: projectDeploymentSourceCheckoutRequiredV1(openInput), effectAttempted: false,
+        } : null,
+        execute: input => {
+          expect(input).toMatchObject({ environmentId: 'created-environment', targetLinkId: 'railway-link', sourceMethod: 'gitIntegration' });
+          attempts.push('deploy');
+          if (attempts.length === 1) return { checkoutRequired: true };
+          return { ok: true, environmentId: 'created-environment', revision: 2,
+            deploymentId: 'receipt', deploymentRevision: 1, state: 'succeeded' };
+        },
+      });
+      const actions = createDeploymentActions(account.accountLifetime, 'source-app');
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
@@ -1771,15 +1816,33 @@ describe('Environment draft Machine Home', () => {
       // Setup's one press creates the Environment, then the resource: the platform refuses, and Setup says so in place.
       expect(frame().primary.title).toBe(t('newApp.deploy.createAndDeploy'));
       await act(async () => frame().press());
+      if (repeat === 'existing' || repeat === 'unlinked') {
+        await settle(() => expect(saved[0]?.[0]).toBe('existing-environment'));
+        expect(creates).toBe(0);
+        expect(links).toBe(0);
+        expect(attempts).toEqual([]);
+        await screen.unmount();
+        return;
+      }
       await settle(() => expect(links, screen.getTextContent()).toBe(1));
+      expect(creates).toBe(1);
       expect(frame().step).toBe('configure');
       if (checkout) {
         await settle(() => expect(attempts).toEqual(['deploy']));
+        if (checkout === 'occupied') {
+          const location = 'project-deployments.draft.checkoutLocation';
+          await settle(() => expect(screen.findByTestId(location)).not.toBeNull());
+          expect(frame().primary.disabled).toBe(true);
+          expect(frame().waitingFor).toBe(t('projects.open.destinationExists'));
+          await act(async () => screen.changeTextByTestId(location, '/work/app-recovery'));
+          expect(frame().primary.disabled).toBe(false);
+          await act(async () => frame().press());
+        }
         await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
         expect(screen.getTextContent()).toContain('/work');
         expect(attempts).toEqual(['deploy']);
-        await act(async () => checkout === 'approve' ? frame().press() : frame().back());
-        if (checkout === 'approve') {
+        await act(async () => checkout === 'decline' ? frame().back() : frame().press());
+        if (checkout !== 'decline') {
           await settle(() => expect(frame().step).toBe('deploying'));
           expect(attempts).toEqual(['deploy', 'open', 'deploy']);
         } else {
@@ -1808,9 +1871,20 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); await receiver.dispose(); await installed.dispose(); account.dispose(); storage.setState(previous); }
   }
 
-  it.each(['approve', 'decline'] as const)('can %s the checkout review inline after creating the platform service', async checkout => {
+  it.each(['approve', 'decline', 'occupied'] as const)('handles the %s checkout inline after creating the platform service', async checkout => {
     await refusePlatformCreateAfterSave('draft-platform-checkout-' + checkout,
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, checkout);
+  });
+
+  it.each(['existing', 'unlinked'] as const)('opens the %s Production Environment on a repeated wizard run', async repeat => {
+    await refusePlatformCreateAfterSave('draft-platform-' + repeat,
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, repeat);
+  });
+
+  it('can create Production in a different place for the same Project', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-other-place',
+      { phase: 'deployment.provider.link', errorClass: 'Error', errorCode: 'unauthorized', httpStatus: 401 },
+      async () => {}, undefined, 'otherPlace');
   });
 
   it('a platform that refuses to create its project after the Environment is saved says the name is taken and what was saved', async () => {

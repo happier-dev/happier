@@ -75,6 +75,8 @@ import { deploymentActionRefusalRemedy, deploymentDefinitionLabel, readDeploymen
 import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
 import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
 import { openDeploymentFolderWorkspace, openDeploymentSourceCheckoutAfterRefusal, prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
+import { DeploymentCheckoutLocation, useDeploymentCheckoutLocation } from './DeploymentCheckoutLocation';
+import { findWizardEnvironment } from './findWizardEnvironment';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
@@ -157,7 +159,7 @@ async function deployCreatedEnvironment(input: Readonly<{
   controllerMachineId: string;
   platform: boolean;
   sourceMethod: DeploymentSourceMethodV1 | undefined;
-  confirmCheckout: Parameters<typeof openDeploymentSourceCheckoutAfterRefusal>[3];
+  checkoutInteraction: Parameters<typeof openDeploymentSourceCheckoutAfterRefusal>[3];
 }>): Promise<DeploymentActionOutcome> {
   try {
     await prepareDeploymentSourceCheckout(input.lifetime, {
@@ -165,7 +167,7 @@ async function deployCreatedEnvironment(input: Readonly<{
       environment: { controllerMachineId: input.controllerMachineId, runtimeTargetLinkId: input.targetLinkId },
       targetLinks: [{ targetLink: { id: input.targetLinkId, source: { kind: input.platform ? 'plugin' : 'host' } },
         content: input.sourceMethod ? { sourceMethod: input.sourceMethod } : null }],
-    }, input.resolveSource, input.sourceMethod);
+    }, input.resolveSource, input.sourceMethod, input.checkoutInteraction);
   } catch (error) {
     return readDeploymentActionError(error);
   }
@@ -175,7 +177,7 @@ async function deployCreatedEnvironment(input: Readonly<{
   if (first.kind !== 'refused' || !first.failure) return first;
   try {
     const opened = await openDeploymentSourceCheckoutAfterRefusal(input.lifetime, first.failure, input.controllerMachineId,
-      input.confirmCheckout);
+      input.checkoutInteraction);
     return opened ? await runDeploymentAction(deploy) : first;
   } catch (error) {
     return isActionApprovalDeclinedErrorCode((error as { code?: unknown } | null)?.code) ? first : readDeploymentActionError(error);
@@ -351,6 +353,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const { answer: answerStepConfirmation, confirm: stepConfirm } = stepConfirmation;
     const stepReview = stepConfirmation.pending;
     const reviewingCheckout = isProjectWorkspaceSyncOpenActionV1(stepReview?.actionId);
+    const checkoutLocation = useDeploymentCheckoutLocation(stepped ? props.lifetime : null);
     // Stepped (Deploy an app), Setup is the person's review and its named press is the answer: the controller's
     // confirmation counts that press, unless it carries facts of its own, which open under the result before the next
     // press counts (lab deploy-target-step-1129 dt8: no Confirm step).
@@ -536,6 +539,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Save is explicit creation intent; the host prepares omitted defaults and
     // retains the exact operands. Create runs that retained invocation, never a second preparation.
     const save = async () => {
+      if (checkoutLocation.request) {
+        if (checkoutLocation.input) checkoutLocation.answer(checkoutLocation.input);
+        return;
+      }
       if (stepReview) {
         answerStepConfirmation(true);
         return;
@@ -555,6 +562,16 @@ export const DeploymentEnvironmentDraft = React.memo(
       let run = prepared?.run ?? null;
       try {
         if (!run) {
+          if (stepped && sourceId && !props.copyFrom) {
+            const existing = await findWizardEnvironment(props.lifetime, {
+              projectSourceId: sourceId, name: name.trim(), protection: production ? 'production' : 'nonProduction',
+              machineId: chosen.id, platform: onPlatform ? platformTarget : null,
+            });
+            if (existing) {
+              openSavedEnvironment(existing.id, existing.projectSourceId);
+              return;
+            }
+          }
           // A folder is opened on its Machine (Open's attach) only now, on the person's Save; the definition names it.
           const folderWorkspaceId = definitionKind === 'folder' && folderPath !== null
             ? await openDeploymentFolderWorkspace(props.lifetime, { machineId: chosen.id, path: folderPath }) : null;
@@ -634,7 +651,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId,
             ref: !storedDefinition && !props.catalogApp && !props.copyFrom ? branch : null,
-            controllerMachineId: chosen.id, platform: onPlatform, sourceMethod, confirmCheckout: stepConfirm });
+            controllerMachineId: chosen.id, platform: onPlatform, sourceMethod,
+            checkoutInteraction: { confirm: stepConfirm, chooseLocation: checkoutLocation.chooseLocation } });
           if (deployed.kind === 'approval') { onApprovalRequested(deployed.artifactId); return; }
           if (deployed.kind === 'refused') { setRefusal(refusedDeploy(deployed, createdEnvironment)); return; }
         }
@@ -775,6 +793,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // wait is said (DESIGN-ACCEPT-3): an image draft's image and port, then the new Project's name.
     const imageDraft = definitionKind === 'image' && (props.copyFrom === undefined || props.copyFrom === null) && props.catalogApp == null;
     const configureWaitingFor = draftStep !== 'configure' ? null
+      : checkoutLocation.request ? checkoutLocation.input ? null : t('projects.open.destinationExists')
       : setupWaitsForMachine && !partial && !createOutcomeUnknown ? t('newApp.deploy.waitMachine')
       : imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
       : imageDraft && !imagePortValid ? t('newApp.deploy.configureNeeds.port')
@@ -796,6 +815,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const exitUnconfirmedDraft = props.steps?.onExit ?? props.onDiscard;
     const backStep = useEventCallback(() => {
       if (draftStep === 'deploying') return;
+      if (checkoutLocation.request) { checkoutLocation.answer(null); return; }
       if (stepped && createOutcomeUnknown) { exitUnconfirmedDraft(); return; }
       // Back while the controller's own facts wait declines them; Setup stays as it was.
       if (stepped && stepReview) { answerStepConfirmation(false); return; }
@@ -808,6 +828,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     });
     const toWhere = useEventCallback(() => {
       if (createOutcomeUnknown) { exitUnconfirmedDraft(); return; }
+      if (checkoutLocation.request) { checkoutLocation.answer(null); return; }
       if (stepReview) answerStepConfirmation(false);
       setPrepared(null);
       setFormStep('where');
@@ -818,12 +839,13 @@ export const DeploymentEnvironmentDraft = React.memo(
       ? { title: t('common.continue'), disabled: !whereReady, loading: false, testID: 'project-deployments.draft.continue' }
       : draftStep === 'configure'
         // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
-        ? { title: reviewingCheckout ? t('projects.open.submit') : createOutcomeUnknown || partial ? saveAction.title
+        ? { title: reviewingCheckout || checkoutLocation.request ? t('projects.open.submit') : createOutcomeUnknown || partial ? saveAction.title
             : onPlatform && platformProvider?.kind === 'create'
               ? newResourceNoun ? t('newApp.deploy.createResourceAndDeploy', { resource: newResourceNoun }) : t('newApp.deploy.createAndDeploy')
               : t('newApp.deploy.deploy'),
-          disabled: saveAction.disabled || (setupWaitsForMachine && !partial && !createOutcomeUnknown && !stepReview),
-          loading: saveAction.loading, testID: 'project-deployments.draft.deploy' }
+          disabled: checkoutLocation.request ? !checkoutLocation.input
+            : saveAction.disabled || (setupWaitsForMachine && !partial && !createOutcomeUnknown && !stepReview),
+          loading: !checkoutLocation.request && saveAction.loading, testID: 'project-deployments.draft.deploy' }
         : draftStep === 'deploying' ? { title: t('common.done'), disabled: false, loading: false, testID: 'project-deployments.draft.done' }
         : { title: saveAction.title, disabled: saveAction.disabled, loading: saveAction.loading, testID: saveAction.testID };
     const runsOnKind = onPlatform && platformTarget ? 'platform' : chosen ? 'machine' : null;
@@ -1587,12 +1609,14 @@ export const DeploymentEnvironmentDraft = React.memo(
     const handedOffRefused = stepped && draftStep === 'configure' && partial !== undefined && refusal?.kind === 'refused';
     const renderConfigure = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => (
       <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
+        {checkoutLocation.request ? <DeploymentCheckoutLocation request={checkoutLocation.request}
+          destination={checkoutLocation.destination} onChange={checkoutLocation.setDestination} /> : null}
         {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
             the refusal; a Machine that stopped answering is said by its own notice. */}
         {partialProgress ?? (machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>)}
         {/* Once the press made something and then was refused, the hand-off replaces Setup (lab dt10): the route line
             above and what happened stand alone; the form stays mounted, out of sight, with the person's choices. */}
-        <View style={handedOffRefused ? styles.hiddenStep : null}>
+        <View style={handedOffRefused || checkoutLocation.request ? styles.hiddenStep : null}>
         {/* Setup is the map (lab deploy-target-step-1129 dt9–dt12): what deploys, beside where it lands. */}
         {renderSetupMap(platformEditor)}
         {hostBlocks}

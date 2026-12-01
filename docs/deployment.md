@@ -126,9 +126,10 @@ integration. The published Git path still requires a clean checkout of the
 revision on the controller so it can match the reviewed commit to the published
 repository. Deploy never opens a checkout internally.
 
-If the suggested Upload checkout location is occupied, choose another location
-in Projects Open. The review keeps the original Source, Machine, and ref. A
-deployment receipt begins only after Deploy is admitted.
+If the suggested checkout location is occupied, the Deploy an app wizard asks
+for another location in Setup. Projects Open reviews the new destination with
+the original Source, Machine, and ref. The Environment page links to Projects
+Open separately. A deployment receipt begins after Deploy is admitted.
 
 When a direct deploy Action needs a checkout, its refusal returns the complete
 `projects.open` input for that Source and Machine. Deploy skips old checkout
@@ -204,6 +205,11 @@ is lost, the wizard observes the original Create by request identity.
 If that result still cannot be
 confirmed, it links to the known Environment or Receipt when possible, or
 to Services on the selected Home, so the person can check before creating again.
+
+For an existing Project, Setup looks up the Environment name and protection on
+the selected Machine or platform before Create. A match opens that Environment
+so the person can continue there. If a previous Create saved the Environment
+and Link failed, Setup can open the unlinked Environment on its controller.
 
 Saving a token alongside a Saved Secret publishes the connected Account profile
 after the credential and resource commit together. Configure waits for that
