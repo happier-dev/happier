@@ -10,6 +10,7 @@ import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { configuration } from '@/configuration';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { nativeServiceCommandArgs } from '@/daemon/local/services/launch/serviceCommand';
 import { runManagedMachineEnrollment } from '@/machines/managed/enrollment';
@@ -105,6 +106,7 @@ export async function enrollOwnServerAppServices(input: EnrollmentInput, host: R
             },
         }, { native });
         await enableAppMachineTelemetryRole({ credentials: accountCredentials, serverId: host.serverId,
+            credentialProfileId: target.profileId ?? configuration.activeServerId,
             serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: enrolled.machineId, context: host.context, signal: input.signal });
     }
 }
@@ -115,12 +117,12 @@ export async function enrollOwnServerAppServices(input: EnrollmentInput, host: R
  * through the hosting Machine and no custodian disclosure.
  */
 export async function enableAppMachineTelemetryRole(input: Readonly<{
-    credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string;
+    credentials: StoredCredentials; credentialProfileId: string; serverId: string; serverHttpBaseUrl: string; machineId: string;
     context: ActionExecutorContext; signal?: AbortSignal;
 }>): Promise<void> {
     const actions = createCliActionExecutorFromCredentials({ credentials: input.credentials,
         readCredentials: async () => input.credentials,
-        serverId: input.serverId, serverIdentityId: input.serverId, serverApiUrl: input.serverHttpBaseUrl });
+        serverId: input.credentialProfileId, serverIdentityId: input.serverId, serverApiUrl: input.serverHttpBaseUrl });
     const context = { surface: input.context.surface ?? 'cli', authority: input.context.authority,
         serverId: input.serverId, signal: input.signal };
     const current = await actions.execute('machines.roles.get', { serverId: input.serverId, machineId: input.machineId }, context);
