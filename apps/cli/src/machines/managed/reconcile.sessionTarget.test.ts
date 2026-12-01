@@ -1,4 +1,6 @@
 import { logger } from '@/ui/logger';
+import { encodeStoredCredentials } from '@/persistence';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import axios from '@/api/client/credentialAxios';
@@ -465,9 +467,15 @@ describe('Session-target authority for managed provider channel roles', () => {
                 target: { kind: 'machine', machineId: machine.controller!.machineId } } });
             const base = { authorization: source, serverId: configuration.activeServerId,
                 serverIdentityId: homeId, serverHttpBaseUrl: h.input.serverUrl, isCurrent: async () => true };
+            const installationKeys = nacl.sign.keyPair();
+            const parentInvocation = { surface: 'cli', authority: 'present_user', caller: { kind: 'host' },
+                sessionCreationDefaults: { context: {}, authoredChoices: {} } } as const;
             const requester = detaches ? await prepareRequesterAccountActionContext({ ...base,
+                authorization: sealExternalActionRequesterAccountContextV1({ authorization: source,
+                    credentials: encodeStoredCredentials(credentials), purpose: { kind: 'external_action' }, invocation: parentInvocation,
+                    installationPublicKey: installationKeys.publicKey, randomBytes: nacl.randomBytes }),
                 purpose: { kind: 'external_action' }, ownCredentials: credentials, ...machine.controller!,
-                installationPrivateKey: nacl.sign.keyPair().secretKey, isRetainedCustodyCurrent: async () => true,
+                installationPrivateKey: installationKeys.secretKey, isRetainedCustodyCurrent: async () => true,
                 createExecutor: () => createActionExecutor({}),
             }) : await admitRequesterAccountActionContext({ ...base, credentials });
             if (!requester) throw new Error('Expected admitted starter custody');
@@ -503,6 +511,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 return executor.execute('machines.managed.acquire', acquisition, {
                 surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'first-use',
                 runtimeAccountId: 'owner', externalActionExecutionAuthorization: scenario === 'codec-only' ? source : requester.authorization,
+                ...(detaches ? { sessionCreationDefaults: parentInvocation.sessionCreationDefaults } : {}),
                 signal: new AbortController().signal,
                 externalActionTarget: source.binding.target, originalActionEnvelope,
                 actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['cli'] } }),

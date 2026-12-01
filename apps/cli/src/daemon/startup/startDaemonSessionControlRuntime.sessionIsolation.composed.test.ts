@@ -3,22 +3,30 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
+import nacl from 'tweetnacl';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { createMachineProvisionerSpecializedPreparationAuthorFixture } from '../../../../../packages/plugin-sdk/fixtures/authoring-inference/machineProvisioners';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { AccountProfileSchema, AccountSettingsSchema, createActionExecutor, normalizeActionsSettingsV1, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
-import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
+    ExternalActionRequestEnvelopeV1Schema, projectExternalActionPresetPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedControllerReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { openManagedMachinePresetContentV1, replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { MACHINE_PRESET_PREPARE_ACTION_ID_V1, MachinePresetActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { prepareExternalActionRequesterAccountAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
@@ -26,8 +34,10 @@ import { fetchAccountProfile } from '@/api/accountProfile';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { configuration } from '@/configuration';
-import { writeStoredCredentialsForServerId } from '@/persistence';
+import { encodeStoredCredentials, writeStoredCredentialsForServerId } from '@/persistence';
+import { logger } from '@/ui/logger';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { fixture as nativeFixture, roleResult } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
@@ -44,6 +54,7 @@ import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeReg
 import { prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '../externalActions/approvalExecutionAuthorization';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '../externalActions/daemonExternalActionTargetResolver';
+import { executeExternalAction } from '../externalActions/executeExternalAction';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 
@@ -64,10 +75,11 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
 }) });
 
     it.each(['supported', 'deferred-clone', 'failed', 'approved-own-account', 'approved-admitted-own-account',
-        'shared-busy', 'enrolled-on', 'enrolled-off', 'enrolled-unsupported'] as const)(
+        'shared-busy', 'enrolled-on', 'enrolled-off', 'enrolled-unsupported', 'lima-background'] as const)(
       'joins primary daemon Session isolation acquisition before Session birth (%s)', async nativeSandbox => {
         const enrolled = nativeSandbox.startsWith('enrolled-');
         const sharedBusy = nativeSandbox === 'shared-busy';
+        const lima = nativeSandbox === 'lima-background';
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 0,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
         const accountCredentials = { token, encryption: null };
@@ -81,11 +93,12 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
         let active: ApiMachineClient | null = null;
         const controller = { machineId: 'controller', installationId: 'installation-pending' };
         const serverId = 'primary-isolation';
-        const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Local sandbox', choices: {} };
+        const launch = { provider: lima ? { pluginId: 'happier.machine.lima', localId: 'lima' } : { pluginId: 'acme.compute', localId: 'vm' },
+            schemaVersion: 1, name: 'Local sandbox', choices: lima ? { name: 'local' } : {} };
         const content = sealManagedMachinePresetContentV1({ presetId: 'isolation-preset', mode: 'plain',
             content: { v: 1, name: launch.name, launch, ...(nativeSandbox === 'deferred-clone' ? { projectFiles: { kind: 'git_clone' as const } } : {}) } });
-        const preset = { id: 'isolation-preset', homeId: 'srv_home', revision: 1, owner: { kind: 'account', accountId: 'account' },
-            controller, contentEncryptionMode: 'plain', ...content };
+        let preset = ManagedMachinePresetV1Schema.parse({ id: 'isolation-preset', homeId: 'srv_home', revision: 1, owner: { kind: 'account', accountId: 'account' },
+            controller, contentEncryptionMode: 'plain', ...content });
         let machine = ManagedMachineV1Schema.parse({ id: 'isolation-resource', homeId: 'srv_home', custodianAccountId: 'account',
             controller, preset: { id: preset.id, revision: 1, contentEncryptionMode: 'plain' }, acquisitionMode: 'resource-bound',
             allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
@@ -99,13 +112,40 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
         let notifyAcquireAccepted!: () => void;
         const acquireAccepted = new Promise<void>(resolve => { notifyAcquireAccepted = resolve; });
         onTestFinished(() => releaseAcquire());
-        const base = nativeFixture({ privateNative: true, credentialPurposes: [] });
-        const manifest = normalizePluginManifestV2({ ...base.manifest, contributes: { ...base.manifest.contributes,
-            machineProvisioners: base.manifest.contributes.machineProvisioners.map(entry => ({ ...entry,
+        const base = lima ? createMachineProvisionerSpecializedPreparationAuthorFixture().manifest
+            : nativeFixture({ privateNative: true, credentialPurposes: [] }).manifest;
+        const manifest = normalizePluginManifestV2({ ...base, id: launch.provider.pluginId,
+            ...(lima ? { entrypoints: { daemon: 'daemon.mjs' } } : {}), contributes: { ...base.contributes,
+            ...(lima ? { resources: [] } : {}),
+            machineProvisioners: base.contributes.machineProvisioners.map(entry => ({ ...entry, id: launch.provider.localId,
+                ...(lima ? { preparation: { ...entry.preparation!, cliPayloadDelivery: 'guest-download' } } : {}),
                 sessionPlacement: { kind: 'controller-local', supportsAgentNativeSandbox: true } })) } });
+        const guest = { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } as const;
+        const nativeReference = { contributionRef: launch.provider, schemaVersion: 1 };
+        const warnings = lima ? vi.spyOn(logger, 'warnLocalFile') : undefined;
+        const homeCalls: string[] = [];
+        const prepareResponses: unknown[] = [];
+        const supplier = Promise.withResolvers<void>();
+        if (lima) {
+            const fetch = globalThis.fetch;
+            vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+                if (!String(args[0]).endsWith('/v1/features')) return await fetch(...args);
+                if (roles.includes('bootstrap') && args[1]?.redirect === 'error') await supplier.promise;
+                return Response.json({
+                    features: {},
+                    homeConnectionDescriptor: { v: 1, revision: 1, homeServerIdentityId: 'srv_home',
+                        canonicalServerUrl: serverUrl, endpoints: [{ kind: 'https', url: serverUrl }] },
+                    capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'stable',
+                        payloads: [{ target: guest.target, sha256: 'a'.repeat(64), url: '/v1/runtime/guest-cli/payloads/linux/x64' }] } },
+                });
+            });
+            onTestFinished(() => { supplier.resolve(); vi.unstubAllGlobals(); });
+        }
         const admitted = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir,
-            runtimeOptions: { scopedActionRuntime: { credentials: accountCredentials,
-                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }) } },
+            ...(lima ? { controller: pluginReloadController } : {}),
+            runtimeOptions: { ...(lima ? { pluginIds: [launch.provider.pluginId, 'happier.agent.codex'] } : {}),
+                scopedActionRuntime: { credentials: accountCredentials,
+                    actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }) } },
             plugins: [{ manifest, files: { 'daemon.mjs': `let run;
                 export function configure(callback) { run = callback; }
                 export function activate(api) { for (const id of ${JSON.stringify(manifest.contributes.actions.map(action => action.id))}) {
@@ -117,6 +157,14 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
                     if (role === 'acquire') {
                         notifyAcquireStarted(); await acquireReleased;
                         if (nativeSandbox === 'failed') throw new PluginError({ code: 'native_acquire_failed', message: 'Native acquisition failed' });
+                    }
+                    if (lima) {
+                        if (role === 'options') return { base: { launch: launch.choices, nativeFacts: { preparationGuest: guest } },
+                            dimensions: { size: [], image: [], location: [], network: [], duration: [] } };
+                        if (role === 'acquire') return { kind: 'bound', resource: { ...nativeReference, value: { name: 'guest' } } };
+                        if (role === 'bootstrap') return { kind: 'native', transport: nativeReference };
+                        if (role === 'prepare-build') return { kind: 'ready',
+                            artifact: { ...nativeReference, value: { launch: { name: 'prepared-image' } } } };
                     }
                     return roleResult(role);
                 });
@@ -130,9 +178,11 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             if (new URL(String(request.url)).pathname === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
             if ((request.method ?? 'GET').toUpperCase() === 'GET') return axios.get(String(request.url));
+            if (lima && (request.method ?? 'GET').toUpperCase() === 'POST') return axios.post(String(request.url), request.data, request);
             throw new Error(`Unexpected isolation Home request ${String(request.url)}`);
         });
         vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (lima) homeCalls.push(`GET ${new URL(String(url)).pathname}`);
             if (new URL(String(url)).pathname.endsWith('/connected-accounts/purposes')) return { status: 200,
                 data: { status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes',
                     value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }) } } } };
@@ -145,26 +195,65 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
                     password: { status: 'not_enrolled', revision: null } }) };
             if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') return { status: 200,
                 data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }) };
-            if (new URL(String(url)).pathname === '/v1/machines/controller') return { status: 200, data: { machine: { id: 'controller', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } };
+            if (lima && new URL(String(url)).pathname === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
+            if (lima && new URL(String(url)).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)
+                return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+            if (new URL(String(url)).pathname === '/v1/machines/controller') return { status: 200, data: { machine: {
+                id: 'controller', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                ...(lima ? { kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+                    installationId: controller.installationId, installationPublicKey: Buffer.from(fixture.installation!.publicKey, 'base64url').toString('base64'),
+                    access: { custodian: { accountId: 'account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } : {}),
+            } } };
             throw new Error(`Unexpected isolation GET ${String(url)}`);
         });
         const isolationAdmissions: unknown[] = [];
         const isolationReports: unknown[] = [];
         let presetReads = 0;
-        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        const prepareReceipts: { operationId: string }[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body, requestConfig) => {
             const path = new URL(String(url)).pathname;
+            if (lima) homeCalls.push(`POST ${path}`);
+            if (lima && path === '/v1/plugins/availability/intents/read') return { status: 200,
+                data: PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 0,
+                    hostingCapability: { enabled: false }, intent: null, release: null,
+                    uiArtifacts: [], packageAssets: [], managedResources: [], managedResourcesReviewed: true }) };
             if (path.endsWith('/execution-authorization')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                return { status: 200, data: { v: 1, token: 'isolation-root-proof', binding: { accountId: 'account', custodianAccountId: 'account',
+                const preparing = path.includes(MACHINE_PRESET_PREPARE_ACTION_ID_V1);
+                const actionId = preparing ? MACHINE_PRESET_PREPARE_ACTION_ID_V1 : 'session.spawn_new';
+                return { status: 200, data: { v: 1, token: preparing ? 'prepare-child-proof' : 'isolation-root-proof', binding: { accountId: 'account', custodianAccountId: 'account',
                     authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: 'srv_home',
-                    ...controller, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
-                    target: { kind: 'machine', machineId: 'controller' }, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } } };
+                    ...controller, actionId, requestId: request.envelope.requestId, target: request.envelope.target,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+                    ...(preparing ? { admittedMachineRole: 'manage',
+                        presetPreparationAdmission: projectExternalActionPresetPreparationEnvelopeAdmissionV1({ actionId, envelope: request.envelope }) } : {}),
+                } } };
+            }
+            if (path === `/v1/actions/${MACHINE_PRESET_PREPARE_ACTION_ID_V1}`) {
+                const request = body as { envelope: unknown; executionAuthorization: unknown };
+                const response = await executeInstalledAction(MACHINE_PRESET_PREPARE_ACTION_ID_V1,
+                    ExternalActionRequestEnvelopeV1Schema.parse(request.envelope),
+                    ExternalActionExecutionAuthorizationV1Schema.parse(request.executionAuthorization), requestConfig?.signal as AbortSignal | undefined)
+                    .catch((error: unknown) => { prepareResponses.push(String(error)); throw error; });
+                prepareResponses.push(response.execution);
+                if (response.execution.ok) {
+                    const receipt = MachinePresetActionOutputSchemasV1[MACHINE_PRESET_PREPARE_ACTION_ID_V1].safeParse(response.execution.result);
+                    if (receipt.success) prepareReceipts.push(receipt.data);
+                }
+                return { status: 200, data: response };
             }
             if (path.endsWith('/verify')) return { status: 200, data: { ok: true } };
             if (path === '/v1/sessions' && sharedBusy) return { status: 409, data: { error: 'session-managed-target-busy' } };
             if (path.endsWith('/presets/get')) {
                 presetReads += 1;
                 return { status: 200, data: { kind: 'found', preset } };
+            }
+            if (lima && path.endsWith('/presets/update')) {
+                const mutation = ManagedMachinePresetUpdateInputV1Schema.parse(body);
+                if (mutation.expectedRevision !== preset.revision) return { status: 409,
+                    data: { kind: 'conflict', currentRevision: preset.revision } };
+                preset = ManagedMachinePresetV1Schema.parse({ ...preset, ...mutation.patch, revision: preset.revision + 1 });
+                return { status: 200, data: { kind: 'saved', preset } };
             }
             if (path.endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
             if (path.endsWith('/admit')) {
@@ -242,6 +331,21 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
         }, metadataVersion: 1, daemonState: null, daemonStateVersion: 0 });
         const operations = active;
         const managed = fixture.runtime.managedMachinePolicyAdapter;
+        async function executeInstalledAction(actionId: typeof MACHINE_PRESET_PREPARE_ACTION_ID_V1,
+            envelope: ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>,
+            executionAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>, signal?: AbortSignal) {
+            const owner = fixture.runtime.externalActionIngressOwner;
+            const installation = fixture.installation;
+            if (!owner || !installation) throw new Error('Missing installed Action ingress');
+            const result = await executeExternalAction({ ...owner, actionId, envelope, executionAuthorization,
+                principal: { accountId: 'account', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 0 } },
+                currentMachineId: 'controller', currentAccountId: 'account', currentInstallationId: controller.installationId,
+                verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
+                    privateKey: installation.privateKey, installationId: controller.installationId, serverHttpBaseUrl: serverUrl }),
+                signal });
+            if (result.kind !== 'response' || result.response.v !== 1) throw new Error(`Installed Action ingress refused ${actionId}: ${result.kind}`);
+            return result.response;
+        }
         onTestFinished(async () => { await active?.shutdown(); await fixture.dispose(); await rm(directory, { recursive: true, force: true }); });
         const deps = createCliActionDeps({ credentials: accountCredentials, token, sessionId: '', mode: 'plain', ctx: null,
             serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverHttpBaseUrl: serverUrl,
@@ -366,9 +470,14 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
             accountId: 'account', accountEncryptionMode: 'plain', tokenEpochHint: 0, token, serverId: configuration.activeServerId,
             serverIdentityId: 'srv_home', serverHttpBaseUrl: serverUrl, installationId: controller.installationId, privateKey: fixture.installation.privateKey });
         if (!authorization) throw new Error('Home did not admit the Session isolation root');
+        const creationDefaults = lima ? { context: {}, authoredChoices: {} } : undefined;
+        const requesterAuthorization = creationDefaults ? sealExternalActionRequesterAccountContextV1({ authorization,
+            credentials: encodeStoredCredentials(accountCredentials), purpose: { kind: 'external_action' },
+            invocation: { surface: 'cli', authority: 'present_user', caller: { kind: 'host' }, sessionCreationDefaults: creationDefaults },
+            installationPublicKey: Buffer.from(fixture.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes }) : authorization;
         const approvedReplay = nativeSandbox.startsWith('approved-');
-        const requester = approvedReplay ? null : await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
-            machineId: 'controller', installationId: controller.installationId, installationPrivateKey: fixture.installation.privateKey,
+        const requester = approvedReplay ? null : await prepareRequesterAccountActionContext({ authorization: requesterAuthorization, purpose: { kind: 'external_action' },
+            machineId: 'controller', installationId: controller.installationId, installationPrivateKey: Buffer.from(fixture.installation.privateKey, 'base64url'),
             serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverHttpBaseUrl: serverUrl,
             ownCredentials: accountCredentials, isCurrent: async () => true, createExecutor: () => executor });
         if (!requester && !approvedReplay) throw new Error('The receiving host must open its admitted requester custody');
@@ -380,6 +489,7 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
                 : nativeSandbox === 'approved-admitted-own-account' ? { externalActionExecutionAuthorization: authorization } : {}),
             signExternalActionApprovalInput: request => signExternalActionApprovalInputV1({ ...request,
                 authorizationToken: authorization.token, privateKey: fixture.installation!.privateKey }),
+            ...(creationDefaults ? { sessionCreationDefaults: creationDefaults } : {}),
             externalActionTarget: authorization.binding.target,
             originalActionEnvelope: { v: 1, requestId: 'isolation-spawn', target: authorization.binding.target, input } };
         if (approvedReplay) {
@@ -425,6 +535,25 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
         const start = () => operations.observeActionExecution({ actionId: 'session.spawn_new', input, actionRequestId: 'isolation-spawn',
             actionContext: rootContext,
             execute: operation => executor.execute('session.spawn_new', input, { ...rootContext, ...operation }) });
+        if (lima) {
+            const diagnostics = () => JSON.stringify({ roles, homeCalls, prepareResponses,
+                warnings: warnings?.mock.calls.filter(([message]) => message === '[managed-preset.background-prepare] Failed'
+                    || message === '[external-action-phase]') });
+            releaseAcquire();
+            const outcome = await start();
+            expect(outcome, JSON.stringify({ outcome, trace: diagnostics() })).toMatchObject({ ok: true, result: { type: 'success' } });
+            expect(isolationAdmissions, diagnostics()).toEqual([expect.objectContaining({ acquisitionMode: 'resource-bound' })]);
+            expect(launched).toHaveLength(1);
+            expect(roles).not.toContain('prepare-build');
+            supplier.resolve();
+            await vi.waitFor(() => expect(prepareReceipts, diagnostics()).toHaveLength(1));
+            const completed = await operations.waitForActionOperationCompletion({ accountId: 'account', machineId: 'controller' },
+                prepareReceipts[0]!.operationId);
+            expect(completed, diagnostics()).toMatchObject({ actionId: MACHINE_PRESET_PREPARE_ACTION_ID_V1, state: 'succeeded' });
+            expect(openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'plain', content: preset.content })?.prepared)
+                .toMatchObject({ status: 'ready', operationId: prepareReceipts[0]!.operationId });
+            return;
+        }
         if (enrolled) {
             const result = await start();
             expect(isolationAdmissions).toEqual([]);

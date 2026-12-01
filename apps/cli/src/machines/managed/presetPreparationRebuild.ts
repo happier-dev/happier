@@ -31,6 +31,23 @@ type FirstUsePreparation = Readonly<{
     hydrator: ManagedPresetHydrator;
 }>;
 
+function prepareAdmissionUnavailable(phase: 'prepare.admission_ports' | 'prepare.operation_result'): ManagedMachineControllerError {
+    return new ManagedMachineControllerError('admission_unavailable', undefined, undefined, {
+        phase, errorClass: 'ManagedMachineControllerError', errorCode: 'admission_unavailable', httpStatus: null,
+    });
+}
+
+function readPrepareAdmissionStage(error: unknown) {
+    if (!(error instanceof ManagedMachineControllerError) || error.code !== 'admission_unavailable') return undefined;
+    switch (error.failureCause?.phase) {
+        case 'prepare.admission_ports': return 'admission_ports';
+        case 'prepare.operation_result': return 'operation_result';
+        case 'dispatch.retained_requester': return 'retained_requester';
+        case 'dispatch.retained_requester_installation': return 'retained_installation';
+        default: return 'child_result';
+    }
+}
+
 /** First-use preparation can spend only the starter's existing requester custody. */
 export async function rebuildManagedPresetAtFirstUse(params: FirstUsePreparation, background?: Omit<UnattendedPresetPreparationEvidenceV1, 'input'>): Promise<boolean> {
     const { input, options, machine, hydrator } = params;
@@ -43,7 +60,7 @@ export async function rebuildManagedPresetAtFirstUse(params: FirstUsePreparation
     // image remains usable with the ordinary CLI swap; it cannot start Prepare.
     if (!context || !authorization || !requester) return false;
     if (!executeChild || !waitForCompletion || !machine.preset || !machine.controller) {
-        throw new ManagedMachineControllerError('admission_unavailable');
+        throw prepareAdmissionUnavailable('prepare.admission_ports');
     }
     const target = { kind: 'machine' as const, machineId: machine.controller.machineId };
     const preparation = { homeId: machine.homeId, id: machine.preset.id,
@@ -73,7 +90,7 @@ export async function rebuildManagedPresetAtFirstUse(params: FirstUsePreparation
     const accepted = MachinePresetActionOutputSchemasV1[MACHINE_PRESET_PREPARE_ACTION_ID_V1].parse(result.result);
     const completed = await waitForCompletion({ accountId: authorization.binding.accountId, machineId: target.machineId }, accepted.operationId);
     const terminal = completed ? readActionOperationTerminalResultV1(completed) : null;
-    if (!terminal) throw new ManagedMachineControllerError('admission_unavailable');
+    if (!terminal) throw prepareAdmissionUnavailable('prepare.operation_result');
     if (!terminal.ok) throw ManagedMachineControllerError.fromActionFailure(terminal, MACHINE_PRESET_PREPARE_ACTION_ID_V1);
     if (background) return true;
     const authority = readExternalActionBindingAuthority(authorization.binding, context.authority);
@@ -126,9 +143,11 @@ export function scheduleManagedPresetPreparationAtFirstUse(params: FirstUsePrepa
     const report = (error: unknown, phase: string) => {
         if (!signal.aborted) {
             const { errorClass, errorCode: reasonCode } = readUnexpectedActionErrorDiagnosticV1(error);
+            const admissionStage = phase === 'execute_prepare' ? readPrepareAdmissionStage(error) : undefined;
             logger.warnLocalFile('[managed-preset.background-prepare] Failed', {
                 presetId, code: error instanceof ManagedMachineControllerError ? error.code : 'background_preparation_failed',
                 phase, errorClass, ...(reasonCode === null ? {} : { reasonCode }),
+                ...(admissionStage === undefined ? {} : { admissionStage }),
             });
         }
     };

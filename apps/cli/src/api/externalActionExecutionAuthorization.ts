@@ -1199,10 +1199,10 @@ async function prepareOriginalAccountAction(
   const workflowBinding = workflowAuthorization?.binding;
   const accountId = workflowBinding?.accountId ?? publisherAccountId;
   const retainedRequester = input.requesterCustody ? readRequesterAccountActionContext(input.requesterCustody) : null;
-  // An ordinary child keeps caller constraints, never the parent's consent.
+  // Match the ordinary-child projection. Consent and Session creation defaults belong to the parent invocation.
   const retainedInvocation = retainedRequester?.invocation ? (() => {
     const { presentUserConfirmation: _confirmation, reviewedParent: _review,
-      actionRequestAttributionV1: _attribution, ...caller } = retainedRequester.invocation;
+      actionRequestAttributionV1: _attribution, sessionCreationDefaults: _creationDefaults, ...caller } = retainedRequester.invocation;
     return caller;
   })() : undefined;
   if (input.requesterCustody && (!retainedRequester || input.target.kind !== 'machine'
