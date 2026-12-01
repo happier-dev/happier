@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { useIsAppDestinationRootPath } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { Stack, usePathname } from '@/components/appShell/workspace/destinationRoute';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import {
+  CollectionFoldedSearchContext,
   formatHappierPageCount,
   HappierPageCountLine,
   type HappierPageCountLineTextRender,
@@ -103,6 +104,10 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
   usePublishPageCreateAction(create);
   const search = props.search ?? null;
   const searchState = useMainScreenSearch(search);
+  const headRef = React.useRef<View>(null);
+  const revealSearch = searchState.reveal;
+  const foldedSearch = React.useMemo(() => ({ listRef: headRef, reveal: revealSearch }), [revealSearch]);
+  const retainSearchAction = Platform.OS === 'web' && search?.trailing != null;
   const columnMaxWidth = useLayoutMaxWidth();
   // The count line's one owner (shared with a plugin page header's `count`) formats, draws and reserves it.
   const hasCount = props.countPending === true || (props.count !== undefined && formatHappierPageCount(props.count) !== null);
@@ -118,10 +123,38 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
         : null;
   const hasActions =
     props.actions != null || search !== null || createControl !== null;
+  const showUnderBand = props.band != null || (search !== null && searchState.open)
+    || props.conditions != null || props.status != null || hasCount;
+  const searchField = search && (searchState.open || retainSearchAction) ? (
+    <CompactSearchField
+      testID={search.testID}
+      value={search.value}
+      onChangeText={search.onChangeText}
+      placeholder={search.placeholder}
+      autoFocus={searchState.focusOnOpen}
+      onKeyPress={searchState.onKeyPress}
+      {...(search.onSubmitEditing === undefined ? {} : { onSubmitEditing: search.onSubmitEditing })}
+      // The field ends with what narrows it (a funnel), then its close (My work's field, owner 11-11).
+      trailing={
+        <>
+          {search.trailing}
+          <IconButton
+            testID={`${search.testID}:close`}
+            accessibilityLabel={t('sessionsList.closeSearch')}
+            variant="plain"
+            size={COMPACT_SEARCH_FIELD_CLOSE_BUTTON_SIZE_PX}
+            iconSize={ICON_SIZE.xs}
+            iconName="x"
+            onPress={searchState.close}
+          />
+        </>
+      }
+    />
+  ) : null;
   return (
     // One piece: a host that spaces its header's pieces (a Collection's header stack) never splits the title from
     // the chips under it, so the band stands at the same step under the title on every main screen.
-    <View style={styles.head}>
+    <View ref={headRef} style={styles.head}>
       {phone && mainScreen ? <Stack.Screen options={MAIN_SCREEN_BAR} /> : null}
       {/* Every phone main screen opens on the same line: the Home it is on, Activity and the avatar (F2, owner Q4). */}
       {phone && mainScreen ? <PhoneMainTabLine /> : null}
@@ -161,37 +194,16 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
           }
         />
       </NavigationLargeTitleProvider>
-      {props.band != null || (search && searchState.open) || props.conditions != null || props.status != null || hasCount ? (
+      {showUnderBand || retainSearchAction ? (
         // The sheets' measure (capped and centred like `ItemGroup`), so the rows stand on the cards' edge at any width.
-        <View style={styles.underBand}>
+        <View style={[styles.underBand, !showUnderBand && { display: 'none' }]}>
           <View style={[styles.under, { maxWidth: columnMaxWidth, paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() }]}>
           {props.band}
-          {search && searchState.open ? (
-            <CompactSearchField
-              testID={search.testID}
-              value={search.value}
-              onChangeText={search.onChangeText}
-              placeholder={search.placeholder}
-              autoFocus={searchState.focusOnOpen}
-              onKeyPress={searchState.onKeyPress}
-              {...(search.onSubmitEditing === undefined ? {} : { onSubmitEditing: search.onSubmitEditing })}
-              // The field ends with what narrows it (a funnel), then its close (My work's field, owner 11-11).
-              trailing={
-                <>
-                  {search.trailing}
-                  <IconButton
-                    testID={`${search.testID}:close`}
-                    accessibilityLabel={t('sessionsList.closeSearch')}
-                    variant="plain"
-                    size={COMPACT_SEARCH_FIELD_CLOSE_BUTTON_SIZE_PX}
-                    iconSize={ICON_SIZE.xs}
-                    iconName="x"
-                    onPress={searchState.close}
-                  />
-                </>
-              }
-            />
-          ) : null}
+          {retainSearchAction ? (
+            <CollectionFoldedSearchContext.Provider value={searchState.open ? null : foldedSearch}>
+              <View style={{ display: searchState.open ? 'contents' : 'none' }}>{searchField}</View>
+            </CollectionFoldedSearchContext.Provider>
+          ) : searchField}
           {props.conditions}
           {props.status}
           {countLine === null || props.countTrailing == null ? countLine : (

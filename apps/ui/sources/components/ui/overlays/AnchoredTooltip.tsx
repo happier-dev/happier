@@ -40,6 +40,7 @@ export default function AnchoredTooltip(props: Readonly<{
     return (
         <Popover
             open
+            passive
             anchorRef={props.anchorRef}
             backdrop={false}
             boundaryRef={null}

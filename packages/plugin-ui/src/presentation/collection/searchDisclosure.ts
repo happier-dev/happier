@@ -1,4 +1,10 @@
-import { useCallback, useRef, useState } from 'react';
+import { createContext, useCallback, useRef, useState, type RefObject } from 'react';
+
+/** A mounted, folded search has no visible funnel anchor until the disclosure opens. */
+export const CollectionFoldedSearchContext = createContext<Readonly<{
+  listRef: RefObject<unknown>;
+  reveal?: () => void;
+}> | null>(null);
 
 /** What closing the field hands focus back to: the magnifier that opened it. */
 export type HappierSearchDisclosureToggle = Readonly<{ focus?: () => void }>;
@@ -8,6 +14,8 @@ export type HappierSearchDisclosure = Readonly<{
   /** The field was opened by a press and is still empty: it takes focus. A restored query never steals it. */
   focusOnOpen: boolean;
   toggle: () => void;
+  /** A folded search action needs a visible anchor and owns its own focus. */
+  reveal: () => void;
   close: () => void;
   /** Escape in the field closes it, as the magnifier does. */
   onKeyPress: (
@@ -26,8 +34,8 @@ export function useHappierSearchDisclosure(
   value: string,
   clear: (() => void) | undefined,
 ): HappierSearchDisclosure {
-  const [opened, setOpened] = useState(false);
-  const open = opened || value.length > 0;
+  const [opened, setOpened] = useState<'search' | 'action' | null>(null);
+  const open = opened !== null || value.length > 0;
   const toggleInstance = useRef<HappierSearchDisclosureToggle | null>(null);
   const toggleRef = useCallback(
     (instance: HappierSearchDisclosureToggle | null) => {
@@ -37,14 +45,15 @@ export function useHappierSearchDisclosure(
   );
   const close = useCallback(() => {
     clear?.();
-    setOpened(false);
+    setOpened(null);
     // The field that held focus is gone: hand focus back to the control that opened it.
     toggleInstance.current?.focus?.();
   }, [clear]);
   const toggle = useCallback(() => {
     if (open) close();
-    else setOpened(true);
+    else setOpened('search');
   }, [close, open]);
+  const reveal = useCallback(() => setOpened('action'), []);
   const onKeyPress = useCallback(
     (event: Readonly<{ nativeEvent?: Readonly<{ key?: string }> }>) => {
       if (event.nativeEvent?.key === 'Escape') close();
@@ -53,8 +62,9 @@ export function useHappierSearchDisclosure(
   );
   return {
     open,
-    focusOnOpen: opened && value.length === 0,
+    focusOnOpen: opened === 'search' && value.length === 0,
     toggle,
+    reveal,
     close,
     onKeyPress,
     toggleRef,

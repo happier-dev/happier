@@ -102,6 +102,8 @@ type CompactSearchFieldInputOptions = Readonly<{
     /** The input's accessible name when it differs from the placeholder. */
     accessibilityLabel?: string;
     autoFocus?: boolean;
+    /** A menu has its own focused search and does not participate in page Find. */
+    menuSearch?: boolean;
     /** The input itself, for an owner that moves focus (a menu's search focuses on open). */
     inputRef?: React.Ref<React.ElementRef<typeof TextInput>>;
     onKeyPress?: React.ComponentProps<typeof TextInput>['onKeyPress'];
@@ -130,6 +132,9 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
     // The whole drawn field is the press target: a tap on the glass, the padding or the border
     // focuses the input, and under a finger the shared hit area reaches past the 32px well.
     const focusInput = React.useCallback(() => inputRef.current?.focus?.(), []);
+    React.useLayoutEffect(() => {
+        if (Platform.OS === 'web' && props.autoFocus) focusInput();
+    }, [focusInput, props.autoFocus]);
     const destinationFocus = useDestinationFocusSignal();
     const openFind = React.useCallback(() => {
         const input = inputRef.current;
@@ -139,16 +144,15 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
         input.focus();
         return true;
     }, []);
-    useCollectionFindFocus(props.editable === false ? null : openFind, destinationFocus);
+    const pageFindEnabled = !props.menuSearch && props.editable !== false;
+    useCollectionFindFocus(pageFindEnabled ? openFind : null, destinationFocus);
     const ownerRef = props.inputRef;
     const setInput = React.useCallback((node: React.ElementRef<typeof TextInput> | null) => {
         inputRef.current = node;
         if (typeof ownerRef === 'function') ownerRef(node);
         else if (ownerRef) (ownerRef as React.MutableRefObject<React.ElementRef<typeof TextInput> | null>).current = node;
     }, [ownerRef]);
-    return (
-        <View ref={props.anchorRef} collapsable={false} testID={props.testID ? `${props.testID}.layout` : undefined} style={props.style}>
-            <Tooltip label={props.accessibilityLabel ?? props.placeholder} shortcutCommandId={props.editable === false ? undefined : 'find.open'} focusable={false}>
+    const field = (
             <HappierSearchFieldBox
                 testID={props.testID}
                 onFocusInput={focusInput}
@@ -180,7 +184,7 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
                     editable={props.editable}
                     autoCapitalize="none"
                     autoCorrect={false}
-                    autoFocus={props.autoFocus}
+                    autoFocus={Platform.OS === 'web' ? undefined : props.autoFocus}
                     onKeyPress={props.onKeyPress}
                     onFocus={props.onFocus}
                     onBlur={props.onBlur}
@@ -195,7 +199,14 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
                     style={styles.input}
                 />
             </HappierSearchFieldBox>
-            </Tooltip>
+    );
+    return (
+        <View ref={props.anchorRef} collapsable={false} testID={props.testID ? `${props.testID}.layout` : undefined} style={props.style}>
+            {props.menuSearch ? field : (
+                <Tooltip label={props.accessibilityLabel ?? props.placeholder} shortcutCommandId={pageFindEnabled ? 'find.open' : undefined} focusable={false}>
+                    {field}
+                </Tooltip>
+            )}
         </View>
     );
 });

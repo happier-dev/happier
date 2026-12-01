@@ -82,7 +82,7 @@ import {
   type HappierCollectionTransitionPlan,
 } from '../presentation/collection/collectionTable.js';
 import { HappierDisclosure } from '../presentation/collection/Disclosure.js';
-import { useHappierSearchDisclosure } from '../presentation/collection/searchDisclosure.js';
+import { CollectionFoldedSearchContext, useHappierSearchDisclosure } from '../presentation/collection/searchDisclosure.js';
 import { useResizableListDetailGeometry, type HappierCollectionRailSizingProps } from '../presentation/collection/useResizableListDetailGeometry.js';
 import { HappierResizeHandle } from '../presentation/layout/resize/HappierResizeHandle.js';
 import { useCollectionRailLabels, useCollectionRailSizing } from './collectionRailSizing.js';
@@ -3322,6 +3322,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const searchOpen = searchDisclosure.open || search.composing;
   openSearchRef.current = () => { if (!searchOpen) searchDisclosure.toggle(); else search.focus(); };
   const searchShown = renderSearchToggle === undefined || searchOpen;
+  const retainSearchAction = Platform.OS === 'web' && props.search?.conditions !== undefined;
+  const revealSearch = searchDisclosure.reveal;
+  const foldedSearch = useMemo(() => ({ listRef: rootRef, reveal: revealSearch }), [revealSearch]);
   const focusSearch = search.focus;
   const focusSearchOnOpen = searchDisclosure.focusOnOpen;
   useEffect(() => {
@@ -3337,7 +3340,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     title: props.title === undefined || (!sectionTitle && (pageChrome?.showsTitle === true || largeTitle !== null)) ? null : (
       <HappierText variant="heading" tone="neutral" accessibilityRole="header" numberOfLines={1}>{props.title}</HappierText>
     ),
-    search: search.control === null || !searchShown ? null : (
+    search: search.control === null || (!searchShown && !retainSearchAction) ? null : (
       <View style={[headerSearchStyle, props.search?.width === 'fill' ? fillSearchStyle
         // Phone-narrow it grows into the row beside the toolbar's round buttons, from the same readable basis, so a
         // caller's own wrapping row still gives it a line of its own.
@@ -3348,7 +3351,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           // width is that narrowest: counted at its input's content width, a 1440 Tasks row wrapped with room to spare.
           : props.search?.width === 'fixed' ? { width: HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * accessibility.textScale }
           : { flexGrow: 1, flexBasis: HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * accessibility.textScale,
-            width: HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * accessibility.textScale, maxWidth: HEADER_SEARCH_WIDTH * accessibility.textScale }]}>{search.control}</View>
+            width: HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * accessibility.textScale, maxWidth: HEADER_SEARCH_WIDTH * accessibility.textScale },
+          !searchShown && { display: 'none' }]}>
+        {search.control}
+      </View>
     ),
     selection: selectionMode,
     // Under a large title the route's controls stand on the title's line instead.
@@ -3772,7 +3778,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
               testID={props.testID === undefined ? undefined : `${props.testID}:large-title`} />
           )}
           <View style={largeTitle !== null || (props.title === undefined && props.pageRoot !== true) ? headerStackStyle : pageHeaderStackStyle}>
-            {header}{headerTokenLine}
+            <CollectionFoldedSearchContext.Provider value={retainSearchAction && !searchShown ? foldedSearch : null}>
+              {header}
+            </CollectionFoldedSearchContext.Provider>
+            {headerTokenLine}
           </View>
         </CollectionTitleLineLendContext.Provider>
         </CollectionToolbarStatusOutletContext.Provider>

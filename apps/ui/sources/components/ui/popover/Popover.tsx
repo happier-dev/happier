@@ -19,6 +19,7 @@ import {
     useOverlayPresence,
 } from '@/components/ui/overlays/motion/overlayMotion';
 import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
+import { TriggerTooltipOverlayContext } from '@/components/ui/buttons/ActionTooltip';
 import { useNativeBackLayerDescendant } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useLayoutPresentationActive, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -518,6 +519,11 @@ function PopoverPresentation(requested: PopoverProps & Readonly<{ onPresentation
     // (TL-C phone glance, READY161).
     const presented = useLayoutPresentationActive();
     const props = presented || !requested.open ? requested : { ...requested, open: false };
+    const openTriggerOverlay = React.useContext(TriggerTooltipOverlayContext);
+    const showsInteractiveOverlay = props.open && !props.passive;
+    React.useLayoutEffect(() => {
+        if (showsInteractiveOverlay) return openTriggerOverlay?.();
+    }, [showsInteractiveOverlay, openTriggerOverlay]);
     // A submenu or form opened from inside a phone popover or sheet pushes into it (with a Back) instead of
     // opening a second surface over it.
     const pushStack = React.useContext(PhoneSheetPushContext);

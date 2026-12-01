@@ -2,7 +2,7 @@ import { usePropertyCommit } from './propertyCommit.js';
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 import { Avatar } from './Avatar.js';
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import {
   useOptionalPluginUiPresentationHost,
@@ -44,7 +44,7 @@ import { useButtonFace, usePluginIconButtonColors } from './Button.js';
 import { ComposerStatusBadge, type ComposerStatusBadgeProps } from './ComposerStatusBadge.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
 import { TaskStatusGlyph, type TaskStatusCategory } from './TaskStatusGlyph.js';
-import { OverlayFieldTriggerContext } from './overlayFieldTrigger.js';
+import { OverlayFieldTriggerContext, PopoverTriggerShortcutContext } from './overlayFieldTrigger.js';
 import { Surface } from './Surface.js';
 import type { HappierFloatingRole } from '../presentation/layout/Surface.js';
 import { SURFACE_PADDING_BY_SIZE } from './surfacePadding.js';
@@ -258,6 +258,9 @@ function PopoverPresentation({
   const host = useOptionalPluginUiPresentationHost();
   const followScrollRef = useOptionalPluginUiPopoverScrollSource();
   const fieldTrigger = useContext(OverlayFieldTriggerContext);
+  const shortcut = useContext(PopoverTriggerShortcutContext);
+  const triggerShortcut = Platform.OS === 'web' ? shortcut : null;
+  const renderTriggerTooltip = host?.renderPopoverTriggerTooltip;
   const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const anchorRef = useRef<View | null>(null);
   const ownedFocusReturnRef = useRef<View | null>(null);
@@ -301,7 +304,9 @@ function PopoverPresentation({
         <OverlayFieldTriggerContext.Provider value={null}>
           <HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL.Provider value={null}>
             <HappierFloatingSurfaceContext.Provider value>
-              <View style={isMenuPresentation ? sheetRowsInsetStyle : sheetContentInsetStyle}>{renderedChildren}</View>
+              <PopoverTriggerShortcutContext.Provider value={null}>
+                <View style={isMenuPresentation ? sheetRowsInsetStyle : sheetContentInsetStyle}>{renderedChildren}</View>
+              </PopoverTriggerShortcutContext.Provider>
             </HappierFloatingSurfaceContext.Provider>
           </HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL.Provider>
         </OverlayFieldTriggerContext.Provider>
@@ -311,10 +316,12 @@ function PopoverPresentation({
       <OverlayFieldTriggerContext.Provider value={null}>
         {/* Anchored (a wide viewport, or a host without a sheet): the sheet's footer is pinned at the surface's end
             under the scrolling content, as the phone sheet pins it (D11, Plugin platform ruling 11-26). */}
-        <FloatingScrollSurface maxHeight={controls.maxHeight} menu={isMenuPresentation}
-          {...(sheet?.footer == null ? {} : { footer: sheet.footer })}>
-          {renderedChildren}
-        </FloatingScrollSurface>
+        <PopoverTriggerShortcutContext.Provider value={null}>
+          <FloatingScrollSurface maxHeight={controls.maxHeight} menu={isMenuPresentation}
+            {...(sheet?.footer == null ? {} : { footer: sheet.footer })}>
+            {renderedChildren}
+          </FloatingScrollSurface>
+        </PopoverTriggerShortcutContext.Provider>
       </OverlayFieldTriggerContext.Provider>
     );
     return isMenuPresentation
@@ -348,6 +355,12 @@ function PopoverPresentation({
         selected={open}
         expanded={open}
         hasPopup={isMenuPresentation ? 'menu' : hasContent ? 'dialog' : undefined}
+        keyboardShortcuts={triggerShortcut ?? undefined}
+        overlay={triggerShortcut === null || renderTriggerTooltip === undefined ? undefined : (state) =>
+          open || state.pressed || (!state.hovered && !state.focused) ? null : renderTriggerTooltip({
+            anchorRef, label: triggerAccessibilityLabel ?? trigger, shortcut: triggerShortcut,
+            activationKey: `${state.hovered}:${state.focused}`,
+          })}
         accessibilityLabel={triggerAccessibilityLabel}
         accessibilityRole="button"
         tabIndex={triggerTabIndex}

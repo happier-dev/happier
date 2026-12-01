@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
+import { Text, View } from 'react-native';
 import {
   createPluginUiTestkit,
   createSurfaceContextFixture,
@@ -19,6 +20,7 @@ import {
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 
 import { useHappierCollection } from '../presentation/collection/useCollection.js';
+import { HappierCollectionList, type HappierCollectionListHost } from '../presentation/collection/CollectionList.js';
 import type {
   CollectionConditionEdit,
   CollectionConditionModel,
@@ -201,6 +203,7 @@ describe('the one filter menu (polish lab filters:menu)', () => {
   it('opens on F from inside the list with its search, and never from a text field', async () => {
     await mount({ reads: { fields: 0 }, edits: [], applied: [] });
     const list = document.querySelector<HTMLElement>('[data-testid="tasks"]')!;
+    expect(list.querySelector('[aria-label="Filter"]')?.getAttribute('aria-keyshortcuts')).toBe('F');
     const press = (target: Element) => act(async () => {
       target.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, composed: true }));
     });
@@ -218,24 +221,34 @@ describe('the one filter menu (polish lab filters:menu)', () => {
 });
 
 /** A list outside a plugin Collection (a Settings column): the funnel ends its own search field, the tokens follow. */
-function Column(props: Readonly<{ edits: CollectionConditionEdit[] }>) {
+const columnHost: HappierCollectionListHost = {
+  Text: ({ children }) => <Text>{children}</Text>,
+  Scroller: ({ children }) => <View>{children}</View>,
+  SearchField: ({ trailing, placeholder }) => <View><input placeholder={placeholder} />{trailing}</View>,
+  SearchToggle: ({ accessibilityLabel, onPress, open }) =>
+    <button aria-pressed={open} onClick={onPress}>{accessibilityLabel}</button>,
+  surfaceStyle: {},
+};
+
+function Column(props: Readonly<{ edits: CollectionConditionEdit[]; collapsible: boolean }>) {
   const labels = useCollectionConditionEditorLabels();
   const filter = React.useMemo((): CollectionFilter => ({
     model: { availableFields: [STATUS], rows: [{ id: 'status:is', fieldId: 'status', field: STATUS, operator: 'is', values: ['todo'], available: true }] },
     labels, onChange: (edit) => { props.edits.push(edit); },
   }), [labels, props.edits]);
-  return <>
-    <CollectionFilterMenu filter={filter} trigger="funnel" />
-    <CollectionConditionTokens filter={filter} testIDPrefix="column-filter" />
-  </>;
+  const funnel = <CollectionFilterMenu filter={filter} trigger="funnel" />;
+  const conditions = <CollectionConditionTokens filter={filter} testIDPrefix="column-filter" />;
+  return props.collapsible ? <HappierCollectionList host={columnHost} title="Agents"
+    search={{ value: '', onChangeText: () => {}, placeholder: 'Search agents', trailing: funnel, collapsible: true }}
+    conditions={conditions} /> : <>{funnel}{conditions}</>;
 }
 
-async function mountColumn(edits: CollectionConditionEdit[]) {
+async function mountColumn(edits: CollectionConditionEdit[], collapsible = false) {
   let fixture!: PluginUiTestkit;
   await act(async () => { fixture = await createPluginUiTestkit({
     identity: { instanceId: 'filter-column', mountNonce: 'filter-column' },
     authorPlugin: { id: 'happier.example', version: '0.0.0' },
-    surface: defineUiSurface(() => <Column edits={edits} />), surfaceContext: createSurfaceContextFixture(),
+    surface: defineUiSurface(() => <Column edits={edits} collapsible={collapsible} />), surfaceContext: createSurfaceContextFixture(),
     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
   }); });
   mounted.push(fixture);
@@ -243,6 +256,15 @@ async function mountColumn(edits: CollectionConditionEdit[]) {
 }
 
 describe('every funnel, wherever its list stands (delta 29)', () => {
+  it('reveals the collapsed search and opens its one filter menu on the first F', async () => {
+    const fixture = await mountColumn([], true);
+    expect(document.querySelector('button[aria-pressed="false"]')?.textContent).toBe('Search agents');
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true })); });
+    expect(document.querySelector('button[aria-pressed="true"]')?.textContent).toBe('Search agents');
+    await expect(fixture.getByRole('menu')).resolves.toBeDefined();
+    expect(document.querySelectorAll('input[placeholder="Add filter…"]')).toHaveLength(1);
+  });
+
   it('opens on F with nothing focused, not only inside a plugin Collection', async () => {
     await mountColumn([]);
     expect(document.querySelector('[role="menu"]')).toBeNull();

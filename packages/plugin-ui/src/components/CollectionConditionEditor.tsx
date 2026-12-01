@@ -15,6 +15,7 @@ import {
   type HappierCollectionConditionTimeHost,
 } from '../presentation/collection/CollectionConditionEditor.js';
 import type { CollectionConditionField, CollectionConditionRow } from '../presentation/collection/conditionModel.js';
+import { CollectionFoldedSearchContext } from '../presentation/collection/searchDisclosure.js';
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { happierFocusRingStyle } from '../presentation/interaction/focusVisible.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette } from '../environment/context.js';
@@ -24,6 +25,7 @@ import { Button } from './Button.js';
 import { LocalDateTimeField } from './Form.js';
 import { Icon } from './Icon.js';
 import { Menu, Popover, SheetMenu, type MenuGroup, type MenuItem, type MenuRadioGroup } from './Overlay.js';
+import { PopoverTriggerShortcutContext } from './overlayFieldTrigger.js';
 import { usePluginTheme, usePluginTranslation, type PluginTranslate } from './PluginUiProvider.js';
 
 /**
@@ -171,12 +173,17 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
   }, [filter, setOpen, views]);
   // The funnel (or the round button standing in for it) answers F; the token line's + is the same menu, not a second F.
   const anchor = useRef<View | null>(null);
-  useFilterKey(props.trigger !== 'add', () => anchor.current, () => setOpen(true));
+  const foldedSearch = useContext(CollectionFoldedSearchContext);
+  useFilterKey(props.trigger !== 'add', () => foldedSearch?.listRef.current ?? anchor.current, () => {
+    foldedSearch?.reveal?.();
+    setOpen(true);
+  });
   const named = props.activeCount ? `${labels.title}: ${props.activeCount}` : labels.title;
   const done = filter.doneLabel === undefined ? undefined
     : <Button title={filter.doneLabel} variant="primary" onPress={() => setOpen(false)} testID={`${filter.testID ?? 'collection-filter'}-done`} />;
   return (
     <View ref={anchor} collapsable={false}>
+    <PopoverTriggerShortcutContext.Provider value={props.trigger === 'add' ? null : FILTER_MENU_KEY}>
     <SheetMenu
       open={open}
       onOpenChange={setOpen}
@@ -196,6 +203,7 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
       onSelect={onSelect}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
     />
+    </PopoverTriggerShortcutContext.Provider>
     </View>
   );
 }
@@ -206,6 +214,7 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
  * ancestor; the most recently mounted among equals), never to one hidden in a retained pane, and never from a text field.
  */
 type FunnelEntry = { node: () => unknown; open: () => void };
+const FILTER_MENU_KEY = 'F';
 const funnels = new Set<FunnelEntry>();
 let funnelListener: ((event: KeyboardEvent) => void) | null = null;
 
@@ -228,7 +237,7 @@ function isPresented(node: HTMLElement): boolean {
 }
 
 function onFilterKey(event: KeyboardEvent): void {
-  if (event.key.toLowerCase() !== 'f' || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.defaultPrevented) return;
+  if (event.key.toUpperCase() !== FILTER_MENU_KEY || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.defaultPrevented) return;
   const target = event.composedPath()[0];
   if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
   const from = target instanceof Node ? target : document.body;

@@ -13,6 +13,7 @@ import {
 import { View } from 'react-native';
 
 import { useHappierUiAccessibility } from '../environment/context.js';
+import { CollectionFoldedSearchContext } from '../presentation/collection/searchDisclosure.js';
 import { HAPPIER_SEGMENTED_METRICS } from '../presentation/form/SegmentedChoice.js';
 import { useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
@@ -545,6 +546,7 @@ function RefreshControl({ refresh, label }: Readonly<{
 }
 
 function useCompactToolbar(props: CollectionToolbarProps, active: boolean, lending: boolean, statusInFooter: boolean): (search: ReactNode) => ReactElement {
+  const searchFolded = useContext(CollectionFoldedSearchContext) !== null;
   const { slots, freshness, refine } = props;
   const chrome = useHappierPageChromeInternal();
   const fit = useContext(CollectionToolbarOverflowContext);
@@ -612,13 +614,14 @@ function useCompactToolbar(props: CollectionToolbarProps, active: boolean, lendi
     // away, under Refresh in ⋯, instead of being cut to a letter beside the switch. Only a list that is not current speaks.
     const said =
       statusInFooter || freshness == null || freshness.tone === 'muted' || freshness.pulsing === true ? null : freshness;
-    const head = slots?.title != null || search !== null;
+    const hasVisibleSearch = search !== null && !searchFolded;
+    const head = slots?.title != null || hasVisibleSearch;
     // The page's name and the search share the search line while the field keeps a readable width beside it; a list
     // narrowed beside a detail pane would leave it a few letters ("Searc"), so the name takes the line above instead.
     // Judged from the name's own width and the round buttons', never the field's, so it settles and never flips.
     const headItems = [widths.title, widths.buttons, slots?.selection == null ? undefined : widths.selection]
       .filter((width): width is number => width !== undefined);
-    const titleAlone = props.sectionSwitch == null && slots?.title != null && search !== null && stackWidth !== null && widths.title !== undefined
+    const titleAlone = props.sectionSwitch == null && slots?.title != null && hasVisibleSearch && stackWidth !== null && widths.title !== undefined
       && stackWidth - headItems.reduce((sum, width) => sum + width, 0) - spacing.small * headItems.length
         < HAPPIER_PAGE_METRICS.toolbarSearchMinWidthPx * textScale;
     const title = measured('title', slots?.title, compactTitleStyle);
@@ -643,12 +646,12 @@ function useCompactToolbar(props: CollectionToolbarProps, active: boolean, lendi
           setStackWidth((previous) => previous === width ? previous : width);
         }}>
         {titleAlone ? <View key="title" style={compactTitleLineStyle}>{title}</View> : null}
-        {head ? (
-          <View key="lead" style={[compactHeadRowStyle, { gap: spacing.small }]}>
+        {head || search !== null ? (
+          <View key="lead" style={[compactHeadRowStyle, { gap: spacing.small }, !head && { display: 'none' }]}>
             {titleAlone ? null : title}
             {search}
-            {buttons === null ? null : measured('buttons', buttons, { ...compactButtonsStyle, gap: spacing.small })}
-            {trailingSelection}
+            {!head || buttons === null ? null : measured('buttons', buttons, { ...compactButtonsStyle, gap: spacing.small })}
+            {head ? trailingSelection : null}
           </View>
         ) : null}
         {/* A lens wider than its share of the line (a segmented lens and its saved views at 308) gives the switch

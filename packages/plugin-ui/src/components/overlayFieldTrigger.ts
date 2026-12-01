@@ -13,3 +13,6 @@ export type OverlayFieldTrigger = Readonly<{
 }>;
 
 export const OverlayFieldTriggerContext = createContext<OverlayFieldTrigger | null>(null);
+
+/** A shortcut owned by the trigger, scoped away from the popover's contents. */
+export const PopoverTriggerShortcutContext = createContext<string | null>(null);

@@ -3,6 +3,9 @@ import { View } from 'react-native';
 
 import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 
+/** An interactive overlay takes precedence over help attached to its trigger. */
+export const TriggerTooltipOverlayContext = React.createContext<(() => () => void) | null>(null);
+
 export function useActionTooltip(expanded?: boolean, hidden?: boolean) {
     // A press answers the pointer until it leaves. An open surface takes precedence over a hint.
     const [pressedSinceHover, setPressedSinceHover] = React.useState(false);

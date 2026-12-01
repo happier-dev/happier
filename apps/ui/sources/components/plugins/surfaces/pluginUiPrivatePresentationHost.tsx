@@ -102,6 +102,8 @@ import { CORE_CAPSULE_HOST } from '@/components/ui/status/capsuleHost';
 import { reanimatedDisclosureMotion } from '@/components/ui/lists/ExpandableItem';
 import { reanimatedCollectionMotion } from '@/components/ui/motion/reanimatedCollectionMotion';
 import { Popover } from '@/components/ui/popover/Popover';
+import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
+import { withShortcut } from '@/keyboard/withShortcut';
 import { renderThemeMaterialSurface } from '@/components/ui/glass/GlassSurface';
 import { CoreSelectionBarOverflowMenu, CoreSelectionBarActionHint } from '@/components/ui/selection/selectionBarPresentation';
 import { renderSelectionBarMaterialSurface } from '@/components/ui/selection/selectionBarMaterialSurface';
@@ -515,6 +517,15 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     } satisfies HostTaskShareSheet,
     collectionAddMenu: CORE_COLLECTION_ADD_MENU_HOST,
     collectionColumns: { useShownFieldKeys: useCollectionShownFieldKeys },
+    renderPopoverTriggerTooltip(input: Parameters<NonNullable<PluginUiPresentationHost['renderPopoverTriggerTooltip']>>[0]) {
+        return (
+            <DeferredAnchoredTooltip
+                anchorRef={input.anchorRef as React.RefObject<View | null>}
+                label={withShortcut(input.label, input.shortcut)}
+                activationKey={input.activationKey}
+            />
+        );
+    },
     renderExecutableParticipantPicker(input: ExecutableParticipantPickerProps) {
         return <ExecutableParticipantPickerPresentation {...input} />;
     },

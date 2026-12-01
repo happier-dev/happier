@@ -903,6 +903,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
             paddingBottom: rowVariant === 'slim' ? 4 : 8,
         }}>
             <CompactSearchField
+                menuSearch
                 inputRef={inputRef}
                 value={searchQuery}
                 onChangeText={handleSearchChange}

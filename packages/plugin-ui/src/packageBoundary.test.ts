@@ -444,7 +444,7 @@ describe('author package boundary', () => {
           { from: './media/gestureMapping.js', names: ['fillViewTransform'], typeOnly: false },
           { from: './layout/PageCountLine.js', names: ['formatHappierPageCount', 'HappierPageCountLine', 'HappierPageCountLineTextRender', 'HappierPageCountPart', 'HappierPageCountTone'], typeOnly: false },
           { from: './collection/CollectionList.js', names: ['HappierListRowFollowedContext', 'HappierListRowPrecedesSelectedContext', 'HappierListRowRule', 'resolveHappierCollectionRowTextStartPx', 'resolveHappierListRowRuleShown'], typeOnly: false },
-          { from: './collection/searchDisclosure.js', names: ['useHappierSearchDisclosure', 'HappierSearchDisclosure'], typeOnly: false },
+          { from: './collection/searchDisclosure.js', names: ['CollectionFoldedSearchContext', 'useHappierSearchDisclosure', 'HappierSearchDisclosure'], typeOnly: false },
           { from: './state/InfoState.js', names: ['HappierSurfaceStateFit'], typeOnly: false },
           { from: './navigation/tabSelection.js', names: ['useHappierTabSelection'], typeOnly: false },
           { from: './layout/Surface.js', names: ['HappierMaterialPlaneTransfer', 'useContainingHappierMaterialPlane'], typeOnly: false },

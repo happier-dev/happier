@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Animated, Easing, Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, resolveHappierCollectionTitleAccessoryFits, resolveHappierColumnBandSlotStyle } from '@happier-dev/plugin-ui/presentation';
+import { CollectionFoldedSearchContext, HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, resolveHappierCollectionTitleAccessoryFits, resolveHappierColumnBandSlotStyle } from '@happier-dev/plugin-ui/presentation';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -113,6 +113,11 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
     const [searchFocused, setSearchFocused] = React.useState(false);
     // The filters open from the field they end, so opening them shows it.
     const searchIsOpen = searchOpened || trimmedQuery.length > 0 || props.filterButton?.open === true;
+    const fallbackAnchor = React.useRef<View>(null);
+    const anchorRef = props.anchorRef ?? fallbackAnchor;
+    // The filter's existing controlled open state reveals this search in the same render.
+    const foldedSearch = React.useMemo(() => ({ listRef: anchorRef }), [anchorRef]);
+    const retainSearchAction = Platform.OS === 'web' && props.filterButton != null;
     const fieldOpacity = React.useRef(new Animated.Value(searchIsOpen ? 1 : 0)).current;
     const toggleRef = React.useRef<Focusable | null>(null);
     // The header's icon buttons keep the lab's compact squares under every pointer; a finger reaches
@@ -249,7 +254,7 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
         </>
     );
     return (
-        <View ref={props.anchorRef} collapsable={false} style={styles.searchChrome} testID="session-list-search-chrome">
+        <View ref={anchorRef} collapsable={false} style={styles.searchChrome} testID="session-list-search-chrome">
             <CollectionSpaceSwipeZone
                 testID="session-list-space-swipe-zone"
                 track={spaceSwipeTrack}
@@ -290,8 +295,9 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
                     {props.filterChips.map((filter) => <SelectionListFilterChip key={filter.id} filter={filter} />)}
                 </View>
             ) : null}
-            {searchIsOpen ? (
-                <Animated.View style={{ opacity: fieldOpacity }}>
+            {searchIsOpen || retainSearchAction ? (
+                <CollectionFoldedSearchContext.Provider value={searchIsOpen ? null : foldedSearch}>
+                <Animated.View style={{ opacity: fieldOpacity, display: searchIsOpen ? 'flex' : 'none' }}>
                     <CompactSearchField
                         testID="session-list-search-input"
                         accessibilityLabel={t(sessionListSubjectCopyKey('sessionsList.searchSessions', props.subject))}
@@ -333,6 +339,7 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
                         )}
                     />
                 </Animated.View>
+                </CollectionFoldedSearchContext.Provider>
             ) : null}
             {spaceChrome || props.presentation === 'runs' ? props.filterTokens : null}
             {searchScopeLabel && trimmedQuery.length > 0 ? (

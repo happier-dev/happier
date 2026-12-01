@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { DeferredAnchoredTooltip } from './DeferredAnchoredTooltip';
-import { useActionTooltip } from '@/components/ui/buttons/ActionTooltip';
+import { TriggerTooltipOverlayContext, useActionTooltip } from '@/components/ui/buttons/ActionTooltip';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { withShortcut } from '@/keyboard/withShortcut';
@@ -35,8 +35,14 @@ export function Tooltip(props: Readonly<{
     const [hovered, setHovered] = React.useState(false);
     const [focused, setFocused] = React.useState(false);
     const [held, setHeld] = React.useState(false);
+    const [openOverlays, setOpenOverlays] = React.useState(0);
+    const openOverlay = React.useCallback(() => {
+        setOpenOverlays(count => count + 1);
+        return () => setOpenOverlays(count => count - 1);
+    }, []);
+    const hidden = props.hidden || openOverlays > 0;
     // A press on the wrapped control answers the pointer until it leaves, as on an IconButton.
-    const { isVisible, onPressIn: suppress, onHoverOut: resetSuppression } = useActionTooltip(undefined, props.hidden);
+    const { isVisible, onPressIn: suppress, onHoverOut: resetSuppression } = useActionTooltip(undefined, hidden);
     const touchReadout = Platform.OS !== 'web' && props.label !== '';
     // Below by default; a bar floating at the bottom of its page asks for its help above (flipped where no room).
     const side = React.use(HelpTextSideContext);
@@ -65,15 +71,15 @@ export function Tooltip(props: Readonly<{
             onPressOut={touchReadout ? () => setHeld(false) : undefined}
             style={props.style}
         >
-            {props.children}
-            {Platform.OS === 'web' && props.shortcutCommandId && !props.hidden ? (
+            <TriggerTooltipOverlayContext.Provider value={openOverlay}>{props.children}</TriggerTooltipOverlayContext.Provider>
+            {Platform.OS === 'web' && props.shortcutCommandId && !hidden ? (
                 <HeldKeyboardCommandHint commandId={props.shortcutCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} />
             ) : null}
             {Platform.OS === 'web' && props.label !== '' && isVisible({ hovered, focused }) ? (
                 <DeferredAnchoredTooltip activationKey={`${hovered}:${focused}`} anchorRef={anchorRef} label={label}
                     placement={side === 'above' ? 'top' : 'bottom'} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
             ) : null}
-            {touchReadout && held && !props.hidden ? (
+            {touchReadout && held && !hidden ? (
                 <DeferredAnchoredTooltip activationKey="held" anchorRef={anchorRef} label={label} placement="top" testID={props.testID ? `${props.testID}-tooltip` : undefined} />
             ) : null}
         </Host>

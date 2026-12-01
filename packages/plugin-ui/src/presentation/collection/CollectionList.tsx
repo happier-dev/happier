@@ -1,5 +1,5 @@
 import { createContext, memo, useCallback, useContext, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { useHappierSearchDisclosure } from './searchDisclosure.js';
+import { CollectionFoldedSearchContext, useHappierSearchDisclosure } from './searchDisclosure.js';
 import { Platform, View, type ViewStyle } from 'react-native';
 
 import { happierPageRowDividerWidth, useHappierPageSection } from '../layout/PageSection.js';
@@ -769,13 +769,30 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   // The one search-behind-a-magnifier rule, shared with every main screen's head.
   const searchDisclosure = useHappierSearchDisclosure(search?.value ?? '', searchCollapses ? clearSearch : undefined);
   const searchOpen = !searchCollapses || searchDisclosure.open;
+  const listRef = useRef<View>(null);
+  const revealSearch = searchDisclosure.reveal;
+  const foldedSearch = useMemo(() => ({ listRef, reveal: revealSearch }), [revealSearch]);
+  // Keep the search action registered while the web search is folded. It reveals the anchor before opening.
+  const retainSearchAction = Platform.OS === 'web' && searchCollapses && search?.trailing != null;
   // Something stands above the tools (a header, the open field, a band), so they keep its gap rather than leading.
   const toolsLed = showHeader || (search !== null && searchOpen) || props.strip != null || props.stripLines != null;
   const SearchToggle = host.SearchToggle;
   const surfaceStyle = host.useSurfaceStyle ? host.useSurfaceStyle() : host.surfaceStyle;
+  const searchField = search === null || (!searchOpen && !retainSearchAction) ? null : (
+    <SearchField
+      value={search.value}
+      onChangeText={search.onChangeText}
+      placeholder={search.placeholder}
+      style={showHeader ? tools.search : tools.untitledSearch}
+      {...(search.trailing == null ? {} : { trailing: search.trailing })}
+      {...(search.anchorRef === undefined ? {} : { anchorRef: search.anchorRef })}
+      {...(search.testID === undefined ? {} : { testID: search.testID })}
+      {...(searchCollapses && searchDisclosure.focusOnOpen ? { autoFocus: true } : {})}
+    />
+  );
   return (
     <HappierCollectionListRowContext.Provider value>
-    <View testID={props.testID} style={[railStyle, surfaceStyle]}>
+    <View ref={listRef} testID={props.testID} style={[railStyle, surfaceStyle]}>
       {showHeader ? (
         <View style={props.subtitle ? [headerStyle, headerWithSubtitleStyle] : bandOnGrid ? [headerStyle, headerWithBandStyle] : headerStyle}>
           <View style={hasAccessory ? [headingStyle, headingWithAccessoryStyle] : headingStyle}
@@ -824,18 +841,11 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
       {band && bandOnGrid && props.strip != null && props.stripLines != null ? (
         <View style={bandLinesStyle}>{props.stripLines}</View>
       ) : null}
-      {props.search && searchOpen ? (
-        <SearchField
-          value={props.search.value}
-          onChangeText={props.search.onChangeText}
-          placeholder={props.search.placeholder}
-          style={showHeader ? tools.search : tools.untitledSearch}
-          {...(props.search.trailing == null ? {} : { trailing: props.search.trailing })}
-          {...(props.search.anchorRef === undefined ? {} : { anchorRef: props.search.anchorRef })}
-          {...(props.search.testID === undefined ? {} : { testID: props.search.testID })}
-          {...(searchCollapses && searchDisclosure.focusOnOpen ? { autoFocus: true } : {})}
-        />
-      ) : null}
+      {retainSearchAction ? (
+        <CollectionFoldedSearchContext.Provider value={searchOpen ? null : foldedSearch}>
+          <View style={{ display: searchOpen ? 'contents' : 'none' }}>{searchField}</View>
+        </CollectionFoldedSearchContext.Provider>
+      ) : searchField}
       {/* What is on, said once under the toolbar it narrows, on the field's edges (DESIGN.md "One filter pattern"). */}
       {props.conditions != null ? <View style={toolsLed ? tools.filters : tools.untitledFilters}>{props.conditions}</View> : null}
       {showFilters ? <View style={toolsLed || props.conditions != null ? tools.filters : tools.untitledFilters}>{props.filters!.content}</View> : null}

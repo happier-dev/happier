@@ -34,7 +34,11 @@ export {
   resolveHappierListRowRuleShown,
 } from './collection/CollectionList.js';
 // Host-only: the one search-behind-a-magnifier rule a core main screen's head shares with a plugin collection page.
-export { useHappierSearchDisclosure, type HappierSearchDisclosure } from './collection/searchDisclosure.js';
+export {
+  CollectionFoldedSearchContext,
+  useHappierSearchDisclosure,
+  type HappierSearchDisclosure,
+} from './collection/searchDisclosure.js';
 // Host-only: how a shrink-wrapping container (a popover, a capture window) places a sized state.
 export { HappierSurfaceStateFit } from './state/InfoState.js';
 // Host-only: custom controls such as the Bots rail share the discrete press feedback of plugin buttons.
