@@ -198,12 +198,16 @@ describe('generated-key provisioning on a Plain Home', () => {
     ).rejects.toMatchObject({ code: 'restore_required' });
   });
 
-  it('keeps E2EE provisioning on active custody', async () => {
-    const { credentials } = await provisionAccount('e2ee');
-
-    expect(credentials).toEqual({
-      token: 'e2ee-account-token',
-      secret: expect.any(String),
-    });
+  it('registers the E2EE content binding without building a disposable Encryption runtime', async () => {
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const create = vi.spyOn(Encryption, 'create');
+    try {
+      const { credentials, registered } = await provisionAccount('e2ee');
+      expect(credentials).toEqual({ token: 'e2ee-account-token', secret: expect.any(String) });
+      expect(registered.contentPublicKey).toEqual(expect.any(String));
+      expect(create.mock.calls.length).toBe(0);
+    } finally {
+      create.mockRestore();
+    }
   });
 });

@@ -9,7 +9,6 @@ import { describeHomeAuthenticationAction, describeOAuthProvider } from '@/compo
 import type { ExternalAuthStartInput, TeamOAuthRequestContext, TeamOAuthStart } from '@/auth/providers/types';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { type AccountHomeAuthenticationContinuation, type AuthCredentials, type PendingExternalAuth, TokenStorage } from '@/auth/storage/tokenStorage';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { encodeBase64 } from '@/encryption/base64';
@@ -296,7 +295,6 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
             const committedCredentials: AuthCredentials = mode === 'plain'
                 ? { token: credentials.token, secret: generatedSecret, custody: 'historical' }
                 : { token: credentials.token, secret: generatedSecret };
-            if (mode === 'e2ee') await createEncryptionFromAuthCredentials(committedCredentials);
             if (options.signal?.aborted) return;
             await presentFirstKeyCredentialLifecycle({
                 // A generated key is how this device signs in from now on.

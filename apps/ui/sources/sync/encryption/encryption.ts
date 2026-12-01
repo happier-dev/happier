@@ -185,15 +185,26 @@ function getDataKeyFingerprint(dataKey: Uint8Array | null): string {
     return dataKey ? encodeBase64(dataKey, 'base64') : NO_KEY_FINGERPRINT;
 }
 
+async function deriveContentKeyPair(masterSecret: Uint8Array): Promise<LibsodiumKeyPair> {
+    const seed = await deriveKey(masterSecret, 'Happy EnCoder', ['content']);
+    try {
+        return sodium.crypto_box_seed_keypair(seed);
+    } finally {
+        seed.fill(0);
+    }
+}
+
+/** The legacy recovery secret's content binding, without an Encryption runtime. */
+export async function deriveContentPublicKey(masterSecret: Uint8Array): Promise<Uint8Array> {
+    const pair = await deriveContentKeyPair(masterSecret);
+    pair.privateKey.fill(0);
+    return pair.publicKey;
+}
+
 export class Encryption {
 
     static async create(masterSecret: Uint8Array) {
-
-        // Derive content data key to open session and machine records
-        const contentDataKey = await deriveKey(masterSecret, 'Happy EnCoder', ['content']);
-
-        // Derive content data key keypair
-        const contentKeyPair = sodium.crypto_box_seed_keypair(contentDataKey);
+        const contentKeyPair = await deriveContentKeyPair(masterSecret);
 
         // Derive anonymous ID
         const anonID = encodeHex((await deriveKey(masterSecret, 'Happy Coder', ['analytics', 'id']))).slice(0, 16).toLowerCase();

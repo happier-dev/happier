@@ -2,7 +2,7 @@ import { authChallenge, authChallengeV2 } from './challenge';
 import { createAuthenticationFailure, createHomeIdentityMismatchFailure } from './authenticationFailure';
 import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
 import { encodeBase64 } from '@/encryption/base64';
-import { Encryption } from '@/sync/encryption/encryption';
+import { deriveContentPublicKey } from '@/sync/encryption/encryption';
 import sodium from '@/encryption/libsodium.lib';
 import {
     probeServerFeaturesAtUrl,
@@ -233,8 +233,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<AuthCreden
         ? readServerEnabledBit(readyServerFeaturesSnapshot.features, 'sharing.contentKeys') === true
         : false;
     if (supportsContentKeys || supportsKeyChallengeV2 || params.expectedAccountId || params.requireExistingAccount) {
-        const encryption = await Encryption.create(params.secret);
-        const contentPublicKey = encryption.contentDataKey;
+        const contentPublicKey = await deriveContentPublicKey(params.secret);
 
         const signingKeyPair = sodium.crypto_sign_seed_keypair(params.secret);
         const contentPublicKeySig = signAccountContentKeyBindingV1({
