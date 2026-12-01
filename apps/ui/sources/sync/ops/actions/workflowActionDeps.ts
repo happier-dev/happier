@@ -197,6 +197,7 @@ export type UiWorkflowAction = WorkflowActionExecute
 
 type UiWorkflowActionInput = Readonly<{
     account: LazyActionAccountContext;
+    readAdmittedSettings?: () => Awaited<ReturnType<LazyActionAccountContext['readSettings']>>;
     transport?: AccountActionTransport;
     listContributedActionDefinitions?: ActionExecutorDeps['listContributedActionDefinitions'];
 }>;
@@ -628,8 +629,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const isWorkflowFeatureEnabled = async () => {
         const [snapshot, settings] = await Promise.all([
             getServerFeaturesSnapshot({ serverId: account.serverId }),
-            account.readSettings(),
+            params.readAdmittedSettings ? params.readAdmittedSettings() : account.readSettings(),
         ]);
+        account.assertCurrent();
         const decision = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'workflows', settings, snapshot });
         if (decision?.state === 'unknown' && isServerFeaturesProbeRetryable(snapshot)) {
             throw Object.assign(new Error('storage_unavailable'), { code: 'storage_unavailable' });

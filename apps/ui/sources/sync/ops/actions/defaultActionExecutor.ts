@@ -1569,6 +1569,7 @@ type VoiceActionExecutorBinding = Readonly<{
   const capturedFamilyPorts = accountContext ? createCapturedScopeFamilyPorts(accountContext, opts?.discussionAttachmentSources, onPublicLinkIssued, opts) : null;
   const machineAccessAction = opts?.machineAccessAction ?? capturedFamilyPorts?.machineAccessAction;
   const ownedWorkflowAction = !opts?.workflowAction && accountContext ? createUiWorkflowAction({ account: accountContext,
+    readAdmittedSettings: readAccountSettingsSnapshot,
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
   }) : undefined;
   const workflowAction = opts?.workflowAction ?? ownedWorkflowAction;

@@ -331,6 +331,18 @@ describe('withDefaultActionExecuteContext', () => {
         expect(harness.requestsFor('/v2/account/settings').filter(request => request.serverId === serverId)).toHaveLength(1);
     });
 
+    it('uses the admitted Home settings for the Workflow definition list policy', async () => {
+        const serverId = await addHome();
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        const result = await executorModule.createDefaultActionExecutor().execute('workflow.definition.list', {},
+            { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: ACCOUNT_ID });
+        expect(result).toMatchObject({ ok: true });
+        expect(harness.requestsFor('/v2/account/settings').filter(request => request.serverId === serverId)).toHaveLength(1);
+    });
+
     it('does not construct widget domain ports for a scoped settings Action', async () => {
         const serverId = await addHome();
         const widgets = await import('./widgetDefinitionActionDeps');
