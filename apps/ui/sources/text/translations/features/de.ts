@@ -250,6 +250,7 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const de: Shared_deploymentTelemetryTranslations.Copy = {
+  exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'Telemetrie',
   empty: {
     title: ({ name }) => `Sieh, was ${name} tut`,
@@ -2263,6 +2264,10 @@ return { mcpHomeTranslations };
 
 const Domain_agentsHomeTranslations = (() => {
 const de: Shared_agentsHomeTranslations.AgentsHomeTranslation = {
+  purposeOnMachine: Shared_agentsHomeTranslations.agentsHomeTranslations.en.purposeOnMachine,
+  readyTitle: Shared_agentsHomeTranslations.agentsHomeTranslations.en.readyTitle,
+  addMoreTitle: Shared_agentsHomeTranslations.agentsHomeTranslations.en.addMoreTitle,
+  addMoreOnMachine: Shared_agentsHomeTranslations.agentsHomeTranslations.en.addMoreOnMachine,
   purpose:
     'Die Coding-Agents, mit denen du Sitzungen startest, wo sie installiert sind und wie sie sich anmelden.',
   needsTitle: 'Braucht dich',
@@ -7629,6 +7634,14 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const de: typeof en = {
+    erasureReviewUnavailableTitle: en.erasureReviewUnavailableTitle,
+    erasureReviewUnavailable: en.erasureReviewUnavailable,
+    erasureDeploymentTarget: en.erasureDeploymentTarget,
+    erasureDeploymentBlockerUnavailable: en.erasureDeploymentBlockerUnavailable,
+    selfErasureDeploymentBlocker: en.selfErasureDeploymentBlocker,
+    erasureDetachTarget: en.erasureDetachTarget,
+    erasureViewDeployment: en.erasureViewDeployment,
+    erasureDeploymentBlocker: en.erasureDeploymentBlocker,
     title: 'Home-Verwaltung',
     pages: {
         features: 'Was dieses Home anbietet. Eine Änderung gilt überall beim nächsten Aktualisieren.',
@@ -8079,6 +8092,23 @@ const de: typeof en = {
         },
     },
     reach: {
+        relayManage: en.reach.relayManage,
+        relayHostingMachine: en.reach.relayHostingMachine,
+        relayHostingMachineHelp: en.reach.relayHostingMachineHelp,
+        relayChannel: en.reach.relayChannel,
+        relayMode: en.reach.relayMode,
+        relayModeUser: en.reach.relayModeUser,
+        relayModeSystem: en.reach.relayModeSystem,
+        relayUnavailable: en.reach.relayUnavailable,
+        relayDisabled: en.reach.relayDisabled,
+        relayConfiguration: en.reach.relayConfiguration,
+        relayCredentialRefs: en.reach.relayCredentialRefs,
+        relayInvalidSelection: en.reach.relayInvalidSelection,
+        relayChooseProvider: en.reach.relayChooseProvider,
+        relayAuthorize: en.reach.relayAuthorize,
+        relayStatus: en.reach.relayStatus,
+        relayConfigure: en.reach.relayConfigure,
+        relayDisable: en.reach.relayDisable,
         publicLinks: "Öffentliche Links",
         allowPublicSubpath: "Öffentliche Links auf diesem Hostnamen erlauben",
         allowPublicSubpathDescription: "Verwende die HTTPS-Adresse dieses Home für öffentliche Sitzungs- und Artifact-Links, wenn keine separate Freigabedomain verfügbar ist. HTML bleibt in einer eingeschränkten Sandbox. Lokale Dienste benötigen weiterhin eine separate Domain.",
@@ -9244,6 +9274,11 @@ const de: typeof en = {
         openApproval: 'Anfrage öffnen',
     },
     healthNotice: {
+        agentActionsLoading: en.healthNotice.agentActionsLoading,
+        agentActionsNeedMachine: en.healthNotice.agentActionsNeedMachine,
+        agentActionsNeedAgent: en.healthNotice.agentActionsNeedAgent,
+        agentActionsNotConfigured: en.healthNotice.agentActionsNotConfigured,
+        agentActionsUnavailable: en.healthNotice.agentActionsUnavailable,
         where: 'Wo es fehlschlägt',
         service: 'Dienst',
         machine: 'Rechner',
@@ -9927,6 +9962,9 @@ const machineDetailPageTranslations = { de: translated({
                 },
             },
             network: {
+                tailnetWarningTitle: english.machineDetailPage.network.tailnetWarningTitle,
+                tailnetJoinWarning: english.machineDetailPage.network.tailnetJoinWarning,
+                tailnetLeaveWarning: english.machineDetailPage.network.tailnetLeaveWarning,
                 description: ({ machine }) => `Wie du und deine Tools ${machine} erreichen und wie andere seine Dienste erreichen.`,
                 loading: ({ machine }) => `Netzwerk von ${machine} wird gelesen…`,
                 unavailableTitle: ({ machine }) => `Netzwerk von ${machine} nicht lesbar`,
@@ -11891,8 +11929,9 @@ const machineDetailPageTranslations = { de: translated({
             })[operation][outcome],
         },
         machineScheduled: {
+            sectionTitle: "Cron und Timer auf diesem Rechner",
             title: "Geplant",
-            description: ({ machine }: { machine: string }) => `Was auf ${machine} zeitgesteuert läuft: Crontabs und Timer, beim Öffnen gelesen.`,
+            description: "Was das System selbst ausführt, wird beim Öffnen dieses Tabs gelesen. Cron-Änderungen erscheinen sofort. Timer werden beim Aktualisieren neu gelesen. Befehle werden nie angezeigt.",
             none: "Keine",
             more: "Mehr anzeigen",
             nextRun: ({ time }: { time: string }) => `Nächste ${time}`,
@@ -13679,6 +13718,7 @@ const de: ReviewWalkthroughTranslations = {
         pendingFacet: 'Offen',
     },
     detail: {
+        glancePartialNoFindings: en.detail.glancePartialNoFindings,
         tabFindings: 'Befunde',
         tabChanges: 'Änderungen',
         tabRuns: 'Läufe',
@@ -15989,6 +16029,10 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const de: typeof en = {
+    questions: en.questions,
+    botControls: en.botControls,
+    showOlderSessions: en.showOlderSessions,
+    hideOlderSessions: en.hideOlderSessions,
     scheduled: {
         title: "Geplant",
         writesHere: "Schreibt hier",
@@ -16056,6 +16100,8 @@ const de: typeof en = {
         expandMap: 'Karte neben der Sitzung öffnen',
     },
     comingUp: {
+        automations: en.comingUp.automations,
+        enabledCount: en.comingUp.enabledCount,
         failedCount: ({ count }) => `${count} fehlgeschlagen`,
         title: 'Als Nächstes',
         openAll: 'Alle Automatisierungen',
@@ -20855,6 +20901,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         events: 'Ereignisse',
     },
     events: {
+        loadMore: en.events.loadMore,
         whenASessionStarts: "Wenn eine Sitzung beginnt",
         eventProject: "Projekt",
         whenMachineOnline: ({ machine }: { machine: string }) => `wenn ${machine} online geht`,

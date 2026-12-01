@@ -1,8 +1,6 @@
 import { BUILTIN_WORKFLOW_TITLES_V1 } from '@happier-dev/protocol/workflows/workflowRunDisplayMetadataV1';
 
-export type WorkflowBuiltinTranslations = Omit<typeof en, 'repositoryReview'> & {
-    repositoryReview?: typeof en.repositoryReview;
-};
+export type WorkflowBuiltinTranslations = typeof en;
 
 
 

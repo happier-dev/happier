@@ -62,7 +62,7 @@ export const effectiveTranslationsEnglish = { "en": {
 export const englishTranslations = { sameAsHome: "Same as Home", ...atmosphereTranslations.en, iosReduceTransparencyPath: "Settings › Accessibility › Display & Text Size › Reduce Transparency", title: 'Glass', material: 'Material', solid: 'Solid', auto: 'Auto', everywhere: 'Everywhere', custom: 'Custom', blur: 'Blur', tint: 'Tint', off: 'Off', opacity: 'Opacity', customize: 'Customize', sidebar: 'Sidebar', content: 'Content', appearance: 'Appearance', moreSettings: 'More appearance settings…', customizeLink: 'Customize…', toolbarTitle: 'Appearance button', toolbarDescription: 'Shows Appearance in the toolbar. Modifier-click switches light and dark.', reduceTransparency: 'Solid because Reduce Transparency is on', osSettings: 'Open accessibility settings', themeCommand: 'Toggle light and dark', autoDescription: "Adapts to this device: layered glass across supporting desktop windows, and floating glass on phones.", osSettingsUnavailable: "Accessibility settings could not be opened. Open them in your device settings.", ...effectiveTranslationsEnglish.en };
 
 
-export const glassAppearanceTranslationsEnglish = { en: englishTranslations } satisfies Pick<Record<string, Record<keyof typeof englishTranslations, string | ((params: { modifier: string }) => string)>>, "en">;
+export const glassAppearanceTranslationsEnglish = { en: englishTranslations };
 
 /** Appearance › Glass and backdrop: the strength of the frost behind New session. */
 export const newSessionBackdropStrengthTranslations = {

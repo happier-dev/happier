@@ -1,4 +1,4 @@
-import type { ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
+import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
@@ -470,6 +470,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             help: "Erstellt denselben Devcontainer mit diesen Auswirkungen neu. Vor der Ausführung wirst du gefragt.",
         },
         dependencies: {
+            activeSessions: managedMachinesEn.managedMachines.dependencies.activeSessions,
+            busySessions: managedMachinesEn.managedMachines.dependencies.busySessions,
             title: "Verweise auf diesen Rechner",
             help: "Prüft deine Boards, Profile, Rechnerpools, Workflow- und Automatisierungszuweisungen sowie Bereitstellungen. Sitzungen werden nicht geprüft. Löschen entfernt diesen Rechner und seine Festplatte; Verweise bleiben unverändert.",
             empty: "In deiner geprüften Konfiguration wurden keine Verweise gefunden.",
@@ -697,6 +699,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `${machine} einrichten`,
             tab: {
+                attachedPreset: managedMachinesEn.machinePresets.setup.tab.attachedPreset,
+                attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
                 title: "Einrichtung",
                 lede: ({ machine }: { machine: string }) => `Womit ${machine} eingerichtet ist. Happier prüft es, wenn du diese Seite öffnest, und bevor es etwas ändert.`,
                 ledeEmpty: ({ machine }: { machine: string }) => `Auf ${machine} ist außer Happier nichts eingerichtet. Starte mit einer Vorlage oder füge Rezepte einzeln hinzu. Du siehst jede Änderung, bevor sie angewendet wird.`,

@@ -256,6 +256,7 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const ja: Shared_deploymentTelemetryTranslations.Copy = {
+  exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'テレメトリ',
   empty: {
     title: ({ name }) => `${name} の動きを見る`,
@@ -2226,6 +2227,10 @@ return { mcpHomeTranslations };
 
 const Domain_agentsHomeTranslations = (() => {
 const ja: Shared_agentsHomeTranslations.AgentsHomeTranslation = {
+  purposeOnMachine: Shared_agentsHomeTranslations.agentsHomeTranslations.en.purposeOnMachine,
+  readyTitle: Shared_agentsHomeTranslations.agentsHomeTranslations.en.readyTitle,
+  addMoreTitle: Shared_agentsHomeTranslations.agentsHomeTranslations.en.addMoreTitle,
+  addMoreOnMachine: Shared_agentsHomeTranslations.agentsHomeTranslations.en.addMoreOnMachine,
   purpose:
     'セッションを始めるコーディングエージェント、そのインストール先とサインイン方法。',
   needsTitle: '対応が必要',
@@ -7574,6 +7579,14 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const ja: typeof en = {
+    erasureReviewUnavailableTitle: en.erasureReviewUnavailableTitle,
+    erasureReviewUnavailable: en.erasureReviewUnavailable,
+    erasureDeploymentTarget: en.erasureDeploymentTarget,
+    erasureDeploymentBlockerUnavailable: en.erasureDeploymentBlockerUnavailable,
+    selfErasureDeploymentBlocker: en.selfErasureDeploymentBlocker,
+    erasureDetachTarget: en.erasureDetachTarget,
+    erasureViewDeployment: en.erasureViewDeployment,
+    erasureDeploymentBlocker: en.erasureDeploymentBlocker,
     title: 'Home の管理',
     pages: {
         features: 'この Home が提供するもの。変更は次回の更新ですべてに反映されます。',
@@ -8024,6 +8037,23 @@ const ja: typeof en = {
         },
     },
     reach: {
+        relayManage: en.reach.relayManage,
+        relayHostingMachine: en.reach.relayHostingMachine,
+        relayHostingMachineHelp: en.reach.relayHostingMachineHelp,
+        relayChannel: en.reach.relayChannel,
+        relayMode: en.reach.relayMode,
+        relayModeUser: en.reach.relayModeUser,
+        relayModeSystem: en.reach.relayModeSystem,
+        relayUnavailable: en.reach.relayUnavailable,
+        relayDisabled: en.reach.relayDisabled,
+        relayConfiguration: en.reach.relayConfiguration,
+        relayCredentialRefs: en.reach.relayCredentialRefs,
+        relayInvalidSelection: en.reach.relayInvalidSelection,
+        relayChooseProvider: en.reach.relayChooseProvider,
+        relayAuthorize: en.reach.relayAuthorize,
+        relayStatus: en.reach.relayStatus,
+        relayConfigure: en.reach.relayConfigure,
+        relayDisable: en.reach.relayDisable,
         publicLinks: "公開リンク",
         allowPublicSubpath: "このホスト名で公開リンクを許可",
         allowPublicSubpathDescription: "別の共有ドメインがない場合、このHomeのHTTPSアドレスをセッションやArtifactの公開リンクに使います。HTMLは制限されたサンドボックス内に保たれます。ローカルサービスには別のドメインが必要です。",
@@ -9187,6 +9217,11 @@ const ja: typeof en = {
         openApproval: 'リクエストを開く',
     },
     healthNotice: {
+        agentActionsLoading: en.healthNotice.agentActionsLoading,
+        agentActionsNeedMachine: en.healthNotice.agentActionsNeedMachine,
+        agentActionsNeedAgent: en.healthNotice.agentActionsNeedAgent,
+        agentActionsNotConfigured: en.healthNotice.agentActionsNotConfigured,
+        agentActionsUnavailable: en.healthNotice.agentActionsUnavailable,
         where: '失敗している場所',
         service: 'サービス',
         machine: 'マシン',
@@ -9870,6 +9905,9 @@ const machineDetailPageTranslations = { ja: translated({
                 },
             },
             network: {
+                tailnetWarningTitle: english.machineDetailPage.network.tailnetWarningTitle,
+                tailnetJoinWarning: english.machineDetailPage.network.tailnetJoinWarning,
+                tailnetLeaveWarning: english.machineDetailPage.network.tailnetLeaveWarning,
                 description: ({ machine }) => `あなたとツールが ${machine} に届く方法と、ほかの人がそのサービスに届く方法。`,
                 loading: ({ machine }) => `${machine} のネットワークを読み込み中…`,
                 unavailableTitle: ({ machine }) => `${machine} のネットワークを読み込めません`,
@@ -11834,8 +11872,9 @@ const machineDetailPageTranslations = { ja: translated({
             })[operation][outcome],
         },
         machineScheduled: {
+            sectionTitle: "このマシンの cron とタイマー",
             title: "スケジュール",
-            description: ({ machine }: { machine: string }) => `${machine} で定期実行されるもの：crontab とタイマー。開いたときに読み取ります。`,
+            description: "このタブを開くとシステムが実行する処理を読み込みます。cron の変更は随時表示され、タイマーは更新時に読み直されます。コマンドは表示されません。",
             none: "なし",
             more: "さらに表示",
             nextRun: ({ time }: { time: string }) => `次回 ${time}`,
@@ -13627,6 +13666,7 @@ const ja: ReviewWalkthroughTranslations = {
         pendingFacet: '保留中',
     },
     detail: {
+        glancePartialNoFindings: en.detail.glancePartialNoFindings,
         tabFindings: '指摘',
         tabChanges: '変更',
         tabRuns: '実行',
@@ -15927,6 +15967,10 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ja: typeof en = {
+    questions: en.questions,
+    botControls: en.botControls,
+    showOlderSessions: en.showOlderSessions,
+    hideOlderSessions: en.hideOlderSessions,
     scheduled: {
         title: "予定",
         writesHere: "ここに書き込み",
@@ -15994,6 +16038,8 @@ const ja: typeof en = {
         expandMap: 'セッションの横にマップを開く',
     },
     comingUp: {
+        automations: en.comingUp.automations,
+        enabledCount: en.comingUp.enabledCount,
         failedCount: ({ count }) => `${count} 件失敗`,
         title: '今後の予定',
         openAll: 'すべてのオートメーション',
@@ -21287,6 +21333,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         events: 'イベント',
     },
     events: {
+        loadMore: en.events.loadMore,
         whenASessionStarts: "セッションの開始時",
         eventProject: "プロジェクト",
         whenMachineOnline: ({ machine }: { machine: string }) => `${machine} がオンラインになったとき`,

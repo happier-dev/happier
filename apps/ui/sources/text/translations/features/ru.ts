@@ -256,6 +256,7 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const ru: Shared_deploymentTelemetryTranslations.Copy = {
+  exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'Телеметрия',
   empty: {
     title: ({ name }) => `Посмотрите, что делает ${name}`,
@@ -2250,6 +2251,10 @@ return { mcpHomeTranslations };
 
 const Domain_agentsHomeTranslations = (() => {
 const ru: Shared_agentsHomeTranslations.AgentsHomeTranslation = {
+  purposeOnMachine: Shared_agentsHomeTranslations.agentsHomeTranslations.en.purposeOnMachine,
+  readyTitle: Shared_agentsHomeTranslations.agentsHomeTranslations.en.readyTitle,
+  addMoreTitle: Shared_agentsHomeTranslations.agentsHomeTranslations.en.addMoreTitle,
+  addMoreOnMachine: Shared_agentsHomeTranslations.agentsHomeTranslations.en.addMoreOnMachine,
   purpose:
     'Агенты для кода, с которыми вы начинаете сессии: где они установлены и как входят в аккаунт.',
   needsTitle: 'Нужно ваше участие',
@@ -7642,6 +7647,14 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const ru: typeof en = {
+    erasureReviewUnavailableTitle: en.erasureReviewUnavailableTitle,
+    erasureReviewUnavailable: en.erasureReviewUnavailable,
+    erasureDeploymentTarget: en.erasureDeploymentTarget,
+    erasureDeploymentBlockerUnavailable: en.erasureDeploymentBlockerUnavailable,
+    selfErasureDeploymentBlocker: en.selfErasureDeploymentBlocker,
+    erasureDetachTarget: en.erasureDetachTarget,
+    erasureViewDeployment: en.erasureViewDeployment,
+    erasureDeploymentBlocker: en.erasureDeploymentBlocker,
     title: 'Администрирование Home',
     pages: {
         features: 'Что предлагает этот Home. Изменение действует везде после следующего обновления.',
@@ -8097,6 +8110,23 @@ const ru: typeof en = {
         },
     },
     reach: {
+        relayManage: en.reach.relayManage,
+        relayHostingMachine: en.reach.relayHostingMachine,
+        relayHostingMachineHelp: en.reach.relayHostingMachineHelp,
+        relayChannel: en.reach.relayChannel,
+        relayMode: en.reach.relayMode,
+        relayModeUser: en.reach.relayModeUser,
+        relayModeSystem: en.reach.relayModeSystem,
+        relayUnavailable: en.reach.relayUnavailable,
+        relayDisabled: en.reach.relayDisabled,
+        relayConfiguration: en.reach.relayConfiguration,
+        relayCredentialRefs: en.reach.relayCredentialRefs,
+        relayInvalidSelection: en.reach.relayInvalidSelection,
+        relayChooseProvider: en.reach.relayChooseProvider,
+        relayAuthorize: en.reach.relayAuthorize,
+        relayStatus: en.reach.relayStatus,
+        relayConfigure: en.reach.relayConfigure,
+        relayDisable: en.reach.relayDisable,
         publicLinks: "Публичные ссылки",
         allowPublicSubpath: "Разрешить публичные ссылки на этом имени хоста",
         allowPublicSubpathDescription: "Используйте HTTPS-адрес этого Home для публичных ссылок на сессии и Artifacts, если отдельный домен недоступен. HTML остаётся в ограниченной среде. Локальным сервисам по-прежнему нужен отдельный домен.",
@@ -9269,6 +9299,11 @@ const ru: typeof en = {
         openApproval: 'Открыть запрос',
     },
     healthNotice: {
+        agentActionsLoading: en.healthNotice.agentActionsLoading,
+        agentActionsNeedMachine: en.healthNotice.agentActionsNeedMachine,
+        agentActionsNeedAgent: en.healthNotice.agentActionsNeedAgent,
+        agentActionsNotConfigured: en.healthNotice.agentActionsNotConfigured,
+        agentActionsUnavailable: en.healthNotice.agentActionsUnavailable,
         where: 'Где сбой',
         service: 'Сервис',
         machine: 'Машина',
@@ -9952,6 +9987,9 @@ const machineDetailPageTranslations = { ru: translated({
                 },
             },
             network: {
+                tailnetWarningTitle: english.machineDetailPage.network.tailnetWarningTitle,
+                tailnetJoinWarning: english.machineDetailPage.network.tailnetJoinWarning,
+                tailnetLeaveWarning: english.machineDetailPage.network.tailnetLeaveWarning,
                 description: ({ machine }) => `Как вы и ваши инструменты попадаете на ${machine} и как люди попадают к его сервисам.`,
                 loading: ({ machine }) => `Читаем сеть ${machine}…`,
                 unavailableTitle: ({ machine }) => `Не удалось прочитать сеть ${machine}`,
@@ -11916,8 +11954,9 @@ const machineDetailPageTranslations = { ru: translated({
             })[operation][outcome],
         },
         machineScheduled: {
+            sectionTitle: "Cron и таймеры на этой машине",
             title: "По расписанию",
-            description: ({ machine }: { machine: string }) => `Что запускается по расписанию на ${machine}: crontab и таймеры, читаются при открытии.`,
+            description: "Задачи системы считываются при открытии этой вкладки. Изменения cron видны сразу. Таймеры считываются заново при обновлении. Команды не отображаются.",
             none: "Нет",
             more: "Показать ещё",
             nextRun: ({ time }: { time: string }) => `Следующий ${time}`,
@@ -13710,6 +13749,7 @@ const ru: ReviewWalkthroughTranslations = {
         pendingFacet: 'Ожидают решения',
     },
     detail: {
+        glancePartialNoFindings: en.detail.glancePartialNoFindings,
         tabFindings: 'Замечания',
         tabChanges: 'Изменения',
         tabRuns: 'Запуски',
@@ -16017,6 +16057,10 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ru: typeof en = {
+    questions: en.questions,
+    botControls: en.botControls,
+    showOlderSessions: en.showOlderSessions,
+    hideOlderSessions: en.hideOlderSessions,
     scheduled: {
         title: "Запланировано",
         writesHere: "Пишет сюда",
@@ -16084,6 +16128,8 @@ const ru: typeof en = {
         expandMap: 'Открыть карту рядом с сессией',
     },
     comingUp: {
+        automations: en.comingUp.automations,
+        enabledCount: en.comingUp.enabledCount,
         failedCount: ({ count }) => `${count} с ошибкой`,
         title: 'Скоро',
         openAll: 'Все автоматизации',
@@ -21383,6 +21429,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         events: 'События',
     },
     events: {
+        loadMore: en.events.loadMore,
         whenASessionStarts: "Когда начинается сессия",
         eventProject: "Проект",
         whenMachineOnline: ({ machine }: { machine: string }) => `когда ${machine} подключается`,

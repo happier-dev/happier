@@ -1,4 +1,4 @@
-import type { ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
+import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
@@ -470,6 +470,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             help: "表示された処理で同じDevcontainerを再構築します。実行前に確認を求めます。",
         },
         dependencies: {
+            activeSessions: managedMachinesEn.managedMachines.dependencies.activeSessions,
+            busySessions: managedMachinesEn.managedMachines.dependencies.busySessions,
             title: "このマシンへの参照",
             help: "自分のボード、プロファイル、マシンプール、ワークフローと自動化の割り当て、デプロイを確認します。セッションは確認対象外です。削除するとこのマシンとそのディスクが削除されます。参照は変更されません。",
             empty: "確認した自分の設定に参照は見つかりませんでした。",
@@ -697,6 +699,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `${machine} をセットアップ`,
             tab: {
+                attachedPreset: managedMachinesEn.machinePresets.setup.tab.attachedPreset,
+                attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
                 title: "セットアップ",
                 lede: ({ machine }: { machine: string }) => `${machine} のセットアップ内容です。このページを開いたときと、何かを変更する前に Happier が確認します。`,
                 ledeEmpty: ({ machine }: { machine: string }) => `${machine} には Happier 以外何もセットアップされていません。プリセットから始めるか、レシピを 1 つずつ追加してください。適用前にすべての変更を確認できます。`,

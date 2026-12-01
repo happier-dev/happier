@@ -1,4 +1,4 @@
-import type { ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
+import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
@@ -470,6 +470,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             help: "Reconstrueix aquest mateix Devcontainer amb aquests efectes. Se’t demanarà confirmació abans d’executar-los.",
         },
         dependencies: {
+            activeSessions: managedMachinesEn.managedMachines.dependencies.activeSessions,
+            busySessions: managedMachinesEn.managedMachines.dependencies.busySessions,
             title: "Referències a aquesta màquina",
             help: "Comprova els teus taulers, perfils, grups de màquines, assignacions de fluxos de treball i automatitzacions, i desplegaments. No es comproven les sessions. Suprimir elimina aquesta màquina i el seu disc; les referències no canvien.",
             empty: "No s’han trobat referències a la teva configuració comprovada.",
@@ -697,6 +699,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `Configura ${machine}`,
             tab: {
+                attachedPreset: managedMachinesEn.machinePresets.setup.tab.attachedPreset,
+                attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
                 title: "Configuració",
                 lede: ({ machine }: { machine: string }) => `Amb què està configurat ${machine}. Happier ho comprova quan obres aquesta pàgina i abans de canviar res.`,
                 ledeEmpty: ({ machine }: { machine: string }) => `A ${machine} no hi ha res configurat a part de Happier. Comença amb un preajust o afegeix receptes una a una. Veuràs cada canvi abans d’aplicar-lo.`,

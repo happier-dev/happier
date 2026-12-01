@@ -1,4 +1,4 @@
-import type { ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
+import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
@@ -470,6 +470,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             help: "Пересобирает тот же Devcontainer с этими действиями. Перед выполнением потребуется подтверждение.",
         },
         dependencies: {
+            activeSessions: managedMachinesEn.managedMachines.dependencies.activeSessions,
+            busySessions: managedMachinesEn.managedMachines.dependencies.busySessions,
             title: "Ссылки на эту машину",
             help: "Проверяет ваши доски, профили, пулы машин, назначения рабочих процессов и автоматизаций, а также развёртывания. Сессии не проверяются. Удаление удаляет эту машину и её диск; ссылки остаются без изменений.",
             empty: "В проверенных настройках вашей учётной записи ссылки не найдены.",
@@ -697,6 +699,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `Настроить ${machine}`,
             tab: {
+                attachedPreset: managedMachinesEn.machinePresets.setup.tab.attachedPreset,
+                attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
                 title: "Настройка",
                 lede: ({ machine }: { machine: string }) => `Как настроена ${machine}. Happier проверяет это, когда вы открываете страницу, и перед любым изменением.`,
                 ledeEmpty: ({ machine }: { machine: string }) => `На ${machine} ничего не настроено, кроме Happier. Начните с пресета или добавляйте рецепты по одному. Вы увидите каждое изменение до применения.`,

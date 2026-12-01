@@ -1,4 +1,4 @@
-import type { ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
+import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
@@ -470,6 +470,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             help: "Ricostruisce questo stesso Devcontainer con questi effetti. Ti verrà chiesta conferma prima di eseguirli.",
         },
         dependencies: {
+            activeSessions: managedMachinesEn.managedMachines.dependencies.activeSessions,
+            busySessions: managedMachinesEn.managedMachines.dependencies.busySessions,
             title: "Riferimenti a questa macchina",
             help: "Controlla le tue bacheche, i profili, i pool di macchine, le assegnazioni di flussi di lavoro e automazioni, e le distribuzioni. Le sessioni non vengono controllate. Eliminare rimuove questa macchina e il suo disco; i riferimenti restano invariati.",
             empty: "Nessun riferimento trovato nella tua configurazione controllata.",
@@ -697,6 +699,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `Configura ${machine}`,
             tab: {
+                attachedPreset: managedMachinesEn.machinePresets.setup.tab.attachedPreset,
+                attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
                 title: "Configurazione",
                 lede: ({ machine }: { machine: string }) => `Con cosa è configurato ${machine}. Happier lo controlla quando apri questa pagina e prima di cambiare qualcosa.`,
                 ledeEmpty: ({ machine }: { machine: string }) => `Su ${machine} non è configurato nulla oltre a Happier. Parti da un preset o aggiungi le ricette una alla volta. Vedrai ogni modifica prima che venga applicata.`,

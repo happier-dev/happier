@@ -1,4 +1,4 @@
-import type { ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
+import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
@@ -470,6 +470,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             help: "Reconstruit ce même Devcontainer avec ces effets. Une confirmation sera demandée avant leur exécution.",
         },
         dependencies: {
+            activeSessions: managedMachinesEn.managedMachines.dependencies.activeSessions,
+            busySessions: managedMachinesEn.managedMachines.dependencies.busySessions,
             title: "Références à cette machine",
             help: "Vérifie tes tableaux, profils, pools de machines, affectations de workflows et d’automatisations, et déploiements. Les sessions ne sont pas vérifiées. Supprimer retire cette machine et son disque ; les références restent inchangées.",
             empty: "Aucune référence trouvée dans ta configuration vérifiée.",
@@ -697,6 +699,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `Configurer ${machine}`,
             tab: {
+                attachedPreset: managedMachinesEn.machinePresets.setup.tab.attachedPreset,
+                attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
                 title: "Configuration",
                 lede: ({ machine }: { machine: string }) => `Ce qui est configuré sur ${machine}. Happier le vérifie quand vous ouvrez cette page et avant de modifier quoi que ce soit.`,
                 ledeEmpty: ({ machine }: { machine: string }) => `Rien n’est configuré sur ${machine} à part Happier. Partez d’un préréglage ou ajoutez des recettes une par une. Vous verrez chaque changement avant qu’il soit appliqué.`,

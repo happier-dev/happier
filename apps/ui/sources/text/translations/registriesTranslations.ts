@@ -22,6 +22,8 @@ const kindNoun = (kind: Kind['kind'], plural: boolean): string => {
       return plural ? 'browser extensions' : 'browser extension';
     case 'theme':
       return plural ? 'themes' : 'theme';
+    case 'pet':
+      return plural ? 'pets' : 'pet';
     case 'starter':
       return plural ? 'starters' : 'starter';
   }
@@ -512,6 +514,7 @@ const pickForm = (
 // Catalan
 // ---------------------------------------------------------------------------------------------------------------
 const caNouns = pairNouns({
+  pet: ['mascota', 'mascotes'],
   theme: ["tema", "temes"],
   browserExtension: ['extensió del navegador', 'extensions del navegador'],
   skill: ['habilitat', 'habilitats'],
@@ -751,6 +754,7 @@ const caSkillAdd: SkillAddTranslation = {
 // German
 // ---------------------------------------------------------------------------------------------------------------
 const deNouns = pairNouns({
+  pet: ['Haustier', 'Haustiere'],
   theme: ["Design", "Designs"],
   browserExtension: ['Browser-Erweiterung', 'Browser-Erweiterungen'],
   skill: ['Skill', 'Skills'],
@@ -999,6 +1003,7 @@ const deSkillAdd: SkillAddTranslation = {
 // Spanish
 // ---------------------------------------------------------------------------------------------------------------
 const esNouns = pairNouns({
+  pet: ['mascota', 'mascotas'],
   theme: ["tema", "temas"],
   browserExtension: ['extensión del navegador', 'extensiones del navegador'],
   skill: ['habilidad', 'habilidades'],
@@ -1240,6 +1245,7 @@ const esSkillAdd: SkillAddTranslation = {
 // ---------------------------------------------------------------------------------------------------------------
 const frNouns = pairNouns(
   {
+    pet: ['animal de compagnie', 'animaux de compagnie'],
   theme: ["thème", "thèmes"],
     browserExtension: ['extension de navigateur', 'extensions de navigateur'],
     skill: ['skill', 'skills'],
@@ -1484,6 +1490,7 @@ const frSkillAdd: SkillAddTranslation = {
 // Italian
 // ---------------------------------------------------------------------------------------------------------------
 const itNouns = pairNouns({
+  pet: ['animale da compagnia', 'animali da compagnia'],
   theme: ["tema", "temi"],
   browserExtension: ['estensione del browser', 'estensioni del browser'],
   skill: ['skill', 'skill'],
@@ -1722,6 +1729,7 @@ const itSkillAdd: SkillAddTranslation = {
 // Japanese
 // ---------------------------------------------------------------------------------------------------------------
 const jaNouns = bareNouns({
+  pet: 'ペット',
   theme: "テーマ",
   browserExtension: 'ブラウザー拡張機能',
   skill: 'スキル',
@@ -1959,6 +1967,7 @@ const jaSkillAdd: SkillAddTranslation = {
 // ---------------------------------------------------------------------------------------------------------------
 const plNouns = slavicNouns(
   {
+    pet: { one: 'zwierzak', few: 'zwierzaki', many: 'zwierzaków', plural: 'zwierzaki', object: 'zwierzaki' },
     theme: {"one": "motyw", "few": "motywy", "many": "motywów", "plural": "motywy", "object": "motywów"},
     browserExtension: {
       one: 'rozszerzenie przeglądarki',
@@ -2248,6 +2257,7 @@ const plSkillAdd: SkillAddTranslation = {
 // Portuguese (Brazil)
 // ---------------------------------------------------------------------------------------------------------------
 const ptNouns = pairNouns({
+  pet: ['animal de estimação', 'animais de estimação'],
   theme: ["tema", "temas"],
   browserExtension: ['extensão do navegador', 'extensões do navegador'],
   skill: ['habilidade', 'habilidades'],
@@ -2489,6 +2499,7 @@ const ptSkillAdd: SkillAddTranslation = {
 // ---------------------------------------------------------------------------------------------------------------
 const ruNouns = slavicNouns(
   {
+    pet: { one: 'питомец', few: 'питомца', many: 'питомцев', plural: 'питомцы', object: 'питомцев' },
     theme: {"one": "тема", "few": "темы", "many": "тем", "plural": "темы", "object": "тем"},
     browserExtension: {
       one: 'расширение браузера',
@@ -2794,6 +2805,7 @@ const ruSkillAdd: SkillAddTranslation = {
 // Chinese (Simplified)
 // ---------------------------------------------------------------------------------------------------------------
 const zhHansNouns = bareNouns({
+  pet: '宠物',
   theme: "主题",
   browserExtension: '浏览器扩展',
   skill: '技能',
@@ -3022,6 +3034,7 @@ const zhHansSkillAdd: SkillAddTranslation = {
 // Chinese (Traditional)
 // ---------------------------------------------------------------------------------------------------------------
 const zhHantNouns = bareNouns({
+  pet: '寵物',
   theme: "主題",
   browserExtension: '瀏覽器擴充功能',
   skill: '技能',

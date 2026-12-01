@@ -256,6 +256,7 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const ca: Shared_deploymentTelemetryTranslations.Copy = {
+  exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: 'Telemetria',
   empty: {
     title: ({ name }) => `Mira què fa ${name}`,
@@ -2263,6 +2264,10 @@ return { mcpHomeTranslations };
 
 const Domain_agentsHomeTranslations = (() => {
 const ca: Shared_agentsHomeTranslations.AgentsHomeTranslation = {
+  purposeOnMachine: Shared_agentsHomeTranslations.agentsHomeTranslations.en.purposeOnMachine,
+  readyTitle: Shared_agentsHomeTranslations.agentsHomeTranslations.en.readyTitle,
+  addMoreTitle: Shared_agentsHomeTranslations.agentsHomeTranslations.en.addMoreTitle,
+  addMoreOnMachine: Shared_agentsHomeTranslations.agentsHomeTranslations.en.addMoreOnMachine,
   purpose:
     'Els agents de codi amb què comences sessions, on estan instal·lats i com inicien la sessió.',
   needsTitle: 'Et necessita',
@@ -7618,6 +7623,14 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const ca: typeof en = {
+    erasureReviewUnavailableTitle: en.erasureReviewUnavailableTitle,
+    erasureReviewUnavailable: en.erasureReviewUnavailable,
+    erasureDeploymentTarget: en.erasureDeploymentTarget,
+    erasureDeploymentBlockerUnavailable: en.erasureDeploymentBlockerUnavailable,
+    selfErasureDeploymentBlocker: en.selfErasureDeploymentBlocker,
+    erasureDetachTarget: en.erasureDetachTarget,
+    erasureViewDeployment: en.erasureViewDeployment,
+    erasureDeploymentBlocker: en.erasureDeploymentBlocker,
     title: 'Administració del Home',
     pages: {
         features: 'Què ofereix aquest Home. Un canvi s’aplica arreu a la propera actualització.',
@@ -8068,6 +8081,23 @@ const ca: typeof en = {
         },
     },
     reach: {
+        relayManage: en.reach.relayManage,
+        relayHostingMachine: en.reach.relayHostingMachine,
+        relayHostingMachineHelp: en.reach.relayHostingMachineHelp,
+        relayChannel: en.reach.relayChannel,
+        relayMode: en.reach.relayMode,
+        relayModeUser: en.reach.relayModeUser,
+        relayModeSystem: en.reach.relayModeSystem,
+        relayUnavailable: en.reach.relayUnavailable,
+        relayDisabled: en.reach.relayDisabled,
+        relayConfiguration: en.reach.relayConfiguration,
+        relayCredentialRefs: en.reach.relayCredentialRefs,
+        relayInvalidSelection: en.reach.relayInvalidSelection,
+        relayChooseProvider: en.reach.relayChooseProvider,
+        relayAuthorize: en.reach.relayAuthorize,
+        relayStatus: en.reach.relayStatus,
+        relayConfigure: en.reach.relayConfigure,
+        relayDisable: en.reach.relayDisable,
         publicLinks: "Enllaços públics",
         allowPublicSubpath: "Permet enllaços públics en aquest nom d’amfitrió",
         allowPublicSubpathDescription: "Fes servir l’adreça HTTPS d’aquest Home per als enllaços públics de sessions i Artifacts quan no hi hagi un domini separat. L’HTML es manté en un entorn restringit. Els serveis locals encara necessiten un domini separat.",
@@ -9233,6 +9263,11 @@ const ca: typeof en = {
         openApproval: 'Obre la sol·licitud',
     },
     healthNotice: {
+        agentActionsLoading: en.healthNotice.agentActionsLoading,
+        agentActionsNeedMachine: en.healthNotice.agentActionsNeedMachine,
+        agentActionsNeedAgent: en.healthNotice.agentActionsNeedAgent,
+        agentActionsNotConfigured: en.healthNotice.agentActionsNotConfigured,
+        agentActionsUnavailable: en.healthNotice.agentActionsUnavailable,
         where: 'On falla',
         service: 'Servei',
         machine: 'Màquina',
@@ -9916,6 +9951,9 @@ const machineDetailPageTranslations = { ca: translated({
                 },
             },
             network: {
+                tailnetWarningTitle: english.machineDetailPage.network.tailnetWarningTitle,
+                tailnetJoinWarning: english.machineDetailPage.network.tailnetJoinWarning,
+                tailnetLeaveWarning: english.machineDetailPage.network.tailnetLeaveWarning,
                 description: ({ machine }) => `Com hi arribeu tu i les teves eines a ${machine}, i com la gent arriba als seus serveis.`,
                 loading: ({ machine }) => `Llegint la xarxa de ${machine}…`,
                 unavailableTitle: ({ machine }) => `No es pot llegir la xarxa de ${machine}`,
@@ -11880,8 +11918,9 @@ const machineDetailPageTranslations = { ca: translated({
             })[operation][outcome],
         },
         machineScheduled: {
+            sectionTitle: "Cron i temporitzadors d’aquesta màquina",
             title: "Programat",
-            description: ({ machine }: { machine: string }) => `El que s’executa de manera programada a ${machine}: els crontabs i temporitzadors, llegits en obrir-ho.`,
+            description: "El que executa el sistema, llegit en obrir aquesta pestanya. Els canvis de cron apareixen al moment. Els temporitzadors s’actualitzen en refrescar. Les ordres no es mostren.",
             none: "Cap",
             more: "Mostra’n més",
             nextRun: ({ time }: { time: string }) => `Propera ${time}`,
@@ -13675,6 +13714,7 @@ const ca: ReviewWalkthroughTranslations = {
         pendingFacet: 'Pendent',
     },
     detail: {
+        glancePartialNoFindings: en.detail.glancePartialNoFindings,
         tabFindings: 'Troballes',
         tabChanges: 'Canvis',
         tabRuns: 'Execucions',
@@ -15983,6 +16023,10 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ca: typeof en = {
+    questions: en.questions,
+    botControls: en.botControls,
+    showOlderSessions: en.showOlderSessions,
+    hideOlderSessions: en.hideOlderSessions,
     scheduled: {
         title: "Programat",
         writesHere: "Escriu aquí",
@@ -16050,6 +16094,8 @@ const ca: typeof en = {
         expandMap: 'Obre el mapa al costat de la sessió',
     },
     comingUp: {
+        automations: en.comingUp.automations,
+        enabledCount: en.comingUp.enabledCount,
         failedCount: ({ count }) => `${count} han fallat`,
         title: 'Properament',
         openAll: 'Totes les automatitzacions',
@@ -21369,6 +21415,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         events: 'Esdeveniments',
     },
     events: {
+        loadMore: en.events.loadMore,
         whenASessionStarts: "Quan comença una sessió",
         eventProject: "Projecte",
         whenMachineOnline: ({ machine }: { machine: string }) => `quan ${machine} es connecta`,

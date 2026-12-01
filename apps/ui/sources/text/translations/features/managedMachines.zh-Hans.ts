@@ -1,4 +1,4 @@
-import type { ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
+import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
@@ -470,6 +470,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             help: "按这些操作重新构建同一个 Devcontainer。执行前会请求确认。",
         },
         dependencies: {
+            activeSessions: managedMachinesEn.managedMachines.dependencies.activeSessions,
+            busySessions: managedMachinesEn.managedMachines.dependencies.busySessions,
             title: "对此机器的引用",
             help: "检查你的看板、配置、机器池、工作流与自动化分配以及部署。不检查会话。删除会移除此机器及其磁盘；引用保持不变。",
             empty: "在已检查的个人配置中未找到引用。",
@@ -697,6 +699,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `设置 ${machine}`,
             tab: {
+                attachedPreset: managedMachinesEn.machinePresets.setup.tab.attachedPreset,
+                attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
                 title: "设置",
                 lede: ({ machine }: { machine: string }) => `${machine} 的设置内容。打开此页面时以及做出任何更改之前，Happier 都会检查。`,
                 ledeEmpty: ({ machine }: { machine: string }) => `${machine} 上除 Happier 外尚未设置任何内容。可从预设开始，或逐个添加配方。每项更改在应用前都会让你查看。`,

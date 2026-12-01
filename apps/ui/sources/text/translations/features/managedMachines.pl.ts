@@ -1,4 +1,4 @@
-import type { ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
+import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
@@ -470,6 +470,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             help: "Przebudowuje ten sam Devcontainer z tymi skutkami. Przed wykonaniem pojawi się prośba o potwierdzenie.",
         },
         dependencies: {
+            activeSessions: managedMachinesEn.managedMachines.dependencies.activeSessions,
+            busySessions: managedMachinesEn.managedMachines.dependencies.busySessions,
             title: "Odwołania do tej maszyny",
             help: "Sprawdza Twoje tablice, profile, pule maszyn, przypisania przepływów pracy i automatyzacji oraz wdrożenia. Sesje nie są sprawdzane. Usunięcie usuwa tę maszynę i jej dysk; odwołania pozostają bez zmian.",
             empty: "W sprawdzonej konfiguracji Twojego konta nie znaleziono odwołań.",
@@ -697,6 +699,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `Skonfiguruj ${machine}`,
             tab: {
+                attachedPreset: managedMachinesEn.machinePresets.setup.tab.attachedPreset,
+                attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
                 title: "Konfiguracja",
                 lede: ({ machine }: { machine: string }) => `Czym jest skonfigurowana ${machine}. Happier sprawdza to po otwarciu tej strony i przed każdą zmianą.`,
                 ledeEmpty: ({ machine }: { machine: string }) => `Na ${machine} nie skonfigurowano niczego poza Happier. Zacznij od presetu lub dodawaj przepisy po kolei. Każdą zmianę zobaczysz przed zastosowaniem.`,

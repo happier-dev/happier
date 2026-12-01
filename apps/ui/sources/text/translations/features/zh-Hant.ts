@@ -256,6 +256,7 @@ import * as Shared_deploymentTelemetryTranslations from '../deploymentTelemetryT
 
 const Domain_deploymentTelemetryTranslations = (() => {
 const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
+  exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
   tab: '遙測',
   empty: {
     title: ({ name }) => `看看 ${name} 在做什麼`,
@@ -2181,6 +2182,10 @@ return { mcpHomeTranslations };
 
 const Domain_agentsHomeTranslations = (() => {
 const zhHant: Shared_agentsHomeTranslations.AgentsHomeTranslation = {
+  purposeOnMachine: Shared_agentsHomeTranslations.agentsHomeTranslations.en.purposeOnMachine,
+  readyTitle: Shared_agentsHomeTranslations.agentsHomeTranslations.en.readyTitle,
+  addMoreTitle: Shared_agentsHomeTranslations.agentsHomeTranslations.en.addMoreTitle,
+  addMoreOnMachine: Shared_agentsHomeTranslations.agentsHomeTranslations.en.addMoreOnMachine,
   purpose: '你用來開始工作階段的程式代理：安裝在哪裡，以及如何登入。',
   needsTitle: '需要你處理',
   needsSignIn: ({ machine }) => `登入之前，${machine} 上的工作階段無法開始`,
@@ -7514,6 +7519,14 @@ const Domain_homeGovernanceTranslations = (() => {
 const en = Shared_homeGovernanceTranslations.en;
 
 const zhHant: typeof en = {
+    erasureReviewUnavailableTitle: en.erasureReviewUnavailableTitle,
+    erasureReviewUnavailable: en.erasureReviewUnavailable,
+    erasureDeploymentTarget: en.erasureDeploymentTarget,
+    erasureDeploymentBlockerUnavailable: en.erasureDeploymentBlockerUnavailable,
+    selfErasureDeploymentBlocker: en.selfErasureDeploymentBlocker,
+    erasureDetachTarget: en.erasureDetachTarget,
+    erasureViewDeployment: en.erasureViewDeployment,
+    erasureDeploymentBlocker: en.erasureDeploymentBlocker,
     title: 'Home 管理',
     pages: {
         features: '這個 Home 提供的功能。變更會在下次重新整理時在所有地方生效。',
@@ -7964,6 +7977,23 @@ const zhHant: typeof en = {
         },
     },
     reach: {
+        relayManage: en.reach.relayManage,
+        relayHostingMachine: en.reach.relayHostingMachine,
+        relayHostingMachineHelp: en.reach.relayHostingMachineHelp,
+        relayChannel: en.reach.relayChannel,
+        relayMode: en.reach.relayMode,
+        relayModeUser: en.reach.relayModeUser,
+        relayModeSystem: en.reach.relayModeSystem,
+        relayUnavailable: en.reach.relayUnavailable,
+        relayDisabled: en.reach.relayDisabled,
+        relayConfiguration: en.reach.relayConfiguration,
+        relayCredentialRefs: en.reach.relayCredentialRefs,
+        relayInvalidSelection: en.reach.relayInvalidSelection,
+        relayChooseProvider: en.reach.relayChooseProvider,
+        relayAuthorize: en.reach.relayAuthorize,
+        relayStatus: en.reach.relayStatus,
+        relayConfigure: en.reach.relayConfigure,
+        relayDisable: en.reach.relayDisable,
         publicLinks: "公開連結",
         allowPublicSubpath: "允許在此主機名稱上使用公開連結",
         allowPublicSubpathDescription: "沒有獨立分享網域時，使用此 Home 的 HTTPS 位址分享工作階段和 Artifact。HTML 內容仍在受限沙箱中執行。本機服務連結仍需要獨立網域。",
@@ -9127,6 +9157,11 @@ const zhHant: typeof en = {
         openApproval: '開啟請求',
     },
     healthNotice: {
+        agentActionsLoading: en.healthNotice.agentActionsLoading,
+        agentActionsNeedMachine: en.healthNotice.agentActionsNeedMachine,
+        agentActionsNeedAgent: en.healthNotice.agentActionsNeedAgent,
+        agentActionsNotConfigured: en.healthNotice.agentActionsNotConfigured,
+        agentActionsUnavailable: en.healthNotice.agentActionsUnavailable,
         where: '故障位置',
         service: '服務',
         machine: '機器',
@@ -9810,6 +9845,9 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 },
             },
             network: {
+                tailnetWarningTitle: english.machineDetailPage.network.tailnetWarningTitle,
+                tailnetJoinWarning: english.machineDetailPage.network.tailnetJoinWarning,
+                tailnetLeaveWarning: english.machineDetailPage.network.tailnetLeaveWarning,
                 description: ({ machine }) => `你和你的工具如何存取 ${machine}，以及其他人如何存取它的服務。`,
                 loading: ({ machine }) => `正在讀取 ${machine} 的網路…`,
                 unavailableTitle: ({ machine }) => `無法讀取 ${machine} 的網路`,
@@ -11774,8 +11812,9 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             })[operation][outcome],
         },
         machineScheduled: {
+            sectionTitle: "此機器上的 Cron 和計時器",
             title: "排程",
-            description: ({ machine }: { machine: string }) => `在 ${machine} 上按排程執行的內容：crontab 與計時器，開啟時讀取。`,
+            description: "開啟此分頁時讀取系統本身執行的工作。Cron 變更會即時顯示，計時器在重新整理時更新。命令不會顯示。",
             none: "無",
             more: "顯示更多",
             nextRun: ({ time }: { time: string }) => `下次 ${time}`,
@@ -13567,6 +13606,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         pendingFacet: '待處理',
     },
     detail: {
+        glancePartialNoFindings: en.detail.glancePartialNoFindings,
         tabFindings: '發現',
         tabChanges: '變更',
         tabRuns: '執行',
@@ -15867,6 +15907,10 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const zhHant: typeof en = {
+    questions: en.questions,
+    botControls: en.botControls,
+    showOlderSessions: en.showOlderSessions,
+    hideOlderSessions: en.hideOlderSessions,
     scheduled: {
         title: "已排程",
         writesHere: "寫入此處",
@@ -15934,6 +15978,8 @@ const zhHant: typeof en = {
         expandMap: '在工作階段旁開啟地圖',
     },
     comingUp: {
+        automations: en.comingUp.automations,
+        enabledCount: en.comingUp.enabledCount,
         failedCount: ({ count }) => `${count} 項失敗`,
         title: '即將執行',
         openAll: '全部自動化',
@@ -21227,6 +21273,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         events: '事件',
     },
     events: {
+        loadMore: en.events.loadMore,
         whenASessionStarts: "當工作階段開始時",
         eventProject: "專案",
         whenMachineOnline: ({ machine }: { machine: string }) => `${machine} 上線時`,

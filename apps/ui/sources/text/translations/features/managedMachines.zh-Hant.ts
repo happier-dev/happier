@@ -1,4 +1,4 @@
-import type { ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
+import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
@@ -470,6 +470,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             help: "依這些操作重新建構同一個 Devcontainer。執行前會要求確認。",
         },
         dependencies: {
+            activeSessions: managedMachinesEn.managedMachines.dependencies.activeSessions,
+            busySessions: managedMachinesEn.managedMachines.dependencies.busySessions,
             title: "對此機器的參照",
             help: "檢查你的看板、設定檔、機器集區、工作流程與自動化指派以及部署。不檢查工作階段。刪除會移除此機器及其磁碟；參照保持不變。",
             empty: "在已檢查的個人設定中未找到參照。",
@@ -697,6 +699,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `設定 ${machine}`,
             tab: {
+                attachedPreset: managedMachinesEn.machinePresets.setup.tab.attachedPreset,
+                attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
                 title: "設定",
                 lede: ({ machine }: { machine: string }) => `${machine} 的設定內容。開啟此頁面時以及做出任何變更之前，Happier 都會檢查。`,
                 ledeEmpty: ({ machine }: { machine: string }) => `${machine} 上除 Happier 外尚未設定任何內容。可從預設開始，或逐一新增配方。每項變更在套用前都會讓你檢視。`,
