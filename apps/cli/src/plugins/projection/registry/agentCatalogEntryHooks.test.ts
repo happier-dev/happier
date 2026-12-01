@@ -157,9 +157,9 @@ describe('Agent registration catalog projections', () => {
     let observation: {pid:number;path:string} | undefined;
     try {
       await vi.waitFor(async () => { observation = JSON.parse(await readFile(capture, 'utf8')); });
-      controller.abort(new Error('Caller cancelled the catalog'));
-      if (method === 'probeCatalogsRaw') await expect(discovery).rejects.toThrow();
-      else await expect(discovery).resolves.toBeNull();
+      const cancellation = new Error('Caller cancelled the catalog');
+      controller.abort(cancellation);
+      await expect(discovery).rejects.toBe(cancellation);
       expect(() => process.kill(observation!.pid, 0)).toThrow();
       await expect(access(observation!.path)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
@@ -231,16 +231,18 @@ describe('Agent registration catalog projections', () => {
       try {
         let settled = false;
         const discovery = adapter[method]!({ cwd: process.cwd(), timeoutMs: 100, deadlineSignal: deadline.signal });
-        void discovery.then(() => { settled = true; });
+        void discovery.then(() => { settled = true; }, () => { settled = true; });
         await vi.advanceTimersByTimeAsync(100);
         expect(settled).toBe(false);
-        deadline.abort(new Error('Containing operation ended'));
-        await expect(discovery).resolves.toBeNull();
+        const deadlineReason = new Error('Containing operation ended');
+        deadline.abort(deadlineReason);
+        await expect(discovery).rejects.toBe(deadlineReason);
         const caller = new AbortController();
         const cancelled = adapter[method]!({ cwd: process.cwd(), timeoutMs: 100,
           signal: caller.signal, deadlineSignal: new AbortController().signal });
-        caller.abort(new Error('Caller left before the containing deadline'));
-        await expect(cancelled).resolves.toBeNull();
+        const callerReason = new Error('Caller left before the containing deadline');
+        caller.abort(callerReason);
+        await expect(cancelled).rejects.toBe(callerReason);
         blocked = false;
         await expect(adapter[method]!({ cwd: process.cwd(), timeoutMs: 100 })).resolves.toEqual(result);
       } finally { vi.useRealTimers(); }

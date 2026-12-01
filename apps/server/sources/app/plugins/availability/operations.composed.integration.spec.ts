@@ -30,7 +30,6 @@ import {
     PluginMachineMaterializationV1Schema,
     PluginReleaseFactsV1Schema,
     type PluginAvailabilityMaterializationsReportActionOutputV1,
-    type FeaturesResponse,
     normalizePluginAccountCollectionContractsV1,
     ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION,
 } from "@happier-dev/protocol";
@@ -431,10 +430,7 @@ describe("plugin Availability operations", () => {
             };
             const reporter = createDaemonPluginAvailabilityReporter({
                 credentials, getMachineId: () => MACHINE_ID,
-                serverFeaturesSnapshotStore: { getSnapshot: () => ({
-                    status: "ready",
-                    features: { capabilities: { serverIdentity: { serverIdentityId: SERVER_IDENTITY_ID } } } as FeaturesResponse,
-                }) },
+                getHomeServerIdentityId: () => SERVER_IDENTITY_ID,
             });
             const post = PluginAvailabilityActionHttpPathsV1;
             const writes: Readonly<{ status: number; code?: string }>[] = [];
@@ -793,23 +789,19 @@ describe("plugin Availability operations", () => {
             let loadedRows = 0;
             const snapshot = prismaStorage.withSqliteReadSnapshot;
             const observed = vi.spyOn(prismaStorage, 'withSqliteReadSnapshot').mockImplementation((read, options) => snapshot(async tx => {
-                const machine = new Proxy(tx.machine, {
+                const materializations = new Proxy(tx.pluginMachineMaterialization, {
                     get(model, key, receiver) {
                         if (key !== 'findMany') return Reflect.get(model, key, receiver);
                         return async (args: Parameters<typeof model.findMany>[0]) => {
                             const rows = await model.findMany(args);
-                            for (const row of rows) {
-                                if ('pluginMaterializations' in row && Array.isArray(row.pluginMaterializations)) {
-                                    loadedRows += row.pluginMaterializations.length;
-                                }
-                            }
+                            loadedRows += rows.length;
                             return rows;
                         };
                     },
                 });
                 return read(new Proxy(tx, {
                     get(target, key, receiver) {
-                        return key === 'machine' ? machine : Reflect.get(target, key, receiver);
+                        return key === 'pluginMachineMaterialization' ? materializations : Reflect.get(target, key, receiver);
                     },
                 }));
             }, options));
@@ -3264,21 +3256,12 @@ describe("plugin Availability operations", () => {
         const inventory = (enabled = true) => ({ revision: 1, releasePublications: [], materializations: freshReport(enabled).materializations });
         // Nearest-project Vitest resolution loads the real CLI source. This
         // test-only exercised boundary avoids applying Server TS aliases to CLI.
-        const { createDaemonPluginAvailabilityReporter } = await vi.importActual<{
-            createDaemonPluginAvailabilityReporter: (params: Readonly<{
-                credentials: { token: string; encryption: null };
-                serverFeaturesSnapshotStore: { getSnapshot: () => { status: "ready"; features: FeaturesResponse } };
-                getMachineId: () => string;
-            }>) => Readonly<{ report: (input: ReturnType<typeof inventory>) => Promise<void> }>;
-        }>("../../../../../cli/src/plugins/availability/daemonReporter");
+        const { createDaemonPluginAvailabilityReporter } = await vi.importActual<
+            typeof import("../../../../../cli/src/plugins/availability/daemonReporter")
+        >("../../../../../cli/src/plugins/availability/daemonReporter");
         const freshReporter = () => createDaemonPluginAvailabilityReporter({
             credentials: { token: "disposable-test-account", encryption: null },
-            serverFeaturesSnapshotStore: { getSnapshot: () => ({
-                status: "ready",
-                // This transport fixture supplies only the identity the real
-                // reporter reads; it is not a feature/domain implementation.
-                features: { capabilities: { serverIdentity: { serverIdentityId: SERVER_IDENTITY_ID } } } as unknown as FeaturesResponse,
-            }) },
+            getHomeServerIdentityId: () => SERVER_IDENTITY_ID,
             getMachineId: () => MACHINE_ID,
         });
         // Only HTTP is substituted: real CLI reporter/publisher, Protocol

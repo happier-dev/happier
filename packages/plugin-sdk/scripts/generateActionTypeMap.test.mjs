@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { dirname, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
@@ -1111,8 +1111,20 @@ test('generated Action DTO signatures use the canonical SDK public declarations'
   for (const output of outputs.values()) {
     assert.doesNotMatch(output, /export type ScmComparisonSource\s*=/u);
   }
-  const presetFamily = outputs.get('packages/plugin-sdk/src/actions/dtos/machinePresetsActionDtos.generated.ts');
-  assert.match(presetFamily, /import type \{ MachinePresetItemV1 \} from '\.\.\/\.\.\/machineSetup\.js';/u);
+  const presetFamily = 'packages/plugin-sdk/src/actions/dtos/machinePresetsActionDtos.generated.ts';
+  const presetModules = new Set([presetFamily]);
+  let usesPublicPresetType = false;
+  for (const path of presetModules) {
+    const source = outputs.get(path);
+    for (const [, imports, specifier] of source.matchAll(/^import type \{ ([^}]+) \} from '([^']+)';$/gmu)) {
+      const importedPath = posix.join(posix.dirname(path), specifier.replace(/\.js$/u, '.ts'));
+      if (importedPath === 'packages/plugin-sdk/src/machineSetup.ts' && imports.split(', ').includes('MachinePresetItemV1')) {
+        usesPublicPresetType = true;
+      }
+      if (outputs.has(importedPath)) presetModules.add(importedPath);
+    }
+  }
+  assert.ok(usesPublicPresetType, 'The preset Action DTO family must reach the SDK-owned machine setup type');
   for (const output of outputs.values()) {
     assert.doesNotMatch(output, /export type MachinePresetItemV1\s*=/u);
   }

@@ -434,6 +434,7 @@ describe('verified hosted-web browser projection', () => {
                 files: {
                     'index.html': { mime: 'text/html', contentBase64: encodeBase64(current.record.bytes) },
                     'assets/app.js': { mime: 'text/javascript', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/app.js')!) },
+                    'assets/app.js.map': { mime: 'application/json', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/app.js.map')!) },
                     'assets/theme.css': { mime: 'text/css', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/theme.css')!) },
                     'assets/icon.svg': { mime: 'image/svg+xml', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/icon.svg')!) },
                     'assets/pound#name.json': { mime: 'application/json', contentBase64: encodeBase64(current.bytesByPath.get('hosted-web/hosted-artifact/assets/pound#name.json')!) },

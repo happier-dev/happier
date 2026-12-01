@@ -4,6 +4,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 
 const {
     advanceMachineAdministrationSelectionRevision,
@@ -39,7 +40,7 @@ afterEach(async () => {
 });
 
 function machine(id: string, active: boolean): TestMachine {
-    return createMachineFixture({
+    const row = createMachineFixture({
         id,
         createdAt: 1,
         updatedAt: 100,
@@ -47,6 +48,9 @@ function machine(id: string, active: boolean): TestMachine {
         activeAt: active ? Date.now() : 0,
         revokedAt: null,
     });
+    // Direct inventory seeding bypasses the Home's live presence publication.
+    publishMachineActivity(row, { active: row.active, activeAt: row.activeAt }, []);
+    return row;
 }
 
 describe('machine administration selection revision', () => {
@@ -128,7 +132,7 @@ describe('resolveFreshMachineAdministrationExecutionTarget', () => {
             accountScope: { ...accountScope, serverId: profileA.id },
         })).toBeNull();
         // The display copy cannot confer membership or override content admission.
-        for (const rows of [[], [{ ...admitted, metadata: null }], [{ ...admitted, active: false, activeAt: 0 }]]) {
+        for (const rows of [[], [{ ...admitted, metadata: null }], [machine(admitted.id, false)]]) {
             storage.setState({ machineListByServerId: { 'srv_server_b': rows } });
             expect(resolveFreshMachineAdministrationExecutionTarget(target, { accountScope })).toBeNull();
         }
