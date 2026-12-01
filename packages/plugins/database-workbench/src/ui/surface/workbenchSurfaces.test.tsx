@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { createServer } from 'node:net';
 import { act, cloneElement, isValidElement, Profiler, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
@@ -25,6 +26,8 @@ import { databaseActionLocalIdV1, type PluginClientActionHandler } from '@happie
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
 import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '../../resources.js';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -591,6 +594,78 @@ describe('Database workbench surfaces', () => {
       await act(async () => { serviceChanged?.(); });
       await fixture.findByRole('button', { name: 'invoices' });
     } finally { await fixture.dispose(); }
+  });
+
+  it.each(['postgresql', 'mysql'])('keeps a running dev server’s refused %s connection local to its database and retries the producer', async scheme => {
+    const socket = createServer();
+    const port = await new Promise<number>((resolve, reject) => {
+      socket.once('error', reject);
+      socket.listen(0, '127.0.0.1', () => {
+        const address = socket.address();
+        if (typeof address !== 'object' || !address) return reject(new Error('Expected a TCP address'));
+        resolve(address.port);
+      });
+    });
+    await new Promise<void>((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
+
+    const target = { ...scope, source: { kind: 'service', serviceId: 'refused-postgres', variable: 'DATABASE_URL' } } as const;
+    const { workspace } = scope;
+    if (workspace.kind === 'managed') throw new Error('Expected a local worktree fixture');
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin });
+    try {
+      const launch = await kit.registration('serviceLaunchEnvironments', 'database-discovery')!.prepare({
+        workspace: { ...workspace, id: workspace.workspaceId, projectKey: scope.projectKey },
+        project: { serverId: workspace.serverId, projectId: scope.projectKey },
+        requester: { accountId: scope.accountId, installationId: scope.installationId },
+        serviceId: target.source.serviceId,
+        physicalRootIdentity: workspace.rootPath,
+        executionPlacement: { mode: 'spawn', machineId: workspace.machineId },
+        assignedPorts: {},
+        async readEnvironment() {
+          return { projectedEnvironment: { DATABASE_URL: `${scheme}://fixture@127.0.0.1:${port}/billing` }, provenance: {} };
+        },
+      });
+      if (launch.kind !== 'unchanged') throw new Error('Expected the service launch to retain its database');
+      try {
+        const unused = () => { throw new Error('This fixture only reads the worktree access level'); };
+        const invocation = createTestResourceInvocationContext({
+          context: { kind: 'surface', mountInstanceKey: 'database-refused', launchInput: { operation: 'describe', target } },
+          requesterAccount: { accountId: scope.accountId }, authority: 'present_user', agentCaller: false,
+          chosenMachine: { machineId: workspace.machineId, installationId: scope.installationId },
+          secrets: { async readSavedSecret() { throw new Error('Worktree connection uses the service environment'); } },
+          daemonStorage: { async get() { return null; }, set: unused, delete: unused, list: unused },
+        });
+        const demand = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1)!;
+        const watchResource = vi.fn(async () => {
+          const producer = await demand.createProducer!(invocation);
+          try {
+            const observation = await producer.observe(() => {}, invocation);
+            observation.dispose();
+            throw new Error('The stopped database listener accepted a connection');
+          } finally { await producer.dispose(); }
+        });
+        await expect.soft(watchResource()).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        const fixture = await createPluginUiTestkit({
+          identity: { instanceId: 'database-refused', mountNonce: 'database-refused' },
+          authorPlugin: { id: 'happier.database', version: '0.0.0' },
+          surface: renderPage,
+          subPath: encodeWorkbenchRootSubPath(target),
+          surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+            pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+          adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+          handlers: { ...connectionResourceHandlers(), watchResource },
+        });
+        try {
+          const retry = await fixture.findByRole('button', { name: 'Try again' });
+          expect(document.body.textContent).toContain('check that the database is running and reachable');
+          expect(document.body.textContent).not.toContain('Something went wrong');
+          expect(await fixture.queryByRole('button', { name: 'Start' })).toBeUndefined();
+          await fixture.press(retry);
+          await fixture.findByRole('button', { name: 'Try again' });
+          expect(watchResource).toHaveBeenCalledTimes(3);
+        } finally { await fixture.dispose(); }
+      } finally { await launch.release?.(); }
+    } finally { await kit.dispose(); }
   });
 
   it('reads an expanded schema with one catalogue subscription', async () => {

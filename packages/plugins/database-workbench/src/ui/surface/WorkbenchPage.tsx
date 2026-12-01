@@ -178,6 +178,13 @@ function LinkedWorkbenchPage({ context, target, display, place, root }: Readonly
           ? <Stack align="center">{host.renderWorktreeServiceStart({ ...target, source })}</Stack>
           : undefined} />;
     }
+    if (isPluginError(linked.error) && linked.error.code === 'database_target_unavailable') {
+      return <SurfaceState kind="unavailable" icon="database" size="page"
+        title={t('plugins.database.failure.database_connection_unavailable',
+          'The database connection is unavailable, so check that the database is running and reachable before trying again.')}
+        note={display?.label}
+        action={{ label: t('plugins.database.retry', 'Try again'), onPress: linked.retry }} />;
+    }
     if (isPluginError(linked.error) && linked.error.code === 'read_role_setup_required') {
       if (target.kind === 'managed_deployment') {
         return <ReadAccessSetup target={target} display={display} onConfigured={linked.retry} />;

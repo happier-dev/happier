@@ -6,7 +6,7 @@ import {
     type DatabaseManualTargetV1,
     type DatabaseOperationClassV1,
 } from '@happier-dev/plugin-sdk/database';
-import { PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import { builtinDatabaseConnectionEngine, databaseConnectionScheme, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
 import { builtinDatabaseCapabilities } from './capabilities.js';
@@ -65,26 +65,32 @@ export async function openDatabaseConnection(input: Readonly<{
         connectionString: input.connectionString, access: input.access, signal: input.signal,
     });
     const engine = DatabaseBuiltinEngineIdV1Schema.parse(descriptor.engine);
-    switch (engine) {
-        case 'postgresql': {
-            const { openPostgresqlConnection } = await import('./postgresql.js');
-            try {
+    try {
+        switch (engine) {
+            case 'postgresql': {
+                const { openPostgresqlConnection } = await import('./postgresql.js');
                 return { engine, ...await openPostgresqlConnection(input.connectionString, input.signal, { access: input.access }) };
-            } catch (error) {
-                const { postgresqlFailureCause } = await import('@happier-dev/databases/postgresql');
-                const cause = postgresqlFailureCause(error);
-                if (cause.source !== 'engine') throw error;
-                const code = 'database_engine_error';
-                throw new PluginError({ code, message: 'The database refused the connection.', failureCause: {
-                    phase: 'database.connection.open', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorCode: cause.code,
-                } });
             }
+            case 'mysql': {
+                const { openMysqlConnection } = await import('./mysql.js');
+                return { engine, ...await openMysqlConnection(input.connectionString, input.signal) };
+            }
+            case 'sqlite': return { engine, ...await openSqliteConnection(fileURLToPath(sqliteDatabaseFileUrl(input.connectionString)), { readOnly: input.access === 'read' }) };
         }
-        case 'mysql': {
-            const { openMysqlConnection } = await import('./mysql.js');
-            return { engine, ...await openMysqlConnection(input.connectionString, input.signal) };
+    } catch (error) {
+        if (isPluginError(error)) throw error;
+        input.signal?.throwIfAborted();
+        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ECONNREFUSED') {
+            throw new PluginError({ code: 'database_target_unavailable' });
         }
-        case 'sqlite': return { engine, ...await openSqliteConnection(fileURLToPath(sqliteDatabaseFileUrl(input.connectionString)), { readOnly: input.access === 'read' }) };
+        if (engine !== 'postgresql') throw error;
+        const { postgresqlFailureCause } = await import('@happier-dev/databases/postgresql');
+        const cause = postgresqlFailureCause(error);
+        if (cause.source !== 'engine') throw error;
+        const code = 'database_engine_error';
+        throw new PluginError({ code, message: 'The database refused the connection.', failureCause: {
+            phase: 'database.connection.open', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorCode: cause.code,
+        } });
     }
 }
 
