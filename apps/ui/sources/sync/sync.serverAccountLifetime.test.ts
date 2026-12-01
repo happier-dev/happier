@@ -23,7 +23,7 @@ import { useAutomation, useAutomationRunNextCursor, useAutomationRuns, useAutoma
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -88,11 +88,14 @@ function runPath(automationId = eventRunDetail.automationId) {
     return `/v3/automations/${automationId}/runs`;
 }
 
-async function restoreAccount(accountId: string, options?: { warmAutomationCatalog?: boolean }) {
+async function restoreAccount(accountId: string, options?: { warmAutomationCatalog?: boolean; connectSocket?: boolean }) {
     connection = await restoreServerAccountForTest({
         serverUrl: 'https://sync-lifetime.example.test', accountId,
         additionalRequestOrigins: [otherHomeUrl],
-        configureSocket: socket => { homeSocket = socket; },
+        configureSocket: socket => {
+            homeSocket = socket;
+            if (options?.connectSocket) configureConnectedServerSocketBoundary(socket);
+        },
         request: async (url, init) => {
             const { origin, pathname: path } = new URL(String(url));
             const method = init?.method ?? 'GET';
@@ -689,6 +692,49 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         pending.release(eventRunDetail);
         await rejected;
         expect(storage.getState().workflowRunsById[runKey]).toBeUndefined();
+    });
+
+    it('shares Account currentness across repeated Run detail inspections and reads once after invalidation', async () => {
+        await connection!.dispose();
+        await restoreAccount('account-a', { connectSocket: true });
+        const { credentials, home } = connection!;
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        await vi.waitFor(() => expect(homeSocket?.connected).toBe(true));
+        const binding = sync.getAccountEncryptionObservationBinding(credentials, home.id);
+        expect(binding).not.toBeNull();
+
+        const result = { v: 1, kind: 'text', text: 'Run result' } as const;
+        const detail = { ...eventRunDetail, resultEnvelope: JSON.stringify(sealAutomationRunResultStoredEnvelopeV1({
+            mode: 'plain',
+            correspondence: { accountId: 'account-a', automationId: eventRunDetail.automationId, runId: eventRunDetail.id },
+            result,
+        })) };
+        const path = `${runPath()}/${eventRunDetail.id}`;
+        answer(path, detail);
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        const inspect = async () => {
+            const replies = await Promise.all([
+                sync.getAutomationRunDetailInspection(detail.automationId, detail.id),
+                sync.getAutomationRunDetailInspection(detail.automationId, detail.id, { accountLifetime }),
+            ]);
+            for (const reply of replies) {
+                expect(reply.privateContent.result).toMatchObject({ kind: 'available', result });
+            }
+        };
+        const countReads = (path: string) => requests.filter(request => request.method === 'GET' && request.path === path).length;
+
+        await binding!.readWitness();
+        requests.length = 0;
+        await inspect();
+        await inspect();
+        expect(countReads(path)).toBe(4);
+        expect(countReads('/v1/account/encryption/currentness')).toBe(0);
+
+        invalidateAccountEncryptionModeCache({ serverId: home.id });
+        await inspect();
+        await inspect();
+        expect(countReads(path)).toBe(8);
+        expect(countReads('/v1/account/encryption/currentness')).toBe(1);
     });
 
     it('returns route-local currentness unavailability without writing private Run detail into the cache', async () => {

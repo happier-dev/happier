@@ -64,6 +64,7 @@ import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import {
     fetchAccountEncryptionCurrentness,
+    fetchBorrowedAccountEncryptionCurrentness,
     invalidateAccountEncryptionModeCache,
     invalidateAccountEncryptionModeCacheForChanges,
 } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -9761,7 +9762,7 @@ class Sync {
     }
 
     /**
-     * Opens one direct Run detail for its route only. The exact Account
+     * Opens one direct Run detail for its route only. Its Home's Account
      * currentness witness and key proof stay on the Sync owner; the resulting
      * private projection is never copied into the bounded Automation Run cache.
      */
@@ -9783,9 +9784,12 @@ class Sync {
 
             let accountCurrentness: Awaited<ReturnType<typeof fetchAccountEncryptionCurrentness>>;
             try {
-                accountCurrentness = await fetchAccountEncryptionCurrentness(credentials, {
-                    request: (path, init) => requestContext.request(path, init, { includeAuth: false }),
-                });
+                accountCurrentness = execution.account
+                    ? await execution.account.readBorrowedAccountEncryptionCurrentness()
+                    : await fetchBorrowedAccountEncryptionCurrentness(credentials, {
+                        request: requestContext.request,
+                        readTransport: execution.requestContext.readTransport,
+                    });
             } catch {
                 if (!shouldContinue()) {
                     throw new Error('Automation server-account scope changed');
