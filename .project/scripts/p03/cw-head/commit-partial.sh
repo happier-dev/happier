@@ -129,6 +129,7 @@ read -r verdict commit _ head < "$packetDir/verdict"
 [ "$verdict" = COMMITTED ]
 { git show --stat --format="%h %s" "$commit" | head -40 || true; }
 expected=$(git diff --no-renames --name-only "$head" "$commit")
+printf '%s\n' 'commit-partial does not apply the patch to the shared checkout. The caller applies their own landed hunks.' >&2
 warn_checkout_drift
 if [ -n "${P03_COMMIT_KICK:-}" ]; then
   $P03_COMMIT_KICK || true
