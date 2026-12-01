@@ -1,15 +1,9 @@
-import { DatabaseFindingSourceScopeV1ProtocolSchema, type DatabaseFindingV1 } from '@happier-dev/plugin-sdk/database';
-import { AutomationDatabaseFindingSubjectV1ProtocolSchema, projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
-import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { DATABASE_FINDING_EVENT_REF } from '@happier-dev/database-protocol';
+import type { DatabaseFindingV1 } from '@happier-dev/plugin-sdk/database';
+import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import type { OpenAutomationEventRequest } from '@happier-dev/plugin-sdk/ui';
 
-export const DATABASE_FINDING_EVENT_REF = { pluginId: 'happier.database', localId: 'finding-observed' } as const;
-
-export const DatabaseFindingEventSourceV1Schema = defineProtocolObject({
-    v: defineProtocolLiteral(1), subject: AutomationDatabaseFindingSubjectV1ProtocolSchema.optional(),
-    sourceScope: DatabaseFindingSourceScopeV1ProtocolSchema,
-}, { policy: 'closed' });
-export type DatabaseFindingEventSourceV1 = ReturnType<typeof DatabaseFindingEventSourceV1Schema.parse>;
+export { DATABASE_FINDING_EVENT_REF, DatabaseFindingEventSourceV1Schema, type DatabaseFindingEventSourceV1 } from '@happier-dev/database-protocol';
 
 export function buildDatabaseFindingWorkflowSeed(finding: DatabaseFindingV1): OpenAutomationEventRequest {
     return {

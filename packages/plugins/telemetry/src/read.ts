@@ -92,7 +92,7 @@ export function createCaptureReader(store: ReturnType<typeof createCaptureStore>
             }));
             const worktreeRepetitions = input.includeWorktreeRepetitions
                 ? queries.some(query => query.source === 'wire')
-                    ? analyzeWorktreeQueryRepetitions(spans, queries, await store.traceWorktreeMemberKeys(worktree, traceId))
+                    ? analyzeWorktreeQueryRepetitions(spans, queries, await store.traceDatabaseMemberKeys(worktree, traceId, 'wire'))
                     : []
                 : undefined;
             return { worktree: input.worktree, traceId: input.traceId, retained, summaries, repeatedQueries: analyzeRequestQueries(spans, queries),

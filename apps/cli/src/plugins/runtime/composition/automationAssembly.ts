@@ -32,7 +32,7 @@ export function assembleAutomationRuntime(input: Readonly<{
     resolveConsumerLifecycle(pluginId: string): ConsumerLifecycle;
     revalidateCallerMaterialization(candidate: PluginMachineMaterializationRefV1): Promise<boolean>;
     revalidateCallerOccurrence(candidate: Readonly<{ pluginId: string; occurrenceId: string }>): Promise<boolean>;
-    onAdopted?(): void;
+    onAdopted?(pluginId: string): void;
     readHealthSources?(): Promise<ReadonlyMap<string, WorkflowTriggerHealthSourceV1>>;
     readNativePresence?(definition: AutomationEventSourceDefinitionV1,
         target: Readonly<{ serverId: string; machineId: string }>, signal: AbortSignal): Promise<unknown>;
@@ -117,7 +117,7 @@ export function assembleAutomationRuntime(input: Readonly<{
                     },
                     revalidateCallerMaterialization: input.revalidateCallerMaterialization,
                     revalidateCallerOccurrence: input.revalidateCallerOccurrence,
-                    onAdopted: input.onAdopted,
+                    onAdopted: () => input.onAdopted?.(target.pluginId),
                 });
                 const adopted = Object.freeze({ caller, occurrenceId, transport, owner });
                 adoptedOwners.push(adopted);

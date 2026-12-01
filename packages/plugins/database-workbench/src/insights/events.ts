@@ -4,6 +4,7 @@ import { AutomationDatabaseFindingSubjectV1ProtocolSchema, automationSubjectKeyV
 import { admitCheckpointedPluginEventObservationForSourcesV1,
     createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { DATABASE_FINDING_SOURCE_CONTRACT_VERSION } from '@happier-dev/database-protocol';
 import {
     DatabaseFindingObservationV1ProtocolSchema,
     type DatabaseFindingObservationV1,
@@ -12,7 +13,7 @@ import { DATABASE_FINDING_EVENT_REF, DatabaseFindingEventSourceV1Schema, type Da
 
 export { DATABASE_FINDING_EVENT_REF } from './findingEventSource.js';
 export const DATABASE_FINDING_SETUP_LOCAL_ID = 'insights/observation/setup';
-export const DATABASE_FINDING_SOURCE_CONTRACT_VERSION = 2;
+export { DATABASE_FINDING_SOURCE_CONTRACT_VERSION } from '@happier-dev/database-protocol';
 
 export const DatabaseFindingEventPayloadV1Schema = defineProtocolObject({
     subject: AutomationDatabaseFindingSubjectV1ProtocolSchema, observation: DatabaseFindingObservationV1ProtocolSchema,

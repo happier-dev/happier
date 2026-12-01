@@ -81,6 +81,13 @@ and application/wire pairing requires explicit producer identity. These source
 contracts and focused boundary tests do not establish activation, a loaded
 development-stack journey, or released availability.
 
+Environment Capture resolves write-binding Saved Secrets when eligible query
+evidence can feed an armed Workbench automation on the same Home and Machine.
+Assignment and binding-change events update or invalidate the projection. They
+do not open Saved Secrets. Only opaque binding identities and endpoint hashes
+remain in the Capture projection. Workbench Actions resolve their selected
+target on demand through their own invocation admission.
+
 A retention entry may also name a textual `changeKeyColumn`. The matching
 runtime database definition may provide `onRetention({ table, keys })`; the
 existing pruner pages those keys within the owner's result bounds for the same

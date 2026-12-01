@@ -5,6 +5,7 @@ import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseService } from '@happier-dev/plugin-sdk/storage';
 import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { selectUniqueCaptureDatabaseBindings } from '@happier-dev/database-protocol';
 import { createCaptureBackgroundOwner } from '../background.js';
 import { captureMigrations, createCaptureStore } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
@@ -252,12 +253,16 @@ it('groups armed production findings and consumes a recurrence after Clear befor
     const admissions: Array<Readonly<{ occurrenceId: string; occurredAt: number; payload: unknown }>> = [];
     const databaseFindings: unknown[] = [];
     const databaseSubject = { kind: 'database', serverId: subject.serverId, target: {
-        kind: 'managed_deployment', environmentId: subject.environmentId, targetLinkId: 'orders-link',
-    } };
+        kind: 'binding', bindingId: 'orders-link',
+    } } as const;
     const binding = { engine: 'postgresql', hostname: 'orders-db.test', port: 5432, database: 'orders', subject: databaseSubject };
     let selectedBindings = [binding];
+    let openingBinding: Promise<void> | undefined;
     let notifyBindingsChanged: (() => void) | undefined;
+    let updateDatabaseDemand: ((demand: true | ReadonlySet<string>) => void) | undefined;
+    let databaseDemand: true | ReadonlySet<string> = new Set();
     let selectedBindingReads = 0;
+    let bindingLookups = 0;
     const admitted = new Map<string, number>();
     const conflicts: string[] = [];
     const current = vi.fn();
@@ -286,13 +291,16 @@ it('groups armed production findings and consumes a recurrence after Clear befor
                 subscribeAssignmentsChanged() { return () => {}; },
                 databaseBindings: {
                     async read(environmentId: string) {
-                        if (environmentId !== subject.environmentId) return [];
+                        bindingLookups++;
+                        if (environmentId !== subject.environmentId || (databaseDemand !== true && !databaseDemand.size)) return [];
                         selectedBindingReads++;
-                        return selectedBindings;
+                        await openingBinding;
+                        return selectUniqueCaptureDatabaseBindings(selectedBindings, databaseDemand);
                     },
-                    subscribeChanged(listener: (change: { kind: 'changes'; environmentIds: string[] }) => void) {
+                    subscribeChanged(listener: (change: { kind: 'reset' } | { kind: 'changes'; environmentIds: string[] }) => void) {
                         notifyBindingsChanged = () => listener({ kind: 'changes', environmentIds: [subject.environmentId] });
-                        return () => { notifyBindingsChanged = undefined; };
+                        updateDatabaseDemand = demand => { databaseDemand = demand; listener({ kind: 'reset' }); };
+                        return () => { notifyBindingsChanged = undefined; updateDatabaseDemand = undefined; };
                     },
                 },
                 exposeEndpoint(read: () => string | null) { endpoint = read; return () => { endpoint = undefined; }; },
@@ -364,12 +372,29 @@ it('groups armed production findings and consumes a recurrence after Clear befor
     }
     try {
         await vi.waitFor(() => expect(endpoint?.()).toMatch(/^http:\/\/127\.0\.0\.1:/));
+        expect(bindingLookups).toBe(0);
+        await sendTrace(token, 'web', [5, 6, 7]);
+        await vi.waitFor(() => expect(bindingLookups).toBe(1));
+        expect(selectedBindingReads).toBe(0);
+        expect(databaseFindings).toHaveLength(0);
+        updateDatabaseDemand?.(new Set([databaseSubject.target.bindingId]));
         const scanStart = fixture.statements.length;
+        const opening = Promise.withResolvers<void>();
+        openingBinding = opening.promise;
         await sendTrace(token, 'web', [5, 6, 7], 'SELECT $1::integer AS id', 49);
+        try {
+            await vi.waitFor(() => expect(selectedBindingReads).toBe(1));
+            const findingReads = fixture.statements.slice(scanStart).filter(sql =>
+                /WITH (?:candidates|databaseTraces) AS MATERIALIZED/.test(sql));
+            expect(findingReads).toHaveLength(1);
+            await sendTrace(neighborToken);
+            expect(databaseFindings).toHaveLength(0);
+        } finally {
+            openingBinding = undefined;
+            opening.resolve();
+        }
         await vi.waitFor(() => expect(databaseFindings).toHaveLength(1));
-        const findingReads = fixture.statements.slice(scanStart).filter(sql =>
-            /WITH (?:candidates|databaseTraces) AS MATERIALIZED/.test(sql));
-        expect(findingReads).toHaveLength(1);
+        expect(selectedBindingReads).toBe(1);
         await sendTrace(token);
         expect(admissions).toEqual([]);
         const { PLUGIN_MANIFEST } = await import('../manifest.js');
@@ -430,10 +455,11 @@ it('groups armed production findings and consumes a recurrence after Clear befor
         expect(JSON.stringify(databaseFindings)).not.toContain('orders-db.test');
         expect(selectedBindingReads).toBe(1);
         selectedBindings = [binding, { ...binding, subject: { ...databaseSubject,
-            target: { ...databaseSubject.target, targetLinkId: 'other-orders-link' },
+            target: { ...databaseSubject.target, bindingId: 'other-orders-link' },
         } }];
         notifyBindingsChanged?.();
-        await sendTrace(token, 'web', [5, 6, 7]);
+        await sendTrace(token, 'web', [5, 6, 7], 'SELECT $1::integer AS ambiguous_id');
+        await vi.waitFor(() => expect(selectedBindingReads).toBe(2));
         selectedBindings = [binding];
         notifyBindingsChanged?.();
         for (let occurrence = 1; occurrence < 1_000; occurrence++) {
@@ -450,6 +476,10 @@ it('groups armed production findings and consumes a recurrence after Clear befor
                 { occurrences: 1 }, { occurrences: 1 }, { occurrences: 1 },
             ]);
         });
+        expect(selectedBindingReads).toBe(3);
+        updateDatabaseDemand?.(new Set());
+        notifyBindingsChanged?.();
+        await sendTrace(token, 'web', [5, 6, 7], 'SELECT $1::integer AS unarmed_id');
         expect(selectedBindingReads).toBe(3);
         await vi.waitFor(async () => expect(await store.pendingProductionFindings(partition)).toHaveLength(0));
         await store.clear(partition);

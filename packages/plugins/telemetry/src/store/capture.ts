@@ -223,13 +223,13 @@ FROM selected ORDER BY at DESC,id DESC`;
   }) : summaries;
   return { items, nextCursor };
  }
- async function traceWorktreeMemberKeys(worktree: string, traceId: string): Promise<ReadonlyMap<string, string>> {
+ async function traceDatabaseMemberKeys(worktree: string, traceId: string, source: 'wire' | 'otlp'): Promise<ReadonlyMap<string, string>> {
   const keys = new Map<string, string>();
   let after = '';
   for (;;) {
    const { rows, pageSize } = await queryPage<{ id: string; databaseMemberKey: string }>(
-    "SELECT id, databaseMemberKey FROM captureSummaries WHERE worktree = ? AND traceId = ? AND kind = 'query' AND source = 'wire' AND databaseMemberKey IS NOT NULL AND id > ? ORDER BY id LIMIT ?",
-    [worktree, traceId, after], limits.maximumResultRows);
+    "SELECT id, databaseMemberKey FROM captureSummaries WHERE worktree = ? AND traceId = ? AND kind = 'query' AND source = ? AND databaseMemberKey IS NOT NULL AND id > ? ORDER BY id LIMIT ?",
+    [worktree, traceId, source, after], limits.maximumResultRows);
    for (const row of rows) keys.set(row.id, row.databaseMemberKey);
    if (rows.length < pageSize) return keys;
    after = rows[rows.length - 1].id;
@@ -679,7 +679,7 @@ ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.m
    }
    return failed;
   },
-  traceWorktreeMemberKeys,
+  traceDatabaseMemberKeys,
   async clear(worktree: string) {
    let changed = 0;
    await db.transaction(async tx => {

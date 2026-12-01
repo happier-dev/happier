@@ -1,10 +1,12 @@
 import {
     DATABASE_CAPTURE_RESOURCE_REF_V1,
+    DatabaseFindingSourceScopeV1ProtocolSchema,
     DatabaseFindingObservationV1ProtocolSchema,
     readProductionCaptureFindingGroupKeyV1,
     type DatabaseCaptureFindingDetailV1,
 } from '@happier-dev/plugin-sdk/database';
-import { AutomationDatabaseFindingSubjectV1ProtocolSchema } from '@happier-dev/plugin-sdk/events';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
+import { AutomationDatabaseFindingSubjectV1ProtocolSchema, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 
 export {
@@ -28,6 +30,33 @@ export const CapturedDatabaseFindingV1Schema = defineProtocolObject({
     observedDelta: defineProtocolLiteral(1),
 }, { policy: 'closed' });
 export type CapturedDatabaseFindingV1 = ReturnType<typeof CapturedDatabaseFindingV1Schema.parse>;
+
+export const DATABASE_FINDING_EVENT_REF = { pluginId: 'happier.database', localId: 'finding-observed' } as const;
+export const DATABASE_FINDING_SOURCE_CONTRACT_VERSION = 2;
+export const DatabaseFindingEventSourceV1Schema = defineProtocolObject({
+    v: defineProtocolLiteral(1), subject: AutomationDatabaseFindingSubjectV1ProtocolSchema.optional(),
+    sourceScope: DatabaseFindingSourceScopeV1ProtocolSchema,
+}, { policy: 'closed' });
+export type DatabaseFindingEventSourceV1 = ReturnType<typeof DatabaseFindingEventSourceV1Schema.parse>;
+
+export type CaptureDatabaseEndpoint = Readonly<{ engine: string; hostname: string; port: number; database: string }>;
+export type CaptureDatabaseBinding = CaptureDatabaseEndpoint & Readonly<{ subject: AutomationDatabaseFindingSubjectV1 }>;
+
+/** Use the same opaque endpoint identity in the collector's exported observations and binding projection. */
+export function databaseEndpointKey(endpoint: CaptureDatabaseEndpoint): string {
+    return computeCanonicalDomainSeparatedDigest('happier.telemetry.database-endpoint.v1', [
+        endpoint.engine, endpoint.hostname.toLowerCase().replace(/^\[|\]$/g, ''), String(endpoint.port), endpoint.database,
+    ]);
+}
+
+export function selectUniqueCaptureDatabaseBindings(bindings: readonly CaptureDatabaseBinding[], demand: true | ReadonlySet<string>) {
+    const matches = new Map<string, CaptureDatabaseBinding | null>();
+    for (const binding of bindings) {
+        const key = databaseEndpointKey(binding);
+        matches.set(key, matches.has(key) ? null : binding);
+    }
+    return [...matches.values()].filter(binding => binding !== null && (demand === true || demand.has(binding.subject.target.bindingId)));
+}
 
 export function buildProductionCaptureFindingWorkflowSeedV1(finding: DatabaseCaptureFindingDetailV1) {
     const groupKey = readProductionCaptureFindingGroupKeyV1(finding);

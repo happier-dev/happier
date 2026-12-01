@@ -3,17 +3,17 @@ import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/backgroun
 import type { RepeatedQueryEvidence } from '../analysis/requests.js';
 import { automationSubjectKeyV1, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, type CapturedDatabaseFindingV1,
+import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, databaseEndpointKey, type CapturedDatabaseFindingV1,
     type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { projectCaptureFindings } from '../analysis/findings.js';
 import { analyzeCaptureQueryRepetitions, analyzeCaptureWorktreeRepetitions, type createCaptureReader } from '../read.js';
 import type { CaptureRuntime } from '../runtime.js';
 import { telemetryPartition, TELEMETRY_PARTITION_PREFIX } from './assignments.js';
-import { databaseEndpointKey } from './databaseEndpoint.js';
 
 type BindingSource = NonNullable<DeploymentTelemetryServiceV1['databaseBindings']>;
+type EndpointMatches = ReadonlyMap<string, AutomationDatabaseFindingSubjectV1>;
 type BindingSnapshot = {
-    matches?: ReadonlyMap<string, AutomationDatabaseFindingSubjectV1 | null>;
+    matches?: EndpointMatches | Promise<EndpointMatches>;
 };
 
 type FindingTrace = Awaited<ReturnType<ReturnType<typeof createCaptureReader>['trace']>>;
@@ -68,29 +68,20 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                 await runtime.store.retainDatabaseFinding(partition, evidenceIdentity, observedWindow.toMs);
             }
         }
-        if (source.kind === 'environment') {
-            await runtime.ingest.exclusive(async () => {
-                if (!stillActive()) return;
-                // A newly arrived parent can complete a trace whose query spans were committed earlier.
-                for await (const trace of runtime.store.databaseFindingEvidence(partition, input.traceIds)) {
-                    if (!stillActive()) return;
-                    const repeatedQueries = analyzeCaptureQueryRepetitions(trace.summaries);
-                    await retain(await project({ summaries: trace.summaries, repeatedQueries }, trace.endpointKeys));
-                }
-            });
-            return;
-        }
-        // Worktree analysis only needs the writer to order genuine findings with Capture Clear.
+        // A newly arrived parent can complete a trace whose query spans were committed earlier.
+        const querySource = source.kind === 'environment' ? 'otlp' : 'wire';
         if (!stillActive()) return;
-        for await (const trace of runtime.store.databaseFindingEvidence(partition, input.traceIds, 'wire')) {
+        for await (const trace of runtime.store.databaseFindingEvidence(partition, input.traceIds, querySource)) {
             if (!stillActive()) return;
-            const worktreeRepetitions = analyzeCaptureWorktreeRepetitions(trace.summaries, trace.endpointKeys);
-            const projected = await project({ summaries: trace.summaries, repeatedQueries: [], worktreeRepetitions });
+            const evidence = querySource === 'wire'
+                ? { repeatedQueries: [], worktreeRepetitions: analyzeCaptureWorktreeRepetitions(trace.summaries, trace.endpointKeys) }
+                : { repeatedQueries: analyzeCaptureQueryRepetitions(trace.summaries) };
+            const projected = await project({ summaries: trace.summaries, ...evidence }, trace.endpointKeys);
             if (!projected.length) continue;
             await runtime.ingest.exclusive(async () => {
                 if (!stillActive()) return;
-                // Clear may have run during the Worktree scan. Only the exact wire evidence can admit the Event.
-                await retain(projected, await runtime.store.traceWorktreeMemberKeys(partition, trace.traceId));
+                // Clear can run while collecting evidence or resolving its bindings.
+                await retain(projected, await runtime.store.traceDatabaseMemberKeys(partition, trace.traceId, querySource));
             });
         }
     };
@@ -115,6 +106,7 @@ export function startDatabaseFindingProjection(input: Readonly<{
     const { context, runtime, source, serverId, machineId } = input;
     const publish = createDatabaseFindingPublisher(runtime, context);
     const bindings = new Map<string, BindingSnapshot>();
+    let retired = false;
     const pending = new Set<Promise<void>>();
     const report = () => {
         if (!context.signal.aborted) context.services.logger.warn('Database Capture finding delivery is unavailable');
@@ -123,41 +115,43 @@ export function startDatabaseFindingProjection(input: Readonly<{
         const tracked = operation.catch(report).finally(() => pending.delete(tracked));
         pending.add(tracked);
     }
-    function refresh(environmentId: string) {
-        const snapshot: BindingSnapshot = {};
-        bindings.set(environmentId, snapshot);
-        retain(source.read(environmentId, context.signal).then(rows => {
-            const matches = new Map<string, AutomationDatabaseFindingSubjectV1 | null>();
-            for (const row of rows) {
-                const key = databaseEndpointKey(row);
-                matches.set(key, matches.has(key) ? null : row.subject);
-            }
-            snapshot.matches = matches;
-        }));
+    function readMatches(environmentId: string, snapshot: BindingSnapshot) {
+        return snapshot.matches ??= source.read(environmentId, context.signal).then(rows =>
+            snapshot.matches = new Map(rows.map(row => [databaseEndpointKey(row), row.subject])),
+        ).catch(error => {
+            snapshot.matches = undefined;
+            throw error;
+        });
     }
     const unsubscribe = source.subscribeChanged(change => {
+        if (change.kind === 'retired') {
+            retired = true;
+            bindings.clear();
+            return;
+        }
         for (const id of change.kind === 'changes' ? change.environmentIds : bindings.keys()) {
             if (!bindings.has(id)) continue;
-            if (change.kind === 'retired') bindings.set(id, {});
-            else refresh(id);
+            bindings.set(id, {});
         }
     });
     return {
         assignmentsChanged(environmentIds: readonly string[]) {
+            if (retired) return;
             const assigned = new Set(environmentIds);
             for (const id of bindings.keys()) if (!assigned.has(id)) bindings.delete(id);
-            for (const id of assigned) if (!bindings.has(id)) refresh(id);
+            for (const id of assigned) if (!bindings.has(id)) bindings.set(id, {});
         },
         tracesCommitted(partition: string, traceIds: readonly string[]) {
             const environmentId = partition.slice(TELEMETRY_PARTITION_PREFIX.length);
             const snapshot = bindings.get(environmentId);
-            if (!snapshot?.matches?.size || partition !== telemetryPartition(environmentId)) return;
-            const matches = snapshot.matches;
+            if (!snapshot || partition !== telemetryPartition(environmentId)) return;
+            if (snapshot.matches instanceof Map && snapshot.matches.size === 0) return;
             retain(publish({ source: { kind: 'environment', environmentId, serverId }, sourceScope: { serverId, machineId },
                 partition, traceIds, isCurrent: () => bindings.get(environmentId) === snapshot,
-                selectSubjects(trace, endpointKeys) {
+                async selectSubjects(trace, endpointKeys) {
                     const selected = new Map<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>();
-                    if (!endpointKeys) return selected;
+                    if (!endpointKeys || !trace.repeatedQueries.some(repetition => endpointKeys.has(repetition.observationIds[0]))) return selected;
+                    const matches = await readMatches(environmentId, snapshot);
                     for (const repetition of trace.repeatedQueries) {
                         const key = endpointKeys.get(repetition.observationIds[0]);
                         const subject = key === undefined ? undefined : matches.get(key);

@@ -9,7 +9,7 @@ import type { NormalizeDatabaseStatement, NormalizedException, NormalizedResourc
 import type { IncomingMessage } from 'node:http';
 import type { WireObservation } from './wire/tracker.js';
 import { DATABASE_EXECUTION_ID_ATTRIBUTE, readSqlCommenterExecutionIdentity, type SqlCommenterExecutionIdentity } from './analysis/executionIdentity.js';
-import { databaseEndpointKey } from './telemetry/databaseEndpoint.js';
+import { databaseEndpointKey } from '@happier-dev/database-protocol';
 
 /** `capabilities` are the Environment's opt-ins, admitted once with the exporter token. */
 export type CapturePartition = Readonly<{ partition: string; physicalRootIdentity?: string;
