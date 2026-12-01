@@ -6,7 +6,7 @@ import { AutonomousExchangeControlRequestV1Schema, AutonomousExchangeStatusV1Sch
 import { SessionMessageReplyAdmissionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { type Fastify } from "../../types";
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { serializePendingMaterializedMessage } from "@/app/session/pending/serializePendingMaterializedMessage";
 import {
     deletePendingMessage,
@@ -462,7 +462,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     ? { activationTarget: res.activationTarget }
                     : {}),
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -689,7 +689,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -739,7 +739,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -786,7 +786,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -827,7 +827,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -869,7 +869,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                     recipientCursors: res.recipientCursors,
                 });
-                await refreshTrackedSessionAccountBadgePushes({
+                scheduleTrackedSessionBadgeRefresh({
                     badgeAttentionChanged: res.badgeAttentionChanged,
                     sessionId,
                 });
@@ -919,7 +919,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -961,7 +961,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -1011,7 +1011,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });
@@ -1050,7 +1050,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                             ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                             recipientCursors,
                         });
-                        await refreshTrackedSessionAccountBadgePushes({
+                        scheduleTrackedSessionBadgeRefresh({
                             badgeAttentionChanged: res.badgeAttentionChanged ?? false,
                             sessionId,
                         });
@@ -1076,7 +1076,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursorsPending ?? res.recipientCursors,
             });
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: res.badgeAttentionChanged,
                 sessionId,
             });

@@ -153,9 +153,9 @@ vi.mock("@/app/changes/markAccountChanged", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/app/changes/markAccountChanged")>(),
     markAccountChanged,
 }));
-const refreshTrackedSessionAccountBadgePushes = vi.fn(async () => {});
+const scheduleTrackedSessionBadgeRefresh = vi.fn(async () => {});
 vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({
-    refreshTrackedSessionAccountBadgePushes,
+    scheduleTrackedSessionBadgeRefresh,
 }));
 const logInfo = vi.fn();
 const logDebug = vi.fn();
@@ -229,7 +229,7 @@ describe("sessionUpdateHandler", () => {
         markSessionProjectionRecipientsChanged.mockResolvedValue([{ accountId: "user-1", cursor: 101 }]);
         markAccountChanged.mockReset();
         markAccountChanged.mockResolvedValue(101);
-        refreshTrackedSessionAccountBadgePushes.mockClear();
+        scheduleTrackedSessionBadgeRefresh.mockClear();
         logInfo.mockClear();
         logDebug.mockClear();
         logError.mockClear();
@@ -989,8 +989,8 @@ describe("sessionUpdateHandler", () => {
 
         await getSocketHandler(socket, "session-alive")({ sid: "s-1", time: observedAt });
 
-        expect(refreshTrackedSessionAccountBadgePushes).toHaveBeenCalledTimes(1);
-        expect(refreshTrackedSessionAccountBadgePushes).toHaveBeenCalledWith({
+        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledTimes(1);
+        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledWith({
             badgeAttentionChanged: true,
             sessionId: "s-1",
         });
@@ -1620,7 +1620,7 @@ describe("sessionUpdateHandler", () => {
         const firstRefresh = new Promise<void>((resolve) => {
             resolveFirstRefresh = () => resolve();
         });
-        refreshTrackedSessionAccountBadgePushes
+        scheduleTrackedSessionBadgeRefresh
             .mockImplementationOnce(() => firstRefresh)
             .mockResolvedValueOnce(undefined);
         createSessionMessage
@@ -2407,8 +2407,8 @@ describe("sessionUpdateHandler", () => {
             latestTurnStatusObservedAt: now + 2,
             lastRuntimeIssue: null,
         });
-        expect(refreshTrackedSessionAccountBadgePushes).toHaveBeenCalledTimes(1);
-        expect(refreshTrackedSessionAccountBadgePushes).toHaveBeenCalledWith({
+        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledTimes(1);
+        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledWith({
             badgeAttentionChanged: true,
             sessionId: "s-1",
         });
@@ -2446,7 +2446,7 @@ describe("sessionUpdateHandler", () => {
         await handler({ sid: "s-1", time: now }, replayCallback);
 
         expect(emitUpdate).toHaveBeenCalledTimes(1);
-        expect(refreshTrackedSessionAccountBadgePushes).toHaveBeenCalledTimes(1);
+        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledTimes(1);
         expect(firstCallback).toHaveBeenCalledWith(expect.objectContaining({ ok: true, applied: true, active: false, activeAt: now }));
         expect(replayCallback).toHaveBeenCalledWith({
             ok: true,

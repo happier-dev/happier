@@ -613,10 +613,10 @@ export const markSessionInactive = vi.fn();
 vi.mock("@/app/presence/sessionCache", () => ({
     activityCache: { markSessionInactive },
 }));
-export const refreshTrackedSessionAccountBadgePushes = vi.fn(async () => {});
+export const scheduleTrackedSessionBadgeRefresh = vi.fn(async () => {});
 export const scheduleAccountActivityBadgeRefresh = vi.fn(() => {});
 vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({
-    refreshTrackedSessionAccountBadgePushes,
+    scheduleTrackedSessionBadgeRefresh,
     scheduleAccountActivityBadgeRefresh,
 }));
 export const didSessionActivityBadgeSignalChange = vi.fn(() => false);
@@ -726,7 +726,7 @@ export function resetSessionRouteMocks(): void {
     emitEphemeral.mockReset();
     buildSessionActivityEphemeral.mockClear();
     markSessionInactive.mockReset();
-    refreshTrackedSessionAccountBadgePushes.mockClear();
+    scheduleTrackedSessionBadgeRefresh.mockClear();
     scheduleAccountActivityBadgeRefresh.mockClear();
     didSessionActivityBadgeSignalChange.mockReturnValue(false);
     sessionUpdate.mockImplementation(async () => {

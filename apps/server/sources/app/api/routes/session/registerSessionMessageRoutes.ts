@@ -32,7 +32,7 @@ import { readCurrentSessionAccessForOperation, resolveSessionAccessForOperation 
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { inTx } from "@/storage/inTx";
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { type Fastify } from "../../types";
@@ -592,7 +592,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
             }));
         }
 
-        await refreshTrackedSessionAccountBadgePushes({
+        scheduleTrackedSessionBadgeRefresh({
             badgeAttentionChanged: result.badgeAttentionChanged,
             sessionId,
         });

@@ -6,7 +6,7 @@ import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protoc
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import {
     applySessionAgentTransitionCutover,
@@ -230,7 +230,7 @@ export function registerSessionAgentTransitionRoute(
             }));
         }
         if (write) {
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: write.badgeAttentionChanged,
                 sessionId,
             });

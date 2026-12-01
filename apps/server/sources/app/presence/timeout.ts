@@ -16,7 +16,7 @@ import { isRetryableSqliteWriteError } from "@/storage/sqliteRetryClassifier";
 import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { warn } from "@/utils/logging/log";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import {
     loadSessionTranscriptPublicationRecipientProjection,
     projectSessionTranscriptPublicationRealtimeProjection,
@@ -257,7 +257,7 @@ export async function runPresenceTimeoutTick(timeoutConfig: PresenceTimeoutConfi
                     });
                 }
             }
-            await refreshTrackedSessionAccountBadgePushes({
+            scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: result.badgeAttentionChanged,
                 sessionId: result.sessionId,
             });

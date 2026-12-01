@@ -30,7 +30,7 @@ vi.mock("expo-server-sdk", () => {
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
-import { refreshTrackedSessionAccountBadgePushes } from "./refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "./refreshAccountActivityBadgePushes";
 
 describe("tracked Session badge-refresh push fanout (SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -78,7 +78,7 @@ describe("tracked Session badge-refresh push fanout (SQLite)", () => {
             { accountId: inheritFollower.id, token: `ExponentPushToken[${inheritFollower.id}]` },
         ] });
 
-        await refreshTrackedSessionAccountBadgePushes({ badgeAttentionChanged: true, sessionId: session.id });
+        scheduleTrackedSessionBadgeRefresh({ badgeAttentionChanged: true, sessionId: session.id });
 
         await vi.waitFor(() => { expect(sendPushNotificationsAsync).toHaveBeenCalledTimes(1); }, { timeout: 10_000 });
         const [chunk] = sendPushNotificationsAsync.mock.calls[0]!;

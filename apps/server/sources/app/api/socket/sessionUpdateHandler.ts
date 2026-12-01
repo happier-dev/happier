@@ -98,7 +98,7 @@ import { createServerRpcForwarder } from '@/app/api/socket/serverRpcForwarder';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema, DiscussionAgentPublisherResponseV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
 import { TranscriptStreamSegmentDeltaEphemeralMessageSchema, TranscriptStreamSegmentEphemeralMessageSchema } from "@happier-dev/protocol/updates";
 import type { SessionEndAckResponse } from "@happier-dev/protocol/updates";
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { canTargetSessionFromSocket } from "./sessionScopedBinding";
 import { admitCurrentSessionPublication } from './currentSessionPublicationAdmission';
@@ -139,12 +139,6 @@ function resolveReadyOwnerActivityDelivery(localId: unknown): "rich_sender" | "h
     // sender. Current runtimes explicitly encode sender absence in that already
     // backward-compatible id field.
     return "rich_sender";
-}
-
-function scheduleTrackedSessionBadgeRefresh(params: Parameters<typeof refreshTrackedSessionAccountBadgePushes>[0]): void {
-    void refreshTrackedSessionAccountBadgePushes(params).catch((error) => {
-        log({ module: 'websocket', level: 'error' }, `Error in session badge refresh: ${error}`);
-    });
 }
 
 const RELEASED_UI_V0_2_0_DIRECT_USER_MESSAGE_SENT_FROM = new Set(["web", "ios", "android", "mac", "pending_send_now", "retry"]);
@@ -253,7 +247,7 @@ async function publishAcceptedPendingSettlement(params: Readonly<{
             },
             recipientCursors,
         });
-        await refreshTrackedSessionAccountBadgePushes({
+        scheduleTrackedSessionBadgeRefresh({
             badgeAttentionChanged: result.badgeAttentionChanged ?? false,
             sessionId: params.sessionId,
         });
@@ -296,7 +290,7 @@ async function publishAcceptedPendingSettlement(params: Readonly<{
         },
         recipientCursors: recipientCursorsPending,
     });
-    await refreshTrackedSessionAccountBadgePushes({
+    scheduleTrackedSessionBadgeRefresh({
         badgeAttentionChanged: result.badgeAttentionChanged,
         sessionId: params.sessionId,
     });
@@ -342,7 +336,7 @@ async function publishPendingInputAdmissionSettlement(params: Readonly<{
         },
         recipientCursors: result.recipientCursorsPending,
     });
-    await refreshTrackedSessionAccountBadgePushes({
+    scheduleTrackedSessionBadgeRefresh({
         badgeAttentionChanged: result.badgeAttentionChanged,
         sessionId: params.sessionId,
     });
@@ -2637,7 +2631,7 @@ export function sessionUpdateHandler(
                                 },
                                 recipientCursors: recipientCursorsPending,
                             });
-                            await refreshTrackedSessionAccountBadgePushes({
+                            scheduleTrackedSessionBadgeRefresh({
                                 badgeAttentionChanged: result.badgeAttentionChanged ?? false,
                                 sessionId: sid,
                             });

@@ -34,7 +34,7 @@ vi.mock("@/app/session/messageContent/normalizeIncomingSessionMessageContent", (
 
 
 vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({
-    refreshTrackedSessionAccountBadgePushes: vi.fn(async () => {}),
+    scheduleTrackedSessionBadgeRefresh: vi.fn(async () => {}),
 }));
 
 vi.mock("@/app/activity/accountActivityBadge", () => ({

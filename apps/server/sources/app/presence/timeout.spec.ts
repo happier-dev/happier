@@ -4,11 +4,11 @@ import { DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS } from "@happier-dev/protocol/machi
 
 import { createDbMocks, installDbModuleMock } from "../api/testkit/dbMocks";
 
-const { emitEphemeral, emitUpdate, expireSessionPublisherCandidates, refreshTrackedSessionAccountBadgePushes, emitPendingActivationHint } = vi.hoisted(() => ({
+const { emitEphemeral, emitUpdate, expireSessionPublisherCandidates, scheduleTrackedSessionBadgeRefresh, emitPendingActivationHint } = vi.hoisted(() => ({
     emitEphemeral: vi.fn(),
     emitUpdate: vi.fn(),
     expireSessionPublisherCandidates: vi.fn(),
-    refreshTrackedSessionAccountBadgePushes: vi.fn(),
+    scheduleTrackedSessionBadgeRefresh: vi.fn(),
     emitPendingActivationHint: vi.fn(),
 }));
 const dbMocks = createDbMocks({
@@ -47,7 +47,7 @@ vi.mock("@/app/events/eventRouter", async (importOriginal) => {
 });
 
 vi.mock("./sessionPublisherPresence", () => ({ expireSessionPublisherCandidates }));
-vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({ refreshTrackedSessionAccountBadgePushes }));
+vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({ scheduleTrackedSessionBadgeRefresh }));
 vi.mock("@/app/session/pending/publishPendingMutation", () => ({ emitPendingActivationHint }));
 
 vi.mock("@/utils/logging/log", () => ({ warn: vi.fn(), log: vi.fn() }));
@@ -69,8 +69,8 @@ beforeEach(() => {
     dbMocks.db.machine.updateManyAndReturn.mockResolvedValue([]);
     expireSessionPublisherCandidates.mockReset();
     expireSessionPublisherCandidates.mockResolvedValue([]);
-    refreshTrackedSessionAccountBadgePushes.mockReset();
-    refreshTrackedSessionAccountBadgePushes.mockResolvedValue(undefined);
+    scheduleTrackedSessionBadgeRefresh.mockReset();
+    scheduleTrackedSessionBadgeRefresh.mockResolvedValue(undefined);
     emitPendingActivationHint.mockResolvedValue(undefined);
 });
 
@@ -160,8 +160,8 @@ describe("runPresenceTimeoutTick", () => {
             userId: "u3",
             recipientFilter: { type: "all-interested-in-session", sessionId: "s1" },
         }));
-        expect(refreshTrackedSessionAccountBadgePushes).toHaveBeenCalledTimes(1);
-        expect(refreshTrackedSessionAccountBadgePushes).toHaveBeenCalledWith({
+        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledTimes(1);
+        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledWith({
             badgeAttentionChanged: true,
             sessionId: "s1",
         });

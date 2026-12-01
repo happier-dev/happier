@@ -57,7 +57,7 @@ vi.mock("@/app/presence/sessionCache", () => ({
 }));
 
 vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({
-    refreshTrackedSessionAccountBadgePushes: vi.fn(async () => {}),
+    scheduleTrackedSessionBadgeRefresh: vi.fn(async () => {}),
 }));
 
 installPrismaModuleMock(() => ({

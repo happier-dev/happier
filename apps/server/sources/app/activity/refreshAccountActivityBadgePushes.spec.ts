@@ -18,7 +18,7 @@ const getPushNotificationReceiptsAsyncSpy = vi.hoisted(() => vi.fn(async (_ids: 
 const dbMocks = createDbMocks({
     account: ["findMany", "findUnique"],
     sessionGrant: ["findMany"],
-    session: ["findMany"],
+    session: ["findMany", "findUnique"],
     discussion: ["findMany", "groupBy"],
     discussionMessage: ["findMany"],
     discussionReadState: ["findMany"],
@@ -369,7 +369,23 @@ describe("refreshAccountActivityBadgePushes", () => {
         expect(getPushNotificationReceiptsAsyncSpy).not.toHaveBeenCalled();
     });
 
-    it("coalesces session participant badge refresh requests out of band", async () => {
+    it("reads a changed Session's badge recipients once after a burst of refresh requests", async () => {
+        vi.useFakeTimers();
+        dbMocks.db.session.findUnique.mockReset().mockResolvedValue(null);
+        const { scheduleTrackedSessionBadgeRefresh } = await import("./refreshAccountActivityBadgePushes");
+
+        for (let index = 0; index < 10; index++) scheduleTrackedSessionBadgeRefresh({
+            badgeAttentionChanged: true, sessionId: "deleted-session",
+        });
+        const readsBeforeDrain = dbMocks.db.session.findUnique.mock.calls.length;
+        await vi.runOnlyPendingTimersAsync();
+
+        expect(readsBeforeDrain).toBe(0);
+        expect(dbMocks.db.session.findUnique).toHaveBeenCalledTimes(1);
+        expect(sendPushNotificationsAsyncSpy).not.toHaveBeenCalled();
+    });
+
+    it("coalesces account badge refresh requests out of band", async () => {
         vi.useFakeTimers();
         dbSessionFindMany.mockResolvedValue([
             {

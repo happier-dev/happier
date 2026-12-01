@@ -1,5 +1,5 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import {
     loadSessionTranscriptPublicationRecipientProjection,
@@ -206,7 +206,7 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
             });
         }));
     }
-    await refreshTrackedSessionAccountBadgePushes({
+    scheduleTrackedSessionBadgeRefresh({
         badgeAttentionChanged: result.badgeAttentionChanged,
         sessionId: params.sessionId,
     });

@@ -23,20 +23,29 @@ function badgeDeviceKey(accountId: string, token: string): string {
     return `${accountId}\u0000${token}`;
 }
 const pendingBadgeRefreshAccountIds = new Set<string>();
+const pendingBadgeRefreshSessionIds = new Set<string>();
 let pendingBadgeRefreshTimer: NodeJS.Timeout | null = null;
 
-function scheduleCoalescedBadgeRefresh(accountIds: ReadonlyArray<string>): void {
-    for (const accountId of accountIds) {
-        if (typeof accountId === "string" && accountId.trim().length > 0) {
-            pendingBadgeRefreshAccountIds.add(accountId);
+async function drainBadgeRefresh(): Promise<void> {
+    pendingBadgeRefreshTimer = null;
+    const accountIds = new Set(pendingBadgeRefreshAccountIds);
+    const sessionIds = [...pendingBadgeRefreshSessionIds];
+    pendingBadgeRefreshAccountIds.clear();
+    pendingBadgeRefreshSessionIds.clear();
+    for (const sessionId of sessionIds) {
+        try {
+            for (const accountId of await listSessionBadgeRefreshPushAccountIds(sessionId)) accountIds.add(accountId);
+        } catch (error) {
+            log({ module: "activity-badges", level: "warn" }, "failed to resolve Session badge recipients", error);
         }
     }
-    if (pendingBadgeRefreshAccountIds.size === 0 || pendingBadgeRefreshTimer !== null) return;
+    await refreshAccountActivityBadgePushes({ accountIds: [...accountIds] });
+}
+
+function scheduleCoalescedBadgeRefresh(): void {
+    if (pendingBadgeRefreshTimer !== null) return;
     pendingBadgeRefreshTimer = setTimeout(() => {
-        pendingBadgeRefreshTimer = null;
-        const accountIdsToRefresh = [...pendingBadgeRefreshAccountIds];
-        pendingBadgeRefreshAccountIds.clear();
-        void refreshAccountActivityBadgePushes({ accountIds: accountIdsToRefresh }).catch((error) => {
+        void drainBadgeRefresh().catch((error) => {
             log({ module: "activity-badges", level: "warn" }, "failed to refresh coalesced badge pushes", error);
         });
     }, BADGE_REFRESH_COALESCE_MS);
@@ -110,7 +119,10 @@ export function scheduleAccountActivityBadgeRefresh(params: Readonly<{
     accountIds: ReadonlyArray<string>;
 }>): void {
     if (!params.badgeAttentionChanged) return;
-    scheduleCoalescedBadgeRefresh(params.accountIds);
+    for (const accountId of params.accountIds) {
+        if (typeof accountId === "string" && accountId.trim().length > 0) pendingBadgeRefreshAccountIds.add(accountId);
+    }
+    if (pendingBadgeRefreshAccountIds.size > 0) scheduleCoalescedBadgeRefresh();
 }
 
 /**
@@ -122,11 +134,11 @@ export function scheduleAccountActivityBadgeRefresh(params: Readonly<{
  * says this Session changed, so an unqualified restricted-Team follower is not
  * a recipient at all rather than a recipient of a withheld count.
  */
-export async function refreshTrackedSessionAccountBadgePushes(params: Readonly<{
+export function scheduleTrackedSessionBadgeRefresh(params: Readonly<{
     badgeAttentionChanged: boolean;
     sessionId: string;
-}>): Promise<void> {
+}>): void {
     if (!params.badgeAttentionChanged) return;
-    const accountIds = await listSessionBadgeRefreshPushAccountIds(params.sessionId);
-    scheduleCoalescedBadgeRefresh(accountIds);
+    pendingBadgeRefreshSessionIds.add(params.sessionId);
+    scheduleCoalescedBadgeRefresh();
 }
