@@ -141,13 +141,13 @@ export async function readDiscussionFollowFrontierPendingInTx(tx: Tx, addresses:
  * classification; current creation defaults never reinterpret an attachment.
  */
 export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly<{
-    destinationSessionId: string; destinationRuntimeAccountId: string;
+    destinationSessionId: string; destinationRuntimeAccountId: string; sourceDiscussionId?: string;
 }>, readDeliveryMuted = createDeliveryMuteReaderInTx(tx, {
     accountId: input.destinationRuntimeAccountId,
     receiver: { kind: 'session', sessionId: input.destinationSessionId },
 })): Promise<SessionFollowDiscussionPendingObservationV1[]> {
     const edges = await tx.sessionFollowEdge.findMany({ where: { destinationSessionId: input.destinationSessionId,
-        sourceDiscussionId: { not: null }, relation: 'follower' },
+        sourceDiscussionId: input.sourceDiscussionId ?? { not: null }, relation: 'follower' },
         select: { sourceDiscussionId: true, deliveredTranscriptSeq: true, policyJson: true }, orderBy: { sourceDiscussionId: 'asc' } });
     const observations: SessionFollowDiscussionPendingObservationV1[] = [];
     for (const edge of edges) {
@@ -208,7 +208,7 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
 /** Pending admission re-enters C1's exact current occurrence, not caller-authored routing. */
 export async function admitDiscussionFollowAddressingInTx(tx: Tx, input: Readonly<{ accountId: string; discussion: DiscussionAddressingV1 }>): Promise<boolean> {
     const current = await observeDiscussionFollowSourcesInTx(tx, { destinationSessionId: input.discussion.participantSessionId,
-        destinationRuntimeAccountId: input.accountId });
+        destinationRuntimeAccountId: input.accountId, sourceDiscussionId: input.discussion.discussionId });
     return current.some(observation => isDeepStrictEqual(observation.addressing, input.discussion));
 }
 

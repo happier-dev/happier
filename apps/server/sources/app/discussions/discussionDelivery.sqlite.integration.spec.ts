@@ -5,7 +5,7 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { inTx } from '@/storage/inTx';
-import { observeDiscussionFollowSourcesInTx } from '@/app/session/follow/discussionFollowSource';
+import { admitDiscussionFollowAddressingInTx, observeDiscussionFollowSourcesInTx } from '@/app/session/follow/discussionFollowSource';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
@@ -133,6 +133,33 @@ describe('Discussion delivery custody (SQLite)', () => {
         const observations = await inTx(tx => observeDiscussionFollowSourcesInTx(tx, {
             destinationSessionId: session.id, destinationRuntimeAccountId: owner.id }));
         expect(observations.map(observation => observation.addressing.messageId)).toEqual([posted.value.message.id]);
+        const requested = observations[0]!.addressing;
+        const unrelatedDiscussions = await Promise.all(Array.from({ length: 11 }, async (_, index) => {
+            const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+                creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: `Unrelated ${index}` } },
+                firstMessage: { localId: randomUUID(), content: { t: 'plain', v: document('Unaddressed') }, mentionedAccountIds: [] },
+            } });
+            if (!created.ok) throw new Error(created.error);
+            return created.value.discussion.id;
+        }));
+        await db.sessionFollowEdge.createMany({ data: unrelatedDiscussions.map(discussionId => ({
+            destinationSessionId: session.id, sourceDiscussionId: discussionId,
+            sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'discussion', discussionId }),
+            relation: 'follower', policyJson: '{"preset":"important"}', deliveredTranscriptSeq: 0,
+        })) });
+        const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        let sourcePageReads = 0;
+        onDbClientQuery(client, ({ query }) => {
+            if (/^SELECT\b.*?\bFROM\s+(?:`[^\s]+`\.)?`DiscussionMessage`.*?ORDER BY/is.test(query)) sourcePageReads += 1;
+        });
+        try {
+            expect(await client.$transaction(tx => admitDiscussionFollowAddressingInTx(tx, {
+                accountId: owner.id, discussion: requested,
+            }))).toBe(true);
+            expect(sourcePageReads).toBe(1);
+        } finally {
+            await client.$disconnect();
+        }
         const retried = await postDiscussionMessage(input);
         expect(retried).toMatchObject({ ok: true, value: { message: { id: posted.value.message.id, participantDeliveryV1: pending } } });
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
