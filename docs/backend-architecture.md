@@ -355,6 +355,12 @@ through the existing change planner and `homeAccountChange` owner, so Settings
 readers wake without Session or Machine inventory reads. Focused catch-up still
 consumes the durable feed, and unknown wakes still repair both inventories.
 
+The unhinted `account/teams` row refreshes Team projections and the catalogs
+that depend on Team authorization. The Session-list planner uses the addressed
+Session and share rows published with actual Team or Group access changes.
+Home governance and coarse Account authorization continue to revalidate
+Session access through the existing recovery path.
+
 The development wake body optionally carries `changeKinds` and `entityIds`:
 the deduplicated union of that recipient's generic-wake allocations in the committed
 transaction. These are already server-visible routing facts, never hints,

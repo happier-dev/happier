@@ -569,7 +569,7 @@ describe('planSyncActionsFromChanges', () => {
         const profileId = buildProfilePhysicalKey('changed-profile');
         expect(publishHomeAccountChangeForRouting('home', [profileId], { source: 'socket', changeKinds: ['account'] }))
             .toMatchObject({ entityIds: [profileId], accountSettingsAffects: false, profileCatalogAffects: true });
-        for (const entityId of ['self', TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, 'home-governance']) {
+        for (const entityId of ['self', HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]) {
             const wake = publishHomeAccountChangeForRouting('home', [entityId], { source: 'socket', changeKinds: ['account'] });
             expect(wake).toMatchObject({ accountSettingsAffects: true, workflowTriggersAffect: true });
             expect(wake).not.toHaveProperty('changeKinds');
@@ -699,7 +699,7 @@ describe('planSyncActionsFromChanges', () => {
             decision: 'critical', plannerOwner: 'session-system-records', materializationProof: 'session-system-records-invalidation',
         });
     });
-    it('refreshes Connected Service readers while retaining Session invalidation for coarse Account and Team access wakes', async () => {
+    it('keeps Connected Service and Team roster wakes off the Session list while preserving Account currentness', async () => {
         const { publishHomeAccountChangeWake } = await import('./homeAccountChange');
         const sharedSourceWake = buildConnectedServicesAccountChangeV1(undefined, { sharedSource: true });
         const serviceChanges = [
@@ -732,7 +732,7 @@ describe('planSyncActionsFromChanges', () => {
         const service = serviceChanges[0]!;
         const team = buildChange({ cursor: 2, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
         const mixed = planSyncActionsFromChanges([buildChange({ cursor: 1, ...service }), team]);
-        expect(plannedChangesAffectSessionListQuery(mixed)).toBe(true);
+        expect(plannedChangesAffectSessionListQuery(mixed)).toBe(false);
         expect(publishHomeAccountChangeWake('home', {
             t: 'account-change', changeKinds: ['account'], entityIds: [service.entityId, team.entityId],
         }, 'socket').sessionListQueryAffects).toBeUndefined();
@@ -960,6 +960,30 @@ describe('planSyncActionsFromChanges', () => {
         expect(planned.unsupportedChanges).toEqual([]);
     });
 
+    it('routes successive null Teams feed rows and advisory wakes without a Session-list invalidation', async () => {
+        const { publishHomeAccountChangeWake } = await import('./homeAccountChange');
+        let feedListInvalidations = 0;
+        let advisoryListInvalidations = 0;
+        for (let cursor = 1; cursor <= 6; cursor += 1) {
+            const row = buildChange({ cursor, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null });
+            const planned = planSyncActionsFromChanges([row], { afterCursor: cursor - 1 });
+            feedListInvalidations += Number(plannedChangesAffectSessionListQuery(planned) !== false);
+            expect(planned.invalidate.savedSecretResources).toBe(true);
+
+            for (const source of ['socket', 'catch-up-pending'] as const) {
+                const wake = publishHomeAccountChangeWake('home', {
+                    t: 'account-change', changeKinds: ['account'], entityIds: [row.entityId],
+                }, source);
+                advisoryListInvalidations += Number(wake.sessionListQueryAffects !== false);
+                expect(changePlanner.homeAccountChangeAffectsSavedSecretCatalog(wake)).toBe(true);
+                if (wake.entityIds) expect(wake.entityIds).toEqual([row.entityId]);
+            }
+        }
+        expect({ feedListInvalidations, advisoryListInvalidations }).toEqual({
+            feedListInvalidations: 0, advisoryListInvalidations: 0,
+        });
+    });
+
     it('withdraws and refreshes Saved Secret material when Team or Group membership changes', () => {
         const planned = planSyncActionsFromChanges([
             buildChange({ cursor: 1, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 }),
@@ -990,8 +1014,16 @@ describe('planSyncActionsFromChanges', () => {
                 expected: true,
             },
             {
-                label: 'Team or Group membership',
-                changes: [buildChange({ cursor: 1, kind: 'account', entityId: 'teams' })],
+                label: 'Team roster projection',
+                changes: [buildChange({ cursor: 1, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null })],
+                expected: false,
+            },
+            {
+                label: 'Team membership changes actual Session access',
+                changes: [
+                    buildChange({ cursor: 1, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }),
+                    buildChange({ cursor: 2, kind: 'session', entityId: 'team-session', hint: null }),
+                ],
                 expected: true,
             },
             {

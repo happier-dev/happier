@@ -995,11 +995,9 @@ export function planSyncActionsFromChanges(
 /**
  * Projects the canonical materialization plan onto filtered-list membership.
  *
- * Most membership-changing facts already require the incumbent Sessions refresh.
- * Team/Group changes and tag organization changes are the two strict-query-only
- * additions: released owner/direct Session snapshots do not consume them, while
- * the filtered query does. Keeping the projection here prevents each list consumer
- * from reinterpreting raw AccountChange hints.
+ * Session and share rows already carry actual Team and Group access changes.
+ * Tag membership and Home authentication currentness can also move a filtered
+ * selection. List consumers use this decision for both feed and advisory wakes.
  */
 export function plannedChangesAffectSessionListQuery(
     planned: PlannedChangeActions,
@@ -1361,10 +1359,7 @@ function plannedChangesAffectEverySessionListQuery(planned: PlannedChangeActions
     }
     return planned.changes.some((change) => {
         if (change.kind !== 'account') return false;
-        if (
-            change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
-            || change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1
-        ) return true;
+        if (change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1) return true;
         // Restricted-Team admission reads Home sign-in currentness. Dedicated
         // Connected Service rows describe provider integration credentials;
         // legacy `self` rows still carry the coarse Account currentness signal.
