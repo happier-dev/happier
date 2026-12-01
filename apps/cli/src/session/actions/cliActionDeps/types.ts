@@ -16,7 +16,7 @@ import type { RoleWorkspaceWritesPolicyPreparer } from '../roleActions';
 import type { RoleSourceReader } from '@/session/roles/roleSources';
 import type { StoredCredentials } from '@/persistence';
 import type { ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
-import type { CredentialedConnectedAccountAuthenticationHost } from '@/plugins/runtime/connectedAccounts/authenticationHost';
+import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 import type { CreateSpawnedSessionParams, DirectSpawnedSessionTransport } from '@/session/services/createSpawnedSession';
 import type { ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
 import type { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
@@ -234,7 +234,7 @@ export type CliActionDepsParams = Readonly<{
   admittedAccountEncryptionMode?: ConnectedServiceAccountEncryptionMode;
   /** Shared by the preview and target lifecycle of one daemon decision. */
   decisionApprovalStore?: ReturnType<typeof import('../approvals/artifactStore').createCliApprovalsArtifactStore>;
-  connectedAccountAuthenticationHost?: CredentialedConnectedAccountAuthenticationHost;
+  connectedAccountAuthenticationHost?: ConnectedAccountAuthenticationActionPorts;
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   /** Daemon startup already owns this service; do not loop through its not-yet-open control transport. */
   pluginChangeService?: DaemonPluginChangeService;

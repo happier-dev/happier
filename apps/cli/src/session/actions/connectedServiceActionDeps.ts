@@ -6,7 +6,7 @@ import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRe
 import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/connect/recoveryCreditConsumeIdempotencyKey';
 import { ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema, ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
-import type { CredentialedConnectedAccountAuthenticationHost } from '@/plugins/runtime/connectedAccounts/authenticationHost';
+import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 import type { AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
@@ -81,7 +81,7 @@ export function createCliConnectedServiceQuotaAccountRead(input: Readonly<{
 
 export function createCliConnectedServiceAction(params: Readonly<{
   credentials: StoredCredentials;
-  authenticationHost?: CredentialedConnectedAccountAuthenticationHost;
+  authenticationHost?: ConnectedAccountAuthenticationActionPorts;
   serverHttpBaseUrl?: string;
   serverId: string;
   operationContext?: SavedSecretOperationContextV1;

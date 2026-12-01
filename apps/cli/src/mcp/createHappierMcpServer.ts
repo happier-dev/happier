@@ -93,7 +93,7 @@ import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/run
 import { readCurrentRunnerAgentStartPolicyV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
-import type { CredentialedConnectedAccountAuthenticationHost } from '@/plugins/runtime/connectedAccounts/authenticationHost';
+import type { ConnectedAccountAuthenticationActionPorts, CredentialedConnectedAccountAuthenticationHost } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 
 const MCP_SESSION_STATE_CAPABILITIES: SessionStateCapabilitiesV1 = {
   display: {
@@ -544,7 +544,7 @@ function createHappierMcpToolRuntime(
         throw error;
       }))
     : undefined;
-  const createHarness = (connectedAccountAuthenticationHost?: CredentialedConnectedAccountAuthenticationHost): ReturnType<typeof createCliActionExecutorHarness> => createCliActionExecutorHarness(
+  const createHarness = (connectedAccountAuthenticationHost?: ConnectedAccountAuthenticationActionPorts): ReturnType<typeof createCliActionExecutorHarness> => createCliActionExecutorHarness(
     {
       actionsSettingsProvider: actionSettingsProvider,
       ...(connectedAccountAuthenticationHost ? { connectedAccountAuthenticationHost } : {}),
@@ -891,12 +891,37 @@ function createHappierMcpToolRuntime(
         ...(boundCallerSessionId ? { startedBy: 'agent' } : {}),
       });
   const authenticationHost = credentials ? scopedPluginRuntimeRegistryLease?.registry.connectedAccountAuthenticationHost : undefined;
+  const authenticationInvocation = new AsyncLocalStorage<{ host: CredentialedConnectedAccountAuthenticationHost | null }>();
+  const readAdmittedAuthenticationHost = () => {
+    const host = authenticationInvocation.getStore()?.host;
+    if (!host) throw Object.assign(new Error('Connected Account Action scope retired'), { code: 'scope-retired' as const });
+    return host;
+  };
+  const savedSecretOperationContext = authenticationHost?.savedSecretOperationContext;
+  let authenticationHarness: ReturnType<typeof createHarness> | undefined;
+  const readAuthenticationHarness = bindToHostedSessionScope(() => authenticationHarness ??= createHarness({
+    ...(savedSecretOperationContext ? { savedSecretOperationContext } : {}),
+    authenticationCommand: (...args) => readAdmittedAuthenticationHost().authenticationCommand(...args),
+    controlCommand: (...args) => readAdmittedAuthenticationHost().controlCommand(...args),
+  }));
   const accountExecutor = createSessionAccountActionExecutor({ base: localExecutor, client, hasAccountAuthority: credentials !== null,
     ...(authenticationHost ? { executeInCurrentProcess: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) =>
       authenticationHost.executeAction(actionId, input, context, async (id, operands, admittedContext, host) => {
         const admission = resolveInitiatingActionCaller();
         if (!admission.ok) return admission.result;
-        return await createHarness(host).executor.execute(id, operands, { ...admittedContext, actionCaller: admission.caller });
+        const invocationContext = { ...admittedContext, actionCaller: admission.caller };
+        if (host.savedSecretOperationContext !== savedSecretOperationContext) {
+          return await createHarness(host).executor.execute(id, operands, invocationContext);
+        }
+        // The MCP runtime owns the graph. The selected attempt, caller and
+        // signal belong to this execution and are resolved again on every call.
+        const invocation: { host: CredentialedConnectedAccountAuthenticationHost | null } = { host };
+        try {
+          return await authenticationInvocation.run(invocation,
+            () => readAuthenticationHarness().executor.execute(id, operands, invocationContext));
+        } finally {
+          invocation.host = null;
+        }
       }) } : {}),
   });
   const turnExecutor = {

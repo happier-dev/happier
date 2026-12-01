@@ -48,6 +48,9 @@ export type CredentialedConnectedAccountAuthenticationHost = Readonly<{
         options: ControlOptions): Promise<ConnectedAccountDaemonControlResponse>;
 }>;
 
+export type ConnectedAccountAuthenticationActionPorts = Pick<CredentialedConnectedAccountAuthenticationHost,
+    'savedSecretOperationContext' | 'authenticationCommand' | 'controlCommand'>;
+
 function unavailable(code: string, attemptId?: string) {
     return { status: 'unavailable' as const, code, ...(attemptId ? { attemptId } : {}) };
 }

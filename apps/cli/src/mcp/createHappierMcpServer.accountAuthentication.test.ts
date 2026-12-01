@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol';
 import axios from '@/api/client/credentialAxios';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -7,6 +7,7 @@ import { createPortableConnectedAccountAuthenticationHttpFixture } from '@/testk
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import * as accountActions from '@/session/actions/createCliActionExecutorHarness';
 import { createHappierMcpServer } from './createHappierMcpServer';
 import type { HappyMcpSessionClient } from './startHappyServer';
 
@@ -37,6 +38,7 @@ it('retains explicit Account authentication review and original cancellation bef
     let registry: ResolvedExecutablePluginRuntimeRegistry | undefined;
     let runtime: ReturnType<typeof createHappierMcpServer> | undefined;
     let interceptor: number | undefined;
+    const builds = vi.spyOn(accountActions, 'createCliActionExecutorHarness');
     try {
         registry = await resolveExecutablePluginRuntimeRegistry({ accountExecution: {
             credentials: fixture.credentials, serverUrl: origin, isCurrent: () => true,
@@ -62,6 +64,12 @@ it('retains explicit Account authentication review and original cancellation bef
                 release: () => retainedRegistry.dispose() },
             toolExecutionSignal: lifetime.signal,
         });
+        for (const callId of ['portable-read-one', 'portable-read-two']) {
+            const read = await runtime.executeTool({ toolName: 'action_execute', toolCallId: callId, args: {
+                actionId: 'connectedServices.authentication.read', input: { attemptId: begun.attemptId },
+            } });
+            expect(read, read.ok ? undefined : read.errorCode).toMatchObject({ ok: true });
+        }
         let reviewed!: () => void;
         const review = new Promise<'review'>(resolve => { reviewed = () => resolve('review'); });
         let approvalWrites = 0;
@@ -85,6 +93,7 @@ it('retains explicit Account authentication review and original cancellation bef
         lifetime.abort();
         expect(await execution).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
         expect(approvalWrites).toBe(1);
+        expect(builds.mock.calls.filter(([host]) => host.connectedAccountAuthenticationHost)).toHaveLength(1);
         expect(fixture.promotedResourceCount).toBe(0);
         expect(fixture.directCredentialWrites).toBe(0);
         expect(fixture.machineRequests).toBe(0);
@@ -93,6 +102,7 @@ it('retains explicit Account authentication review and original cancellation bef
         await runtime.mcp.close();
         expect(selected.isCurrent()).toBe(true);
     } finally {
+        builds.mockRestore();
         lifetime.abort();
         if (interceptor !== undefined) axios.interceptors.response.eject(interceptor);
         await runtime?.mcp.close();
