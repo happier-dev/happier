@@ -110,17 +110,34 @@ export type ActionAccountRequestAuthorization = (request: Readonly<{
 
 export async function captureLazyActionAccountContext(serverIdRaw: string, signal?: AbortSignal,
     requestAuthorization?: ActionAccountRequestAuthorization, expectedScope?: AccountSettingsScope | null) {
+    const captured = await captureActionAccountPorts(serverIdRaw, signal, requestAuthorization, expectedScope, 'full');
+    if (captured.kind === 'full') return captured.context;
+    throw new Error('Expected full Action Account context');
+}
+
+/** Acquire an independently scoped Home request without constructing private content ports. */
+export async function captureActionAccountTransport(expectedScope: AccountSettingsScope, signal?: AbortSignal) {
+    const captured = await captureActionAccountPorts(expectedScope.serverId, signal, undefined, expectedScope, 'transport');
+    if (captured.kind === 'transport') return captured.context;
+    throw new Error('Expected Action Account request transport');
+}
+
+async function captureActionAccountPorts(serverIdRaw: string, signal: AbortSignal | undefined,
+    requestAuthorization: ActionAccountRequestAuthorization | undefined, expectedScope: AccountSettingsScope | null | undefined,
+    kind: 'full' | 'transport') {
+    if (isDemoRuntimeInstalled()) throw demoUnavailableError('Account context');
     if (expectedScope === null) throw new HappyError('Action Account scope changed', false, { code: 'action_account_scope_changed' });
-    const context = await createLazyActionAccountContext(serverIdRaw, signal, requestAuthorization);
+    const captured = await createLazyActionAccountContext(serverIdRaw, signal, requestAuthorization, kind);
+    const { context } = captured;
     if (expectedScope !== undefined && !areAccountSettingsScopesEqual(context.accountLifetime.scope, expectedScope)) {
         context.dispose();
         throw new HappyError('Action Account scope changed', false, { code: 'action_account_scope_changed' });
     }
-    return context;
+    return captured;
 }
 
-async function createLazyActionAccountContext(serverIdRaw: string, signal?: AbortSignal,
-    requestAuthorization?: ActionAccountRequestAuthorization) {
+async function createLazyActionAccountContext(serverIdRaw: string, signal: AbortSignal | undefined,
+    requestAuthorization: ActionAccountRequestAuthorization | undefined, kind: 'full' | 'transport') {
     const embed = isEmbedWindowContext() ? (await import('@/sync/sync')).sync.getEmbedSessionRequestContext() : null;
     if (embed) {
         if (serverIdRaw !== embed.serverId) throw new Error('action_home_not_found');
@@ -134,6 +151,11 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
         const assertResultCurrent = (effectClass?: ActionEffectClass, invocationSignal = signal) => {
             if (!isEffectResult(effectClass)) { throwIfAborted(invocationSignal); assertAccountCurrent(); }
         };
+        const embedAccountLifetime: ServerAccountScopeLifetime = {
+            scope: { serverId: embed.serverId, accountId: embed.accountId }, isCurrent: embed.isCurrent, onRetire: embed.onRetire,
+        };
+        if (kind === 'transport') return { kind, context: { accountLifetime: embedAccountLifetime, credentials: embed.credentials,
+            request: embed.request, dispose: () => {} } };
         const unavailable = async (): Promise<never> => { throw new Error('Account content is unavailable in an embed Session'); };
         const artifactUnavailable = async (): Promise<never> => { assertCurrent(); throw artifactContentUnavailable(); };
         const workflowArtifacts: WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>> = {
@@ -143,10 +165,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
         const artifactAccessGrants: ArtifactAccessActionTransportV1 = {
             list: artifactUnavailable, set: artifactUnavailable, remove: artifactUnavailable,
         };
-        const embedAccountLifetime: ServerAccountScopeLifetime = {
-            scope: { serverId: embed.serverId, accountId: embed.accountId }, isCurrent: embed.isCurrent, onRetire: embed.onRetire,
-        };
-        return {
+        return { kind, context: {
             // The embed producer publishes its captured scope.endpointUrl as serverId.
             serverId: embed.serverId, endpointUrl: embed.serverId, serverIdentityId: undefined, accountId: embed.accountId,
             resolveHomeTarget: unavailable, shareableServerUrl: null,
@@ -205,7 +224,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             readArtifactHtmlBundle: async (_artifactId: string, _signal?: AbortSignal): Promise<ArtifactHtmlBundleRead> => artifactUnavailable(),
             readArtifactBinary: async (_artifactId: string, _reference: ArtifactBlobReferenceV1, _signal?: AbortSignal,
                 _artifact?: DecryptedArtifact): Promise<Uint8Array> => artifactUnavailable(),
-        };
+        } };
     }
     if (isEmbedWindowContext()) {
         const { AccountStorageCurrentnessUnavailableError } = await import('@/sync/encryption/accountStorageContext');
@@ -352,9 +371,6 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             for (const [key, value] of Object.entries(authorization ?? {})) headers.set(key, value);
             return authorization ? { ...init, headers } : init;
         };
-        const readTransport = credentialAuthorityKind === 'api_token' ? undefined
-            : createCapturedServerReadTransport({ serverId, profile, credentials, accountEncryptionObservation,
-                ...(requestAuthorization ? { prepareRequest } : {}) });
         // Every Action owns an explicit Home target. Resolve it through the
         // canonical scoped carrier so a staged focus change cannot retarget an
         // Action through the ambient focused request path.
@@ -412,6 +428,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             }
         }
         const request: ServerFetch = bindCurrentAccountEncryptionObservation(requestAtHome, () => admittedRequestObservation);
+        if (kind === 'transport') return { kind, context: { accountLifetime, credentials, request, dispose } };
+        const readTransport = credentialAuthorityKind === 'api_token' ? undefined
+            : createCapturedServerReadTransport({ serverId, profile, credentials, accountEncryptionObservation,
+                ...(requestAuthorization ? { prepareRequest } : {}) });
         const requestEffectReceipt = <T>(path: string, init: RequestInit, options: ServerFetchOptions,
             consumeReceipt: (response: Response) => Promise<T>) => requestAtHome(path, init, options, consumeReceipt);
         const requestHomeAction = <T>(path: string, init: RequestInit, options: ServerFetchOptions,
@@ -923,7 +943,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             if (baseline.raw === null && baseline.content !== null) throw artifactContentUnavailable();
             return { raw: baseline.raw ?? {}, version: baseline.version };
         };
-        return {
+        return { kind, context: {
             serverId, endpointUrl, serverIdentityId, accountId, credentials, credentialAuthorityKind, invocationSignal: signal,
             readTransport,
             prepareRequest: requestAuthorization ? prepareRequest : undefined,
@@ -1081,7 +1101,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 browserApprovalClaims?.get(artifactId)?.settled();
                 browserApprovalClaims?.delete(artifactId);
             },
-        };
+        } };
     } catch (error) {
         dispose();
         throw error;

@@ -30,11 +30,10 @@ export function createUiActionAutomationPortV1(account: LazyActionAccountContext
     request: async (path, init) => {
     // A mounted invocation may end before the next invocation. Acquire through
     // the existing Account owner so no ended reader lends the index its lifetime.
-    const [{ captureLazyActionAccountContext }, { readAutomationJsonOrThrow }] = await Promise.all([
+    const [{ captureActionAccountTransport }, { readAutomationJsonOrThrow }] = await Promise.all([
       import('./actionAccountContext'), import('@/sync/api/automations/apiAutomationHttp'),
     ]);
-    const requestAccount = await captureLazyActionAccountContext(account.serverId, init.signal,
-      undefined, account.accountOnlyLifetime.scope);
+    const requestAccount = await captureActionAccountTransport(account.accountOnlyLifetime.scope, init.signal);
     try {
       const response = await requestAccount.request(path, { method: init.method,
         headers: { Authorization: `Bearer ${requestAccount.credentials.token}`, 'Content-Type': 'application/json' },

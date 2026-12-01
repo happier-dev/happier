@@ -1,5 +1,5 @@
 import { parseCapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -43,6 +43,27 @@ describe('UI connected Machine Home restart Action', () => {
     expect(await createDefaultActionExecutor().execute('home.runtime.get', { force: true }, {
       surface: 'ui', serverId, expectedAccountId: 'alice',
     })).toMatchObject({ ok: true, result: { status: 'ready', searchReadiness } });
+  });
+
+  it('seeds the structural automation index without constructing private Artifact ports', async () => {
+    const serverId = await harness.addHome({ name: 'Action Index Home', serverUrl: 'https://admission-index.test', accountId: 'alice' });
+    const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+    const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+    const { createUiActionAutomationPortV1 } = await import('./actionAutomations');
+    const artifactAccess = await import('@/sync/api/artifacts/apiArtifacts');
+    const account = await captureLazyActionAccountContext(serverId);
+    onTestFinished(account.dispose);
+    const access = vi.spyOn(artifactAccess, 'createArtifactAccessApi');
+    onTestFinished(() => access.mockRestore());
+    const port = createUiActionAutomationPortV1(account);
+    const selection = await port.select({ actionId: 'account.name.set', input: { name: 'Next' },
+      context: { surface: 'ui', authority: 'present_user', serverId, runtimeAccountId: 'alice' } });
+    expect(selection).toMatchObject({ status: 'ready', before: [], after: [] });
+    expect(harness.requestsFor(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)).toHaveLength(1);
+    expect(access).not.toHaveBeenCalled();
   });
 
   it('defers an automation restart to durable approval and never dispatches a rejected task', async () => {
