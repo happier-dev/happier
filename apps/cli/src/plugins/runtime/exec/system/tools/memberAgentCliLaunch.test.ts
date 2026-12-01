@@ -14,15 +14,19 @@ const machine: HostAgentIsolationLaunchSnapshot = {
   status: { kind: 'effective', platform: 'linux' },
   workspaceRoots: [],
 };
-const member = deriveAgentIsolationMemberIdentity({
-  homeServerIdentityId: 'home',
-  requester: {
-    serverId: 'server',
-    accountId: 'member',
-    machineId: 'machine',
-    installationId: 'installation',
-  },
-});
+const member = {
+  ...deriveAgentIsolationMemberIdentity({
+    homeServerIdentityId: 'home',
+    requester: {
+      serverId: 'server',
+      accountId: 'member',
+      machineId: 'machine',
+      installationId: 'installation',
+    },
+  }),
+  agentUid: 1001,
+  agentGid: 1001,
+};
 
 function readCause(
   context: HostAgentIsolationLaunchContext,

@@ -9,13 +9,14 @@ import { buildPluginProjectionV2 } from './projection/v2';
 import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/onepassword/src/manifest';
 
 it('projects qualified CLI authentication declarations through the current Machine catalog and withdraws removed tools', () => {
-    const pluginId = PLUGIN_MANIFEST.id;
+    const manifest = normalizePluginManifestV2(PLUGIN_MANIFEST);
+    const pluginId = manifest.id;
     const root = `/plugins/${pluginId}`;
     const plugin: LoadedPlugin = {
         pluginId, pluginRootPath: root, manifestPath: `${root}/plugin.json`,
         daemonEntryPath: null, devDaemonEntryPath: null,
         sourceSpec: { kind: 'path', locator: root, trustPolicy: 'local_trusted', installPolicy: 'link' },
-        manifest: normalizePluginManifestV2({ ...PLUGIN_MANIFEST, contributes: { systemTools: PLUGIN_MANIFEST.contributes.systemTools } }),
+        manifest: normalizePluginManifestV2({ ...manifest, contributes: { systemTools: manifest.contributes.systemTools } }),
     };
     const inputs = projectLoadedPluginContributes({ loadResult: { loadedPlugins: [plugin], diagnosticsByPluginId: {} }, provenance: 'first_party' });
     const registry = createResolvedContributionRegistry({ ...inputs, occurrenceIdsByPluginId: { [pluginId]: createPluginRuntimeOccurrenceId(pluginId) } });
@@ -23,7 +24,7 @@ it('projects qualified CLI authentication declarations through the current Machi
     expect(PluginProjectionV2Schema.safeParse(projection).success).toBe(true);
     expect(projection.installedPackagesById[pluginId]).toBeDefined();
     expect(projection.familiesById.systemTools?.entriesById[`${pluginId}/op`]).toMatchObject({
-        id: `${pluginId}/op`, pluginId, definition: PLUGIN_MANIFEST.contributes.systemTools[0],
+        id: `${pluginId}/op`, pluginId, definition: manifest.contributes.systemTools[0],
     });
     const withdrawn = createResolvedContributionRegistry({ ...inputs, occurrenceIdsByPluginId: {} });
     expect(buildPluginProjectionV2({ registry: withdrawn, generation: 2 }).familiesById.systemTools?.entriesById).toEqual({});

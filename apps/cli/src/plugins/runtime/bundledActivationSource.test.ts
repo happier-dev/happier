@@ -148,7 +148,7 @@ describe('createBundledActivationSourceResolver', () => {
         target: projectActivationTarget({ pluginId: id, provenance: bundled ? 'first_party' : 'external',
           source: { kind: bundled ? 'bundled' : 'path' }, manifest: parsed.manifest,
           manifestPath: join(pluginRoot, 'plugin.json'), daemonEntryPath: bundled ? metadata.packageName : entryPath,
-          sourceSpec: bundled ? { kind: 'bundled', locator: metadata.packageName }
+          sourceSpec: bundled ? { kind: 'bundled', locator: metadata.packageName, trustPolicy: 'local_trusted', installPolicy: 'link' }
             : { kind: 'path', locator: pluginRoot, trustPolicy: 'local_trusted', installPolicy: 'link' } }),
         occurrenceId: createPluginRuntimeOccurrenceId(id), sourceCustody: resolvePluginSourceCustody(sourceAuthority),
         source: bundled ? { kind: 'bundled', moduleId: metadata.packageName, sourceAuthority,
@@ -217,7 +217,7 @@ describe('createBundledActivationSourceResolver', () => {
         target: projectActivationTarget({ pluginId: id, provenance: bundled ? 'first_party' : 'external',
           source: { kind: bundled ? 'bundled' : 'path' }, manifest: parsed.manifest,
           manifestPath: join(pluginRoot, 'plugin.json'), daemonEntryPath: bundled ? metadata.packageName : entryPath,
-          sourceSpec: bundled ? { kind: 'bundled', locator: metadata.packageName }
+          sourceSpec: bundled ? { kind: 'bundled', locator: metadata.packageName, trustPolicy: 'local_trusted', installPolicy: 'link' }
             : { kind: 'path', locator: pluginRoot, trustPolicy: 'local_trusted', installPolicy: 'link' } }),
         occurrenceId: createPluginRuntimeOccurrenceId(id), sourceCustody: resolvePluginSourceCustody(sourceAuthority),
         source: bundled ? { kind: 'bundled', moduleId: metadata.packageName, sourceAuthority,
@@ -277,7 +277,7 @@ describe('createBundledActivationSourceResolver', () => {
       target: projectActivationTarget({ pluginId, provenance: 'first_party',
         source: { kind: 'bundled' }, manifest: parsed.manifest,
         manifestPath: join(pluginRoot, 'plugin.json'), daemonEntryPath: metadata.packageName,
-        sourceSpec: { kind: 'bundled', locator: metadata.packageName } }),
+        sourceSpec: { kind: 'bundled', locator: metadata.packageName, trustPolicy: 'local_trusted', installPolicy: 'link' } }),
       occurrenceId: createPluginRuntimeOccurrenceId(pluginId), sourceCustody: resolvePluginSourceCustody(sourceAuthority),
       source: { kind: 'bundled', moduleId: metadata.packageName, sourceAuthority,
         processEntry: { entryPath, rootPath: pluginRoot, loadMode: 'immutable-js' }, load: async () => ({}) },

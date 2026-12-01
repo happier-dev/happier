@@ -441,7 +441,7 @@ it.each([
     const { pluginId: _sourcePluginId, collectionId: sourceCollectionId, contractDigest: _sourceDigest,
         ...sourceDefinition } = source;
     const sourceDeclaration = PluginAccountCollectionContributionV1Schema.parse({ ...sourceDefinition, id: sourceCollectionId });
-    const value = id === 'channel-state' ? {
+    const value: Readonly<Record<string, JsonValue>> = id === 'channel-state' ? {
         id: 'binding-retained', v: 1, 'record-kind': 'binding', 'connection-id': 'connection-1',
         'binding-id': 'binding-retained', 'created-at': 1, 'updated-at': 23,
         payload: { endpoint: { kind: 'direct', audience: 'direct', id: 'chat-1' },

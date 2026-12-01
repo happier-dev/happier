@@ -22,7 +22,7 @@ it.each([
         activateExport: 'activateAccount', archiveDigestCharacter: 'a', source: {
             manifest, projectRoot, entryPath: resolve(projectRoot, 'src/index.ts'),
         } });
-    expect(release.generated.entries.some(entry => entry.executable?.exports.includes('activateAccount'))).toBe(true);
+    expect(release.generated.entries.some(entry => entry.tier === 'reactNative' && entry.executable.exports.includes('activateAccount'))).toBe(true);
 });
 
 it.each(['plain', 'e2ee'] as const)('publishes a readable authored release through the %s Account writer', async encryptionMode => {

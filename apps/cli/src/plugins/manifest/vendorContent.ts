@@ -130,11 +130,15 @@ function admitHappierExtension(extensions: Fields | undefined, servers: McpServe
     }
     for (const rawServer of mcp.servers) {
       const parsed = PluginMcpServerContributionV1Schema.safeParse(rawServer);
-      if (!parsed.success || parsed.data.kind !== 'static' || parsed.data.transport.kind !== 'http' || parsed.data.transport.url.includes('${')) {
+      if (!parsed.success) {
         omissions.add(serverPath);
         continue;
       }
       const server = parsed.data;
+      if (server.kind !== 'static' || server.transport.kind !== 'http' || server.transport.url.includes('${')) {
+        omissions.add(serverPath);
+        continue;
+      }
       const index = servers.findIndex(existing => existing.id === server.id);
       const existing = servers[index];
       if (!existing) {

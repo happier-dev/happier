@@ -5,11 +5,15 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { AgentState } from '@/api/types';
 import {
     ServerBoundPermissionRpcHandlerManager,
 } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { createSessionScopedMcpServices } from './session/services/mcp';
+
+type PermissionRequest = AgentState['requests'][string] & Readonly<{ nativeChoices?: NativePermissionChoicesV1 }>;
+type PermissionAgentState = Omit<AgentState, 'requests'> & Readonly<{ requests: Record<string, PermissionRequest> }>;
 
 class FakePermissionSession {
     sessionId = 'session-mcp-integration';
@@ -17,7 +21,7 @@ class FakePermissionSession {
     // authenticated server stamps the RPC authorization context, so this test
     // drives the canonical server-bound boundary instead of the raw handler.
     rpcHandlerManager = new ServerBoundPermissionRpcHandlerManager(this.sessionId);
-    agentState: AgentState = { requests: {}, completedRequests: {} };
+    agentState: PermissionAgentState = { requests: {}, completedRequests: {} };
     stateReadFailure: Error | null = null;
 
     getAgentStateSnapshot() {
@@ -25,12 +29,12 @@ class FakePermissionSession {
         return this.agentState;
     }
 
-    updateAgentState(updater: (state: AgentState) => AgentState) {
+    updateAgentState(updater: (state: PermissionAgentState) => PermissionAgentState) {
         this.agentState = updater(this.agentState);
         return this.agentState;
     }
 
-    async updateAgentStateRequestSettlement(updater: (state: AgentState) => AgentState): Promise<void> {
+    async updateAgentStateRequestSettlement(updater: (state: PermissionAgentState) => PermissionAgentState): Promise<void> {
         this.updateAgentState(updater);
     }
 

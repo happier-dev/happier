@@ -225,7 +225,10 @@ it.each([
         // Account change observation is the external socket adapter. The real
         // Artifact reader, decision writer, approval coordinator and invocation
         // policy remain bound by the normal CLI composition.
-        const observers = new Set<Readonly<{ entityId?: string; onChange: () => void }>>();
+        const observers = new Set<Readonly<{
+            entityId: Parameters<typeof accountChanges.observeAccountChanges>[0]['entityId'];
+            onChange: Parameters<typeof accountChanges.observeAccountChanges>[1]['onChange'];
+        }>>();
         vi.spyOn(accountChanges, 'observeAccountChanges').mockImplementation((options, handlers) => {
             const observer = { entityId: options.entityId, onChange: handlers.onChange };
             observers.add(observer);

@@ -52,7 +52,7 @@ it.each(['database-workbench', 'telemetry'] as const)(
     );
     if (packageName === 'database-workbench') {
       const { DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
-      const run = registry.actions.find(action => action.identity.localId === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1));
+      const run = registry.actions.find(action => action.identity?.localId === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1));
       const declaredRun = manifest.contributes.actions.find(action => action.id === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1));
       for (const surface of declaredRun?.surfaces ?? []) {
         expect(run?.definition.surfaces[surface], surface).toBe(true);

@@ -106,7 +106,8 @@ describe('spawnSupervisedPluginProcess', () => {
         });
         const held: (() => void)[] = [];
         let released = false;
-        const spies = [supervised.child.stdout, supervised.child.stderr, supervised.child].map(emitter => {
+        const emitters: NodeJS.EventEmitter[] = [supervised.child.stdout, supervised.child.stderr, supervised.child];
+        const spies = emitters.map(emitter => {
             const emit = emitter.emit.bind(emitter);
             return vi.spyOn(emitter, 'emit').mockImplementation((event, ...args) => {
                 // Model legal OS ordering: pipe bytes and close follow root exit.

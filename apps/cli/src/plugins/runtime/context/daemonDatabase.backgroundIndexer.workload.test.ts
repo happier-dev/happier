@@ -84,7 +84,7 @@ describe.runIf(process.env.HAPPIER_RUN_DAEMON_DATABASE_WORKLOAD === '1')(
                     'databases',
                     'workspace-index.sqlite',
                 );
-                let interval: NodeJS.Timeout | undefined;
+                let interval: ReturnType<typeof setInterval> | undefined;
                 let closed = false;
                 let maximumEventLoopDelayMs = 0;
                 let eventLoopTickCount = 0;

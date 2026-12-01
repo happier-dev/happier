@@ -444,7 +444,7 @@ describe('createGlobalFetchRuntime', () => {
         const pullStarted = new Promise<void>((resolve) => {
             resolvePullStarted = resolve;
         });
-        let receivedSignal: AbortSignal | null | undefined;
+        let receivedSignal: RequestInit['signal'];
         const body = new ReadableStream<Uint8Array>({
             start(controller) {
                 streamController = controller;

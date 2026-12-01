@@ -480,7 +480,7 @@ describe('Account activation source assembly', () => {
         const restore = installAxiosFastifyAdapter({ app, origin: 'http://account-machine-placement.test' });
         const invoke = () => executeAccountPluginAction({ host: {
             credentials: { token: 'fixture', encryption: null }, happyHomeDir: home,
-            mode: 'plain', ctx: null, serverId: 'machine-placement', serverHttpBaseUrl: 'http://account-machine-placement.test' },
+            serverId: 'machine-placement', serverHttpBaseUrl: 'http://account-machine-placement.test' },
             deps: createUnavailableActionTransportDeps(), actionId: 'action.invoke',
             input: { action: { pluginId: action.pluginId, localId: action.definition.id }, input: {} }, context: { surface: 'cli' } });
         try {

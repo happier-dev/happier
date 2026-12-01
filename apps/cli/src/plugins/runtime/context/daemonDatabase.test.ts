@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
+import type { DaemonDatabaseMigrationReadTransaction, DaemonDatabaseMigrationTransaction } from '@happier-dev/plugin-sdk/storage';
 
 import { openSqliteDatabaseSync } from '@/daemon/persistence/sqliteSync';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -118,7 +119,7 @@ describe('plugin daemon database owner', () => {
             readCapacity: async path => { reads++; return { status: 'known', path, freeBytes, totalBytes: 1_887_000_000_000, observedAt: 0 }; },
         });
         const paths = resolvePluginStorePaths({ happyHomeDir: home });
-        const definition = { migrations: [{ version: 1, id: 'create', up: async (tx: import('@happier-dev/plugin-sdk/storage').DatabaseTransaction) => { await tx.execute('CREATE TABLE events (at INTEGER, body BLOB)'); } }], incumbentQueryFixture: { id: 'events', run: async (tx: import('@happier-dev/plugin-sdk/storage').DatabaseTransaction) => { await tx.query('SELECT at FROM events LIMIT 1'); } } };
+        const definition = { migrations: [{ version: 1, id: 'create', up: async (tx: DaemonDatabaseMigrationTransaction) => { await tx.execute('CREATE TABLE events (at INTEGER, body BLOB)'); } }], incumbentQueryFixture: { id: 'events', run: async (tx: DaemonDatabaseMigrationReadTransaction) => { await tx.query('SELECT at FROM events LIMIT 1'); } } };
         const input = { pluginId: 'acme.capture', occurrenceId: 'allocation', signal: new AbortController().signal, isOccurrenceCurrent: () => true,
             declarations: [{ id: 'main', migrations: [{ version: 1, id: 'create' }], incumbentQueryFixtureId: 'events', retention: [{ table: 'events', timeColumn: 'at' }] }], runtime: { main: definition } };
         let host = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits: policy });

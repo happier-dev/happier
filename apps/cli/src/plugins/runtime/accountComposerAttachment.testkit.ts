@@ -1,7 +1,12 @@
 import { defineComposerAttachment, definePlugin } from '@happier-dev/plugin-sdk';
+import type { ComposerAttachmentPrepareOutcomeV1 } from '@happier-dev/plugin-sdk';
+import type { PluginActionExecutionV2 } from '@happier-dev/protocol';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 
 const value = defineProtocolObject({ issue: defineProtocolString() }, { policy: 'closed' });
+const accountExecution: Extract<PluginActionExecutionV2, Readonly<{ target: 'account' }>> = {
+    target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
+};
 const plugin = definePlugin({
     id: 'acme.account-composer',
     version: '1.0.0',
@@ -11,7 +16,7 @@ const plugin = definePlugin({
             title: 'Send issue to Session',
             surfaces: ['cli'],
             dangerLevel: 'safe',
-            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+            execution: accountExecution,
             inputSchema: defineProtocolObject({ sessionId: defineProtocolString(), mode: defineProtocolString() }, { policy: 'closed' }),
             run: (input, context) => context.services.actions.execute('session.message.send', {
                 sessionId: input.sessionId,
@@ -37,8 +42,8 @@ const plugin = definePlugin({
                 preparedValue: value,
                 runtime: {
                     async prepareForSend(request) {
-                        return { attachments: request.attachments.map(({ instanceId, value }) => value.issue === 'blocked'
-                            ? { instanceId, status: 'blocked', retryable: false }
+                        return { attachments: request.attachments.map(({ instanceId, value }): ComposerAttachmentPrepareOutcomeV1<{ issue: string }> => value.issue === 'blocked'
+                            ? { instanceId, status: 'unavailable', retryable: false }
                             : { instanceId, status: 'ready', value: { issue: 'prepared on daemon' } }) };
                     },
                 },

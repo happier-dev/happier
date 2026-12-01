@@ -28,7 +28,7 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
     directory: string;
     happyHomeDir?: string;
     controller?: PluginReloadController;
-    agentIsolation?: Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]['agentIsolation'];
+    agentIsolation?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['agentIsolation'];
     pluginId?: string;
     includeBundledDeclarations?: boolean;
     peerId?: string;

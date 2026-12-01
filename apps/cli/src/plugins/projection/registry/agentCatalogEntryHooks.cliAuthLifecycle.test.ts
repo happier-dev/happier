@@ -9,7 +9,7 @@ import { waitForProcessExit } from '@/testkit/process/spawn';
 import { projectAgentCliAuthCatalogEntry } from './agentCatalogEntryHooks';
 
 describe('background Agent auth process custody', () => {
-  it.for(['completion', 'deadline', 'daemon-stop'] as const)('leaves zero children after three probes reach %s', async (end, { task }) => {
+  it.for(['completion', 'deadline', 'daemon-stop'] as const)('leaves zero children after three probes reach %s', async (end, context) => {
     await withTempDir('happier-auth-probe-custody-', async dir => {
       const retirement = new AbortController();
       const runtime = `'${process.execPath.replace(/'/g, `'\\''`)}'`;
@@ -44,9 +44,9 @@ describe('background Agent auth process custody', () => {
             } },
           });
           const spec = await projected.getCliAuthSpec?.();
-          const probe = spec!.detectAuthStatus!({ resolvedPath: executable, timeoutMs: end === 'deadline' ? 5_000 : task.timeout });
+          const probe = spec!.detectAuthStatus!({ resolvedPath: executable, timeoutMs: end === 'deadline' ? 5_000 : context.task.timeout });
           probes.push(probe);
-          children.push(await fixture.ready({ launch: probe, timeoutMs: task.timeout }));
+          children.push(await fixture.ready({ launch: probe, timeoutMs: context.task.timeout }));
           if (end === 'completion') { await fixture.release(); await probe; }
         }
         if (end === 'daemon-stop') retirement.abort();
