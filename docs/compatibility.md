@@ -16104,6 +16104,16 @@ native effect already admitted keeps its signed authority through settlement.
 This is a server authority correction with no wire, persisted-shape, schema or
 protocol-epoch change.
 
+In 0.3 development, Workspace Sync reports a successful verified CLI install
+under a dedicated installed-controller proof. The proof binds the current
+managed allocation and original requester. Home checks that requester's
+managed-target access and records the existing `bootstrapInstalled` fact
+through the same conditional write as Session Setup. An older Home or refused
+report leaves the completed install usable by the current open. Later opens
+use the retained fact and the existing preset update policy. The report
+changes the private controller wire contract and uses the existing stored
+shape.
+
 ## Chrome Web Store registry format (unreleased 0.3)
 
 `chrome-web-store` is a new registry format id for the built-in browser-extension source. It uses the store's private batchexecute listing and detail reads and the existing update2 content digest check; acquisition remains the daemon browser-extension owner. Older strict development clients reject the unknown format id at source admission, so the source is omitted until the client is upgraded. Paste-link/ID installation remains available.

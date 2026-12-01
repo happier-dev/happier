@@ -37,7 +37,8 @@ import { invalidActionOutputFailure, readActionOutputDiagnostic } from '@happier
 import { core } from 'zod/mini';
 import { MANAGED_POLICY_PROOF_HEADER, createManagedPolicyProofV1, encodeManagedPolicyProofV1, isManagedCreationCleanupV1,
     ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1,
-    type ManagedPolicyProofPurposeV1, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, ManagedControllerStoppedObservationOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+    type ManagedPolicyProofPurposeV1, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, ManagedControllerStoppedObservationOutputV1Schema,
+    MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, ManagedControllerWorkspaceCliReportOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { resolveExternalActionServerRequestHeaders, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import type { ManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
@@ -878,6 +879,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             const ensureRecipeInterpreter = async () => {
                 if (cliInstallationRequired) {
                     if (!current.preset && !sync) throw new ManagedMachineControllerError('admission_unavailable');
+                    const installTarget = current;
                     request.operation?.operationOwnerUpdate?.update({ progress: {
                         phase: 'ssh.installCli', label: 'Installing Happier',
                     } });
@@ -901,6 +903,21 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     });
                     setupBinaryPath = installed.binaryPath;
                     finiteSignal.throwIfAborted();
+                    if (sync && !installTarget.bootstrapInstalled) {
+                        const client = createManagedMachineControllerClient(input, {
+                            requestId: options.requestId, signal: finiteSignal,
+                            policyPurpose: { kind: 'workspace-cli-installed' }, policyMachine: installTarget,
+                        }, 'machines.managed.inspect', hydrator);
+                        await client.post(MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, {
+                            homeId: installTarget.homeId, managedId: installTarget.id, requesterAccountId: sync.requesterAccountId,
+                        }, ManagedControllerWorkspaceCliReportOutputV1Schema).catch((error: unknown) => {
+                            if (error instanceof ManagedMachineControllerError && error.details) return;
+                            logger.warn('[managed] Could not record verified Workspace Sync CLI installation', {
+                                managedId: installTarget.id,
+                                code: error instanceof ManagedMachineControllerError ? error.code : 'managed_controller_request_failed',
+                            });
+                        });
+                    }
                     if (!sync) current = await setupClient().reportBoundSessionSetup(current, {
                         homeId: current.homeId, managedId: current.id, presetId: current.preset!.id, presetRevision: current.preset!.revision,
                         target: { kind: 'bound', controller: input.controller, sessionId: request.committedSessionId! }, bootstrapInstalled: true,

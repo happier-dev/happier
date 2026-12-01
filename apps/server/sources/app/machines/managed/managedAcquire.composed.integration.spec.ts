@@ -4,6 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { decodeBase64 } from 'privacy-kit';
 import { inTx } from "@/storage/inTx";
 import { requireCurrentManagedMachineInTx, readMachineDevcontainerChildInTx, readMachineDevcontainerChildrenInTx, readManagedAcquisitionIdentity, storeOpaquePresetLaunch } from "./managedRows";
 import { qualifyManagedAcquisitionPolicy } from "./managedAcquire";
@@ -31,7 +34,9 @@ import { createAuthenticatedRouteRequest } from '@/app/api/testkit/requestFixtur
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { digestManagedControllerPresetContentV1, ManagedAdmissionOutputV1Schema, ManagedControllerContextOutputV1Schema, ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema, projectManagedEnrollmentCorrelationV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedPolicyCensusOutputV1Schema, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, type ManagedPolicyProofPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { ManagedPolicyCensusOutputV1Schema, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1,
+    MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, ManagedControllerWorkspaceCliReportOutputV1Schema,
+    type ManagedPolicyProofPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { LUME_PLUGIN } from '../../../../../../packages/plugins/machine-lume/src/manifest';
 import { createLumeNativeClient } from '../../../../../../packages/plugins/machine-lume/src/machine/nativeClient';
 import { lumeProcessResult } from '../../../../../../packages/plugins/machine-lume/src/machine/nativeClient.testkit';
@@ -52,6 +57,59 @@ describe("managed acquisition durable authority", () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-managed-acquire-", initAuth: false, initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: `srv_${"a".repeat(32)}` } });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it('records a Workspace Sync CLI install only for the signed controller and admitted requester', async () => {
+        const homeId = `srv_${'a'.repeat(32)}`;
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const keys = tweetnacl.sign.keyPair();
+        const host = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, active: true,
+            metadata: encodePlainMachineStoredContent({ host: 'workspace-controller', platform: 'linux' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            installationId: crypto.randomUUID(), installationPublicKey: keys.publicKey } });
+        const controller = { machineId: host.id, installationId: host.installationId! };
+        const provider = { pluginId: 'fixture.opaque', localId: 'vm' };
+        const launch = { provider, schemaVersion: 1, name: 'Guest', choices: {} };
+        const resource = { contributionRef: provider, schemaVersion: 1, value: { reference: 'guest' } };
+        const stored = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+            content: { t: 'plain', v: { v: 1, launch, name: launch.name, nativeResult: { kind: 'bound', resource } } } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: owner.id, name: '', launch: stored } });
+        const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id,
+            controllerMachineId: host.id, controllerInstallationId: controller.installationId,
+            admittedActionRequestId: 'workspace-cli-creation', admittedInput: { acquisitionMode: 'resource-bound' },
+            presetId: preset.id, presetRevision: 1, launch: stored, allocation: 'bound', creationState: 'active',
+            desired: 'start', desiredWhen: 'now', intentRevision: 3, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        const app = fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (request: FastifyRequest) => {
+            Object.assign(request, createAuthenticatedRouteRequest({ userId: owner.id }), { headers: request.headers });
+        });
+        onTestFinished(() => app.close());
+        registerManagedMachineRoutes(app);
+        const correlation = { homeId, managedId: row.id, controller, requestId: 'workspace-sync-target:copy', expectedIntentRevision: 3 };
+        const body = { homeId, managedId: row.id, requesterAccountId: requester.id };
+        const submit = (signed = correlation, privateKey = keys.secretKey, payload = body) => {
+            const path = MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1;
+            const proof = createManagedPolicyProofV1({ correlation: signed, purpose: { kind: 'workspace-cli-installed' },
+                custodianAccountId: owner.id, path, body, privateKey });
+            return app.inject({ method: 'POST', url: path, payload,
+                headers: { [MANAGED_POLICY_PROOF_HEADER]: encodeManagedPolicyProofV1(proof) } });
+        };
+        const read = () => db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+        const denied = await submit();
+        expect(denied.statusCode, denied.body).toBe(403);
+        expect(denied.json()).toMatchObject({ code: 'permission_denied' });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: host.id,
+            principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        expect((await submit({ ...correlation, expectedIntentRevision: 2 })).statusCode).toBe(403);
+        expect((await submit(correlation, tweetnacl.sign.keyPair().secretKey)).statusCode).toBe(403);
+        expect((await submit(correlation, keys.secretKey, { ...body, requesterAccountId: owner.id })).statusCode).toBe(403);
+        expect((await read()).admittedInput).toEqual({ acquisitionMode: 'resource-bound' });
+        const accepted = await submit();
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        expect(ManagedControllerWorkspaceCliReportOutputV1Schema.parse(accepted.json())).toEqual({ installed: true });
+        expect((await read()).admittedInput).toEqual({ acquisitionMode: 'resource-bound', bootstrapInstalled: true });
+    });
 
     it.each([false, true])('publishes a signed Project stopped observation for a bound guest (opaque=%s)', async opaque => {
         const homeId = `srv_${'a'.repeat(32)}`;

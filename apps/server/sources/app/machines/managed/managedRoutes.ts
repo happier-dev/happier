@@ -28,7 +28,9 @@ import { getManagedMachine, listManagedMachines, cancelManagedCreation, admitsMa
 import { readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
-import { resolveMachineSetup, reportMachineSetup, skipManagedMachineSetup } from './machineSetup';
+import { resolveMachineSetup, reportMachineSetup, recordManagedBootstrapInstalledInTx, skipManagedMachineSetup } from './machineSetup';
+import { MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, ManagedControllerWorkspaceCliReportV1Schema,
+    ManagedControllerWorkspaceCliReportOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { readSessionTeamCredentialNativeSelectionInTx } from '@/app/teams/credentials/nativeDeliveryRead';
 import { completeSessionTeamCredentialNativeDeliveryInTx, submitSessionTeamCredentialNativeDeliveryInTx,
     readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
@@ -139,14 +141,15 @@ async function requireManagedOperationRequest(request: FastifyRequest, input: Re
     return options.snapshot ? verify(options.snapshot) : inReadSnapshot(verify);
 }
 /** Same installation identity authenticates policy-owned HTTP effects; it never mints a public Action envelope. */
-export async function requireManagedPolicyRequest(request: FastifyRequest, path: string, input: Readonly<{ homeId: string; managedId: string; requestId?: string }>, phase: 'admit' | 'current' | 'submit' | 'report' | 'reconcile' | 'read' | 'activation-failure' | 'observe-stop', publicationTx?: Tx) {
+export async function requireManagedPolicyRequest(request: FastifyRequest, path: string, input: Readonly<{ homeId: string; managedId: string; requestId?: string }>, phase: 'admit' | 'current' | 'submit' | 'report' | 'reconcile' | 'read' | 'activation-failure' | 'observe-stop' | 'report-workspace-cli', publicationTx?: Tx) {
     const raw = request.headers[MANAGED_POLICY_PROOF_HEADER];
     if (typeof raw !== 'string') throw new ManagedMachineError('permission_denied');
     const carrier = decodeManagedPolicyProofV1(raw);
     if (!carrier?.payload.managedPolicy) throw new ManagedMachineError('permission_denied');
-    const stoppedObservation = phase === 'observe-stop';
-    if (stoppedObservation !== (carrier.purpose.kind === 'target-power-observation')
-        || (stoppedObservation && carrier.actionOrigin)) {
+    const targetFact = phase === 'observe-stop' || phase === 'report-workspace-cli';
+    if ((phase === 'observe-stop') !== (carrier.purpose.kind === 'target-power-observation')
+        || (phase === 'report-workspace-cli') !== (carrier.purpose.kind === 'workspace-cli-installed')
+        || (targetFact && carrier.actionOrigin)) {
         throw new ManagedMachineError('permission_denied');
     }
     const verify = async (tx: Tx) => {
@@ -188,7 +191,7 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
             && (!controller?.managedResource || (carrier.purpose.kind === 'retention'
                 && machine.retention.kind !== 'until-delete' && machine.retention.effect === 'stop'));
         if (request.userId !== row.custodianAccountId || carrier.payload.accountId !== row.custodianAccountId
-            || !(currentSigner || (!stoppedObservation && (submittedSigner || activationFailureSigner || accountExecutor))) || binding.homeId !== row.homeId || binding.managedId !== row.id
+            || !(currentSigner || (!targetFact && (submittedSigner || activationFailureSigner || accountExecutor))) || binding.homeId !== row.homeId || binding.managedId !== row.id
             || binding.purpose !== carrier.purpose.kind || binding.purposeDigest !== managedPolicyPurposeDigestV1(carrier.purpose, carrier.actionOrigin)
             || binding.method !== 'POST' || binding.path !== path || binding.bodyDigest !== managedPolicyDigestV1('body', request.body)
             || binding.resourceDigest !== expectedResourceDigest
@@ -409,6 +412,16 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             request.body, 'observe-stop', tx);
         await reportManagedStoppedObservationInTx(tx, row, request.body);
         return { observed: true };
+    })));
+    app.post(MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, { preHandler: app.authenticate,
+        schema: { body: ManagedControllerWorkspaceCliReportV1Schema, response: { 200: ManagedControllerWorkspaceCliReportOutputV1Schema } },
+    }, async (request, reply) => respond(reply, () => inManagedMachinePublicationTx(request.body, async tx => {
+        const { row } = await requireManagedPolicyRequest(request, MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1,
+            request.body, 'report-workspace-cli', tx);
+        const { requesterAccountId } = request.body;
+        if (!await admitsManagedTargetInTx(tx, row, { requesterAccountId })) throw new ManagedMachineError('permission_denied');
+        await recordManagedBootstrapInstalledInTx(tx, row);
+        return { installed: true };
     })));
     app.post('/v1/machines/managed/controller/report-resize', { preHandler: app.authenticate,
         schema: { body: ManagedControllerResizeReportV1Schema } }, async (request, reply) => respond(reply, async () => {

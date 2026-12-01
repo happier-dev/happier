@@ -7,6 +7,9 @@ import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machi
 import { digestManagedControllerPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, MANAGED_POLICY_PROOF_HEADER,
+    decodeManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { fixture, roleResult } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -157,7 +160,9 @@ await installVersionedPayload({componentId:value('--component'),channel:value('-
     await writeFile(join(payload, 'happier'), `#!/bin/sh
 if [ "$1 $2" = 'self __install-payload' ]; then
   [ "$HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION" = '1' ] || exit 92
-  exec ${safeBashSingleQuote(process.execPath)} --conditions=happier-source --import ${safeBashSingleQuote(createRequire(import.meta.url).resolve('tsx'))} --input-type=module -e ${safeBashSingleQuote(installer)} "$@"
+  ${safeBashSingleQuote(process.execPath)} --conditions=happier-source --import ${safeBashSingleQuote(createRequire(import.meta.url).resolve('tsx'))} --input-type=module -e ${safeBashSingleQuote(installer)} "$@" &&
+    printf 'promoted\n' >> "$HOME/cli-promotions"
+  exit $?
 fi
 if [ "$1" = '--version' ]; then printf '%s\n' '0.3.0-dev'; exit 0; fi
 exit 91
@@ -1143,10 +1148,12 @@ describe('Session placement on a managed target (driver)', () => {
         expect(h.calls).not.toContain('acquire');
     });
 
-    it('launches the cold-installed CLI from literal argv for a Project Sync source', async () => {
+    it.skipIf(process.platform === 'win32').each(['reuse', 'required update', 'failed install', 'refused report'] as const)(
+      'settles verified Workspace Sync CLI installs across independent target admissions (%s)', async scenario => {
         const { guestHome, binaryPath } = await installableGuestCliPayload();
         const lifetime = new AbortController();
         onTestFinished(() => lifetime.abort());
+        let failDelivery = scenario === 'failed install';
         const h = harness({
             targetExec: async body => {
                 const request = body as { argv: string[]; inputBase64?: string };
@@ -1162,20 +1169,77 @@ describe('Session placement on a managed target (driver)', () => {
                 return { ...guestExec(body), stdoutBase64: Buffer.from(stdout).toString('base64') };
             },
             targetPutFile: async body => {
+                if (failDelivery) throw Object.assign(new Error('Guest archive delivery failed'), { code: 'guest_transfer_failed' });
                 const request = body as { guestPath: string; bytesBase64: string };
                 await writeFile(request.guestPath, Buffer.from(request.bytesBase64, 'base64'));
             },
         });
-        const driver = createManagedMachineAcquisitionDriver({ ...h.input,
-            readTargetCurrent: async () => ({ machine, admitted: true }) });
-        const target = await driver.openWorkspaceSyncTarget({ managedId: machine.id, relationshipId: 'project-copy',
-            requesterAccountId: 'owner', workspace: { ...syncWorkspace, rootPath: join(guestHome, 'source') }, lifetime: lifetime.signal });
+        const launch = machine.launch!;
+        const provisioner = h.native.manifest.contributes.machineProvisioners[0]!;
+        const updateCli = scenario === 'required update';
+        const presetContent = scenario === 'reuse' || updateCli ? {
+            content: { t: 'plain' as const, v: ManagedMachinePresetContentV1Schema.parse({
+                v: 1, name: launch.name, launch,
+                nativeResult: { kind: 'bound', resource: machine.resource },
+                ...(updateCli ? { preparationExecution: { launch, binaryPath, updateCli },
+                    reviewedFacts: { launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
+                        retentionCapabilities: provisioner.retention, retention: machine.retention, wakeOnAcceptedMessage: false } } : {}),
+            }) }, recipients: [],
+        } : undefined;
+        let retained: ManagedMachineV1 = presetContent
+            ? ManagedOpaquePresetMachineV1Schema.parse({ ...machine,
+                preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' },
+                launch: undefined, resource: undefined, enrollmentIdentity: undefined, acquisitionMode: 'resource-bound',
+                ...(updateCli ? { bootstrapInstalled: true } : {}) })
+            : machine;
+        const keys = nacl.sign.keyPair();
+        const admits: string[] = [];
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+            expect(url).toBe(`https://home.example${MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1}`);
+            expect(body).toEqual({ homeId, managedId: machine.id,
+                requesterAccountId: admits.at(-1) });
+            expect(decodeManagedPolicyProofV1(String(config?.headers?.[MANAGED_POLICY_PROOF_HEADER]))).toMatchObject({
+                purpose: { kind: 'workspace-cli-installed' }, payload: { managedPolicy: {
+                    controller: machine.controller, expectedIntentRevision: machine.intentRevision,
+                } },
+            });
+            if (scenario === 'refused report') return { status: 403, data: { code: 'permission_denied' } };
+            retained = { ...retained, bootstrapInstalled: true };
+            return { status: 200, data: { installed: true } };
+        });
+        onTestFinished(() => post.mockRestore());
+        const open = async (relationshipId: string, requesterAccountId: string) => {
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+            const driver = createManagedMachineAcquisitionDriver({ ...h.input, token, credentials: { token, encryption: null },
+                externalActionMachineRequestPrivateKey: keys.secretKey,
+                readTargetCurrent: async (_id, requester) => {
+                    admits.push(requester.requesterAccountId);
+                    return { machine: retained, admitted: requester.requesterAccountId !== 'stranger', presetContent };
+                } });
+            return await driver.openWorkspaceSyncTarget({ managedId: machine.id, relationshipId,
+                requesterAccountId, workspace: { ...syncWorkspace, rootPath: join(guestHome, 'source') }, lifetime: lifetime.signal });
+        };
+        const target = await open('project-copy', 'sync-requester');
+        if (failDelivery) {
+            await expect(target.ensureWorkspaceRuntime()).rejects.toBeInstanceOf(Error);
+            expect(retained.bootstrapInstalled).toBeUndefined();
+            expect(post).not.toHaveBeenCalled();
+            failDelivery = false;
+        }
         const installed = await target.ensureWorkspaceRuntime();
         expect(await readFile(binaryPath, 'utf8')).toContain('self __install-payload');
         // The same positional shell invocation as the native workspace worker.
         await expect(promisify(execFile)('/bin/sh', ['-c', 'cd "$1" && exec "$2" --version',
             'workspace-sync', guestHome, installed.binaryPath], { env: { ...process.env, HOME: guestHome } }))
             .resolves.toMatchObject({ stdout: '0.3.0-dev\n' });
+        await expect(open('denied-copy', 'stranger')).rejects.toMatchObject({ code: 'managed_target_access_unavailable' });
+        const next = await open('another-copy', 'owner');
+        await expect(next.ensureWorkspaceRuntime()).resolves.toEqual(installed);
+        const promotions = (await readFile(join(guestHome, 'cli-promotions'), 'utf8')).trim().split('\n').length;
+        expect(promotions).toBe(scenario === 'required update' || scenario === 'refused report' ? 2 : 1);
+        expect(retained.bootstrapInstalled).toBe(scenario === 'refused report' ? undefined : true);
+        expect(post).toHaveBeenCalledTimes(scenario === 'required update' ? 0 : scenario === 'refused report' ? 2 : 1);
+        expect(admits).toEqual(['sync-requester', 'stranger', 'owner']);
     });
 
     it('keeps Account sync open after its creating Session ends, until the relationship ends', async () => {

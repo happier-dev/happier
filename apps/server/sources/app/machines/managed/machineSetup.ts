@@ -204,6 +204,22 @@ export async function resolveMachineSetup(params: Readonly<{
     });
 }
 
+/** Publish the verified guest installation to the same retained row for Setup and Workspace Sync. */
+export async function recordManagedBootstrapInstalledInTx(tx: Tx, row: StoredManagedMachine): Promise<StoredManagedMachine> {
+    if (row.allocation !== 'bound' || row.creationState !== 'active' || row.archivedAt !== null || row.desired === 'delete') {
+        throw new ManagedMachineError('intent_changed');
+    }
+    if (readManagedAdmissionState(row.admittedInput).bootstrapInstalled) return row;
+    const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
+        creationState: 'active', archivedAt: null, allocation: 'bound', desired: { not: 'delete' },
+        admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) },
+    }, data: { admittedInput: markManagedBootstrapInstalled(row.admittedInput) } });
+    if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
+    const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+    await invalidateManagedMachineInTx(tx, current);
+    return current;
+}
+
 /** Reports change the exact admitted target's creation stage and current operation. */
 export async function reportMachineSetup(params: Readonly<{
     actorAccountId: string; custodianAccountId: string; input: MachineSetupReportInputV1;
@@ -224,16 +240,7 @@ export async function reportMachineSetup(params: Readonly<{
         }
         if ('bootstrapInstalled' in input) {
             requireCreationTarget(row, input);
-            if (readManagedAdmissionState(row.admittedInput).bootstrapInstalled) {
-                return { machine: await projectManagedMachineForActorInTx(tx, row, params.actorAccountId) };
-            }
-            const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
-                creationState: 'active', archivedAt: null, allocation: 'bound', desired: { not: 'delete' },
-                admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) },
-            }, data: { admittedInput: markManagedBootstrapInstalled(row.admittedInput) } });
-            if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
-            const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
-            await invalidateManagedMachineInTx(tx, current);
+            const current = await recordManagedBootstrapInstalledInTx(tx, row);
             return { machine: await projectManagedMachineForActorInTx(tx, current, params.actorAccountId) };
         }
         const opaque = isStoredOpaquePresetMachine(row);

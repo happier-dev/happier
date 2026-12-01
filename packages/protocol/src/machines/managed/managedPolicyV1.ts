@@ -22,6 +22,13 @@ export const ManagedControllerStoppedObservationV1Schema = lazyZodSchema(() => z
 }));
 export type ManagedControllerStoppedObservationV1 = z.infer<typeof ManagedControllerStoppedObservationV1Schema>;
 export const ManagedControllerStoppedObservationOutputV1Schema = lazyZodSchema(() => z.strictObject({ observed: z.literal(true) }));
+export const MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1 = '/v1/machines/managed/controller/report-workspace-cli';
+export const ManagedControllerWorkspaceCliReportV1Schema = lazyZodSchema(() => z.strictObject({
+  homeId: z.string().check(z.minLength(1)),
+  managedId: z.string().check(z.minLength(1)),
+  requesterAccountId: z.string().check(z.minLength(1)),
+}));
+export const ManagedControllerWorkspaceCliReportOutputV1Schema = lazyZodSchema(() => z.strictObject({ installed: z.literal(true) }));
 /** Advisory Account policy invalidation; the signed census and native driver retain authority. */
 export const ManagedMachinePolicyChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
   managedMachinePolicy: z.literal(true),
@@ -79,6 +86,7 @@ export function createManagedPolicyCensusProofV1(input: Readonly<{ homeId: strin
 const ManagedPolicyProofPurposeV1Schema = lazyZodSchema(() => z.union([
   ManagedPolicyPurposeV1Schema,
   z.strictObject({ kind: z.literal('target-power-observation') }),
+  z.strictObject({ kind: z.literal('workspace-cli-installed') }),
 ]));
 export type ManagedPolicyProofPurposeV1 = z.infer<typeof ManagedPolicyProofPurposeV1Schema>;
 
