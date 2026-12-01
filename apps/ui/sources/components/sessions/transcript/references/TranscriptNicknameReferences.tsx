@@ -9,6 +9,7 @@ import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessio
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { readNativeSubagentNicknameAnchors } from '@/sync/domains/session/subagents/subAgentSidechains/readNativeSubagentNicknameAnchors';
 import { EMPTY_SESSION_RELATION_FACTS } from '@/sync/store/domains/sessionRelations';
 import { subscribeSessionMessageChanges, type SessionMessageChanges } from '@/sync/store/sessionMessageChanges';
@@ -29,6 +30,7 @@ const nativeKey = (id: string) => `native:${id}`;
 const noSessionIds: ReadonlySet<string> = new Set();
 const noAnchors: ReturnType<typeof readNativeSubagentNicknameAnchors> = [];
 const noSources = { anchors: noAnchors, mentionedSessionIds: noSessionIds };
+const NO_SCOPED_SESSION_IDS: readonly string[] = Object.freeze([]);
 
 function observeTranscriptNicknameSources(
     sessionId: string, rootThreadId: string | null, enabled: boolean, isCurrent: () => boolean,
@@ -124,12 +126,17 @@ function TranscriptNicknameProjection({ source, navigate, children }: Readonly<{
     // Legacy carriers have no Home ID. Their owner qualifies them against the applied Home.
     const activeServerId = useActiveServerSnapshot(Boolean(navigate)).serverId;
     const serverId = source.serverId ?? activeServerId;
+    // Only these Sessions' records feed the selectors below: other Sessions' updates must not wake them.
+    const ownSessionScope = React.useMemo(
+        () => ({ sessions: navigate ? [normalizeSessionId(source.sessionId)] : NO_SCOPED_SESSION_IDS }),
+        [navigate, source.sessionId],
+    );
     const [available, agentId, rootThreadId] = getStorage()(useShallow(state => {
         const session = navigate ? selectHomeQualifiedSession(state, source.sessionId, serverId, activeServerId) : null;
         if (!session) return [false, null, null] as const;
         const metadata = readSessionOwnerMetadataView(session);
         return [true, readSessionPresentationAgentId(session), metadata?.codexSessionId ?? readExternalSessionLink(metadata)?.remoteSessionId ?? null] as const;
-    }));
+    }), ownSessionScope);
     const currentId = sessionKey(source.sessionId);
     const relations = getStorage()(state => {
         const home = navigate ? resolveSessionListHomeKey(state.sessionRelationsByServerId, serverId) : null;
@@ -148,12 +155,16 @@ function TranscriptNicknameProjection({ source, navigate, children }: Readonly<{
         }
         return [...ids];
     }, [mentionedSessionIds, relations, source.sessionId]);
+    const nicknameSessionScope = React.useMemo(
+        () => ({ sessions: navigate ? sessionIds.map(id => normalizeSessionId(id)) : NO_SCOPED_SESSION_IDS }),
+        [navigate, sessionIds],
+    );
     const nicknames = getStorage()(useShallow(state => sessionIds.map(id => {
         const session = navigate ? selectHomeQualifiedSession(state, id, serverId, activeServerId) : null;
         if (!session) return null;
         const nickname = readExternalSessionLink(readSessionOwnerMetadataView(session))?.linkData?.nativeAgentNickname;
         return typeof nickname === 'string' ? nickname : null;
-    })));
+    })), nicknameSessionScope);
     const candidates = React.useMemo(() => {
         const native = agentId ? anchors.map(({ sidechainId, parentSidechainId, nickname, toolMessageRouteId }): NicknameCandidate => ({
             id: nativeKey(sidechainId),

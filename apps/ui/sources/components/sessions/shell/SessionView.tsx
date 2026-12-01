@@ -382,7 +382,7 @@ const SessionPendingMessagesRefresh = React.memo(function SessionPendingMessages
     sessionId: string;
     sessionAccepted: boolean;
 }>) {
-    const pendingVersion = storage((state) => state.sessions[sessionId]?.pendingVersion ?? null);
+    const pendingVersion = storage((state) => state.sessions[sessionId]?.pendingVersion ?? null, { sessions: [sessionId] });
 
     React.useEffect(() => {
         if (!sessionAccepted) return;

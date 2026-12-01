@@ -100,6 +100,7 @@ export function useSessionRuntimeStatusSource(session: Session | null): SessionR
                 : [];
             return liveSession ? selectSessionRuntimeStatusFields(liveSession, pendingMessages) : null;
         }),
+        { sessions: [sessionId], sessionPending: [sessionId] },
     );
 
     return React.useMemo(() => {

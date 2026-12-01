@@ -125,6 +125,11 @@ export function useTranscriptSelectionEligibleMessageIds(
         () => buildDiscardedMessageLocalIdsSignature(options?.metadata ?? null),
         [options?.metadata],
     );
+    // Only this Session's transcript can change the result: other Sessions' traffic must not rescan it.
+    const subscriptionScope = React.useMemo(
+        () => ({ sessionMessages: enabled ? [sessionId] : EMPTY_ELIGIBLE_MESSAGE_IDS }),
+        [enabled, sessionId],
+    );
 
     return storage(useShallow((state) => {
         if (!enabled) return EMPTY_ELIGIBLE_MESSAGE_IDS;
@@ -180,5 +185,5 @@ export function useTranscriptSelectionEligibleMessageIds(
             signatureParts.join('|'),
             eligibleIds,
         );
-    }));
+    }), subscriptionScope);
 }

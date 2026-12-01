@@ -201,10 +201,10 @@ export function useSessionViewShellSession(sessionId: string, expectedServerId?:
 }
 
 export function useSessionViewShellSessionSeq(sessionId: string): number {
-    return storage((state) => state.sessions[sessionId]?.seq ?? 0);
+    return storage((state) => state.sessions[sessionId]?.seq ?? 0, { sessions: [sessionId] });
 }
 
 /** The Session's turn status, for the leaf that reads it; the shell Session does not carry it live. */
 export function useSessionViewLatestTurnStatus(sessionId: string): Session['latestTurnStatus'] | null {
-    return storage((state) => state.sessions[sessionId]?.latestTurnStatus ?? null);
+    return storage((state) => state.sessions[sessionId]?.latestTurnStatus ?? null, { sessions: [sessionId] });
 }
