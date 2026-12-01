@@ -309,9 +309,22 @@ function isUnattemptedPermissionWait(record: ConversationOutwardDeliveryRecord):
   return record.custody.state === 'ready' && record.custody.attemptCount === 0;
 }
 
-async function readCurrentBindingIds(context: BackgroundServiceContext): Promise<readonly string[]> {
+type DiscoveredBindingStateRow = Readonly<{
+  bindingRow: NonNullable<ReturnType<typeof asChannelStateRow>>;
+  connectionRow: NonNullable<ReturnType<typeof asChannelStateRow>>;
+  connectionId: string;
+}>;
+
+async function readCurrentBindings(context: BackgroundServiceContext): Promise<Readonly<{
+  bindingIds: readonly string[];
+  discoveredRows: ReadonlyMap<string, DiscoveredBindingStateRow>;
+}>> {
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  const bindings: Array<{ bindingId: string; connectionId: string }> = [];
+  const bindings: Array<{
+    bindingId: string;
+    connectionId: string;
+    bindingRow: NonNullable<ReturnType<typeof asChannelStateRow>>;
+  }> = [];
   const connectionIds = new Set<string>();
   let cursor: string | undefined;
   do {
@@ -322,11 +335,13 @@ async function readCurrentBindingIds(context: BackgroundServiceContext): Promise
       limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
       ...(cursor === undefined ? {} : { cursor }),
     }, { signal: context.signal });
-    for (const row of page.rows) {
-      const bindingId = bindingIdFromRow(row.value, row.rowId);
-      const connectionId = bindingConnectionIdFromRow(row.value, row.rowId);
+    for (const stored of page.rows) {
+      const bindingRow = asChannelStateRow(stored);
+      if (bindingRow === undefined) continue;
+      const bindingId = bindingIdFromRow(bindingRow.value, bindingRow.rowId);
+      const connectionId = bindingConnectionIdFromRow(bindingRow.value, bindingRow.rowId);
       if (bindingId === undefined || connectionId === undefined) continue;
-      bindings.push({ bindingId, connectionId });
+      bindings.push({ bindingId, connectionId, bindingRow });
       connectionIds.add(connectionId);
     }
     cursor = page.nextCursor;
@@ -334,7 +349,7 @@ async function readCurrentBindingIds(context: BackgroundServiceContext): Promise
 
   // A batch has at most one row per exact prefix, within one Collection page.
   // Each effect reads current placement at its own authority boundary.
-  const placedConnections = new Set<string>();
+  const placedConnections = new Map<string, NonNullable<ReturnType<typeof asChannelStateRow>>>();
   const candidates = [...connectionIds];
   for (let start = 0; start < candidates.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
     const page = await collection.query({
@@ -350,11 +365,19 @@ async function readCurrentBindingIds(context: BackgroundServiceContext): Promise
       const connection = readConversationConnectionUpdateRow({ row, connectionId: row.rowId });
       if (connection.lifecycle.enabled && connection.lifecycle.deletionState === 'none'
         && await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin)) {
-        placedConnections.add(row.rowId);
+        placedConnections.set(row.rowId, row);
       }
     }
   }
-  return bindings.filter(({ connectionId }) => placedConnections.has(connectionId)).map(({ bindingId }) => bindingId);
+  const bindingIds: string[] = [];
+  const discoveredRows = new Map<string, DiscoveredBindingStateRow>();
+  for (const { bindingId, connectionId, bindingRow } of bindings) {
+    const connectionRow = placedConnections.get(connectionId);
+    if (connectionRow === undefined) continue;
+    bindingIds.push(bindingId);
+    discoveredRows.set(bindingId, { bindingRow, connectionRow, connectionId });
+  }
+  return { bindingIds, discoveredRows };
 }
 
 async function readBindingsForChangedStateRows(
@@ -585,8 +608,15 @@ export async function runConversationOutwardDeliveryCycle(
   if (context.signal.aborted) return cycleResult();
 
   let bindingIds: readonly string[];
+  let discoveredRows: ReadonlyMap<string, DiscoveredBindingStateRow> = new Map();
   try {
-    bindingIds = input.bindingIds ?? await readCurrentBindingIds(context);
+    if (input.bindingIds !== undefined) {
+      bindingIds = input.bindingIds;
+    } else {
+      const discovered = await readCurrentBindings(context);
+      bindingIds = discovered.bindingIds;
+      discoveredRows = discovered.discoveredRows;
+    }
     if (input.changedStateRowIds?.length) {
       const affected = await readBindingsForChangedStateRows(context, input.changedStateRowIds);
       bindingIds = [...new Set([...bindingIds, ...affected])];
@@ -605,10 +635,15 @@ export async function runConversationOutwardDeliveryCycle(
   }>>();
   const mediateBinding = async (bindingId: string): Promise<void> => {
     if (context.signal.aborted) return;
+    const discovered = discoveredRows.get(bindingId);
     const source = await readConversationPermissionWaitMediationSource({
       stateCollection,
       bindingId,
       signal: context.signal,
+      ...(discovered === undefined ? {} : {
+        admittedBindingRow: discovered.bindingRow as never,
+        admittedConnectionRow: discovered.connectionRow as never,
+      }),
     });
     if (source.kind === 'notEligible') return;
     if (source.kind === 'unavailable') {
@@ -768,7 +803,7 @@ export async function runConversationOutwardDeliveryCycle(
     if (context.signal.aborted) return;
     let observedDeliveryOutcome = false;
     try {
-      const admitted = admittedBindings.get(bindingId);
+      const admitted = admittedBindings.get(bindingId) ?? discoveredRows.get(bindingId);
       const bindingRow = admitted?.bindingRow ?? asChannelStateRow(await stateCollection.get(bindingId, { signal: context.signal }));
       const connectionId = admitted?.connectionId ?? (bindingRow === undefined ? undefined : bindingConnectionIdFromRow(bindingRow.value, bindingId));
       if (bindingRow === undefined || connectionId === undefined

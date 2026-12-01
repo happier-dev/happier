@@ -924,8 +924,8 @@ describe('Channels outward-delivery supervisor', () => {
     const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['wrong-runtime'] }, executionOrigin: providerTransportOrigin }));
     await runConversationOutwardDeliveryCycle({ context: backgroundContext({ state, deliveries, execute,
       executeAdmittedTargetedOperationWithExecutionOrigin: deliver }), now: () => 100 });
-    // Permission mediation reads the binding once and passes it to transcript admission.
-    expect(bindingReadsBeforeTranscript).toBe(1);
+    // Full discovery passes the queried binding row to permission mediation and transcript admission without an extra state.get.
+    expect(bindingReadsBeforeTranscript).toBe(0);
     expect(deliveries.rows.size).toBe(0);
     expect(deliver).not.toHaveBeenCalled();
     expect(state.rows.get(createConversationSessionProjectionFrontierRowId('binding-1'))?.value.payload).toMatchObject({ lastScannedSeq: 0 });
@@ -1793,27 +1793,39 @@ describe('Channels outward-delivery supervisor', () => {
       ...bindingRow(), id: 'binding-2', 'binding-id': 'binding-2', 'connection-id': 'connection-2',
     }, { expectedRevision: 'absent' });
     const reads = vi.spyOn(state, 'get');
+    const execute = vi.fn(async () => emptyPendingPermissionPage());
     const supervisor = createConversationOutwardDeliverySupervisor();
-    const context = { ...backgroundContext({ state, deliveries, execute: vi.fn(async () => emptyPendingPermissionPage()),
+    const context = { ...backgroundContext({ state, deliveries, execute,
       executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() }), signal: generation.signal };
     const running = supervisor.run(context);
     const bindingReads = () => new Set(reads.mock.calls.map(([id]) => id).filter(id => id.startsWith('binding-')));
+    const mediatedBindings = () => new Set(
+      execute.mock.calls
+        .map(([, input]) => (input as { sourceRef?: string } | undefined)?.sourceRef)
+        .filter((ref): ref is string => typeof ref === 'string' && ref.startsWith('channels:binding:'))
+        .map(ref => ref.slice('channels:binding:'.length)),
+    );
     try {
       await vi.advanceTimersByTimeAsync(0);
-      expect(bindingReads()).toEqual(new Set(['binding-1', 'binding-2']));
+      expect(mediatedBindings()).toEqual(new Set(['binding-1', 'binding-2']));
+      expect(bindingReads()).toEqual(new Set());
       reads.mockClear();
+      execute.mockClear();
       const changed = { kind: 'changed', changeCursor: 1, rowIds: ['binding-1'] } as const;
       for (const notify of notices) notify(changed);
       await vi.advanceTimersByTimeAsync(0);
       expect(bindingReads()).toEqual(new Set(['binding-1']));
       reads.mockClear();
+      execute.mockClear();
       for (const notify of notices) notify({ kind: 'changed', changeCursor: 2, rowIds: ['connection-2'] });
       await vi.advanceTimersByTimeAsync(0);
       expect(bindingReads()).toEqual(new Set(['binding-2']));
       reads.mockClear();
+      execute.mockClear();
       for (const notify of notices) notify({ kind: 'reset', changeCursor: 3 });
       await vi.advanceTimersByTimeAsync(0);
-      expect(bindingReads()).toEqual(new Set(['binding-1', 'binding-2']));
+      expect(mediatedBindings()).toEqual(new Set(['binding-1', 'binding-2']));
+      expect(bindingReads()).toEqual(new Set());
     } finally {
       generation.abort();
       await running;
@@ -1884,11 +1896,11 @@ describe('Channels outward-delivery supervisor', () => {
       expect.soft(connectionReads()).toBe(0);
       expect.soft(connectionPages()).toBe(2);
 
-      // Real placement recovery still discovers all admitted local work.
+      // Real placement recovery still discovers all admitted local work without extra per-binding state.get rereads.
       placed = true;
       for (const changed of changes) changed();
       await vi.advanceTimersByTimeAsync(0);
-      expect(bindingReads()).toBeGreaterThan(0);
+      expect(bindingReads()).toBe(0);
       expect(execute).toHaveBeenCalled();
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
     expect(changes.size).toBe(0);
@@ -6248,5 +6260,61 @@ describe('Channels outward-delivery supervisor', () => {
     });
     expect(deliver).toHaveBeenCalledTimes(4);
     expect(connectionGetsInDeliveryBatch).toBe(2);
+  });
+
+  it('reuses discovered binding and connection rows during a discovery wake without N+1 state.get rereads', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    const bindingIds = ['binding-1', 'binding-2', 'binding-3'];
+    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    for (const [index, bindingId] of bindingIds.entries()) {
+      const sessionId = `session-${index + 1}`;
+      await state.put({
+        ...bindingRow(),
+        id: bindingId,
+        'binding-id': bindingId,
+        'session-id': sessionId,
+        payload: {
+          ...bindingRow().payload,
+          endpoint: { ...endpoint, id: `chat-${index + 1}` },
+          target: { ...sessionTarget, sessionId },
+        },
+      }, { expectedRevision: 'absent' });
+      await state.put(createConversationSessionProjectionFrontierRow({
+        bindingId,
+        targetSessionId: sessionId,
+        transcriptCursor: null,
+        lastScannedSeq: 0,
+        revision: 1,
+        now: 0,
+      }), { expectedRevision: 'absent' });
+    }
+
+    const stateGet = vi.spyOn(state, 'get');
+    const execute = vi.fn(async (action: string) => {
+      if (action === 'session.permissions.pending.list') return { requests: [], truncated: false };
+      if (action === 'session.transcript.page') {
+        return {
+          items: [],
+          nextCursor: null,
+          hasMore: false,
+          lastSeq: 0,
+        };
+      }
+      throw new Error(`Unexpected Action ${action}`);
+    });
+    const context = backgroundContext({ state, deliveries, execute });
+
+    await runConversationOutwardDeliveryCycle({
+      context,
+      runDeleteFinalization: false,
+      runDeliveryScan: false,
+      now: () => 100,
+    });
+
+    const bindingAndConnectionGets = stateGet.mock.calls.filter(([id]) =>
+      id === 'connection-1' || bindingIds.includes(id),
+    );
+    expect(bindingAndConnectionGets).toHaveLength(0);
   });
 });

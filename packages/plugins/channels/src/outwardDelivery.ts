@@ -2745,6 +2745,8 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
   stateCollection: ChannelStateCollection;
   bindingId: string;
   signal: AbortSignal;
+  admittedBindingRow?: StoredCollectionRow;
+  admittedConnectionRow?: StoredCollectionRow;
 }>): Promise<CurrentConversationPermissionWaitMediationSourceReadResult> {
   if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
   let accountLocalBindingPolicy: ConversationAccountLocalBindingPolicyModule;
@@ -2758,15 +2760,19 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
     return { kind: 'unavailable', reason: 'stateUnavailable' };
   }
   let bindingRow: StoredCollectionRow | null;
-  try {
-    bindingRow = await input.stateCollection.get(input.bindingId, {
-      signal: input.signal,
-    }) as unknown as StoredCollectionRow | null;
-  } catch {
-    return {
-      kind: 'unavailable',
-      reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
-    };
+  if (input.admittedBindingRow !== undefined) {
+    bindingRow = input.admittedBindingRow;
+  } else {
+    try {
+      bindingRow = await input.stateCollection.get(input.bindingId, {
+        signal: input.signal,
+      }) as unknown as StoredCollectionRow | null;
+    } catch {
+      return {
+        kind: 'unavailable',
+        reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
+      };
+    }
   }
   if (bindingRow === null) return { kind: 'notEligible' };
   // Collection hints without index keys may name any physical row. A row
@@ -2801,15 +2807,19 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
     return { kind: 'notEligible' };
   }
   let connectionRow: StoredCollectionRow | null;
-  try {
-    connectionRow = await input.stateCollection.get(binding.connectionId, {
-      signal: input.signal,
-    }) as unknown as StoredCollectionRow | null;
-  } catch {
-    return {
-      kind: 'unavailable',
-      reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
-    };
+  if (input.admittedConnectionRow !== undefined && input.admittedConnectionRow.rowId === binding.connectionId) {
+    connectionRow = input.admittedConnectionRow;
+  } else {
+    try {
+      connectionRow = await input.stateCollection.get(binding.connectionId, {
+        signal: input.signal,
+      }) as unknown as StoredCollectionRow | null;
+    } catch {
+      return {
+        kind: 'unavailable',
+        reason: input.signal.aborted ? 'cancelled' : 'stateUnavailable',
+      };
+    }
   }
   if (connectionRow === null) return { kind: 'notEligible' };
   const connection = readConnectionFacts({
@@ -2902,6 +2912,8 @@ export async function readConversationPermissionWaitMediationSource(input: Reado
   stateCollection: ChannelStateCollection;
   bindingId: string;
   signal: AbortSignal;
+  admittedBindingRow?: StoredCollectionRow;
+  admittedConnectionRow?: StoredCollectionRow;
 }>): Promise<ConversationPermissionWaitMediationSourceReadResult> {
   const current = await readCurrentConversationPermissionWaitMediationSource(input);
   return current.kind === 'ready'
