@@ -1461,4 +1461,49 @@ describe('deployment UI Action callbacks', () => {
             expect(queryCount).toBe(1);
         } finally { account.dispose(); }
     });
+
+    it('defaults requestKey for exact-source deploy intents when omitted and preserves explicit requestKey', async () => {
+        const homeId = `srv_${'d'.repeat(32)}`;
+        const serverId = await homes.addHome({ name: 'Deploy again request key', serverUrl: 'https://deploy-again-key.test',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: homeId });
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'owner' },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, {
+            body: { ok: true, environment, targetLinks: [] },
+        });
+        const receivedInputs: unknown[] = [];
+        await answerExternalActionAccountForHome(homes, serverId, {
+            machineId: environment.controllerMachineId,
+            actionId: deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+            tokenEpoch: 0,
+            deploymentSource: { id: environment.projectSourceId, revision: 1 },
+            execute: input => {
+                receivedInputs.push(input);
+                return { ok: true, environmentId: environment.id, revision: 2,
+                    deploymentId: `dep-again-${receivedInputs.length}`, deploymentRevision: 1, state: 'succeeded' };
+            },
+        });
+        const { DeploymentDeployIntentInputV1Schema } = await import('@happier-dev/protocol/deployments/deploymentDeployIntentV1');
+        const actions = createDeploymentActions(lifetime, environment.projectSourceId);
+        const sha = 'a'.repeat(40);
+
+        await expect(actions.deploy({ environmentId: environment.id, targetLinkId: 'target-link', sha }))
+            .resolves.toMatchObject({ ok: true, deploymentId: 'dep-again-1' });
+        const defaulted = DeploymentDeployIntentInputV1Schema.parse(receivedInputs[0]);
+        expect(defaulted.sha).toBe(sha);
+        expect(defaulted.requestKey).toEqual(expect.any(String));
+        expect(defaulted.requestKey!.length).toBeGreaterThan(0);
+
+        await expect(actions.deploy({ environmentId: environment.id, targetLinkId: 'target-link', sha,
+            requestKey: 'explicit-deploy-key' }))
+            .resolves.toMatchObject({ ok: true, deploymentId: 'dep-again-2' });
+        const explicit = DeploymentDeployIntentInputV1Schema.parse(receivedInputs[1]);
+        expect(explicit.requestKey).toBe('explicit-deploy-key');
+
+        await expect(actions.deploy({ environmentId: environment.id, targetLinkId: 'target-link' }))
+            .resolves.toMatchObject({ ok: true, deploymentId: 'dep-again-3' });
+        const withoutSource = DeploymentDeployIntentInputV1Schema.parse(receivedInputs[2]);
+        expect(withoutSource.requestKey).toBeUndefined();
+    });
 });

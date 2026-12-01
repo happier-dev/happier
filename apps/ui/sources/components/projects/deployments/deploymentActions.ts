@@ -540,8 +540,13 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             | Pick<DeploymentDeployInputV1, 'environmentId' | 'targetLinkId'>
             | Pick<DeploymentDeployIntentInputV1, 'environmentId' | 'targetLinkId' | 'sha' | 'whenBusy' | 'sourceMethod'>, operation?: UiActionOperation) {
             assertCurrent();
+            const hasExactSource = ('sha' in input && input.sha !== undefined)
+                || ('sourceIntent' in input && input.sourceIntent !== undefined);
+            const needsRequestKey = hasExactSource
+                && (!('requestKey' in input) || input.requestKey === undefined);
             return DeploymentActionOutputSchemasV1['deployments.deploy'].parse(await invoke(
-                'deployments.deploy', { ...input, serverId: lifetime.scope.serverId }, operation));
+                'deployments.deploy', { ...input, ...(needsRequestKey ? { requestKey: randomUUID() } : {}),
+                    serverId: lifetime.scope.serverId }, operation));
         },
         /** Restart one serving service at the generation the page shows (P1 service row ⋯); no source operands. */
         async restart(input: Omit<DeploymentRestartInputV1, 'serverId'>, operation?: UiActionOperation) {
