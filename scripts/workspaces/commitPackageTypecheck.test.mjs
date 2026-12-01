@@ -12,6 +12,7 @@ import { inspectDependencyRefresh, publishDependencyRefreshMarker } from '../../
 import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
+import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, drainCommitGateReports, queueCommitGateReport, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
 
 
@@ -723,6 +724,94 @@ test('a range with no package compiler inputs advances the package verdict witho
   });
   assert.deepEqual(result.packages, []);
   assert.equal(readFileSync(join(state, 'rolling-head'), 'utf8').trim(), head);
+});
+
+test('a rolling UI range surfaces and attributes a real TS2304 while another scope is stalled', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git', 'typecheck-state');
+  const scope = 'apps/ui';
+  const file = 'apps/ui/sources/actionAccountContext.ts';
+  const checkpoint = join(state, 'rolling-head-apps__ui');
+  const pending = join(state, 'attribution-pending-apps__ui.json');
+  const old = 'export const old = unrelatedBaselineName;\n';
+  await commit('apps/ui/package.json', '{"name":"@x/ui","scripts":{"typecheck":"tsc"}}');
+  await commit('apps/ui/tsconfig.json', '{"compilerOptions":{"strict":true,"types":[]},"include":["sources"]}');
+  const legacyBase = await commit(file, old);
+  const base = await commit('docs/old.md', 'previous exact verdict');
+  const posts = [];
+  const logs = [];
+  const compiled = [];
+  const options = { repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, scope,
+    bootstrap: () => {}, remote: null, post: entry => posts.push(entry), log: message => logs.push(message),
+    compile: (worktree, dir) => {
+      const cwd = join(worktree, dir);
+      const args = ['--project', 'tsconfig.json', '--noEmit', '--pretty', 'false'];
+      const { compilerPath } = resolveTypeScriptCliInvocation({ args, workspaceDir: cwd,
+        env: { ...process.env, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' } });
+      compiled.push(execFileSync('git', ['write-tree'], { cwd: worktree, encoding: 'utf8' }).trim());
+      const result = spawnSync(process.execPath, [compilerPath, ...args], { cwd, encoding: 'utf8' });
+      const rows = packageTypecheckRows(result, cwd, worktree);
+      assert.ok(rows, result.stderr);
+      return { rows, ms: 0 };
+    } };
+  await rollingHeadTypecheckPass(options);
+  await writeFile(pending, JSON.stringify({ base: legacyBase, head: base }));
+  const culprit = await commit(file, `${old}export const action = isDemoRuntimeInstalled();\n`);
+  await commit('docs/a.md', 'more work');
+  await commit('docs/b.md', 'more work');
+  const head = await commit('docs/c.md', 'more work');
+  let firstVerdict;
+  const attributed = [];
+  const stopped = await runRollingVerdictRound({
+    scopes: ['broad', scope], head: () => head,
+    recorded: dir => dir === scope ? readFileSync(checkpoint, 'utf8').trim() : base,
+    log: options.log,
+    run: async dir => {
+      if (dir === 'broad') return 75;
+      firstVerdict = await rollingHeadTypecheckPass({ ...options, attribute: false });
+      return 0;
+    },
+    attribute: async dir => {
+      if (dir !== scope) return null;
+      const before = compiled.length;
+      const result = await attributeRollingRange({ ...options, oneProbe: true });
+      assert.ok(compiled.length - before <= 1, 'one worker probe per attribution turn');
+      if (result) attributed.push(...result.attributions);
+      return Boolean(result?.deferred || result?.completed);
+    },
+  });
+  assert.equal(firstVerdict.fresh, 1, 'an earlier baseline TS2304 stays out of the delta');
+  assert.equal(stopped, head, 'the unrelated broad scope still has a typed stall');
+  assert.match(logs.join('\n'), new RegExp(`range ${base}\\.\\.${head}.*TS2304.*isDemoRuntimeInstalled`, 'u'));
+  assert.ok(!logs.some(line => line.includes('unrelatedBaselineName')));
+  assert.deepEqual(attributed.map(({ commit, rows }) => [commit, rows.map(row => [row.file, row.code])]),
+    [[culprit, [[file, 2304]]]]);
+  assert.match(logs.join('\n'), new RegExp(`attributed commit=${culprit}.*TS2304.*isDemoRuntimeInstalled`, 'u'));
+  assert.match(posts[0], new RegExp(`new type errors from ${culprit.slice(0, 11)}`, 'u'));
+});
+
+test('moving HEAD gives attribution a turn after each scope has tried a verdict', async () => {
+  let head = 1;
+  const scopes = ['packages', 'apps/ui'];
+  const recorded = new Map(scopes.map(scope => [scope, 0]));
+  const order = [];
+  await runRollingVerdictRound({
+    scopes, head: () => head, recorded: scope => recorded.get(scope), log: () => {},
+    run: (scope, _before, current) => {
+      order.push(`${scope}@${current}`);
+      recorded.set(scope, current);
+      if (order.length < 6) head++;
+      return 0;
+    },
+    attribute: scope => {
+      if (scope !== 'apps/ui') return null;
+      if (order.some(entry => entry === 'attribute')) return null;
+      order.push('attribute');
+      head++;
+      return true;
+    },
+  });
+  assert.deepEqual(order.slice(0, 5), ['packages@1', 'apps/ui@2', 'attribute', 'packages@4', 'apps/ui@5']);
 });
 
 test('a pending runtime attribution cannot hold the UI verdict for a newer HEAD', async t => {

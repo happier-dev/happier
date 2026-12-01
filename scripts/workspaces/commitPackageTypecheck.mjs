@@ -54,6 +54,8 @@ import { collectPackageBuildOutputTargets } from '../../packages/cli-common/pack
 
 const EXACT_DECLARATION_DIRS = new Set(['packages/protocol', 'packages/plugin-sdk']);
 const TYPECHECK_INCOMPLETE_EXIT = 2;
+const TYPECHECK_ATTRIBUTION_DEFERRED_EXIT = 3;
+const attributionDeferred = Symbol('rolling attribution needs another compiler turn');
 const BROAD_REPLAY_PATH = /^(?:(?:apps|packages|scripts)\/.*\.(?:[cm]?[jt]sx?|json)$|pnpm-(?:lock|workspace)\.yaml$|package\.json$|patches\/)/u;
 const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 /** App workspaces the rolling HEAD typecheck follows, one scope each. */
@@ -658,6 +660,10 @@ function freshBetween(git, baseTree, headTree, packages, baseRows, headRows) {
     for (const row of newDiagnostics(base, head, hunks)) fresh.push({ dir, row });
   }
   return { fresh, incomplete, unavailable };
+}
+
+function formatRollingDiagnostic(row) {
+  return `${row.file}:${row.line}:${row.column} TS${row.code} ${row.text.replace(/\s+/gu, ' ')}`;
 }
 
 /**
@@ -1289,7 +1295,7 @@ function isUnjudgedAppCheckpoint(state, scope, commit) {
  */
 export async function rollingHeadTypecheckPass({ repo, env = process.env, log = message => process.stderr.write(`${message}\n`),
   compile, bootstrap, remote, post = entry => postBoardEntry(repo, entry), scope = 'packages',
-  attribute = true, pending = null }) {
+  attribute = true, pending = null, oneProbe = false }) {
   const started = Date.now();
   const git = gitAt(repo);
   const state = commitPackageTypecheckStateDir(repo, env);
@@ -1326,7 +1332,17 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
   // compiles in this process.
   const { rowsAt, rowsAtMany } = treeTypechecker({ repo, state, env, log, compile, bootstrap,
     remote: remote === undefined ? workerTreeRows({ repo, state, env, log, scope }) : remote });
-  const readSide = async (tree, side) => {
+  let usedProbe = false;
+  const rowsForAttribution = async (tree, dirs, side) => {
+    if (oneProbe) {
+      const [cached] = await rowsAtMany([{ treeId: tree, packages: dirs, side }], { cachedOnly: true });
+      if (dirs.every(dir => cached.get(dir))) return cached;
+      if (usedProbe) throw attributionDeferred;
+      usedProbe = true;
+    }
+    return await rowsAt(tree, dirs, side);
+  };
+  const readSide = async (tree, side, dirs = packages) => {
     const cachedBaseline = side === 'base' && !pending;
     let rows;
     try {
@@ -1342,14 +1358,15 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
           }
         }
       } else {
-        rows = await rowsAt(tree, packages, side);
+        rows = await rowsForAttribution(tree, dirs, side);
       }
     } catch (error) {
+      if (error === attributionDeferred) throw error;
       log(`[rolling-head-typecheck] ${scope} ${side} comparison-execution-failed: ${error.stack ?? error}`);
       rows = new Map();
-      for (const dir of packages) setTypecheckFailure(rows, dir, 'comparison-execution-failed');
+      for (const dir of dirs) setTypecheckFailure(rows, dir, 'comparison-execution-failed');
     }
-    for (const dir of packages) {
+    for (const dir of dirs) {
       if (isAppScope(dir) && rows.get(dir)?.some(row => row.file === '<global>')) {
         rows.set(dir, null);
         setTypecheckFailure(rows, dir, 'compiler-global-diagnostic');
@@ -1382,7 +1399,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     record(result.incomplete.length ? 'INCOMPLETE' : 'BASELINE');
     return result;
   }
-  const baseTree = treeOf(pending ? base : rollingEvidenceBase(state, scope, base));
+  const baseTree = treeOf(rollingEvidenceBase(state, scope, base));
   const compared = freshBetween(git, baseTree, headTree, packages, await readSide(baseTree, 'base'), headRows);
   result.incomplete = compared.incomplete;
   result.unavailable = compared.unavailable;
@@ -1390,22 +1407,25 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     record(compared.incomplete.length || compared.unavailable.length ? 'INCOMPLETE' : 'ok');
     return result;
   }
+  result.fresh = compared.fresh.length;
+  if (!pending) {
+    for (const { dir, row } of compared.fresh) {
+      log(`[rolling-head-typecheck] ${scope} range ${base}..${head} ${dir} ${formatRollingDiagnostic(row)}`);
+    }
+  }
   // The verdict is decided here. Attribution compiles intermediate commits and can take hours on a
   // long range, so the rolling loop records every scope's verdict first and attributes afterwards
   // (2026-11-16: one packages bisection held every verdict, apps/* included, for 16 h).
-  // One commit in the range: the verdict's head compile already names it, so attribution compiles nothing and posts now
-  // (a touched app's URGENT goes out with its verdict, not after every other scope's).
+  // A single commit is already attributed by the range comparison.
   const commits = git(['rev-list', '--first-parent', '--reverse', `${base}..${head}`]).split('\n').filter(Boolean);
-  // An earlier unattributed range still pending coalesces with this one instead.
-  const single = commits.length === 1 && !existsSync(rollingPendingPath(state, scope));
-  if (!attribute && !single) {
-    result.fresh = compared.fresh.length;
-    // An unattributed earlier range coalesces with this one: attribution runs once, from the oldest
-    // unattributed base to the newest RED head, for the errors still present there.
+  if (!attribute && commits.length !== 1) {
     const path = rollingPendingPath(state, scope);
-    const earlier = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
-    writeFileSync(`${path}.tmp`, JSON.stringify({ base: earlier?.base ?? base, head }));
-    renameSync(`${path}.tmp`, path);
+    const ranges = readRollingPending(state, scope);
+    if (!ranges.some(range => range.base === base && range.head === head)) {
+      const legacy = ranges.findIndex(range => range.legacy);
+      ranges.splice(legacy < 0 ? ranges.length : legacy, 0, { base, head });
+      writeRollingPending(path, ranges);
+    }
     record('RED');
     return result;
   }
@@ -1416,12 +1436,8 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     const tree = treeOf(commit);
     if (tree === headTree) return new Set(items);
     const dirs = packages.filter(dir => items.some(item => item.dir === dir));
-    const atCommit = await rowsAt(tree, dirs, commit.slice(0, 10));
-    const missing = dirs.filter(dir => !atCommit.get(dir));
-    if (missing.length) {
-      for (const dir of missing) result.failures.push({ side: commit, dir, code: atCommit.failures?.get(dir) ?? 'compiler-incomplete' });
-      return null;
-    }
+    const atCommit = await readSide(tree, commit, dirs);
+    if (dirs.some(dir => !atCommit.get(dir))) return null;
     const newAtHead = new Set(freshBetween(git, tree, headTree, dirs, atCommit, headRows).fresh.map(({ row }) => row));
     return new Set(items.filter(item => !newAtHead.has(item.row)));
   };
@@ -1450,6 +1466,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     low = a + 1;
   }
   for (const entry of result.attributions) {
+    for (const row of entry.rows) log(`[rolling-head-typecheck] ${scope} attributed commit=${entry.commit} ${row.package} ${formatRollingDiagnostic(row)}`);
     const [subject, author] = git(['log', '-1', '--format=%s%n%an', entry.commit]).trim().split('\n');
     try { post(urgentEntry({ ...entry, subject, author, lane: commitLane(git, entry.commit), base, head })); }
     catch (error) { log(`[rolling-head-typecheck] board post failed for ${entry.commit.slice(0, 11)}: ${error?.message ?? error}`); }
@@ -2026,14 +2043,45 @@ async function workerRows(argv, entry) {
 
 const rollingPendingPath = (state, scope) => join(state, `attribution-pending-${scope.replaceAll('/', '__')}.json`);
 
-/** Attributes a range whose RED verdict was recorded earlier (bisects and posts), then clears it. */
-export async function attributeRollingRange({ repo, env = process.env, scope = 'packages', ...options }) {
-  const path = rollingPendingPath(commitPackageTypecheckStateDir(repo, env), scope);
-  if (!existsSync(path)) return null;
+function readRollingPending(state, scope) {
+  const path = rollingPendingPath(state, scope);
+  if (!existsSync(path)) return [];
   const pending = JSON.parse(readFileSync(path, 'utf8'));
-  const result = await rollingHeadTypecheckPass({ repo, env, scope, ...options, pending });
-  if (!result.failures.length) rmSync(path, { force: true });
-  return result;
+  if (Array.isArray(pending)) return pending;
+  const ledger = join(state, 'verdicts.log');
+  // Old pending files coalesced from the first ever unreported RED range.
+  // Restore the last judged comparison from the verdict already on disk.
+  const last = existsSync(ledger) && readFileSync(ledger, 'utf8').split('\n').findLast(line =>
+    line.includes(` ROLLING-RED scope=${scope} `) && line.includes(` head=${pending.head} `));
+  const base = / base=([a-f0-9]+) /u.exec(last || '')?.[1];
+  return base && base !== pending.base
+    ? [{ base, head: pending.head }, { ...pending, head: base, legacy: true }]
+    : [{ ...pending, legacy: true }];
+}
+
+function writeRollingPending(path, ranges) {
+  if (!ranges.length) { rmSync(path, { force: true }); return; }
+  writeFileSync(`${path}.tmp`, JSON.stringify(ranges));
+  renameSync(`${path}.tmp`, path);
+}
+
+/** Continues the previously recorded RED ranges using the same cached tree rows as verdicts. */
+export async function attributeRollingRange({ repo, env = process.env, scope = 'packages', ...options }) {
+  const state = commitPackageTypecheckStateDir(repo, env);
+  const path = rollingPendingPath(state, scope);
+  const ranges = readRollingPending(state, scope);
+  const pending = ranges.shift();
+  if (!pending) return null;
+  try {
+    const result = await rollingHeadTypecheckPass({ repo, env, scope, ...options, pending });
+    const completed = !result.failures.length;
+    if (!completed) ranges.push(pending);
+    writeRollingPending(path, ranges);
+    return { ...result, completed };
+  } catch (error) {
+    if (error !== attributionDeferred) throw error;
+    return { scope, ...pending, attributions: [], failures: [], deferred: true };
+  }
 }
 
 /**
@@ -2084,9 +2132,21 @@ export function nextRollingScope({ pending, lastScope, lastApp }) {
 }
 
 /** Run each pending scope against the current HEAD, refreshing it after every pass. */
-export async function runRollingVerdictRound({ scopes, head, recorded, run, log, drainExact, onStalled }) {
+export async function runRollingVerdictRound({ scopes, head, recorded, run, log, drainExact, onStalled, attribute }) {
   const stalled = new Set();
   const deferred = new Map();
+  const attempted = new Set();
+  let attributionTurn = 0;
+  const attributeNext = async (current, idle = false) => {
+    if (!attribute) return false;
+    for (let i = 0; i < scopes.length; i++) {
+      const scope = scopes[attributionTurn++ % scopes.length];
+      const progress = await attribute(scope);
+      if (progress || head() !== current) return true;
+      if (progress === false && !idle) return false;
+    }
+    return false;
+  };
   let lastApp, lastScope;
   for (;;) {
     if (drainExact) await drainExact();
@@ -2094,11 +2154,23 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
     const pending = scopes.filter(scope => recorded(scope) !== current && !stalled.has(`${scope}@${current}`));
     const fresh = pending.filter(scope => deferred.get(scope) !== current);
     const scope = nextRollingScope({ pending: fresh.length ? fresh : pending, lastScope, lastApp });
-    if (!scope) return scopes.some(scope => recorded(scope) !== current) ? current : undefined;
+    if (!scope) {
+      if (await attributeNext(current, true)) continue;
+      return scopes.some(scope => recorded(scope) !== current) ? current : undefined;
+    }
+    // Let each scope take its verdict turn, even when HEAD keeps moving or
+    // one worker is stalled. Between verdict rounds attribution may use one
+    // compiler turn, then returns to the verifier so fresh verdicts can run.
+    if (attribute && scopes.every(dir => attempted.has(dir) || recorded(dir) === current || stalled.has(`${dir}@${current}`))) {
+      attempted.clear();
+      await attributeNext(current);
+      if (head() !== current) continue;
+    }
     const recovery = deferred.get(scope) === current;
     lastScope = scope;
     const before = recorded(scope);
     const status = await run(scope, before, current);
+    attempted.add(scope);
     // A turn is consumed by an attempt, even if the compiler leaves the checkpoint in place.
     if (scope !== 'packages') lastApp = scope;
     if (recorded(scope) === before) {
@@ -2181,7 +2253,7 @@ async function rolling(repo) {
           await reclaimScratchBeforeAllocation(commitGateScratchRoot());
           maintainedScratch = true;
         }
-        const stalled = await runRollingVerdictRound({
+        return await runRollingVerdictRound({
           scopes, head, recorded, log: console.error, drainExact: () => drainCommitGateReports({ repo }),
           onStalled: ({ scope, head: current, status }) => {
             appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-STALLED scope=${scope} head=${current} status=${status}\n`);
@@ -2199,20 +2271,17 @@ async function rolling(repo) {
             if (result.error) throw result.error;
             return result.status;
           },
+          attribute: scope => {
+            if (!existsSync(rollingPendingPath(state, scope))) return null;
+            ensureWorktree(repo, worktree);
+            const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_ROLLING: '1', HAPPIER_COMMIT_TYPECHECK_REPO: repo,
+              HAPPIER_COMMIT_TYPECHECK_LOCKED: '1', HAPPIER_COMMIT_TYPECHECK_SCOPE: scope, HAPPIER_COMMIT_TYPECHECK_PHASE: 'attribute' };
+            const command = admittedCommand(repo, payload, false, scope === 'packages' ? undefined : scope);
+            const result = spawnSync(command[0], command.slice(1), { cwd: worktree, env, stdio: 'inherit' });
+            if (result.error) throw result.error;
+            return result.status === 0 || result.status === TYPECHECK_ATTRIBUTION_DEFERRED_EXIT;
+          },
         });
-        if (stalled) return stalled;
-        // Every scope has its verdict for the newest HEAD; attribute recorded RED ranges now. A HEAD
-        // move meanwhile is picked up by the outer loop, verdicts first again.
-        for (const scope of scopes) {
-          if (!existsSync(rollingPendingPath(state, scope))) continue;
-          ensureWorktree(repo, worktree);
-          const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_ROLLING: '1', HAPPIER_COMMIT_TYPECHECK_REPO: repo,
-            HAPPIER_COMMIT_TYPECHECK_LOCKED: '1', HAPPIER_COMMIT_TYPECHECK_SCOPE: scope, HAPPIER_COMMIT_TYPECHECK_PHASE: 'attribute' };
-          const command = admittedCommand(repo, payload, false, scope === 'packages' ? undefined : scope);
-          const result = spawnSync(command[0], command.slice(1), { cwd: worktree, env, stdio: 'inherit' });
-          if (result.error) throw result.error;
-          if (behind().length) break;
-        }
       }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null, wait: false });
     } catch (error) {
       if (error?.code === WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) return 0; // the holder re-reads HEAD before releasing
@@ -2271,9 +2340,10 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   if (argv.includes('--compiler-admitted') && process.env.HAPPIER_COMMIT_TYPECHECK_ROLLING === '1') {
     const options = { repo: process.env.HAPPIER_COMMIT_TYPECHECK_REPO, scope: process.env.HAPPIER_COMMIT_TYPECHECK_SCOPE || 'packages' };
     const result = process.env.HAPPIER_COMMIT_TYPECHECK_PHASE === 'attribute'
-      ? await attributeRollingRange(options) : await rollingHeadTypecheckPass({ ...options, attribute: false });
+      ? await attributeRollingRange({ ...options, oneProbe: true }) : await rollingHeadTypecheckPass({ ...options, attribute: false });
     if (!result) return 0;
-    console.log(`[rolling-head-typecheck] ${result.scope} ${result.base.slice(0, 11)}..${result.head.slice(0, 11)} packages=${result.packages.length} attributions=${result.attributions.map(entry => `${entry.commit.slice(0, 11)}:${entry.rows.length}`).join(',') || 'none'}`);
+    if (result.deferred) return TYPECHECK_ATTRIBUTION_DEFERRED_EXIT;
+    console.log(`[rolling-head-typecheck] ${result.scope} ${result.base.slice(0, 11)}..${result.head.slice(0, 11)} packages=${result.packages.length} new=${result.fresh ?? 0} attributions=${result.attributions.map(entry => `${entry.commit.slice(0, 11)}:${entry.rows.length}`).join(',') || 'none'}`);
     return result.failures.length ? TYPECHECK_INCOMPLETE_EXIT : 0;
   }
   const admitted = argv.includes('--compiler-admitted') && process.env.HAPPIER_COMMIT_TYPECHECK_REQUEST;
