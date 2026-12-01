@@ -118,6 +118,7 @@ export function NewSessionComposerCard(input: Readonly<{
     const composerEmpty = useComposerTextSelector(props.promptStore, isEmptyComposerText);
     // The host's line belongs to an empty composer: typing or the next send hands the row back.
     const embeddedHost = useNewSessionEmbeddedHost();
+    const surfaceGroup = embeddedHost?.kind === 'docked' ? 'floating' : input.surfaceGroup;
     const hostNavigation = useNewSessionHostNavigation();
     const openStartedSession = React.useMemo(() => embeddedHost?.onOpenStartedSession
         ?? ((href: string) => { appRouter.push(href as Href); }), [embeddedHost?.onOpenStartedSession]);
@@ -128,7 +129,7 @@ export function NewSessionComposerCard(input: Readonly<{
     const connectionStatus: typeof props.connectionStatus = backgroundLaunchStatus !== undefined && composerEmpty && !props.isCreating
         ? backgroundLaunchStatus : props.connectionStatus;
     // A chosen workflow swaps the composer, not the host: the same status line, inset and width carry over.
-    const workflowStart = useNewSessionWorkflowStart({ panelProps: props, prompt: props.promptStore, surfaceGroup: input.surfaceGroup,
+    const workflowStart = useNewSessionWorkflowStart({ panelProps: props, prompt: props.promptStore, surfaceGroup,
         host: { connectionStatus, contentPaddingHorizontal: 0, ...(embedded ? { maxWidthCap: null } : {}) } });
     const workflowSelected = workflowStart.composer !== null;
     // One cause, one line: when the outcome line under the composer says the Machine is offline or absent (and what happens to
@@ -209,7 +210,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         <View testID="new-session-composer-band" ref={atmosphereBoundary?.ref} onLayout={atmosphereBoundary?.onLayout}>
                         {workflowStart.composer ?? <AgentInput
                         statusRegions={props.composerDocument?.statusRegions}
-                        surfaceGroup={input.surfaceGroup}
+                        surfaceGroup={surfaceGroup}
                         value={props.promptStore}
                         onChangeText={props.setSessionPrompt}
                         structuredInputMentions={props.composerDocument?.structuredInputMentions}

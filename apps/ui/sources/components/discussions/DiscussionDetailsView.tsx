@@ -158,7 +158,6 @@ import { DiscussionProposalDocRead, LOADING_PROPOSAL_DOC, type ReportProposalDoc
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { DiscussionMessageAttachments, type DiscussionAttachmentReader } from '@/components/discussions/DiscussionMessageAttachments';
 import { DiscussionDeliveryNotice } from './DiscussionDeliveryNotice';
-import { useNewSessionDockHoldsComposerSeat } from '@/components/sessions/new/navigation/newSessionEntry';
 import { AgentContentView } from '@/components/sessions/transcript/AgentContentView';
 import { ComposerKeyboardScrollInset } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardScrollInset';
 import { useDiscussionRightSidebarHosted, usePublishDiscussionRightSidebarPanels, type DiscussionRightSidebarPanels } from './discussionRightSidebarPanels';
@@ -418,8 +417,6 @@ function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<
     }, []);
     const composerBottomGap = useSessionViewContentBottomSpacing(width ?? windowWidth);
     const externalComment = props.composer?.externalComment;
-    const dockHoldsComposerSeat = useNewSessionDockHoldsComposerSeat();
-    const composer = externalComment || !dockHoldsComposerSeat ? props.composer : null;
     return <TranscriptMessageSelectionBoundary sessionId={props.dataKey} eligibleMessageIdsInOrder={props.eligibleMessageIds}>
         {props.beforeSurface}
         <View style={styles.root} testID={props.drafting ? 'session-discussion-new-details' : 'session-discussion-details'} onLayout={onLayout}>
@@ -427,7 +424,7 @@ function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<
                 {externalComment ? null : props.header}
                 <AgentContentView bottomInsetPx={externalComment ? 0 : composerBottomGap} content={externalComment ? null : props.content} input={<>
                     {externalComment ? null : props.banners}
-                    {composer ? <DiscussionDraftComposer key="editor" {...composer} /> : null}
+                    {props.composer ? <DiscussionDraftComposer key="editor" {...props.composer} /> : null}
                 </>} />
             </PaneHeaderScrollScope>
         </View>

@@ -11,7 +11,7 @@ import { useResolveNewSessionOrdinaryEntryRoute } from './newSessionOrdinaryEntr
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import { useNewSessionEmbeddedHostState } from './useNewSessionEmbeddedHostState';
 import { holdNewSessionPickerReturn } from './newSessionPickerReturns';
-import type { NewSessionEmbeddedHost, NewSessionHostParams } from './newSessionHost';
+import { useNewSessionEmbeddedHost, type NewSessionEmbeddedHost, type NewSessionHostParams } from './newSessionHost';
 
 export type NewSessionShellHost = Readonly<{
     enabled: boolean;
@@ -33,8 +33,8 @@ export type NewSessionShellHost = Readonly<{
      * long as the shell, survives page navigation, and every New entry (`open`) unfolds it.
      */
     collapsed: boolean;
-    /** The exit is still painted, but its composer seat has been released. */
-    holdsComposerSeat: boolean;
+    /** The expanded dock owns input until its exit starts. */
+    interactive: boolean;
     beginLeaving: () => void;
     focusRequest: number;
     /**
@@ -49,6 +49,7 @@ export type NewSessionShellHost = Readonly<{
 }>;
 
 const ShellHostContext = React.createContext<NewSessionShellHost | null>(null);
+const DockInteractiveContext = React.createContext(false);
 // The imperative seed/Action adapters share the mounted shell's entry owner.
 // This is one UI entry port, retired with its provider, never a draft or focus registry.
 let shellEntry: ((href: Href, origin?: unknown) => boolean) | null = null;
@@ -142,10 +143,10 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     React.useLayoutEffect(() => {
         if (enteringFromRoute && pathname !== '/new') setScreen(pathname);
     }, [enteringFromRoute, pathname]);
-    const holdsComposerSeat = shown && !collapsed && !leaving;
+    const interactive = shown && !collapsed && !leaving;
     const value = React.useMemo<NewSessionShellHost>(() => ({ enabled, host, visible: shown, retained, composerMounted, collapsed,
-        holdsComposerSeat, beginLeaving, focusRequest, origin, open, close, collapse, returnToHost }),
-        [host, enabled, shown, retained, composerMounted, collapsed, holdsComposerSeat, beginLeaving, focusRequest, origin, open, close, collapse, returnToHost] as const);
+        interactive, beginLeaving, focusRequest, origin, open, close, collapse, returnToHost }),
+        [host, enabled, shown, retained, composerMounted, collapsed, interactive, beginLeaving, focusRequest, origin, open, close, collapse, returnToHost] as const);
     React.useLayoutEffect(() => {
         setOpenedScopeKey(null);
         close();
@@ -162,23 +163,26 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
         shellEntry = entry;
         return () => { if (shellEntry === entry) shellEntry = null; };
     }, [enabled, open]);
-    return <ShellHostContext.Provider value={value}>{props.children}</ShellHostContext.Provider>;
+    return <ShellHostContext.Provider value={value}>
+        <DockInteractiveContext.Provider value={interactive}>{props.children}</DockInteractiveContext.Provider>
+    </ShellHostContext.Provider>;
 }
 
 export function useNewSessionShellHost(): NewSessionShellHost | null { return React.useContext(ShellHostContext); }
 
-/** An expanded dock takes the page's composer seat. Modal content sits above the page and the dock. */
-export function useNewSessionDockHoldsComposerSeat(): boolean {
-    const shell = useNewSessionShellHost();
+/** The dock owns composer commands while its card is interactive. Dialogs open above it. */
+export function useNewSessionDockBlocksComposerFocus(): boolean {
+    const interactive = React.useContext(DockInteractiveContext);
     const inModal = useIsInsideModalBoundary();
-    return shell?.holdsComposerSeat === true && !inModal;
+    const inDock = useNewSessionEmbeddedHost()?.kind === 'docked';
+    return interactive && !inModal && !inDock;
 }
 
 /** The phone dock covers the page's faces. The desktop dock leaves them in view. */
 export function useNewSessionDockCoversHomeFaces(): boolean {
-    const holdsComposerSeat = useNewSessionDockHoldsComposerSeat();
+    const interactive = React.useContext(DockInteractiveContext);
     const { width } = useWindowDimensions();
-    return holdsComposerSeat && isMobileLayoutWidth(width);
+    return interactive && isMobileLayoutWidth(width);
 }
 
 export function useNewSessionPickerReturnHost(): NewSessionShellHost['returnToHost'] | null {

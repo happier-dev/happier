@@ -6,9 +6,11 @@ import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/prov
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
+const viewport = vi.hoisted(() => ({ width: 1440 }));
+
 vi.mock('react-native', async () => ({
     ...await vi.importActual<typeof import('react-native-web')>('react-native-web'),
-    useWindowDimensions: () => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }),
+    useWindowDimensions: () => ({ width: viewport.width, height: 900, scale: 1, fontScale: 1 }),
 }));
 // Select the actual web editor, as Metro does for the web bundle.
 vi.mock('@/components/ui/forms/MultiTextInput', async () => await import('@/components/ui/forms/MultiTextInput.web'));
@@ -35,11 +37,13 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
-const { NewSessionShellHostProvider, useNewSessionDockHoldsComposerSeat, useOpenNewSession } =
+const { NewSessionShellHostProvider, useNewSessionShellHost, useOpenNewSession } =
     await import('../navigation/newSessionEntry');
 const { NavigationContext } = await import('@react-navigation/native');
 const { HeaderHeightContext } = await import('@react-navigation/elements');
-const { TextInput } = await import('react-native');
+const { View, Text, TextInput } = await import('react-native');
+const { SessionCockpitChromeRegistryProvider, useSessionCockpitPageBottomClearance } =
+    await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
 await import('../NewSessionScreen');
 
@@ -48,17 +52,27 @@ afterEach(async () => { await account.reset(); });
 function SessionPage() {
     const open = useOpenNewSession();
     const keyboardCommand = useKeyboardCommand();
-    const dockHoldsComposerSeat = useNewSessionDockHoldsComposerSeat();
-    return <main>
+    const shell = useNewSessionShellHost()!;
+    const clearance = useSessionCockpitPageBottomClearance();
+    const [pageActions, setPageActions] = React.useState(0);
+    return <main style={{ display: 'flex', flex: 1, flexDirection: 'column', minHeight: 0, paddingBottom: clearance }} data-testid="session-page">
         <button type="button" onClick={() => open()}>New Session</button>
         <button type="button" data-testid="focus-composer" onClick={() => keyboardCommand('composer.focus')}>Focus composer</button>
-        {!dockHoldsComposerSeat ? <TextInput testID="session-composer-input" multiline value="A Session draft" /> : null}
+        <button type="button" data-testid="fold-dock" onClick={shell.collapse}>Fold</button>
+        <button type="button" data-testid="page-action" onClick={() => setPageActions((count) => count + 1)}>{pageActions}</button>
+        <View testID="session-transcript" style={{ flex: 1, overflow: 'scroll' }}>
+            <View style={{ height: 925, flexShrink: 0 }} />
+            <Text testID="session-pending-message">Review the queued changes</Text>
+        </View>
+        <TextInput testID="session-composer-input" multiline value="A Session draft" />
     </main>;
 }
 
-it('mounts a single RN Web composer when the dock opens over a desktop Session page', async () => {
+it.each([1440, 390])('preserves the RN Web Session under the dock at %i px', async (width) => {
+    viewport.width = width;
     await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
     const host = document.createElement('div');
+    host.style.cssText = `display: flex; width: ${width}px; height: 900px;`;
     document.body.appendChild(host);
     const root = createRoot(host);
     const sessionInput = () => host.querySelector<HTMLTextAreaElement>('textarea[data-testid="session-composer-input"]');
@@ -71,34 +85,61 @@ it('mounts a single RN Web composer when the dock opens over a desktop Session p
                 <HeaderHeightContext.Provider value={0}>
                     <KeyboardShortcutProvider handlers={{ 'composer.focus': () => { sessionInput()?.focus(); } }}>
                         <NewSessionShellHostProvider>
-                            <NewSessionDockedHost><SessionPage /></NewSessionDockedHost>
+                            <SessionCockpitChromeRegistryProvider>
+                                <NewSessionDockedHost><SessionPage /></NewSessionDockedHost>
+                            </SessionCockpitChromeRegistryProvider>
                         </NewSessionShellHostProvider>
                     </KeyboardShortcutProvider>
                 </HeaderHeightContext.Provider>
             </NavigationContext.Provider>,
         ));
         const dockInput = () => host.querySelector<HTMLElement>('[data-testid="new-session-composer-input"]');
-        expect(sessionInput()?.value).toBe('A Session draft');
-        await React.act(async () => host.querySelector('button')!.click());
-        await vi.waitFor(() => expect(dockInput()).toBeInstanceOf(HTMLElement));
-        expect(host.querySelectorAll('[data-testid$="composer-input"]')).toHaveLength(1);
-        expect(sessionInput()).toBeNull();
-        await React.act(async () => host.querySelector<HTMLElement>('[data-testid="focus-composer"]')!.focus());
+        const pageInput = sessionInput()!;
+        const transcript = host.querySelector<HTMLElement>('[data-testid="session-transcript"]')!;
+        const pending = host.querySelector('[data-testid="session-pending-message"]');
+        expect(pending?.textContent).toBe('Review the queued changes');
+        transcript.scrollTop = 180;
+        const page = host.querySelector<HTMLElement>('[data-testid="session-page"]')!;
+        const bottomClearance = page.style.paddingBottom;
+        const expectSamePage = () => {
+            expect(sessionInput()).toBe(pageInput);
+            expect(sessionInput()?.value).toBe('A Session draft');
+            expect(page.style.paddingBottom).toBe(bottomClearance);
+            expect(transcript.scrollTop).toBe(180);
+            expect(host.querySelector('[data-testid="session-pending-message"]')).toBe(pending);
+        };
+        const open = host.querySelector('button')!;
+        await React.act(async () => {
+            pageInput.focus();
+            open.click();
+        });
+        await vi.waitFor(() => expect(dockInput()?.contains(document.activeElement)).toBe(true));
+        expectSamePage();
         await focusComposer();
         expect(dockInput()?.contains(document.activeElement)).toBe(true);
+        const pageAction = host.querySelector<HTMLElement>('[data-testid="page-action"]')!;
+        await React.act(async () => {
+            pageAction.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+            pageAction.click();
+        });
+        expect(pageAction.textContent).toBe('1');
 
-        await React.act(async () => host.querySelector<HTMLElement>('[data-testid="new-session-docked-collapse"]')!.click());
-        expect(sessionInput()?.value).toBe('A Session draft');
+        // The narrow dock has no fold control. Exercise the same shell transition directly.
+        const fold = width === 1440 ? 'new-session-docked-collapse' : 'fold-dock';
+        await React.act(async () => host.querySelector<HTMLElement>(`[data-testid="${fold}"]`)!.click());
+        expectSamePage();
+        expect(document.activeElement).toBe(pageInput);
         await focusComposer();
-        expect(document.activeElement).toBe(sessionInput());
+        expect(document.activeElement).toBe(pageInput);
         expect(host.querySelector('[data-testid="new-session-docked-retained"]')?.hasAttribute('inert')).toBe(true);
 
-        await React.act(async () => host.querySelector<HTMLElement>('[data-testid="new-session-docked-pill"]')!.click());
-        expect(sessionInput()).toBeNull();
+        await React.act(async () => open.click());
+        await vi.waitFor(() => expect(dockInput()?.contains(document.activeElement)).toBe(true));
         await React.act(async () => {
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         });
-        expect(sessionInput()?.value).toBe('A Session draft');
+        expectSamePage();
+        expect(document.activeElement).toBe(pageInput);
         expect(host.querySelector('[data-testid="new-session-docked-retained"]')?.hasAttribute('inert')).toBe(true);
     } finally {
         await React.act(async () => root.unmount());

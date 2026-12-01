@@ -446,7 +446,7 @@ describe('SessionView composer surface focus', () => {
     await screen.unmount();
   });
 
-  it('releases visual focus to the dock and restores the Session draft and attachments on fold', async () => {
+  it('keeps the Session composer and attachments mounted while the dock owns focus', async () => {
     function DockControls() {
       const host = useNewSessionShellHost()!;
       return <>
@@ -475,8 +475,11 @@ describe('SessionView composer surface focus', () => {
       expect(attachments()).toContain('notes.txt');
       expect(handlers.activeComposer!(hostRequest('activeComposer'))).toEqual(sessionRef);
 
+      const pageComposer = composer();
       await screen.pressByTestIdAsync('open-dock');
-      expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(0);
+      expect(composer()).toBe(pageComposer);
+      expect(composer().props.value.getPrompt()).toBe('Keep this Session draft');
+      expect(attachments()).toContain('notes.txt');
       expect(handlers.activeComposer!(hostRequest('activeComposer'))).toBeNull();
 
       await screen.pressByTestIdAsync('fold-dock');

@@ -37,6 +37,8 @@ export type ComposerKeyboardScaffoldProps = Readonly<{
     keyboardLiftSuppressed?: boolean;
     layoutBottomInset?: number;
     mode: ComposerKeyboardScaffoldMode;
+    /** Page composers publish an obstacle for shell companions. A floating composer can opt out. */
+    reportPageComposerChrome?: boolean;
     safeAreaBottom?: number;
     style?: StyleProp<ViewStyle>;
     /** Defaults to `opaque`. See {@link ComposerKeyboardScaffoldSurface}. */

@@ -75,13 +75,14 @@ const {
   SessionCockpitChromeRegistryProvider,
   useSessionCockpitBottomChromeHeightSetter,
   useSessionCockpitPageBottomClearance,
+  useSessionCockpitComposerChromeHeight,
 } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 
 /** The phone's tab bar under the page, and the page's read of how far floating chrome covers its bottom. */
 function PhoneBarAndPage(props: Readonly<{ bar: number }>) {
   const setBar = useSessionCockpitBottomChromeHeightSetter();
   React.useLayoutEffect(() => setBar(props.bar), [props.bar, setBar]);
-  return React.createElement('PageClearance', { value: useSessionCockpitPageBottomClearance() });
+  return React.createElement('PageClearance', { value: useSessionCockpitPageBottomClearance(), composerHeight: useSessionCockpitComposerChromeHeight() });
 }
 
 /** The entry owner every New entry (Alt+N, palette, sidebar button) goes through. */
@@ -654,7 +655,7 @@ describe('web shell Docked composer', () => {
     await act(async () => screen.unmount());
   });
 
-  it('gives the page under a shown desktop dock a bottom inset as tall as the dock, with no bar under it', async () => {
+  it('keeps the desktop page clearance when the dock opens and closes', async () => {
     await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
     const screen = await renderScreen(<SessionCockpitChromeRegistryProvider><Journey /><PhoneBarAndPage bar={0} /></SessionCockpitChromeRegistryProvider>);
     const clearance = () => (screen.tree.root.findByType('PageClearance' as never).props as { value: number }).value;
@@ -666,67 +667,23 @@ describe('web shell Docked composer', () => {
       expect(dock().length).toBeGreaterThan(0);
     });
     await act(async () => dock()[0]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 720, height: 200 } } }));
-    expect(clearance()).toBeGreaterThanOrEqual(200);
+    expect(clearance()).toBe(0);
+    // Deliver the overlay scaffold's measured composer wrapper to the real registry as well.
+    const wrapper = screen.findByTestId('new-session-docked-composer-layer');
+    expect(wrapper).toBeDefined();
+    await act(async () => wrapper!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 720, height: 200 } } }));
+    expect(screen.tree.root.findByType('PageClearance' as never).props.composerHeight).toBe(0);
+    await screen.pressByTestIdAsync('new-session-docked-collapse');
+    expect(clearance()).toBe(0);
+    await screen.pressByTestIdAsync('new-session-docked-pill');
+    expect(clearance()).toBe(0);
     await screen.pressByTestIdAsync('close-dock');
     await act(async () => {});
     expect(clearance()).toBe(0);
     await act(async () => screen.unmount());
   });
 
-  it('seats a desktop dock with half the bottom margin a Session composer keeps (owner 11-08)', async () => {
-    const { resolveSessionViewContentBottomSpacing, SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX } =
-      await import('@/components/sessions/shell/view/resolveSessionViewContentBottomSpacing');
-    await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
-    const screen = await renderScreen(<SessionCockpitChromeRegistryProvider><Journey /><PhoneBarAndPage bar={0} /></SessionCockpitChromeRegistryProvider>);
-    const clearance = () => (screen.tree.root.findByType('PageClearance' as never).props as { value: number }).value;
-    await screen.pressByTestIdAsync('open-dock');
-    const dock = () => screen.tree.root.findAll((node) => node.props.testID === 'new-session-docked-host' && typeof node.props.onLayout === 'function');
-    await vi.waitFor(async () => {
-      await act(async () => {});
-      expect(dock().length).toBeGreaterThan(0);
-    });
-    await act(async () => dock()[0]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 720, height: 200 } } }));
-    // The visible margin under a composer card: the gap below it plus the composer's own bottom padding.
-    const sessionMargin = resolveSessionViewContentBottomSpacing({ chatBottomSpacing: 'default', safeAreaBottomPx: 0,
-      availableWidthPx: boundary.width, contentMaxWidthPx: layout.maxWidth }) + SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX;
-    const dockMargin = clearance() - 200 + SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX;
-    expect(dockMargin).toBe(sessionMargin / 2);
-    await act(async () => screen.unmount());
-  });
-
-  it('takes the Session composer seat on phone and desktop and returns it when folded or closed', async () => {
-    const { useNewSessionDockHoldsComposerSeat } = await import('../navigation/newSessionEntry');
-    function SessionComposerSeat() {
-      return useNewSessionDockHoldsComposerSeat() ? null : React.createElement('SessionComposer');
-    }
-    const sessionComposers = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.tree.root.findAllByType('SessionComposer' as never).length;
-    boundary.width = 390;
-    // The page's own composer reads the same shell as the dock.
-    await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
-    const page = await renderScreen(<NavigationContext.Provider value={createNavigationPropMock()}><HeaderHeightContext.Provider value={0}>
-      <NewSessionShellHostProvider><Entry /><NewSessionDockedHost><SessionComposerSeat /></NewSessionDockedHost></NewSessionShellHostProvider>
-    </HeaderHeightContext.Provider></NavigationContext.Provider>);
-    expect(sessionComposers(page)).toBe(1);
-    await page.pressByTestIdAsync('open-dock');
-    await act(async () => {});
-    expect(sessionComposers(page)).toBe(0);
-    await page.pressByTestIdAsync('close-dock');
-    await act(async () => {});
-    expect(sessionComposers(page)).toBe(1);
-    await act(async () => page.unmount());
-    boundary.width = 1440;
-    const desk = await renderScreen(<NavigationContext.Provider value={createNavigationPropMock()}><HeaderHeightContext.Provider value={0}>
-      <NewSessionShellHostProvider><Entry /><NewSessionDockedHost><SessionComposerSeat /></NewSessionDockedHost></NewSessionShellHostProvider>
-    </HeaderHeightContext.Provider></NavigationContext.Provider>);
-    await desk.pressByTestIdAsync('open-dock');
-    await act(async () => {});
-    expect(sessionComposers(desk)).toBe(0);
-    await desk.pressByTestIdAsync('new-session-docked-collapse');
-    expect(sessionComposers(desk)).toBe(1);
-    await act(async () => desk.unmount());
-  });
-
-  it('gives the page under a shown phone dock a bottom inset as tall as the dock', async () => {
+  it('keeps the phone bar clearance when the dock opens and closes', async () => {
     boundary.width = 390;
     await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
     const tree = () => <SessionCockpitChromeRegistryProvider><Journey /><PhoneBarAndPage bar={60} /></SessionCockpitChromeRegistryProvider>;
@@ -740,8 +697,7 @@ describe('web shell Docked composer', () => {
       expect(dock().length).toBeGreaterThan(0);
     });
     await act(async () => dock()[0]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 180 } } }));
-    // The bar, the dock and the gap between them: nothing under the dock is out of reach.
-    expect(clearance()).toBeGreaterThanOrEqual(60 + 180);
+    expect(clearance()).toBe(60);
     await screen.pressByTestIdAsync('close-dock');
     await act(async () => {});
     expect(clearance()).toBe(60);

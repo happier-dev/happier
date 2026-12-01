@@ -2219,7 +2219,6 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     inactiveUi,
     isLocallyAttached,
     shouldShowInput,
-    composerVisible,
     bottomNotice,
     followBottomIntentSeq,
     handleEditPendingMessage,
@@ -2296,7 +2295,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     openWorkStateRequestKey: number | null;
 } & SessionComposerView) {
     const { theme } = useUnistyles();
-    const input = composerVisible ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
+    const input = shouldShowInput ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
 
     const mountedBoard = useMountedSessionBoardController(companionAddress);
     const presentationPaneRef = React.useRef(pane);

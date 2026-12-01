@@ -307,6 +307,7 @@ import {
 import { withShortcut } from '@/keyboard/withShortcut';
 import { useKeyboardShortcutHandlers, type KeyboardShortcutHandlers } from '@/keyboard';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SyncPerformanceReactProfiler } from '@/components/ui/performance/SyncPerformanceReactProfiler';
 import type { PromptInvocationSuggestionMetadata } from '@/sync/domains/input/slashCommands/promptInvocationSuggestion';
@@ -1350,6 +1351,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
 /** How long the recalled message's place in the history stays on screen after a flick. */
 const HISTORY_POSITION_HINT_MS = 1200;
 
+const NO_COMPOSER_SHORTCUTS: KeyboardShortcutHandlers = Object.freeze({});
 const ALWAYS_PRESENTED_SURFACE = Object.freeze({ get: () => true, subscribe: () => () => {} });
 
 export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, AgentInputProps>((props, ref) => {
@@ -1747,8 +1749,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         inputRef.current?.blur();
     }, []);
     const mainColumn = usePaneMainColumn();
-    const focusAdmissionRef = React.useRef({ mainColumn, presented: surfacePresented });
-    focusAdmissionRef.current = { mainColumn, presented: surfacePresented };
+    const dockBlocksComposerFocus = useNewSessionDockBlocksComposerFocus();
+    const focusAvailable = surfacePresented && !dockBlocksComposerFocus;
+    const focusAdmissionRef = React.useRef({ mainColumn, focusAvailable });
+    focusAdmissionRef.current = { mainColumn, focusAvailable };
     const pendingComposerFocusRef = React.useRef(false);
     // A host's explicit focus request puts the caret where the composer's document has it: after a host
     // writes the text (the Discussion composer's `@`), the field opens at the end, not where it last was.
@@ -1761,8 +1765,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         inputRef.current?.setSelection(inputStateRef.current.selection);
     }, []);
     const requestComposerFocus = React.useCallback(() => {
-        const { mainColumn, presented } = focusAdmissionRef.current;
-        if (!presented) return;
+        const { mainColumn, focusAvailable } = focusAdmissionRef.current;
+        if (!focusAvailable) return;
         if (mainColumn?.hidden) {
             pendingComposerFocusRef.current = true;
             mainColumn.setHidden(false);
@@ -1773,7 +1777,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [focusComposerInput]);
     React.useLayoutEffect(() => {
         if (!pendingComposerFocusRef.current) return;
-        if (!surfacePresented) {
+        if (!focusAvailable) {
             pendingComposerFocusRef.current = false;
             return;
         }
@@ -1781,7 +1785,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         // The retained field can receive focus only after the reveal has committed.
         pendingComposerFocusRef.current = false;
         focusComposerInput();
-    }, [focusComposerInput, mainColumn?.hidden, surfacePresented]);
+    }, [focusAvailable, focusComposerInput, mainColumn?.hidden]);
     const flushComposerInput = React.useCallback(() => {
         inputRef.current?.flushPendingTextChange?.();
     }, []);
@@ -3767,7 +3771,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         sessionModeChipInteraction, props.onAcpSessionModeChange, handleModeCycle, showPermissionChip, handlePermissionPress,
         props.onPermissionModeChange, permissionModeOrder, effectivePermissionPolicy.effectiveMode, hasAgentPickerOptions, openModelPicker, extraActionChips]);
     const layoutPresentation = useLayoutPresentationSignal();
-    useKeyboardShortcutHandlers(keyboardShortcutHandlers, props.surfacePresentation ?? layoutPresentation, { isComposerTarget: isInputFocused });
+    useKeyboardShortcutHandlers(
+        dockBlocksComposerFocus ? NO_COMPOSER_SHORTCUTS : keyboardShortcutHandlers,
+        props.surfacePresentation ?? layoutPresentation,
+        { isComposerTarget: isInputFocused },
+    );
 
     // Identity-stable handlers: these feed the action-menu and control-row memos, which an inline
     // arrow would invalidate on every keystroke render.

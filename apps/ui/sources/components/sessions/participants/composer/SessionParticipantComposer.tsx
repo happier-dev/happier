@@ -61,7 +61,7 @@ import {
     sessionAttachmentDraftKey,
     type SessionAttachmentDraftScope,
 } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
-import { useNewSessionDockHoldsComposerSeat } from '@/components/sessions/new/navigation/newSessionEntry';
+import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
 import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
 import { moveAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
@@ -253,9 +253,11 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         ? { kind: 'newSession', instanceId: composerInstanceId }
         : { kind: 'participantMessage', sessionId: props.sessionId, instanceId: composerInstanceId }, [composerInstanceId, props.sessionId]);
     const composerRefRef = React.useRef<ComposerRefV1>(composerRef);
-    const dockHoldsComposerSeat = useNewSessionDockHoldsComposerSeat();
-    const layoutActive = useLayoutPresentationActive();
-    const layoutPresented = layoutActive && !dockHoldsComposerSeat;
+    const dockBlocksComposerFocus = useNewSessionDockBlocksComposerFocus();
+    const layoutPresented = useLayoutPresentationActive();
+    const composerFocusAvailable = layoutPresented && !dockBlocksComposerFocus;
+    const composerFocusAvailableRef = React.useRef(composerFocusAvailable);
+    composerFocusAvailableRef.current = composerFocusAvailable;
     const layoutPresentedRef = React.useRef(layoutPresented);
     layoutPresentedRef.current = layoutPresented;
     composerRefRef.current = composerRef;
@@ -504,9 +506,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     }, [composerRef]);
 
     React.useLayoutEffect(() => {
-        if (dockHoldsComposerSeat) composerInputFocusedRef.current = false;
+        if (dockBlocksComposerFocus) composerInputFocusedRef.current = false;
         notifyComposerPresentationTargetChanged(composerRef);
-    }, [composerRef, dockHoldsComposerSeat]);
+    }, [composerRef, dockBlocksComposerFocus]);
 
     const onComposerFocusRequestChange = React.useCallback((request: (() => void) | null) => {
         composerFocusRequestRef.current = request;
@@ -554,7 +556,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 submit: true,
             },
             state: {
-                focused: layoutPresentedRef.current && composerInputFocusedRef.current,
+                focused: composerFocusAvailableRef.current && composerInputFocusedRef.current,
                 editable,
                 submittable,
                 submitting: false,
@@ -591,7 +593,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             }, true);
         },
         readSnapshot: readParticipantComposerSnapshot,
-        isPresented: () => layoutPresented,
+        isPresented: () => composerFocusAvailable,
         commitDocument: commitParticipantComposerDocument,
         createAttachmentInstanceId: randomUUID,
         openAttachmentPicker: () => {
@@ -608,7 +610,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         ),
         focusComposer: () => {
             if (
-                !layoutPresented
+                !composerFocusAvailable
                 || !mountedRef.current
                 || !composerRefsV1Equal(composerRefRef.current, composerRef)
                 || (composerAccountLifetime !== null && !composerAccountLifetime.isCurrent())
@@ -978,7 +980,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         })
     ), [attachmentsUploadsEnabled, composerAttachmentRowItems, transferDraftManager.agentInputAttachments]);
 
-    if (props.inputHidden || dockHoldsComposerSeat) return null;
+    if (props.inputHidden) return null;
     return (
         <PluginContextualResourceStoreProvider>
             {participantComposerPresentation.beforeComposer}

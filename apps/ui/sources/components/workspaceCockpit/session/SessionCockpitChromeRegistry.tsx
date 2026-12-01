@@ -118,8 +118,8 @@ export function resetSessionSwitcherStateForTests(): void {
 // preventing nested scroll content (`ItemList`) from reserving it a second time.
 export const SessionCockpitBottomChromeHeightContext = React.createContext(0);
 const SessionCockpitBottomChromeHeightSetterContext = React.createContext<SessionCockpitBottomChromeHeightSetter>(NOOP_SET_BOTTOM_CHROME_HEIGHT);
-// The shell's floating band above the bar (the phone Voice Island, a docked New Session), measured independently of the
-// bar: each producer reports its own height and the band is the tallest, since they float over the same edge.
+// The shell's reserved floating band above the bar (such as the phone Voice Island), measured independently of
+// the bar: each producer reports its own height and the band is the tallest, since they share the same edge.
 type SessionCockpitFloatingBottomChromeReporter = (producer: string, height: number) => void;
 const SessionCockpitFloatingBottomChromeHeightContext = React.createContext(0);
 // The shell's own bar, which no subtree rebases: zero means this window has no bar (a desktop), so a page

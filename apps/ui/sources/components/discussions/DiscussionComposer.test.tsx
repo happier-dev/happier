@@ -9,6 +9,8 @@ import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protoco
 import { t } from '@/text';
 import { Modal } from '@/modal';
 import type { AutocompleteSuggestion } from '@/components/autocomplete/autocompleteTypes';
+import { Pressable } from 'react-native';
+import { NewSessionShellHostProvider, useNewSessionShellHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
@@ -18,7 +20,7 @@ import { attachSessionHumanPresenceSocket, registerDiscussionHumanPresence } fro
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { PluginUiJsonValueV1Schema, type PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
-import { createComposerPresentationHostHandlers, createComposerPresentationTransactionApplier } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { createComposerPresentationHostHandlers, createComposerPresentationTransactionApplier, requestRegisteredComposerFocus, readComposerPresentationSnapshot } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { ComposerReadResultV1Schema, ComposerTransactionResultV1Schema, ComposerFocusResultV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -265,6 +267,37 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
 
         expect(rows.map(row => row.label)).toEqual([t('message.accountActorFormerMember')]);
         expect(rows.map(row => row.label)).not.toContain(ALICE.profile.name);
+    });
+
+    it('keeps the Discussion draft available while the dock owns focus', async () => {
+        function DockControls() {
+            const dock = useNewSessionShellHost()!;
+            return <>
+                <Pressable testID="open-dock" onPress={() => dock.open()} />
+                <Pressable testID="close-dock" onPress={dock.close} />
+            </>;
+        }
+        const settings = getStorage().getState();
+        const previous = settings.settings.newSessionPresentationModeV1;
+        settings.applySettingsLocal({ newSessionPresentationModeV1: 'docked' });
+        const screen = await render(<NewSessionShellHostProvider>
+            <DockControls />
+            <Harness initial={{ text: 'Keep this Discussion draft', mentions: [] }} />
+        </NewSessionShellHostProvider>);
+        const ref = { kind: 'discussion', discussionId: 'discussion-1' } as const;
+        try {
+            const input = composerInput(screen);
+            expect(requestRegisteredComposerFocus(ref)).toBe(true);
+            await screen.pressByTestIdAsync('open-dock');
+            expect(composerInput(screen)).toBe(input);
+            expect(readComposerPresentationSnapshot(ref)?.text).toBe('Keep this Discussion draft');
+            expect(requestRegisteredComposerFocus(ref)).toBe(false);
+            await screen.pressByTestIdAsync('close-dock');
+            expect(requestRegisteredComposerFocus(ref)).toBe(true);
+        } finally {
+            await screen.unmount();
+            settings.applySettingsLocal({ newSessionPresentationModeV1: previous });
+        }
     });
 
     it.each(['participant', 'plugin'] as const)('lets an external Composer host apply a %s reference to the actual Discussion input and retires it on unmount', async (kind) => {

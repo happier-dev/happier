@@ -47,7 +47,7 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
     // The composer floats above the bottom chrome, so it is an obstacle for app-shell overlays that
     // sit outside the session screen (the Voice orb). Publish it there; a modal-hosted composer is
     // already covered by its modal and stays out of the shell's obstacle set.
-    const reportComposerChromeHeight = useReportSessionCockpitComposerChromeHeight(!isInsideModalBoundary);
+    const reportComposerChromeHeight = useReportSessionCockpitComposerChromeHeight(!isInsideModalBoundary && props.reportPageComposerChrome !== false);
     const handleComposerLayout = React.useCallback((event: LayoutChangeEvent) => {
         layout.setComposerMeasuredHeight(event.nativeEvent.layout.height);
         reportComposerChromeHeight(event.nativeEvent.layout.height);

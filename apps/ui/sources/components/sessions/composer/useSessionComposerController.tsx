@@ -390,7 +390,7 @@ import {
 import { useSessionProviderUsage } from "@/components/sessions/usage/useSessionProviderUsage";
 import type { ComposerAgentContinuationIntentV1, SessionAgentTransitionResultV1 } from "@happier-dev/protocol/sessions/agentTransition";
 import { Icon, type IconName } from "@/components/ui/icons/Icon";
-import { useNewSessionDockHoldsComposerSeat } from '@/components/sessions/new/navigation/newSessionEntry';
+import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { SessionComposerModel } from "./sessionComposerModel";
 import { buildSideQuestionStatusBadge, SIDE_QUESTION_STATUS_BADGE_KEY, useSessionSideQuestion } from "@/components/sessions/sideQuestion/useSessionSideQuestion";
 
@@ -4863,11 +4863,11 @@ export function useSessionComposerController({
         && !isEncryptedSessionLocked
         // Register only the input presentation that the render branch actually mounts.
         && (embedded === null || (embedded.composer !== 'none' && (!isReadOnly || embeddedComposerControlsOnly)));
-    const dockHoldsComposerSeat = useNewSessionDockHoldsComposerSeat();
-    const composerVisible = shouldShowInput && !dockHoldsComposerSeat;
+    const dockBlocksComposerFocus = useNewSessionDockBlocksComposerFocus();
+    const composerFocusAvailable = shouldShowInput && !dockBlocksComposerFocus;
     React.useLayoutEffect(() => {
-        if (!composerVisible) composerInputFocusedRef.current = false;
-    }, [composerVisible]);
+        if (!composerFocusAvailable) composerInputFocusedRef.current = false;
+    }, [composerFocusAvailable]);
     /**
      * The one Composer mutability rule for this Session screen. Both public
      * snapshots and the host attachment row's mutation affordances read it, so
@@ -5070,7 +5070,7 @@ export function useSessionComposerController({
             return {
                 ...snapshot,
                 state: {
-                    focused: composerVisible && readSurfaceFocused() && composerInputFocusedRef.current,
+                    focused: composerFocusAvailable && readSurfaceFocused() && composerInputFocusedRef.current,
                     editable: isComposerMutationEditable(inputLock),
                     submittable: !isReadOnly && !externalSessionOperationShell.blocksNewOperation && !isComposerSending && inputLock === null,
                     submitting: isComposerSending,
@@ -5089,10 +5089,10 @@ export function useSessionComposerController({
         acquireComposerInputLock: composerInputEffects.acquireComposerInputLock,
         isCurrent: () => shouldShowInput && isActiveComposerPresentationCurrent(),
         // A retained hidden surface stays registered but yields command targeting to a presented one.
-        isPresented: () => composerVisible && readSurfacePresented(),
+        isPresented: () => composerFocusAvailable && readSurfacePresented(),
         focusComposer: () => {
             if (
-                !composerVisible
+                !composerFocusAvailable
                 || !readSurfaceFocused()
                 || !composerPresentationMountedRef.current
                 || composerRefV1Key(activeComposerRefRef.current)
@@ -5146,7 +5146,7 @@ export function useSessionComposerController({
             return {
                 ...readSessionComposerSnapshot(),
                 state: {
-                    focused: composerVisible && readSurfaceFocused()
+                    focused: composerFocusAvailable && readSurfaceFocused()
                         && activeComposerRefRef.current.kind === 'session'
                         && composerInputFocusedRef.current,
                     editable: isComposerMutationEditable(inputLock),
@@ -5173,9 +5173,9 @@ export function useSessionComposerController({
         ),
         // The ordinary draft remains writable by its background owner, but it
         // is not the presented input while a queued message is being edited.
-        isPresented: () => composerVisible && readSurfacePresented() && activeComposerRefRef.current.kind === 'session',
+        isPresented: () => composerFocusAvailable && readSurfacePresented() && activeComposerRefRef.current.kind === 'session',
         focusComposer: () => {
-            if (!composerVisible || !readSurfaceFocused() || activeComposerRefRef.current.kind !== 'session') return false;
+            if (!composerFocusAvailable || !readSurfaceFocused() || activeComposerRefRef.current.kind !== 'session') return false;
             const focus = composerFocusRequestRef.current;
             if (!focus) return false;
             focus();
@@ -5223,9 +5223,9 @@ export function useSessionComposerController({
         if (activeComposerRef.kind === 'pendingMessage') {
             notifyComposerPresentationTargetChanged(sessionComposerRef);
         }
-        if (composerVisible && focused) flushPendingRegisteredSessionComposerFocus(sessionComposerAddress);
-        if (composerVisible && focused && current.presented) flushPendingRegisteredSessionComposerActionChip(sessionComposerAddress);
-    }), [activeComposerRef, composerAttachmentAvailabilityEntriesById, composerVisible, presence, sessionComposerAddress, sessionComposerRef]);
+        if (composerFocusAvailable && focused) flushPendingRegisteredSessionComposerFocus(sessionComposerAddress);
+        if (composerFocusAvailable && focused && current.presented) flushPendingRegisteredSessionComposerActionChip(sessionComposerAddress);
+    }), [activeComposerRef, composerAttachmentAvailabilityEntriesById, composerFocusAvailable, presence, sessionComposerAddress, sessionComposerRef]);
     const transcriptInteraction = transcriptSource.useInteraction();
 
     const isLocallyAttached = !isHiddenSystemSessionSession && isSessionLocallyAttached(session);
@@ -6448,7 +6448,7 @@ export function useSessionComposerController({
         current: agentCatalogCurrent,
     } : undefined, [currentSessionAgentCatalogEntry, agentCatalogMachineId, sessionRouteServerId, agentCatalogCurrent]);
     // The editor mounts once this Session's draft is hydrated, so nothing typed can race its first load.
-    const input = composerVisible && draftsAdmitted ? (
+    const input = shouldShowInput && draftsAdmitted ? (
         <PluginContextualResourceStoreProvider>
             <View>
             {/* The cards above the input and the input share the column's room through one owner (SessionComposerColumn). */}
@@ -8555,7 +8555,6 @@ export function useSessionComposerController({
         inactiveUi,
         isLocallyAttached,
         shouldShowInput,
-        composerVisible,
         bottomNotice,
         followBottomIntentSeq,
         handleEditPendingMessage,

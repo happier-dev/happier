@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { ComposerRefV1, ComposerSnapshotV1, ComposerTransactionResultV1 } from '@happier-dev/protocol/plugins/ui/composer';
 
 import type { AgentInput } from '@/components/sessions/agentInput';
+import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
 import { PortableComposerAttachmentV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import {
     composerAttachmentDraftToView,
@@ -38,6 +39,7 @@ export function DiscussionComposerMount(props: Readonly<{
     writeDocument(value: DiscussionComposerValue): void;
     children(binding: InputBinding, onFocusChange: (focused: boolean) => void): React.ReactElement;
 }>): React.ReactElement {
+    const dockBlocksComposerFocus = useNewSessionDockBlocksComposerFocus();
     const mounted = React.useRef(false);
     const focused = React.useRef(false);
     const focusRequest = React.useRef<(() => void) | null>(null);
@@ -54,7 +56,7 @@ export function DiscussionComposerMount(props: Readonly<{
             attachments: (document.attachments ?? []).map(record => composerAttachmentDraftToView(record, props.attachmentCatalog)),
             layout: layout.current,
             capabilities: { text: true, references: true, attachments: true, submit: true },
-            state: { focused: focused.current, editable: !props.disabled && lock?.mode !== 'editAndSubmit',
+            state: { focused: !dockBlocksComposerFocus && focused.current, editable: !props.disabled && lock?.mode !== 'editAndSubmit',
                 submittable: !props.disabled && lock === null
                     && (document.text.trim().length > 0 || (document.attachments?.length ?? 0) > 0),
                 submitting: false, running: false, ...(lock ? { inputLock: lock } : {}) },
@@ -97,7 +99,7 @@ export function DiscussionComposerMount(props: Readonly<{
         setComposerDecorations: effects.setComposerDecorations,
         acquireComposerInputLock: effects.acquireComposerInputLock,
         focusComposer: () => {
-            if (!current() || props.disabled || effects.readComposerInputLock()?.mode === 'editAndSubmit' || !focusRequest.current) return false;
+            if (dockBlocksComposerFocus || !current() || props.disabled || effects.readComposerInputLock()?.mode === 'editAndSubmit' || !focusRequest.current) return false;
             focusRequest.current();
             return true;
         },
@@ -115,7 +117,7 @@ export function DiscussionComposerMount(props: Readonly<{
         return () => registration.dispose();
     }, [effects.retire, props.composer, props.lifetime]);
     const revision = props.readDocument().revision;
-    React.useEffect(() => { if (props.composer) notifyComposerPresentationTargetChanged(props.composer); }, [props.composer, props.disabled, props.available, revision]);
+    React.useEffect(() => { if (props.composer) notifyComposerPresentationTargetChanged(props.composer); }, [props.composer, props.disabled, props.available, dockBlocksComposerFocus, revision]);
     const onFocusChange = React.useCallback((value: boolean) => {
         focused.current = value;
         if (props.composer) notifyComposerPresentationTargetChanged(props.composer);

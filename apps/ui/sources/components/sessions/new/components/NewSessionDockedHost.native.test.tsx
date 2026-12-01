@@ -85,16 +85,7 @@ describe('native shell Docked composer', () => {
     it.each(['ios', 'android'] as const)('keeps the page and draft reachable outside the composer on %s', async os => {
         boundary.os = os;
         await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
-        const nativeBlur = vi.fn();
-        const screen = await renderScreen(<Journey />, {
-            createNodeMock: element => element.type === 'HappierComposerInput' ? {
-                blur: () => {
-                    nativeBlur();
-                    // The real Expo editor emits blur after resigning the native first responder.
-                    if (typeof element.props.onComposerBlur === 'function') element.props.onComposerBlur();
-                },
-            } : null,
-        });
+        const screen = await renderScreen(<Journey />);
         await screen.pressByTestIdAsync('open-dock');
         expect(screen.findAllHostsByTestId('new-session-docked-host')).toHaveLength(1);
         const state = () => screen.tree.root.findByType('DockState' as never).props;
@@ -110,14 +101,13 @@ describe('native shell Docked composer', () => {
             expect(boundary.back).toHaveLength(1);
             expect(nativeInput().props.forwardHardwareBack).toBe(true);
         }
-        expect(screen.findAllHostsByTestId('new-session-docked-dismiss-keyboard')).toHaveLength(1);
-        await screen.pressByTestIdAsync('new-session-docked-dismiss-keyboard');
-        expect(screen.findByTestId('page')?.props.accessibilityValue.now).toBe(0);
-        expect(nativeBlur).toHaveBeenCalledOnce();
+        expect(screen.findAllHostsByTestId('new-session-docked-dismiss-keyboard')).toHaveLength(0);
+        await screen.pressByTestIdAsync('page');
+        expect(screen.findByTestId('page')?.props.accessibilityValue.now).toBe(1);
         expect(state().visible).toBe(true);
+        await act(async () => input().props.onBlur());
         expect(boundary.back).toHaveLength(0);
         if (os === 'android') expect(nativeInput().props.forwardHardwareBack).toBe(false);
-        expect(screen.findAllHostsByTestId('new-session-docked-dismiss-keyboard')).toHaveLength(0);
         await screen.pressByTestIdAsync('native-picker-return');
         expect(state().profileId).toBe('native-profile');
         await screen.pressByTestIdAsync('native-secret-return');
@@ -126,8 +116,6 @@ describe('native shell Docked composer', () => {
         expect(state().draftId).toBe(first);
         expect(boundary.replace).not.toHaveBeenCalled();
         expect(boundary.dispatch).not.toHaveBeenCalled();
-        await screen.pressByTestIdAsync('page');
-        expect(screen.findByTestId('page')?.props.accessibilityValue.now).toBe(1);
         expect(screen.tree.root.findByType('DockState' as never).props.draftId).toBe(first);
         await screen.pressByTestIdAsync('close-dock');
         expect(screen.findAllHostsByTestId('new-session-docked-retained')[0]?.props).toMatchObject({
@@ -149,24 +137,21 @@ describe('native shell Docked composer', () => {
         await act(async () => screen.unmount());
     });
 
-    // PHONE-POPOVERS-1109: a composer that leaves while its field holds focus sends no blur, so a focus fact kept
-    // outside the composer outlived it, and the full-screen "Dismiss keyboard" catcher stayed over the page (the card
-    // folds to its pill when Send opens the Session it started).
-    it('drops its keyboard-dismissal catcher with the composer that was focused', async () => {
-        boundary.os = 'ios';
+    it('withdraws native Back when the focused composer folds', async () => {
+        boundary.os = 'android';
         await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
         const screen = await renderScreen(<Journey />, { createNodeMock: () => ({ blur() {}, focus() {} }) });
         await screen.pressByTestIdAsync('open-dock');
         const input = () => screen.tree.root.findAllByProps({ testID: 'new-session-composer-input' }).find(node => typeof node.props.onChangeText === 'function' && typeof node.props.value === 'string');
         await vi.waitFor(async () => { await act(async () => {}); expect(input()).toBeDefined(); });
         await act(async () => input()!.props.onFocus());
-        expect(screen.findAllHostsByTestId('new-session-docked-dismiss-keyboard')).toHaveLength(1);
+        expect(boundary.back).toHaveLength(1);
         // The native field stays mounted on fold even if it sends no blur event.
         const firstInput = input();
         await screen.pressByTestIdAsync('collapse-dock');
         expect(input() === firstInput).toBe(true);
         expect(screen.findAllHostsByTestId('new-session-docked-retained')[0]?.props.pointerEvents).toBe('none');
-        expect(screen.findAllHostsByTestId('new-session-docked-dismiss-keyboard')).toHaveLength(0);
+        expect(boundary.back).toHaveLength(0);
         await act(async () => screen.unmount());
     });
 });

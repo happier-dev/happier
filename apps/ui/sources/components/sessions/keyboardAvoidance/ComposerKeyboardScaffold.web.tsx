@@ -66,14 +66,15 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
     // The composer floats above the bottom chrome, so it is an obstacle for app-shell overlays that
     // sit outside the session screen (the Voice orb). Publish it there; a modal-hosted composer is
     // already covered by its modal and stays out of the shell's obstacle set.
-    const reportComposerChromeHeight = useReportSessionCockpitComposerChromeHeight(!isInsideModalBoundary);
+    const reportPageComposerChrome = !isInsideModalBoundary && props.reportPageComposerChrome !== false;
+    const reportComposerChromeHeight = useReportSessionCockpitComposerChromeHeight(reportPageComposerChrome);
     // Window-space overlays also need where the band starts: on desktop the workspace frame lifts
     // it off the window edge. Measured at rest — the keyboard lift is the keyboard owner's fact.
     const composerRef = React.useRef<View | null>(null);
     const composerHeightRef = React.useRef<number | null>(null);
     const publishComposerBand = React.useCallback(() => {
         const height = composerHeightRef.current;
-        if (height === null) return;
+        if (!reportPageComposerChrome || height === null) return;
         const node = composerRef.current;
         if (!node || typeof node.measureInWindow !== 'function') {
             reportComposerChromeHeight(height);
@@ -95,7 +96,7 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
             const rightInset = windowSize.width - (x + width);
             reportComposerChromeHeight(height, Number.isFinite(top) ? top : 0, Number.isFinite(rightInset) ? rightInset : 0);
         });
-    }, [layout, reportComposerChromeHeight, safeAreaBottom]);
+    }, [layout, reportComposerChromeHeight, reportPageComposerChrome, safeAreaBottom]);
     const { height: windowHeight } = useWindowDimensions();
     const scaffoldLayoutRef = React.useRef<Readonly<{ height: number; element: unknown }> | null>(null);
     const publishAvailablePanelMaxHeight = React.useCallback(() => {
