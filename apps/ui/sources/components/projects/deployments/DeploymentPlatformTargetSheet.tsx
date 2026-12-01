@@ -990,7 +990,7 @@ export function DeploymentPlatformTargetEditor(
       />
     );
     return (
-      <React.Fragment key={newName ? resourceField.existingPath : field.path}>
+      <React.Fragment key={field.path}>
         <Item
           testID={`project-deployments.platform.row:${field.path}`}
           title={fieldTitle(field)}

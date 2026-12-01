@@ -55,10 +55,13 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
     createSourceMethod?: 'gitIntegration' | 'upload';
     /** Beta declares its existing-resource field and Create's name field as one resource (Setup's card). */
     createResourceField?: boolean;
+    /** Like Railway, use the same path for the existing resource and the new resource's environment. */
+    sharedResourceAndEnvironmentPath?: boolean;
     /** Inspect of beta refuses with a declared Create recovery that asks for these production branch choices. */
     recoveryChoices?: readonly string[];
     buildRuntime?: Readonly<{ name: string; version: string; pin: string; tool: string; toolVersion: string }> }> = {}) {
   const createSourceMethod = options.createSourceMethod ?? 'upload';
+  const betaResourcePath = options.sharedResourceAndEnvironmentPath ? 'providerEnvironment' : 'beta';
   const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
   const execution = DEPLOYMENT_TARGETS_TEST_EXECUTION;
   const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
@@ -87,11 +90,12 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
             properties: { name: { type: 'string' as const }, version: { type: 'string' as const }, pin: { type: 'string' as const }, tool: { type: 'string' as const },
               toolVersion: { type: 'string' as const } } } } } } }] }
       : linkResult,
-    inputHints: { fields: [{ path: name, title: `${name} region`, widget: 'select', required: true,
+    inputHints: { fields: [{ path: name === 'beta' ? betaResourcePath : name, title: `${name} region`, widget: 'select', required: true,
       ...(options.emptyChoices ? { inputType: { pluginId, localId: 'region-choice' } }
         : { options: [{ value: `${name}-west`, label: `${name} West` }] }) },
       { path: 'providerAccountId', title: 'Account', widget: 'text', required: true },
-      { path: 'providerEnvironment', title: 'Environment', widget: 'json', required: true }] },
+      ...(name === 'beta' && options.sharedResourceAndEnvironmentPath ? []
+        : [{ path: 'providerEnvironment', title: 'Environment', widget: 'json', required: true }] as const)] },
     run: async (input: JsonValue): Promise<JsonValue> => {
       if (!isJsonObject(input)) throw new Error('Expected admitted object');
       const admitted = input;
@@ -160,7 +164,7 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
         actions: { inspect: 'inspect-alpha', link: 'link', deploy: 'deploy', observe: 'observe' } },
       beta: { role: 'runtime', title: 'Beta runtime', targetKind: 'beta', icon: 'server-outline', targetSchema: closed, linkSchema: closed, nativeSelectorSchema,
         ...declaredPlans,
-        ...(options.createResourceField ? { createResourceField: { existingPath: 'beta', namePath: 'resourceName', label: 'Beta project' } } : {}),
+        ...(options.createResourceField ? { createResourceField: { existingPath: betaResourcePath, namePath: 'resourceName', label: 'Beta project' } } : {}),
         actions: { inspect: 'inspect-beta', link: 'link', deploy: 'deploy', observe: 'observe',
           ...(options.create ? { create: 'create-beta' } : {}),
           ...(options.upload ? { uploadDeploy: 'upload' } : {}),

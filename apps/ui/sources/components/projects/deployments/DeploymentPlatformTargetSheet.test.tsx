@@ -1645,17 +1645,19 @@ it.each([
 // R3 D8 (lab dt10-rw-setup): an empty existing list leaves New as the only answer, so Setup's card opens on New with its
 // name suggested instead of "Choose…" and a disabled Deploy; the person's own way back to Existing stays put.
 it('opens Setup\'s card on New when the existing resource list is settled and empty', async () => {
+  await homes.reset();
   const pluginId = 'com.example.setup-only-new';
   const projectSourceId = 'source-setup-only-new';
   const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
   const authored = createDeploymentTargetsTestPlugin(pluginId, async () => {}, { emptyChoices: true, create: true,
-    createResourceField: true, createSourceMethod: 'gitIntegration' });
+    createResourceField: true, sharedResourceAndEnvironmentPath: true, createSourceMethod: 'gitIntegration' });
   const serverId = await homes.addHome({ name: 'Setup only new', serverUrl: 'https://setup-only-new.test',
     serverIdentityId: `srv_${'7'.repeat(32)}`, accountId: 'owner', currentAccount: true });
   const context = await captureLazyActionAccountContext(serverId);
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
     activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account), accountLifetime: context.accountLifetime, publishProjection: true });
   const producer = await createPluginTestkit({ manifest: authored.manifest, module: authored });
+  const reactErrors = vi.spyOn(console, 'error');
   try {
     const definition = authored.manifest.contributes.inputTypes?.[0];
     if (!definition) throw new Error('Expected the declared input type');
@@ -1711,6 +1713,11 @@ it('opens Setup\'s card on New when the existing resource list is settled and em
       await act(async () => {});
       expect(screen.findByTestId('project-deployments.platform.chooseExisting'), screen.getTextContent()).not.toBeNull();
     });
+    await act(async () => field('providerAccountId')!.props.onPatch({ providerAccountId: 'cloud' }));
+    await act(async () => screen.changeTextByTestId('project-deployments.platform.field:resourceName', 'New project'));
+    await waitForHomeGovernance(async () => { await act(async () => {}); expect(field('providerEnvironment')).toBeDefined(); });
+    expect(reactErrors.mock.calls.some(args => typeof args[0] === 'string' && args[0].includes('two children with the same key')
+      && args.includes('providerEnvironment'))).toBe(false);
     // The person goes back to Existing: the empty list does not throw them onto New again.
     await screen.pressByTestIdAsync('project-deployments.platform.chooseExisting');
     await act(async () => {});
@@ -1718,6 +1725,7 @@ it('opens Setup\'s card on New when the existing resource list is settled and em
     expect(screen.findByTestId('project-deployments.platform.chooseExisting')).toBeNull();
     await screen.unmount();
   } finally {
+    reactErrors.mockRestore();
     await producer.dispose();
     await installed.dispose();
     context.dispose();
