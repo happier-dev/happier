@@ -157,6 +157,7 @@ async function renderDatabase(
     /** Read the Database subject and Workbench target through the real selected-Environment transport. */
     readDatabaseAutomations?: boolean;
     countEnvironmentAcquisitions?: boolean;
+    neverDeployed?: boolean;
     noRuntimeLink?: boolean;
     detached?: boolean;
     /** Open from the Project Source route with a saved Workflow to link. */
@@ -168,6 +169,8 @@ async function renderDatabase(
     /** The Environment's Compose file is stored in Happier (shareable from Settings), not in its repository. */
     storedDefinition?: boolean;
     databaseOnly?: boolean;
+    deploy?: React.ComponentProps<typeof DeploymentDatabasePage>['deploy'];
+    onOpenReceipt?: React.ComponentProps<typeof DeploymentDatabasePage>['onOpenReceipt'];
     restore?: React.ComponentProps<typeof DeploymentDatabasePage>['restore'];
     setBindings?: React.ComponentProps<typeof DeploymentDatabasePage>['setBindings'];
     /** The Environment shares the database on a private network (its saved export). */
@@ -279,7 +282,7 @@ async function renderDatabase(
     targetLinks: (input.noRuntimeLink ? authored.targetLinks.filter(row => row.targetLink.role !== 'runtime')
       : authored.targetLinks).map((row) => ({ ...row, targetLink: { ...row.targetLink,
     // Measure the route's own acquisition before deployed size or backup Actions need their own admission.
-    ...(input.countEnvironmentAcquisitions && !input.managed ? { activeDeploymentId: undefined } : {}),
+    ...((input.countEnvironmentAcquisitions || input.neverDeployed) && !input.managed ? { activeDeploymentId: undefined } : {}),
     ...(row.targetLink.source.kind === 'host' && Array.isArray(row.targetLink.machines)
       ? { machines: [machineId, ...(input.sourceMultiMachine ? [`${machineId}-second`] : [])] } : {}),
     ...(row.targetLink.source.kind === 'host' && Array.isArray(row.targetLink.members)
@@ -289,6 +292,11 @@ async function renderDatabase(
     ok: true, environment: { ...detail.environment, controllerMachineId: machineId },
     targetLinks: detail.targetLinks.map(row => row.targetLink),
   } });
+  if (input.neverDeployed) {
+    homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}/deployments`, { body: {
+      ok: true, items: [], nextCursor: null,
+    } });
+  }
   const moved = createDeploymentEnvironmentDetailV1({
     environment: { ...detail.environment, id: 'database-dedicated', revision: 3, runtimeTargetLinkId: 'target-database-dedicated',
       contentArtifactId: 'artifact-database-dedicated',
@@ -715,10 +723,12 @@ async function renderDatabase(
         phone={false}
         lifetime={account.accountLifetime}
         review={noReview}
+        deploy={input.deploy}
         restore={input.restore ?? null}
         setBindings={setBindings}
         onBack={back}
         onNavigate={navigate}
+        {...(input.onOpenReceipt ? { onOpenReceipt: input.onOpenReceipt } : {})}
       />}
     </PluginSurfaceDestinationNavigationBindingProvider></ModalProvider>,
   );
@@ -2114,6 +2124,31 @@ describe('Environment → Data → Database page (P9)', () => {
     try {
       expect(await view.settle(`${page}.gone`)).not.toBeNull();
       expect(view.effects).toEqual([]);
+    } finally {
+      await view.dispose();
+    }
+  });
+
+  it('shows a Deploy remedy instead of gone when a declared PostgreSQL database has never been deployed', async () => {
+    const deploy = vi.fn(async () => ({ ok: true as const, deploymentId: 'deployment-first' }));
+    const onOpenReceipt = vi.fn();
+    const view = await renderDatabase({
+      readDatabaseAutomations: true,
+      neverDeployed: true,
+      deploy: deploy as never,
+      onOpenReceipt,
+    });
+    try {
+      expect(await view.settle(`${page}.notDeployed`)).not.toBeNull();
+      expect(view.screen.findByTestId(`${page}.gone`)).toBeNull();
+      expect(view.screen.findByTestId(`${page}.header`)).not.toBeNull();
+      expect(view.screen.findByTestId(`${page}.deploy`)).not.toBeNull();
+      await view.screen.pressByTestIdAsync(`${page}.deploy`);
+      expect(deploy).toHaveBeenCalledWith({
+        environmentId: view.environmentId,
+        targetLinkId: 'target-link',
+      });
+      expect(onOpenReceipt).toHaveBeenCalledWith('deployment-first');
     } finally {
       await view.dispose();
     }

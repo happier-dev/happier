@@ -585,6 +585,7 @@ const ProjectDeploymentsPage = React.memo(
           lifetime={props.lifetime}
           sourceAudience={sourceRead.audience}
           review={review}
+          deploy={props.actions?.deploy ?? null}
           restore={props.actions?.restore ?? null}
           setBindings={props.actions?.setBindings ?? null}
           onBack={back}

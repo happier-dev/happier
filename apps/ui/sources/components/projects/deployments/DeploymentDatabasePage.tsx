@@ -67,13 +67,13 @@ import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/plugi
 import { DeploymentEnvironmentChooser } from './DeploymentEnvironmentCollection';
 import { deploymentDatabaseMoveReview } from './DeploymentDatabaseMoveSheet';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
-import { deploymentActionRefusalRemedy } from './deploymentPresentation';
+import { deploymentActionRefusalRemedy, deploymentDeployAvailability } from './deploymentPresentation';
 import { isPrivateServiceExport, privateServiceExportAuthoring } from './privateServiceExport';
 import { privateServiceExportReachLabel, privateServiceExportUnavailableReason } from './DeploymentPrivateServiceExports';
 import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { DeploymentManagedDataSheet, type DeploymentManagedDataInput } from './DeploymentManagedData';
-import { useDeploymentChangePress } from './deploymentActionOutcome';
+import { useDeploymentChangePress, useDeploymentPress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
 import {
   deploymentBackupCaptureChoices,
@@ -124,6 +124,7 @@ export function DeploymentDatabasePage(
     lifetime: ServerAccountScopeLifetime | null;
     sourceAudience?: readonly PrincipalRefV1[];
     review: DeploymentReviewHandle;
+    deploy?: ReturnType<typeof createDeploymentActions>['deploy'] | null;
     restore: DeploymentRestoreSheetInput['restore'] | null;
     /** Adds the reference binding on the chosen app's Environment (Connect to an app). */
     setBindings: DeploymentSetBindings | null;
@@ -182,13 +183,15 @@ export function DeploymentDatabasePage(
       .map((source) => source.sourceId)
     : null;
   const backup = useDeploymentBackupFacts(actions, factsInput, presented, restorePointSourceIds);
+  const activeSelfHosted = database?.kind === 'selfHosted' && !database.neverDeployed;
   // One controller for Back up now (section title and missed notice), a backup's checks and Remove old backups now.
-  const backupOperations = useDeploymentBackupOperations({ detail: database?.kind === 'selfHosted' ? detail ?? null : null,
-    configuration: database?.kind === 'selfHosted' ? backupConfiguration ?? null : null, actions,
+  const backupOperations = useDeploymentBackupOperations({ detail: activeSelfHosted ? detail ?? null : null,
+    configuration: activeSelfHosted ? backupConfiguration ?? null : null, actions,
     review: props.review, onSettled: backup.reload });
-  const restoreDrill = useDeploymentRestoreDrill(lifetime && database?.kind === 'selfHosted' ? detail?.environment.serverId ?? null : null);
+  const restoreDrill = useDeploymentRestoreDrill(lifetime && activeSelfHosted ? detail?.environment.serverId ?? null : null);
   // Use the section's existing outcome banner for target and navigation refusals.
   const consoleOpen = useDeploymentChangePress(props.review, noop);
+  const deployPress = useDeploymentPress(props.review, props.onOpenReceipt ?? noop);
   const machineIds = React.useMemo(
     () => (target ? [target.machineId] : []),
     [target?.machineId],
@@ -202,7 +205,7 @@ export function DeploymentDatabasePage(
   const disposition = useDeploymentEnvironmentDeletion({ environmentId: props.environmentId, lifetime,
     snapshot: { ...dataRead, value: detail }, actions, controller: props.controller, demand: props.demand });
   const catalog = useSavedSecretCatalogEntries({
-    scope: database?.kind === 'selfHosted' ? lifetime?.scope ?? null : null,
+    scope: activeSelfHosted ? lifetime?.scope ?? null : null,
   });
   const backControl = usePageBackControl(
     'project-deployments.database.back',
@@ -341,6 +344,65 @@ export function DeploymentDatabasePage(
           ...(managedPlatform ? [{ key: 'where', text: managedPlatform }] : []),
           ...(managedResource ? [{ key: 'resource', text: managedResource }] : []),
         ];
+
+  if (database.kind === 'selfHosted' && database.neverDeployed) {
+    const deployAction = props.deploy === undefined ? actions?.deploy ?? null : props.deploy;
+    const availability = deploymentDeployAvailability(detail);
+    const canDeploy = availability.kind === 'ready' && deployAction !== null;
+    const reason = availability.kind === 'denied'
+      ? t('projects.deployments.managersOnly')
+      : availability.kind === 'noTarget'
+        ? t('projects.deployments.runsOnNone')
+        : target
+          ? t('projects.deployments.nothingDeployedBody', { machine: machineName(target.machineId) })
+          : t('projects.deployments.nothingDeployedBodyAny');
+    const backAction = {
+      label: t('projects.deployments.databaseBackToOverview'),
+      testID: `${id}.backToOverview`,
+      onPress: props.onBack,
+    };
+    return (
+      <NavigationBackChromeProvider control={backControl}>
+        <View style={styles.page}>
+          <ItemList testID={`${id}.notDeployed`}>
+            <PageHeader
+              testID={`${id}.header`}
+              title={title}
+              alwaysShowTitle
+              leading={<PageHeaderMarkIcon name="stack" />}
+              meta={meta}
+            />
+            <SurfaceStateCard
+              testID={`${id}.notDeployed.card`}
+              kind="empty"
+              title={t('projects.deployments.nothingDeployedTitle')}
+              reason={reason}
+              action={canDeploy ? {
+                label: t('projects.deployments.deploy'),
+                testID: `${id}.deploy`,
+                busy: deployPress.running,
+                disabled: deployPress.running || deployPress.reviewPending,
+                onPress: () => {
+                  void deployPress.press(() => deployAction({
+                    environmentId: detail.environment.id,
+                    targetLinkId: availability.targetLinkId,
+                  }));
+                },
+              } : backAction}
+              {...(canDeploy ? { secondaryAction: backAction } : {})}
+            />
+            {deployPress.outcome ? (
+              <DeployOutcomeBanner
+                controller={deployPress.banner}
+                machine={target ? machineName(target.machineId) : null}
+                copy="deploy"
+              />
+            ) : null}
+          </ItemList>
+        </View>
+      </NavigationBackChromeProvider>
+    );
+  }
 
 
   const runBackup = backupOperations.run;

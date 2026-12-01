@@ -473,17 +473,19 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 }) : null;
                 let selected: DeploymentDataServiceReadItemV1['selected'];
                 if (selectedMetadata && query.database !== undefined) {
-                    let declared: (typeof data)[number] | undefined = data[0];
+                    const declared = data[0];
+                    let neverDeployed = false;
                     if (declared && !runtimeTargetLink?.activeDeploymentId) {
                         // The active pointer can be cleared after a deployment. Only an authoritative empty history
-                        // proves that an authored service could not have been started.
+                        // proves that an authored service has never been deployed.
                         const history = await readReceiptHeaders(environment.id, { limit: 1 }, options);
-                        if (history.ok && history.value.items.length === 0 && history.value.nextCursor === null) declared = undefined;
+                        if (history.ok && history.value.items.length === 0 && history.value.nextCursor === null) neverDeployed = true;
                     }
                     const result = await readSelectedDatabase(account, options.signal, query.database, declared,
                         selectedMetadata.targetLinks, selectedDataTargetBatch);
                     if (!result.ok) return result;
-                    const address = result.value;
+                    const address = result.value && result.value.kind === 'selfHosted' && neverDeployed
+                        ? { ...result.value, neverDeployed: true as const } : result.value;
                     const selectedLink = address && address.kind !== 'selfHosted' ? address.link : null;
                     const detail: NonNullable<DeploymentDataServiceReadItemV1['selected']>['detail'] = {
                         environment, content, runtimeTargetLink,
@@ -494,7 +496,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         ...(selectedMetadata.controller ? { controller: selectedMetadata.controller } : {}),
                     };
                     selected = { detail, address };
-                    if (!address || address.kind === 'detached') {
+                    if (!address || address.kind === 'detached' || (address.kind === 'selfHosted' && address.neverDeployed)) {
                         return { ...item, selected };
                     }
                 }

@@ -220,14 +220,21 @@ describe('deployment scoped read transport', () => {
                 kind: 'environment', environmentId: environment.id, service: 'database' } } },
         }, databaseSizes: [{ service: 'database', size: { status: 'unavailable', reason: 'active_deployment_required' } }] }] } });
         expect(homes.requests.slice(start).some(request => /\/v1\/actions\/(action.invoke|deployments.data.size)/.test(request.path))).toBe(false);
-        // Home has no deployment receipt for this authored database. This is
-        // affirmative evidence, unlike an unavailable runtime Link or Workbench.
+        // Home has no deployment receipt for this authored database. Preserve the
+        // declared service as neverDeployed so the database page offers Deploy
+        // instead of claiming it was removed; genuinely absent databases still
+        // resolve to null.
         homes.answer(serverId, `/v1/deployments/environments/${environment.id}/deployments`, {
             body: { ok: true, items: [], nextCursor: null },
         });
         const direct = await createDeploymentReadTransport(lifetime).listDataServicePage!(scope,
             { environmentId: environment.id, database: 'database' }, { signal: new AbortController().signal });
-        expect(direct).toMatchObject({ ok: true, value: { items: [{ selected: { address: null } }] } });
+        expect(direct).toMatchObject({ ok: true, value: { items: [{ selected: {
+            address: { kind: 'selfHosted', data: { service: 'database' }, neverDeployed: true },
+        } }] } });
+        const absent = await createDeploymentReadTransport(lifetime).listDataServicePage!(scope,
+            { environmentId: environment.id, database: 'removed-database' }, { signal: new AbortController().signal });
+        expect(absent).toMatchObject({ ok: true, value: { items: [{ selected: { address: null } }] } });
 
         homes.answer(serverId, `/v1/deployments/environments/${environment.id}/deployments`, {
             body: { ok: true, items: [createDeploymentReceiptHeaderV1({ environmentId: environment.id, state: 'succeeded' })],
@@ -238,6 +245,8 @@ describe('deployment scoped read transport', () => {
         expect(previousDeployment).toMatchObject({ ok: true, value: { items: [{
             selected: { address: { kind: 'selfHosted', data: { service: 'database' } } },
         }] } });
+        expect(previousDeployment.ok && previousDeployment.value.items[0]?.selected?.address?.kind === 'selfHosted'
+            ? previousDeployment.value.items[0].selected.address.neverDeployed : undefined).toBeUndefined();
     });
 
     it('recovers the serving Database Automation subject from the exact receipt when discovery fails', async () => {

@@ -113,7 +113,7 @@ type DeploymentSelectedDataLinkV1 = Readonly<{
     content: NonNullable<DeploymentEnvironmentDetailV1['targetLinks'][number]['content']>;
 }>;
 export type DeploymentSelectedDatabaseV1 =
-    | Readonly<{ kind: 'selfHosted'; data: NonNullable<NonNullable<DeploymentEnvironmentContentV1['template']>['data']>[number] }>
+    | Readonly<{ kind: 'selfHosted'; data: NonNullable<NonNullable<DeploymentEnvironmentContentV1['template']>['data']>[number]; neverDeployed?: true }>
     | Readonly<{ kind: 'managed' | 'detached'; link: DeploymentSelectedDataLinkV1 }>;
 type DeploymentSelectedDatabaseDetailV1 = DeploymentEnvironmentDetailV1 & Pick<DeploymentEnvironmentReadDetailV1, 'runtimeTargetLink'>;
 export type DeploymentDataServiceReadItemV1<TDetail extends DeploymentSelectedDatabaseDetailV1 = DeploymentSelectedDatabaseDetailV1> = Readonly<{
