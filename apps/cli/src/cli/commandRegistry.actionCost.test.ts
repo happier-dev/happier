@@ -151,6 +151,7 @@ describe('Action command admission cost', () => {
       ['src/cli/commands/plugins.ts', '/cli/commands/pluginsManagementCommands.ts'],
       ['src/cli/commands/attach.ts', '/settings/accountSettings/bootstrapAccountSettingsContext.ts'],
       ['src/daemon/statusSnapshot.ts', '/daemon/service/installer.ts'],
+      ['src/daemon/statusSnapshot.ts', '/daemon/controlClient.ts'],
     ] as const;
     for (const [command, owner] of cases) {
       const eager = await readEagerStaticGraph(command);

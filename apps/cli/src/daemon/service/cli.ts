@@ -81,7 +81,7 @@ import { readBackgroundServiceStartupFailure, readBackgroundServiceAutostartMode
 import { resolveDaemonServiceDiscoveryTargets } from './resolveDaemonServiceDiscoveryTargets';
 import type { DaemonServiceInstallStrategy } from './daemonInstallConflict';
 import { assertDaemonServiceModeSupported } from './assertDaemonServiceModeSupported';
-import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
+import type { DaemonOwnerEvaluation } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
 import { doesInstalledDaemonServiceDefinitionMatchExpected } from './doesInstalledDaemonServiceDefinitionMatchExpected';
 import {
   renderDaemonServiceInventory,
@@ -108,6 +108,11 @@ import {
 import { resolveDarwinServiceStartMode } from './darwinStartMode';
 import { resolveDaemonServiceIrohRelayConfig } from './resolveDaemonServiceIrohRelayConfig';
 import { resolveDaemonServiceHomeCarrierPolicy } from './resolveDaemonServiceHomeCarrierPolicy';
+
+async function evaluateCurrentDaemonOwner(): Promise<DaemonOwnerEvaluation> {
+  const ownership = await import('@/daemon/ownership/evaluateCurrentDaemonOwner');
+  return ownership.evaluateCurrentDaemonOwner();
+}
 
 export { resolveDaemonServicePaths } from './paths';
 export type {
@@ -440,7 +445,7 @@ async function reportDaemonServiceCliFailure(
 
 function shouldStopCurrentWindowsServiceOwnerBeforeLifecycleAction(params: Readonly<{
   platform: SupportedPlatform;
-  ownership: Awaited<ReturnType<typeof evaluateCurrentDaemonOwner>>;
+  ownership: DaemonOwnerEvaluation;
   expectedServiceLabel: string;
   action: 'install' | 'uninstall' | 'start' | 'stop' | 'restart';
 }>): boolean {
@@ -472,7 +477,7 @@ function describeDaemonServiceLifecycleAction(action: 'install' | 'uninstall' | 
 
 async function stopCurrentWindowsServiceOwnerIfNeeded(params: Readonly<{
   platform: SupportedPlatform;
-  ownership: Awaited<ReturnType<typeof evaluateCurrentDaemonOwner>>;
+  ownership: DaemonOwnerEvaluation;
   expectedServiceLabel: string;
   action: 'install' | 'uninstall' | 'start' | 'stop' | 'restart';
 }>): Promise<void> {
@@ -592,7 +597,7 @@ async function shouldRestartRunningDefaultFollowingServiceForSelectedRelay(param
   action: 'start' | 'stop' | 'restart';
   deadlineMs?: number;
   runtime: DaemonServiceCliRuntime;
-  ownership: Awaited<ReturnType<typeof evaluateCurrentDaemonOwner>>;
+  ownership: DaemonOwnerEvaluation;
   healthCommand?: Readonly<{ cmd: string; args: readonly string[] }> | null;
 }>): Promise<boolean> {
   if (
