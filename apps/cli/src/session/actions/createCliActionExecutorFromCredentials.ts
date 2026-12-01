@@ -114,12 +114,11 @@ import type {
 } from './createCliActionDeps';
 import type { createCliActionExecutor as CreateCliActionExecutor } from './createCliActionExecutor';
 import { createCliTeamCredentialUsageExportAction } from './teamCredentialUsageExportAction';
-import { isControllerDeploymentMutationAction } from './createCliActionDeps';
 import type { RecordedApprovalExecutionObservationArgs } from './createCliActionExecutorHarness';
 import { consumeDeferredCliApprovalResult, executeLiveCliApprovalRequest } from './approvals/deferredResult';
 import { executeOriginalAccountCliApprovalRequest } from './approvals/originalAccountRequest';
 import { createScopedAccountEncryptionModeCache, runWithScopedAccountEncryptionModeCache } from '@/api/client/accountEncryptionMode';
-import { readControllerDeploymentDispatch } from './controllerDeploymentDispatch';
+import { isControllerDeploymentMutationAction, readControllerDeploymentDispatch } from './controllerDeploymentDispatch';
 import { createCredentialedWorkflowActionAdmissionReader, withWorkflowStepAdmissionWitness } from '@/daemon/workflows/workflowActionAdmission';
 import { readWorkflowActionPolicyAdmissionContext } from '@/daemon/workflows/workflowActionContext';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';

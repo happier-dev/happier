@@ -165,6 +165,11 @@ describe('Action command admission cost', () => {
     expect(manifest.toString()).not.toContain('BUNDLED_ACTION_CLI_COMMAND_PATHS');
   });
 
+  it('keeps local Action dependency construction out of the credentialed routing graph', async () => {
+    const eager = await readEagerStaticGraph('src/session/actions/createCliActionExecutorFromCredentials.ts');
+    expect(eager.filter(path => path.endsWith('/createCliActionDeps.ts'))).toEqual([]);
+  }, 60_000);
+
   it('keeps publishedHelp, compileSingleCommand, commandRegistry, and executeCommand static import graphs decoupled from monolithic protocol actionSpecs and runtime executors', async () => {
     const [publishedHelpEager, compileSingleEager, commandRegistryEager, executeCommandEager] = await Promise.all([
       readEagerStaticGraph('src/cli/actions/publishedHelp.ts'),
