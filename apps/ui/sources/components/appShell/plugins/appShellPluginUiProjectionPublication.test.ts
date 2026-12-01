@@ -10,6 +10,7 @@ import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
 import * as projectionUnion from '@/sync/domains/plugins/ui/projectionUnion';
+import * as projectionIndex from '@/sync/domains/plugins/ui/projectionUnionIndex';
 import * as originCandidates from '@/sync/domains/plugins/ui/projectionUnionCandidates';
 import { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
@@ -43,6 +44,36 @@ function currentness(projection: PluginUiProjectionModel): PluginUiProjectionCur
 }
 
 describe('AppShell projection source publication', () => {
+    it('does not rebuild a declaration index for each Machine replica of an admitted installation', () => {
+        const owner = createAppShellPluginUiProjectionPublication();
+        const scope = { serverId: 'replica-home', accountId: 'replica-account' };
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: [] });
+        const seed = PluginMachineMaterializationV1Schema.parse({
+            serverIdentityId: 'srv_test', machineId: 'machine-0', materializationId: 'replica-0',
+            pluginId: 'acme.replicas', version: '1.0.0', sourceClass: 'localPath', portableRelease: false,
+            uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1, declaredUiEntries: {},
+            declaredManifest: { schemaVersion: 2, id: 'acme.replicas', version: '1.0.0', displayName: 'Replicas',
+                runtime: { apiVersion: 1 }, contributes: { registrySources: [{ id: 'skills', title: 'Skills',
+                    format: 'git', kinds: ['skill'], url: 'https://example.com/skills' }] } },
+        });
+        const machines = Array.from({ length: 32 }, (_, index) => `machine-${index}`);
+        const materializations = machines.map((machineId, index) => ({ ...seed, machineId, materializationId: `replica-${index}` }));
+        const indexPreparation = vi.spyOn(projectionIndex, 'prepareProjectionPluginIndex');
+        try {
+            store.replace({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations, snapshots: [] } });
+            const availabilityInputs = store.bind(scope).readUiProjectionInputs();
+            const installations = availabilityInputs?.installedPlugins?.[0]?.installations ?? [];
+            const replicaModels = new Set(installations.map(row => row.uiModel));
+            expect(replicaModels.size).toBe(machines.length);
+            owner.publishSources({ accountLifetime: null, availabilityInputs, hostBundledUiEnabled: false,
+                activeServerId: scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
+                onlineMachineIds: machines, selectableMachineIds: machines });
+            expect(owner.getSnapshot().pluginUiProjection?.registrySourcesById['acme.replicas/skills']?.pluginId)
+                .toBe('acme.replicas');
+            expect(indexPreparation.mock.calls.filter(([model, previous]) => replicaModels.has(model) && !previous)).toHaveLength(0);
+        } finally { indexPreparation.mockRestore(); owner.dispose(); store.clear(); }
+    });
+
     it('finalizes each Machine declaration vector once with linear element work and retains unrelated identities', async () => {
         const owner = createAppShellPluginUiProjectionPublication();
         const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: [] });
@@ -552,10 +583,34 @@ describe('AppShell projection source publication', () => {
         const machines = ['machine'];
         const sources = { accountLifetime: null, hostBundledUiEnabled: false, activeServerId: scope.serverId,
             serverProfilesGeneration: 0, activeInventoryLoaded: true, onlineMachineIds: machines, selectableMachineIds: machines };
+        type Inputs = NonNullable<ReturnType<ReturnType<typeof store.bind>['readUiProjectionInputs']>>;
+        type Plugin = NonNullable<Inputs['installedPlugins']>[number];
+        const watchedInputs = new WeakMap<Inputs, Inputs>();
+        const watchedPlugins = new WeakMap<Plugin, Plugin>();
+        let siblingInstallationReads = 0;
         const publish = (materializations: typeof rows, accountId = scope.accountId) => {
             store.replace({ scope: { ...scope, accountId }, snapshot: { availabilityCursor: 1, intentReads: [], materializations,
                 snapshots: [{ serverIdentityId: 'srv_test', machineId: 'machine', materializations }] } });
-            owner.publishSources({ ...sources, availabilityInputs: store.bind({ ...scope, accountId }).readUiProjectionInputs() });
+            const inputs = store.bind({ ...scope, accountId }).readUiProjectionInputs();
+            if (!inputs) throw new Error('Expected the composed Availability projection');
+            let watched = watchedInputs.get(inputs);
+            if (!watched) {
+                watched = { ...inputs, installedPlugins: inputs.installedPlugins?.map(plugin => {
+                    let existing = watchedPlugins.get(plugin);
+                    if (!existing) {
+                        // Only the canonical reader's identity is observed. Rows
+                        // and models take the real AppShell publication path.
+                        existing = new Proxy(plugin, { get(target, key, receiver) {
+                            if (key === 'installations' && target.pluginId !== rows[17]!.pluginId) siblingInstallationReads++;
+                            return Reflect.get(target, key, receiver);
+                        } });
+                        watchedPlugins.set(plugin, existing);
+                    }
+                    return existing;
+                }) };
+                watchedInputs.set(inputs, watched);
+            }
+            owner.publishSources({ ...sources, availabilityInputs: watched });
         };
         publish(rows);
         const createdUnion = unionFactory.mock.results.at(-1);
@@ -573,7 +628,9 @@ describe('AppShell projection source publication', () => {
             const edited = rows.map((row, index) => index === 17 ? { ...row, declaredManifest: {
                 ...row.declaredManifest!, displayName: 'Changed declaration',
             } } : row);
+            siblingInstallationReads = 0;
             publish(edited);
+            expect.soft(siblingInstallationReads, 'unchanged plugin installation groups reopened after one-row change').toBe(0);
             expect(publications).toBe(1);
             expect(unions).toHaveBeenCalledTimes(1);
             const changed = owner.getSnapshot();

@@ -33,9 +33,10 @@ import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugin
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { preparePluginContributionPointDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
-import { samePluginUiMaterializationFacts, normalizePluginInstalledUiDeclarations, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { samePluginUiMaterializationFacts, normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginMachineMaterializations } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { preparePluginUiProjectionOrigins } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { prepareProjectionPluginIndex, publishProjectionPluginIndex, type PublishedProjectionPluginIndex } from '@/sync/domains/plugins/ui/projectionUnionIndex';
 import { projectPluginRegistrySourceDeclarationV1 } from '@happier-dev/protocol/registries';
 import { projectPluginSkillDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/skills';
 import { projectPluginSubjectKindDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
@@ -1030,6 +1031,37 @@ function readBundledActionPresentations(bundle: PluginHostBundledUiDeclaration |
         : accountActions?.length ? accountActions : bundle?.actionPresentations;
 }
 
+type InstalledUiEntryBasis = NonNullable<PluginMachineMaterializationV1['declaredUiEntries']>
+    | PluginPortableReleaseManifestV1 | undefined;
+type InstalledDeclarationProjection = Readonly<{ model: PluginUiProjectionModel; index: PublishedProjectionPluginIndex }>;
+type InstalledDeclarationModels = Map<PluginPortableReleaseManifestV1 | null, Map<InstalledUiEntryBasis, InstalledDeclarationProjection>>;
+
+function projectInstalledDeclarations(pluginId: string, declaration: PluginPortableReleaseManifestV1 | null,
+    declaredUiEntries: PluginMachineMaterializationV1['declaredUiEntries']): PluginUiProjectionModel {
+    const registrySources = declaration ? (declaration.contributes?.registrySources ?? []).map(definition =>
+        projectPluginRegistrySourceDeclarationV1({ pluginId,
+            pluginVersion: declaration.version, definition })) : [];
+    const skills = declaration ? (declaration.contributes?.skills ?? []).map(definition =>
+        projectPluginSkillDeclarationV1({ pluginId,
+            pluginVersion: declaration.version, definition })) : [];
+    const subjectKinds = declaration ? (declaration.contributes?.subjectKinds ?? []).map(definition =>
+        projectPluginSubjectKindDeclarationV1({ pluginId,
+            pluginVersion: declaration.version, definition })) : [];
+    const storeKinds = declaration ? (declaration.contributes?.storeKinds ?? []).map(definition =>
+        projectPluginStoreKindDeclarationV1({ pluginId,
+            pluginVersion: declaration.version, definition })) : [];
+    const machineRecipes = declaration ? (declaration.contributes?.machineRecipes ?? []).map(definition => Object.freeze({
+        id: buildQualifiedPluginContributionKey({ pluginId, localId: definition.id }),
+        pluginId, pluginVersion: declaration.version, definition,
+    })) : [];
+    const machineSetupPresets = declaration ? (declaration.contributes?.machineSetupPresets ?? []).map(definition => Object.freeze({
+        id: buildQualifiedPluginContributionKey({ pluginId, localId: definition.id }),
+        pluginId, pluginVersion: declaration.version, definition,
+    })) : [];
+    return preparePluginUiProjectionOrigins(normalizePluginInstalledUiDeclarations(declaredUiEntries ?? {}, undefined,
+        undefined, registrySources, skills, storeKinds, subjectKinds, machineRecipes, machineSetupPresets));
+}
+
 /** The same declaration projection serves census ingestion and a single bundle's fulfillment. */
 function readInstalledPluginRows(state: AvailabilityProjectionState, scope: ServerAccountScope,
     materializations: readonly PluginMachineMaterializationV1[], previous: InstalledPluginRows,
@@ -1038,7 +1070,10 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
         [materializationLookupKey(installation.materialization), installation] as const)));
     const previousPlugins = new Map(previous.map(plugin => [plugin.pluginId, plugin] as const));
     const byPluginId = new Map<string, PluginAccountInstalledPluginInstallation[]>();
-    const releaseInputs = new Map<string, Readonly<{ releases: readonly PluginReleaseFactsV1[]; unchanged: boolean }>>();
+    const actionPresentations = new Map<PluginPortableReleaseManifestV1 | PreparedBundledUiDeclaration | undefined,
+        ReturnType<typeof projectInstalledActionPresentations>>();
+    const releaseInputs = new Map<string, Readonly<{ releases: readonly PluginReleaseFactsV1[]; unchanged: boolean;
+        declarations: InstalledDeclarationModels }>>();
     for (const materialization of materializations) {
         const { pluginId } = materialization;
         let input = releaseInputs.get(pluginId);
@@ -1049,6 +1084,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
             const oldIntents = previousState?.intentReadsByPluginId.get(pluginId) ?? [];
             input = {
                 releases: [...censusReleases, ...intents.flatMap(({ response }) => response.release ? [response.release] : [])],
+                declarations: new Map(),
                 unchanged: previousState !== undefined
                     && previousState.bundledUiByPluginId.get(pluginId) === state.bundledUiByPluginId.get(pluginId)
                     && previousState.retiredPluginIds?.includes(pluginId) === state.retiredPluginIds?.includes(pluginId)
@@ -1086,29 +1122,25 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
         let uiModel = incumbent && samePluginUiMaterializationFacts(incumbent.materialization, materialization) && incumbent.declaration === declaration
             && incumbent.release === release ? incumbent.uiModel : undefined;
         if (!uiModel) {
-            const declaredUiEntries = materialization.declaredUiEntries
-                ?? (release ? projectPluginPortableUiDeclarationsV1(release.normalizedManifest) : undefined);
-            const registrySources = declaration ? (declaration.contributes?.registrySources ?? []).map(definition =>
-                projectPluginRegistrySourceDeclarationV1({ pluginId: materialization.pluginId,
-                    pluginVersion: declaration.version, definition })) : [];
-            const skills = declaration ? (declaration.contributes?.skills ?? []).map(definition =>
-                projectPluginSkillDeclarationV1({ pluginId: materialization.pluginId,
-                    pluginVersion: declaration.version, definition })) : [];
-            const subjectKinds = declaration ? (declaration.contributes?.subjectKinds ?? []).map(definition =>
-                projectPluginSubjectKindDeclarationV1({ pluginId: materialization.pluginId,
-                    pluginVersion: declaration.version, definition })) : [];
-            const storeKinds = declaration ? (declaration.contributes?.storeKinds ?? []).map(definition =>
-                projectPluginStoreKindDeclarationV1({ pluginId: materialization.pluginId,
-                    pluginVersion: declaration.version, definition })) : [];
-            const machineRecipes = declaration ? (declaration.contributes?.machineRecipes ?? []).map(definition => Object.freeze({
-                id: buildQualifiedPluginContributionKey({ pluginId: materialization.pluginId, localId: definition.id }),
-                pluginId: materialization.pluginId, pluginVersion: declaration.version, definition,
-            })) : [];
-            const machineSetupPresets = declaration ? (declaration.contributes?.machineSetupPresets ?? []).map(definition => Object.freeze({
-                id: buildQualifiedPluginContributionKey({ pluginId: materialization.pluginId, localId: definition.id }),
-                pluginId: materialization.pluginId, pluginVersion: declaration.version, definition,
-            })) : [];
-            uiModel = normalizePluginInstalledUiDeclarations(declaredUiEntries ?? {}, undefined, {
+            let byEntries = input.declarations.get(declaration);
+            if (!byEntries) input.declarations.set(declaration, byEntries = new Map());
+            const entriesBasis = materialization.declaredUiEntries ?? release?.normalizedManifest;
+            let declarations = byEntries.get(entriesBasis);
+            if (!declarations) {
+                const entries = materialization.declaredUiEntries
+                    ?? (release ? projectPluginPortableUiDeclarationsV1(release.normalizedManifest) : undefined);
+                const model = projectInstalledDeclarations(pluginId, declaration, entries);
+                declarations = { model, index: prepareProjectionPluginIndex(model) };
+                byEntries.set(entriesBasis, declarations);
+            }
+            const actionSource = contributorDeclaration ?? bundle;
+            let actions = actionPresentations.get(actionSource);
+            if (!actions) {
+                actions = projectInstalledActionPresentations(contributorDeclaration
+                    ? contributorDeclaration.contributes.actions : readBundledActionPresentations(bundle));
+                actionPresentations.set(actionSource, actions);
+            }
+            const installationModel = projectPluginUiInstalledPackage(declarations.model, {
                 id: materialization.pluginId,
                 displayName: declaration ? resolvePluginLocalizedStringV2Text(declaration.displayName) : materialization.pluginId,
                 version: materialization.version,
@@ -1116,12 +1148,15 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
                 source: { kind: materialization.sourceClass, locator: materialization.materializationId },
                 ...(declaration?.executionTarget ? { executionTarget: declaration.executionTarget } : {}),
                 ...(declaration ? { declaredExecution: readManifestDeclaredExecution(declaration) } : {}),
-                ...projectInstalledActionPresentations(contributorDeclaration
-                    ? contributorDeclaration.contributes.actions : readBundledActionPresentations(bundle)),
-            }, registrySources, skills, storeKinds, subjectKinds, machineRecipes, machineSetupPresets);
-            // A new declaration (a full manifest replacing its summary) often
-            // carries the same UI facts; keep the incumbent model whole then.
-            uiModel = retainIfEqual(incumbent?.uiModel, preparePluginUiProjectionOrigins(uiModel));
+                ...actions,
+            });
+            // A full manifest replacing its summary can carry the same UI facts.
+            uiModel = retainIfEqual(incumbent?.uiModel, installationModel);
+            if (uiModel === installationModel) {
+                // Only the installed-package dictionary differs from the shared declarations.
+                uiModel = publishProjectionPluginIndex(installationModel,
+                    prepareProjectionPluginIndex(installationModel, declarations.index, declarations.model));
+            }
         }
         // Portable declarations can arrive from the immutable release reader.
         // Release-less content stays with the live source: no census producer

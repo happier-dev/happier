@@ -634,10 +634,19 @@ describe('Plugin Account Availability reader', () => {
             })),
         }));
         const parse = vi.spyOn(PluginManifestV2LoadSchema, 'parse');
-        onTestFinished(() => parse.mockRestore());
+        const projectDeclarations = vi.spyOn(uiProjection, 'normalizePluginInstalledUiDeclarations');
+        onTestFinished(() => { parse.mockRestore(); projectDeclarations.mockRestore(); });
         store.replace({ scope, snapshot: { availabilityCursor: 1, intentReads: [],
             materializations: machineSnapshots.flatMap(machine => machine.materializations), snapshots: machineSnapshots } });
         expect.soft(parse).toHaveBeenCalledTimes(0);
+        expect.soft(projectDeclarations.mock.calls.filter(([, , , registrySources]) => registrySources !== undefined),
+            'normalized declaration bodies across identical Machine replicas').toHaveLength(manifests.length);
+        const installed = store.bind(scope).readInstalledPlugins();
+        if (installed.kind !== 'available') throw new Error('Expected the entire installed fleet');
+        const replicas = installed.plugins.find(plugin => plugin.pluginId === manifests[0]!.id)!.installations;
+        expect(replicas).toHaveLength(machineSnapshots.length);
+        expect(replicas.map(row => row.uiModel.installedPackagesById[manifests[0]!.id]?.source.locator))
+            .toEqual(machineSnapshots.map(machine => machine.materializations[0]!.materializationId));
         parse.mockClear();
         const admitted = store.bind(scope).readMaterializations();
         if (admitted.kind !== 'available') throw new Error('Expected admitted fleet');
@@ -2138,7 +2147,7 @@ describe('Plugin Account Availability reader', () => {
         const replacedModel = replaced.plugins[0]!.installations[0]!.uiModel;
         expect(replacedModel).not.toBe(updated.plugins[0]!.installations[0]!.uiModel);
         expect(replacedModel.installedPackagesById['com.acme.fixture']?.source?.locator).toBe('install-replacement');
-        expect(entries.mock.calls.filter(([value]) => value === replacedModel).length).toBe(1);
+        expect(entries.mock.calls.filter(([value]) => value === replacedModel).length).toBe(0);
         expect(retainedModelWalks()).toBe(0);
         expect(normalizations).toHaveBeenCalledTimes(1);
     });

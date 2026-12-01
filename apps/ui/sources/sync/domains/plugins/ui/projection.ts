@@ -1021,6 +1021,16 @@ export function normalizePluginInstalledUiDeclarations(
     }, platform);
 }
 
+/** Attach the exact Machine installation to its shared presentation declarations. */
+export function projectPluginUiInstalledPackage(
+    declarations: PluginUiProjectionModel,
+    installedPackage: PluginUiInstalledPackageProjection,
+): PluginUiProjectionModel {
+    return Object.freeze({ ...declarations,
+        installedPackagesById: normalizeInstalledPackagesById({ [installedPackage.id]: installedPackage }, false),
+    });
+}
+
 function retainProjectionEntry<T>(previous: Readonly<Record<string, T>> | undefined, next: Record<string, T>, id: string): void {
     const entry = previous?.[id];
     if (entry !== undefined) next[id] = entry;

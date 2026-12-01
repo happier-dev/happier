@@ -180,6 +180,20 @@ export const EMPTY_APP_SHELL_PLUGIN_UI_PROJECTION_SNAPSHOT: AppShellPluginUiProj
 const EMPTY_SNAPSHOT = EMPTY_APP_SHELL_PLUGIN_UI_PROJECTION_SNAPSHOT;
 
 type InstalledPlugins = PluginAccountUiProjectionInputs['installedPlugins'];
+type InstalledPlugin = NonNullable<InstalledPlugins>[number];
+type Installation = InstalledPlugin['installations'][number];
+
+function installationsByMachine(plugin: InstalledPlugin | undefined): Map<string, Installation[]> {
+    const byMachine = new Map<string, Installation[]>();
+    for (const installation of plugin?.installations ?? []) {
+        const { machineId } = installation.materialization;
+        const rows = byMachine.get(machineId);
+        if (rows) rows.push(installation);
+        else byMachine.set(machineId, [installation]);
+    }
+    return byMachine;
+}
+
 
 export type AppShellPluginUiProjectionPublication = Readonly<{
     publishSources(sources: AppShellPluginUiProjectionSources): void;
@@ -226,6 +240,7 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
     const originDemand = new Map<string, number>();
     let descriptorOriginDemand: ReadonlySet<string> = new Set();
     let installedInput: InstalledPlugins | undefined;
+    const installationGroupsByMachine = new Map<string, Map<string, readonly Installation[]>>();
     let installedByMachineId: ReadonlyMap<string, InstalledMachineDeclarations> = new Map();
     let reportedMachines: PluginAccountUiProjectionInputs['reportedMachines'];
     let reportedHomeByMachineId: ReadonlyMap<string, string> = new Map();
@@ -299,6 +314,7 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
         explicitSelections = new Map();
         descriptorOriginDemand = new Set();
         installedInput = undefined;
+        installationGroupsByMachine.clear();
         installedByMachineId = new Map();
         reportedMachines = undefined;
         reportedHomeByMachineId = new Map();
@@ -511,42 +527,63 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
             ? previous.executionOriginMaterializations : reportedMaterializations;
         const plugins = availabilityInputs?.installedPlugins;
         if (plugins !== installedInput) {
-            const builds = new Map<string, {
-                models: PluginUiProjectionModel[];
-                completeUiPluginIds: Set<string>;
-                materializationsByPluginId: Record<string, PluginMachineMaterializationV1>;
-                serverIdentityId: string;
-                hasUnprovenDeclarations: boolean;
-            }>();
-            for (const plugin of plugins ?? []) for (const installation of plugin.installations) {
-                const report = installation.materialization;
-                let build = builds.get(report.machineId);
-                if (!build) {
-                    build = { models: [], completeUiPluginIds: new Set(), materializationsByPluginId: {},
-                        serverIdentityId: report.serverIdentityId, hasUnprovenDeclarations: false };
-                    builds.set(report.machineId, build);
+            const previousPlugins = new Map(installedInput?.map(plugin => [plugin.pluginId, plugin]));
+            const nextPlugins = new Map(plugins?.map(plugin => [plugin.pluginId, plugin]));
+            const dirtyMachines = new Set<string>();
+            // Availability reconciles installation groups by plugin before
+            // publishing. Reopen only changed groups, then update their Machines.
+            for (const pluginId of new Set([...previousPlugins.keys(), ...nextPlugins.keys()])) {
+                const previousPlugin = previousPlugins.get(pluginId);
+                const nextPlugin = nextPlugins.get(pluginId);
+                if (previousPlugin === nextPlugin) continue;
+                const before = installationsByMachine(previousPlugin);
+                const after = installationsByMachine(nextPlugin);
+                for (const machineId of new Set([...before.keys(), ...after.keys()])) {
+                    const rows = after.get(machineId);
+                    if (shallow(before.get(machineId), rows)) continue;
+                    let groups = installationGroupsByMachine.get(machineId);
+                    if (!groups) installationGroupsByMachine.set(machineId, groups = new Map());
+                    if (rows) groups.set(pluginId, rows);
+                    else groups.delete(pluginId);
+                    dirtyMachines.add(machineId);
                 }
-                build.models.push(installation.uiModel);
-                if (installation.uiDeclarationState === 'known') build.completeUiPluginIds.add(plugin.pluginId);
-                build.materializationsByPluginId[plugin.pluginId] = report;
-                build.serverIdentityId = report.serverIdentityId;
-                build.hasUnprovenDeclarations ||= installation.uiDeclarationState === 'preparing';
             }
-            const machines = new Map<string, InstalledMachineDeclarations>();
-            for (const [machineId, build] of builds) {
+            let machines: Map<string, InstalledMachineDeclarations> | undefined;
+            for (const machineId of dirtyMachines) {
+                const groups = installationGroupsByMachine.get(machineId)!;
                 const old = installedByMachineId.get(machineId);
-                const unchanged = old && old.serverIdentityId === build.serverIdentityId
-                    && old.hasUnprovenDeclarations === build.hasUnprovenDeclarations
-                    && old.models.length === build.models.length && old.models.every((model, index) => model === build.models[index])
-                    && old.completeUiPluginIds.size === build.completeUiPluginIds.size
-                    && [...old.completeUiPluginIds].every(id => build.completeUiPluginIds.has(id))
-                    && shallow(old.materializationsByPluginId, build.materializationsByPluginId);
-                machines.set(machineId, unchanged ? old : Object.freeze({ ...build, models: Object.freeze(build.models),
-                    materializationsByPluginId: Object.freeze(build.materializationsByPluginId) }));
+                if (groups.size === 0) {
+                    installationGroupsByMachine.delete(machineId);
+                    (machines ??= new Map(installedByMachineId)).delete(machineId);
+                    continue;
+                }
+                const models: PluginUiProjectionModel[] = [];
+                const completeUiPluginIds = new Set<string>();
+                const materializationsByPluginId: Record<string, PluginMachineMaterializationV1> = {};
+                let serverIdentityId = '';
+                let hasUnprovenDeclarations = false;
+                // The Availability reader publishes plugin groups in code-unit
+                // order. Preserve that order regardless of which group was edited.
+                for (const pluginId of [...groups.keys()].sort()) for (const row of groups.get(pluginId)!) {
+                    const report = row.materialization;
+                    models.push(row.uiModel);
+                    if (row.uiDeclarationState === 'known') completeUiPluginIds.add(pluginId);
+                    materializationsByPluginId[pluginId] = report;
+                    serverIdentityId = report.serverIdentityId;
+                    hasUnprovenDeclarations ||= row.uiDeclarationState === 'preparing';
+                }
+                const unchanged = old && old.serverIdentityId === serverIdentityId
+                    && old.hasUnprovenDeclarations === hasUnprovenDeclarations
+                    && shallow(old.models, models)
+                    && shallow(old.completeUiPluginIds, completeUiPluginIds)
+                    && shallow(old.materializationsByPluginId, materializationsByPluginId);
+                if (!unchanged) (machines ??= new Map(installedByMachineId)).set(machineId, Object.freeze({
+                    models: Object.freeze(models), completeUiPluginIds,
+                    materializationsByPluginId: Object.freeze(materializationsByPluginId),
+                    serverIdentityId, hasUnprovenDeclarations,
+                }));
             }
-            if (machines.size !== installedByMachineId.size || [...machines].some(([id, value]) => installedByMachineId.get(id) !== value)) {
-                installedByMachineId = machines;
-            }
+            if (machines) installedByMachineId = machines;
             installedInput = plugins;
         }
         const nextTargetBasis = [sources.activeServerId, sources.onlineMachineIds, materializations, sources.activeInventoryLoaded, accountLifetime];
@@ -585,7 +622,7 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
         }
         if (materializations !== previous.executionOriginMaterializations || installedByMachineId !== previousDeclarations) {
             sourcePluginIds = [...new Set([...materializations.map(value => value.pluginId),
-                ...[...installedByMachineId.values()].flatMap(value => value.models.flatMap(model => Object.keys(model.installedPackagesById)))])];
+                ...(plugins ?? []).map(plugin => plugin.pluginId)])];
             membershipChanged = true;
         }
         const pluginIds = membershipChanged
