@@ -173,9 +173,9 @@ function acquisitionFailure(result: Exclude<AcquireResultV1, { kind: 'bound' }>)
 export async function captureManagedAcquireConfiguration(machine: ManagedMachineFullV1, provisioner: MachineProvisionerContributionV1 | undefined,
     native: ManagedReconciliationNative) {
     if (!provisioner) return undefined;
-    // Opaque instance reviews are already sealed by the admitted execution owner,
-    // including the physical launch selected from a prepared artifact.
-    if (native.readReviewedEffectDigest && machine.reviewedFacts) return { facts: machine.reviewedFacts, optionProjection: undefined };
+    // Reuse the admitted instance review. Native acquire still checks the exact
+    // effect digest selected by the acquisition owner.
+    if (machine.reviewedFacts) return { facts: machine.reviewedFacts, optionProjection: undefined };
     // Source options were captured at author Save; native acquire still checks drift at effect time.
     const sourceReviewAdmitted = native.readReviewedEffectDigest?.() !== undefined;
     let check: ReturnType<typeof MachineProvisionerCheckResultV1Schema.parse> | undefined;

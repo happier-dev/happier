@@ -6,7 +6,8 @@ import { getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory,
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { ManagedMachineError, projectManagedControllerAccess, requireManagedControllerInTx } from './managedRows';
+import { ManagedMachineError, projectManagedControllerAccess, requireManagedControllerFromFacts, requireManagedHomeInTx,
+    type ManagedProjectionController } from './managedRows';
 import { getMachinePresetInTx, resolveMachinePresetForAcquireInTx } from './machinePresetService';
 
 type Context = Readonly<{ accountId: string; authentication?: Partial<TeamOperationAuthenticationContext> }>;
@@ -25,21 +26,26 @@ export async function readManagedPresetPoolCandidatesInTx(tx: Tx, context: Conte
     const machineIds = snapshot.members.filter(member => member.enabled).map(member => member.machineId);
     // No enabled member is the pool's state, which its managers can change; it is not an unavailable controller.
     if (!machineIds.length) throw new ManagedMachineError('pool_no_available_machine');
-    const controllers: ManagedControllerV1[] = [];
-    for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await tx.machine.findMany({ where: { id: { in: [...ids] }, accountId: custodianAccountId },
-            select: { id: true, installationId: true } });
-        for (const row of rows) if (row.installationId) controllers.push({ machineId: row.id, installationId: row.installationId });
+    const machines: ManagedProjectionController[] = [];
+    // Reserve room for the custodian filter and Prisma's nested Account and pagination bindings.
+    for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        machines.push(...await tx.machine.findMany({ where: { id: { in: [...ids] }, accountId: custodianAccountId },
+            select: { id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true,
+                active: true, revokedAt: true, replacedByMachineId: true, account: { select: { status: true } } } }));
     }
+    if (!machines.some(machine => machine.installationId)) throw new ManagedMachineError('controller_unavailable');
+    await requireManagedHomeInTx(tx, preset.homeId);
     const candidates: Array<{
         controller: ManagedControllerV1;
         access: NonNullable<ReturnType<typeof projectManagedControllerAccess>>;
     }> = [];
     let refusal: ConstructorParameters<typeof ManagedMachineError>[0] = 'controller_unavailable';
-    for (const controller of controllers) {
+    for (const machine of machines) {
+        if (!machine.installationId) continue;
+        const controller = { machineId: machine.id, installationId: machine.installationId };
         try {
-            const machine = await requireManagedControllerInTx(tx, { homeId: preset.homeId, custodianAccountId, controller });
-            const access = projectManagedControllerAccess(machine, controller);
+            const qualified = requireManagedControllerFromFacts({ custodianAccountId, controller }, machine);
+            const access = projectManagedControllerAccess(qualified, controller);
             if (access) candidates.push({ controller, access });
             else refusal = 'controller_unavailable';
         } catch (error) {
