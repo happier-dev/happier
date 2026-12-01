@@ -96,6 +96,41 @@ it.each(['replacement', 'uninstalled'] as const)(
     }
 });
 
+it('uses one current Account custody observation for a same-plugin Action caller and target', async () => {
+    const app = fastify();
+    const endpoint = 'http://account-same-plugin-action.test';
+    const accountId = 'account-same-plugin-action';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        encryption: null, credentialProvenance: 'stored_session' as const };
+    const { pluginId } = await registerAuthoredAccountActionRelease(app, accountId);
+    const features = registerAccountHomeHttp(app, { accountId, serverId: 'srv_same_plugin_action' });
+    let intentReads = 0;
+    app.addHook('preHandler', async request => {
+        if (request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']
+            && PluginAvailabilityIntentReadActionInputV1Schema.parse(request.body).pluginId === pluginId) intentReads++;
+    });
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
+    try {
+        const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'same_plugin_action',
+            serverIdentityId: 'srv_same_plugin_action', serverApiUrl: endpoint });
+        const context = { surface: 'cli' as const, runtimeAccountId: accountId,
+            serverId: 'same_plugin_action', serverIdentityId: 'srv_same_plugin_action' };
+        const target = { pluginId, localId: 'echo' };
+        const input = { key: 'same-plugin child' };
+        const control = await executor.execute('action.invoke', { action: target, input }, context);
+        expect(control, JSON.stringify(control)).toMatchObject({ ok: true, result: input });
+        const directReads = intentReads;
+        expect(directReads).toBeGreaterThan(0);
+        const nested = await executor.execute('action.invoke', {
+            action: { pluginId, localId: 'invoke-contributed' }, input: { action: target, input },
+        }, context);
+        expect(nested, JSON.stringify(nested)).toMatchObject({ ok: true, result: input });
+        expect(intentReads - directReads).toBe(directReads + 1);
+    } finally { restore(); await app.close(); }
+});
+
 it('preserves a transient caller custody refusal through nested Account Actions and admits the next fresh query', async () => {
     const app = fastify();
     const endpoint = 'http://account-action-availability.test';

@@ -3507,7 +3507,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 return { status: 'failed', code: 'plugin_action_generation_retired',
                     message: 'The Account caller is retired', actionHandlerInvocation: 'notStarted' };
             }
-            if (!await accountActivationSources.revalidate(request.action.pluginId, request.signal)) {
+            // Same-plugin calls share the custody observation just made above.
+            if (request.action.pluginId !== request.caller.pluginId
+                && !await accountActivationSources.revalidate(request.action.pluginId, request.signal)) {
                 return { status: 'failed', code: 'plugin_action_generation_retired',
                     message: 'The Account target is retired', actionHandlerInvocation: 'notStarted' };
             }
