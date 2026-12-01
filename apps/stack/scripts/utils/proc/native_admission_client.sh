@@ -51,10 +51,14 @@ heavyweight_count_admitted_owners() {
   fi
 }
 
+is_admitted_worker_payload() {
+  [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ] \
+    && [ -n "${HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT-}${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ]
+}
+
 refuse_admitted_worker_redispatch() {
-  if [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ] \
-    && [ -n "${HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT-}${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ]; then
-    printf '%s\n' '[preferred-execution] HSTACK_NESTED_WORKER_DISPATCH: execute the command directly inside the admitted worker payload' >&2
+  if is_admitted_worker_payload; then
+    printf '%s\n' '[preferred-execution] HSTACK_NESTED_WORKER_DISPATCH: an admitted payload cannot route to a worker; omit --target to run in place' >&2
     exit 64
   fi
 }

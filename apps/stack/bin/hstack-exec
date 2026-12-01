@@ -400,8 +400,6 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
   run_heavyweight_admission "$heavyweight_admission_root" "$heavyweight_admission_class" "$heavyweight_admission_machine" "$@"
 fi
 
-refuse_admitted_worker_redispatch
-
 mark_public_typecheck_dispatch() {
   # Host selection alone does not authorize finite implementation tasks.
   case "${policy_script-}" in
@@ -561,13 +559,16 @@ run_local() {
     # The admission entrypoint canonicalizes identity itself. Forward logical
     # local placement even when a local parent's token has a host identity.
     if [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ]; then heavyweight_local_machine=local; fi
+    set -- -- "$@"
+    # The broker must prove custody for a nested command. If the inherited
+    # slot or required workspace resources cannot be used, do not queue.
+    if is_admitted_worker_payload; then set -- --require-inherited "$@"; fi
     if [ -n "${policy_workspaceLock-}" ] || [ "$policy_bootstrap" = 1 ] || [ "$policy_commandClass" = dependency-input-writer ]; then
       local_workspace_locks=$(run_dependency_free_node "$projection_command_policy" --output-fd=3 --workspace-locks "${command_repo_root:-$repo_root}" "$policy_workspaceLock" "$policy_bootstrap" "$policy_validation" "$policy_commandClass" 3>&1 1>&2) || exit $?
-      exec "$launcher_path" --heavyweight-admission "--admission-root=$heavyweight_local_root" \
-        "--class=$heavyweight_local_class" "--machine=$heavyweight_local_machine" "--workspace-locks=$local_workspace_locks" -- "$@"
+      set -- "--workspace-locks=$local_workspace_locks" "$@"
     fi
     exec "$launcher_path" --heavyweight-admission "--admission-root=$heavyweight_local_root" \
-      "--class=$heavyweight_local_class" "--machine=$heavyweight_local_machine" -- "$@"
+      "--class=$heavyweight_local_class" "--machine=$heavyweight_local_machine" "$@"
   fi
   case "$policy_commandClass" in
     source-search|targeted-validation|full-validation|validation) protected_dispatch_local_payload=1 ;;
@@ -973,6 +974,7 @@ if [ "${1-}" = --local ]; then
   validate_launcher_payload "$@"
   # Launcher syntax must be removed before policy and executable rewriting.
   if [ "${1-}" = -- ]; then shift; fi
+  if is_admitted_worker_payload; then run_local "$@"; fi
   resolve_command_policy "$@"
   if [ "$policy_localCompile" = 1 ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] \
     && [ "$(uname -s 2>/dev/null || true)" = Linux ] \
@@ -997,6 +999,7 @@ if [ "$list_execution_workers" = 0 ]; then
   # temporary repository. Only outbound routing needs a synchronized cwd.
   if [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ] || [ "${HAPPIER_HSTACK_EXECUTION-}" = 1 ]; then
     if [ -n "$explicit_target" ]; then
+      refuse_admitted_worker_redispatch
       printf '%s\n' '[preferred-execution] nested exact-target execution is not allowed' >&2
       exit 1
     fi

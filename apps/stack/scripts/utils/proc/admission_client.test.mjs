@@ -572,7 +572,7 @@ test('failed modern inheritance diagnoses missing and mismatched fields without 
   }
 });
 
-test('an admitted worker payload refuses nested dispatch and can explicitly reuse admission',
+test('an admitted worker runs nested public scripts inline and refuses a routing request',
   { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
     const fixture = await restartFixture(t);
     const trace = fixture.path('acquisitions');
@@ -593,21 +593,38 @@ Socket.prototype.write = function (chunk, ...args) {
     const bin = fixture.path('bin');
     const { NODE_TEST_CONTEXT, ...env } = buildNativeAdmissionFixtureEnv();
     writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-    const smoke = fixture.path('nested.test.mjs');
-    await writeFile(smoke, 'console.log("nested");');
+    const component = join(dirname(fixture.native.launcher), '../../server');
+    const manifest = JSON.parse(await readFile(new URL('../../../../server/package.json', import.meta.url), 'utf8'));
+    await mkdir(component, { recursive: true });
+    const smoke = join(component, 'nested.test.mjs');
+    await writeFile(smoke, `
+      import assert from 'node:assert/strict';
+      assert.equal(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT, process.env.TEST_PARENT_SLOT);
+      console.log(process.argv.at(-1) === 'public-operand' ? 'public-script' : 'nested');
+    `);
+    // Keep both repository script definitions. The database test process is the leaf boundary.
+    writeFakeBin({ root: fixture.root, name: 'vitest', content: '#!/bin/sh\nexec "$TEST_NODE" "$TEST_DB_LEAF" "$@"\n' });
+    await writeFile(join(component, 'package.json'), JSON.stringify({
+      name: '@happier-dev/server',
+      scripts: {
+        'test:db-contract': manifest.scripts['test:db-contract'],
+        'test:db-contract:local': manifest.scripts['test:db-contract:local'],
+      },
+    }));
     const parent = fixture.own(spawn('/bin/sh', [fixture.native.launcher,
       '--heavyweight-admission', '--class=focused-validation', '--machine=worker', '--',
       '/bin/bash', '-c', [
         'set -eu',
+        'export TEST_PARENT_SLOT="$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT"',
         '/bin/sh "$1" --heavyweight-admission --class=focused-validation --require-inherited -- /usr/bin/printf inherited',
-        'for mode in --local --target=worker auto; do',
-        '  opts=(); if [ "$mode" != auto ]; then opts+=("$mode"); fi',
-        '  status=0; /bin/sh "$1" "${opts[@]}" -- /usr/bin/printf bad-dispatch || status=$?',
-        '  printf " %s=%s" "$mode" "$status"',
-        'done',
-        'exec "$2" --test "$3"',
-      ].join('\n'), 'nested-admission', fixture.native.launcher, process.execPath, smoke],
-    { env: { ...env, PATH: `${bin}:${process.env.PATH}`,
+        'status=0; /bin/sh "$1" --target=other-worker -- /usr/bin/printf bad-dispatch || status=$?',
+        'printf " target=%s\\n" "$status"',
+        'local_status=0; /bin/sh "$1" --local -- "$2" --test "$3" || local_status=$?',
+        'public_status=0; pnpm --dir "$4" run --silent test:db-contract public-operand || public_status=$?',
+        'printf "local=%s public=%s\\n" "$local_status" "$public_status"',
+      ].join('\n'), 'nested-admission', fixture.native.launcher, process.execPath, smoke, component],
+    { env: { ...env, PATH: `${bin}:${process.env.PATH}`, npm_config_manage_package_manager_versions: 'false',
+      TEST_NODE: process.execPath, TEST_DB_LEAF: smoke,
       NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${pathToFileURL(preload).href}`,
       HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_DEV_TARGET_EXECUTION: '1' }, stdio: ['ignore', 'pipe', 'pipe'] }));
     let stdout = '', stderr = '';
@@ -615,9 +632,10 @@ Socket.prototype.write = function (chunk, ...args) {
     parent.child.stderr.on('data', value => { stderr += value; });
     assert.deepEqual(await parent.closed, [0, null], stderr);
     assert.match(stdout, /inherited/);
-    assert.match(stdout, /--local=64 --target=worker=64 auto=64/u);
+    assert.match(stdout, /target=64[\s\S]*local=0 public=0/u, `${stdout}\n${stderr}`);
     assert.doesNotMatch(stdout, /bad-dispatch/u);
-    assert.equal((stderr.match(/HSTACK_NESTED_WORKER_DISPATCH/g) ?? []).length, 3, stderr);
+    assert.equal((stderr.match(/HSTACK_NESTED_WORKER_DISPATCH/g) ?? []).length, 1, stderr);
+    assert.match(stdout, /public-script/u);
     assert.match(stdout, /nested/, stderr);
     assert.equal((await readFile(trace, 'utf8')).trim().split('\n').length, 1,
       'one outer acquisition and zero nested acquisitions');
