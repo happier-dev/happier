@@ -12,6 +12,7 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { createDeferred, createMachineFixture, flushHookEffects, PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, standardCleanup } from '@/dev/testkit';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -225,6 +226,12 @@ describe('Usage shared outside-session candidates', () => {
     });
     it('keeps every discovered Work source metadata-only until one explicit browse for the whole page, within the pinned Machine scope', async () => {
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
+        const kv = createAccountKvHttpFixture();
+        homes.answer(serverId, 'POST /v1/kv/bulk', { select: async (_input, request) => {
+            const response = await kv.handleFetch(request.url, request.init);
+            if (!response) throw new Error('Expected Account KV route');
+            return { status: response.status, body: await response.json() };
+        } });
         const source = { serverId, machineId: 'machine-1', agent: { pluginId: 'acme.review', localId: 'archive' },
             accountingSources: ['codex-native-accounting'], captureKind: 'from_logs',
             externalSessionSource: { kind: 'archive' }, root: { kind: 'default' as const, path: '/root' },
