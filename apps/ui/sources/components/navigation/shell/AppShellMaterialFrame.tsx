@@ -163,6 +163,9 @@ const stylesheet = StyleSheet.create((theme) => ({
 }));
 
 
+/** A retained column that is not presented takes no layout and leaves the accessibility tree. */
+const HIDDEN_COLUMN = { display: 'none' } as const;
+
 /** The page sheet stands above the bottom inset strip in its column. */
 const SHEET_CORNER_INSET = { bottom: CONTENT_SHEET_WINDOW_INSET_PX } as const;
 
@@ -209,12 +212,18 @@ export function AppShellMaterialFrame(props: Readonly<{
     titleStrip: React.ReactNode;
     rail: React.ReactNode;
     column: React.ReactNode;
+    /**
+     * Whether the column is presented. Defaults to having a column; a navigator that retains its column across
+     * destinations without one passes false, and the plane stays mounted at its place in the tree, hidden.
+     */
+    columnShown?: boolean;
     peek: React.ReactNode;
     /** The person's right panel separation; the frame resolves it for this window (joined by a line without chrome or off the web). */
     rightPanelPlacement?: RightPanelPlacement;
     children: React.ReactNode;
 }>) {
     const styles = stylesheet;
+    const columnShown = props.column ? props.columnShown ?? true : false;
     const horizontalArea = useHorizontalSafeArea();
     const titlePadding = useHorizontalSafeAreaContentPadding();
     // The rail owns the leading window edge even while its neighbouring column is collapsed.
@@ -291,13 +300,13 @@ export function AppShellMaterialFrame(props: Readonly<{
                     // Past either bound the edge gives a little (rubber band), a pure function of the drag.
                     width: resolveColumnDrawnWidthPx(props.sidebarWidth, props.columnResizeState?.overshootPx ?? 0),
                     ...(Platform.OS === 'web' ? { zIndex: 1 } : null),
-                }, columnSpringBack]}>
+                }, columnShown ? columnSpringBack : HIDDEN_COLUMN]}>
                 <View style={[styles.columnContent, props.columnResizeState?.collapseArmed ? styles.columnArmed : null]}>
                     {props.column}
                 </View>
                 {props.columnResizeState?.collapseArmed ? <ColumnReleaseToHide /> : null}
                 {/* A peek over the open column stands in its place, on its plane (`AppShellPeekLayer`). */}
-                {props.peek}
+                {columnShown ? props.peek : null}
             </AppShellMaterialPlane> : null}
             <View key="page-slot" style={styles.pageSlot} onLayout={(event) => {
                 const next = Math.round(event.nativeEvent.layout.width);
@@ -319,7 +328,7 @@ export function AppShellMaterialFrame(props: Readonly<{
                         </AppShellMaterialPlane>
                     </View>
                     {props.showChrome ? <AppShellSheetCorners testIDPrefix="app-shell-sheet-corner" inset={SHEET_CORNER_INSET}
-                        leading={props.column ? columnCoat : chromeCoat} trailing={chromeCoat} /> : null}
+                        leading={columnShown ? columnCoat : chromeCoat} trailing={chromeCoat} /> : null}
                     {Platform.OS === 'web' && props.showChrome ? <View pointerEvents="none"
                         style={[styles.contentSheetSeamShadow, styles.contentSheetSeamShadowBoth]} /> : null}
                 </View>
@@ -332,7 +341,7 @@ export function AppShellMaterialFrame(props: Readonly<{
                         translucentColor={chromeCoat.translucentColor} style={styles.tailInset} />
                 </View> : null}
             </View>
-            {props.peek && !props.column ? <View pointerEvents="box-none" style={[styles.peekLayer, { left: props.rail ? APP_RAIL_WIDTH_PX + insetSplit.sidebar.padding : 0 }]}>
+            {props.peek && !columnShown ? <View pointerEvents="box-none" style={[styles.peekLayer, { left: props.rail ? APP_RAIL_WIDTH_PX + insetSplit.sidebar.padding : 0 }]}>
                 {props.peek}
             </View> : null}
         </View>

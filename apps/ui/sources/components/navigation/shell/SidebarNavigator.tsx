@@ -84,6 +84,9 @@ function ShellTitleStrip(props: Readonly<{
 const TITLE_STRIP_TRAILING_ROW = { flexDirection: 'row', alignItems: 'center' } as const;
 const TITLE_STRIP_TRAILING = <View style={TITLE_STRIP_TRAILING_ROW}><AppShellTitleMoreSlot />{VOICE_TOP_BAR_TRAILING}</View>;
 
+/** Sessions is the column people return to most: once shown it stays mounted, hidden while another destination is open. */
+const SESSIONS_COLUMN: AppShellColumnModel = { kind: 'builtin', id: 'sessions' };
+
 const ROUTE_STACK_OPTIONS = { lazy: false, headerShown: false } as const;
 const DESTINATION_STACK_OPTIONS = { ...ROUTE_STACK_OPTIONS, contentStyle: { backgroundColor: 'transparent' } } as const;
 
@@ -146,6 +149,12 @@ const FullSidebarNavigator = React.memo(() => {
     // The column shows when the open destination has one and the person has not hidden it; the rail
     // stays either way. Hidden chrome reserves no horizontal space.
     const columnShown = showSidebar && !sidebarCollapsed && column.kind !== 'none';
+    const sessionsShown = columnShown && column.kind === 'builtin' && column.id === 'sessions';
+    // Retained from its first presentation until the shell itself goes (a phone layout has no column).
+    const [sessionsRetained, setSessionsRetained] = React.useState(sessionsShown);
+    if (sessionsShown && !sessionsRetained) setSessionsRetained(true);
+    if (!showSidebar && sessionsRetained) setSessionsRetained(false);
+    const sessionsMounted = sessionsShown || (sessionsRetained && showSidebar);
     const foldAlignedSidebarWidthPx = columnShown ? resolveFoldAlignedSidebarWidthPx({
         foldMetrics,
         sidebarStartPx: horizontalSafeArea.left + APP_RAIL_WIDTH_PX,
@@ -237,7 +246,13 @@ const FullSidebarNavigator = React.memo(() => {
                     ? { tabIndex: -1, onFocusCapture: columnFocus.onFocusCapture, onWheel: stopScrollEventPropagationOnWeb, onTouchMove: stopScrollEventPropagationOnWeb }
                     : {})}
             >
-                <AppShellPeekCovered><AppShellColumn column={column} /></AppShellPeekCovered>
+                <AppShellPeekCovered>
+                    {/* Fixed slots: the retained Sessions column keeps its place while the other column comes and goes. */}
+                    {sessionsMounted ? <React.Activity mode={sessionsShown ? 'visible' : 'hidden'}>
+                        <AppShellColumn column={SESSIONS_COLUMN} />
+                    </React.Activity> : null}
+                    {sessionsShown ? null : <AppShellColumn column={column} />}
+                </AppShellPeekCovered>
             </View>
         </ResizableDockedPane>
     );
@@ -283,7 +298,8 @@ const FullSidebarNavigator = React.memo(() => {
             rightPanelPlacement={rightPanelPlacement}
             titleStrip={titleStrip}
             rail={showSidebar ? <AppRail key="rail" /> : null}
-            column={columnShown ? columnContent : null}
+            column={columnShown || sessionsMounted ? columnContent : null}
+            columnShown={columnShown}
             peek={showSidebar ? <AppShellPeekLayer key="column-peek"
                 widthPx={columnShown ? sidebarWidth : effectiveSidebarWidthPx}
                 resolveColumn={resolvePeekColumn} renderColumn={renderPeekColumn} /> : null}

@@ -135,6 +135,12 @@ function getSidebar(tree: renderer.ReactTestRenderer) {
   return tree.root.findByProps({ testID: 'navigation-sidebar' });
 }
 
+/** A column the shell retains (Sessions) stays mounted while hidden; presented means laid out and visible. */
+function columnPresented(tree: renderer.ReactTestRenderer): boolean {
+  return tree.root.findAllByProps({ testID: 'navigation-sidebar' }).some((node) => ![node.props.style].flat(Infinity as 1)
+    .some((style: { display?: string } | null | undefined) => style?.display === 'none'));
+}
+
 /** The column's laid-out width (its style is the column's own style plus the measured width). */
 function widthOf(node: { props: { style?: unknown } }): number | undefined {
   const styles = [node.props.style].flat(Infinity as 1) as Array<{ width?: number } | null | undefined>;
@@ -493,7 +499,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     await act(async () => { pointer('pointerup', 0); });
 
     expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true);
-    expect(tree.root.findAllByProps({ testID: 'navigation-sidebar' })).toHaveLength(0);
+    expect(columnPresented(tree)).toBe(false);
     expect(tree.root.findAllByType('AppRail' as any)).toHaveLength(1);
     expect(mockLocalSettingsStore.sidebarWidthPx).toBe(320);
     await tree.pressByTestIdAsync('app-shell-column-toggle');
@@ -526,7 +532,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
       await tree.pressByTestIdAsync('app-shell-column-toggle');
     });
     expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true);
-    expect(tree.root.findAllByProps({ testID: 'navigation-sidebar' })).toHaveLength(0);
+    expect(columnPresented(tree)).toBe(false);
     expect(tree.root.findAllByType('AppRail' as any)).toHaveLength(1);
 
     await act(async () => {

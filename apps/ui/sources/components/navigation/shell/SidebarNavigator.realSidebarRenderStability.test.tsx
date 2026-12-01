@@ -17,6 +17,7 @@ const hoistedState = vi.hoisted(() => ({
     mockSegments: ['(app)'] as string[],
     mockWindowDimensions: { width: 1200, height: 900 },
     routeStackRenders: 0,
+    mainViewMounts: 0,
     isDesktopHost: false,
     startDesktopWindowDragging: vi.fn(),
     getDesktopWindowChromePolicy: vi.fn(async () => ({ strategy: 'none' })),
@@ -178,7 +179,11 @@ vi.mock('expo-image', () => ({
 }));
 
 vi.mock('./MainView', () => ({
-    MainView: () => React.createElement('MainView', { testID: 'main-view' }),
+    MainView: () => {
+        // Its state survives a hidden Activity, so the id names one mount of the Sessions list.
+        const [mount] = React.useState(() => ++hoistedState.mainViewMounts);
+        return React.createElement('MainView', { testID: 'main-view', mount });
+    },
 }));
 
 vi.mock('@/components/navigation/ConnectionStatusControl', () => ({
@@ -229,6 +234,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { SidebarNavigator } = await import('./SidebarNavigator');
 const { AppShellMaterialFrame } = await import('./AppShellMaterialFrame');
+const { APP_RAIL_WIDTH_PX } = await import('./appRail/appRailMetrics');
 const { ResizableDockedPane } = await import('@/components/ui/panels/ResizableDockedPane');
 const { act } = await import('react-test-renderer');
 const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
@@ -319,6 +325,41 @@ describe('SidebarNavigator real sidebar render stability', () => {
         // The column follows the pointer; the pages beside it only reflow, React does not re-render them.
         expect(screen.findByType(AppShellMaterialFrame)?.props.sidebarWidth).toBe(370);
         expect(hoistedState.routeStackRenders - rendersBeforeDrag).toBe(0);
+    });
+
+    it('keeps the Sessions column mounted, hidden, across rail switches and returns to the same instance', async () => {
+        const noop = () => {};
+        const inactive: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue = {
+            active: false, state: createWorkspaceState({ id: 'tab', target: { kind: 'newTab', params: {} }, pinned: false, preview: true }),
+            canGoBack: false, canGoForward: false, openHref: () => false, activateTab: noop, closeTab: noop, closeTabs: noop,
+            dispatch: noop, navigationForTab: () => ({ push: noop, replace: noop, back: noop }), registerBackStep: () => noop,
+            back: noop, forward: noop,
+        };
+        const render = (pathname: string) => <AppPaneProvider><MainAppTabStateProvider>
+            <WorkspaceNavigationProvider value={inactive} routePathname={pathname}><SidebarNavigator /></WorkspaceNavigationProvider>
+        </MainAppTabStateProvider></AppPaneProvider>;
+        const screen = await renderScreen(render('/'));
+        const sessions = () => screen.tree.root.findAll(node => node.type === 'MainView').map(node => node.props.mount);
+        const columnHidden = () => [screen.findHostByTestId('navigation-sidebar')?.props.style].flat(Infinity as 1)
+            .some((style: { display?: string } | null | undefined) => style?.display === 'none');
+        const mounted = sessions();
+        expect(mounted).toHaveLength(1);
+        expect(columnHidden()).toBe(false);
+
+        // A destination without a column (Inbox, Search) hides the column plane and keeps Sessions inside it.
+        await screen.update(render('/search'));
+        expect(sessions()).toEqual(mounted);
+        expect(columnHidden()).toBe(true);
+        expect(screen.findByType(AppShellMaterialFrame)?.props.leftOffsetPx).toBe(APP_RAIL_WIDTH_PX);
+
+        // Another destination's column stands beside the retained Sessions column.
+        await screen.update(render('/settings/appearance'));
+        expect(screen.findHostByTestId('app-shell-column:settings')).toBeTruthy();
+        expect(columnHidden()).toBe(false);
+
+        await screen.update(render('/'));
+        expect(sessions()).toEqual(mounted);
+        expect(screen.findHostByTestId('app-shell-column:settings')).toBeNull();
     });
 
     it('starts Tauri dragging from the main content titlebar strip without blocking interactive targets', async () => {
