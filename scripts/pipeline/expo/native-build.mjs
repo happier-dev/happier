@@ -852,28 +852,7 @@ async function main() {
     const baseEnv = applyExpoWebModalEnv(/** @type {Record<string, string>} */ ({ ...process.env, ...easProfileEnv }));
     const buildEnvBase = withUtf8LocaleDefaults(baseEnv);
     const buildEnv = createEasLocalBuildEnv({ baseEnv: buildEnvBase, platform });
-    const canonicalFingerprintHash = await generateCurrentProjectFingerprintHash({
-      opts,
-      uiDir,
-      easCliVersion,
-      platform,
-      profile,
-      env: easCommandEnv,
-    });
-    buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, canonicalFingerprintHash);
-    if (usesMobileFingerprintRuntime(profileAppEnv)) {
-      buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = canonicalFingerprintHash;
-    } else {
-      // Command runners merge process.env again, so explicitly clear inherited overrides.
-      buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = '';
-    }
-    if (platform === 'ios') {
-      // CocoaPods on macOS can crash when locale is `C`/`C.UTF-8` even if the terminal locale is set.
-      // Force a known UTF-8 locale for the local build subprocess tree.
-      buildEnv.LANG = 'en_US.UTF-8';
-      buildEnv.LC_ALL = 'en_US.UTF-8';
-    }
-
+    // Fail fast on a missing local iOS toolchain before any slower project inspection.
     if (platform === 'ios' && !dryRun) {
       if (!commandExists('fastlane', buildEnv)) {
         fail(
@@ -896,6 +875,28 @@ async function main() {
         );
       }
     }
+    const canonicalFingerprintHash = await generateCurrentProjectFingerprintHash({
+      opts,
+      uiDir,
+      easCliVersion,
+      platform,
+      profile,
+      env: easCommandEnv,
+    });
+    buildEnv.HAPPIER_EXPO_RUNTIME_VERSION = resolveMobileRuntimeVersion(profileAppEnv, canonicalFingerprintHash);
+    if (usesMobileFingerprintRuntime(profileAppEnv)) {
+      buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = canonicalFingerprintHash;
+    } else {
+      // Command runners merge process.env again, so explicitly clear inherited overrides.
+      buildEnv.EXPO_UPDATES_FINGERPRINT_OVERRIDE = '';
+    }
+    if (platform === 'ios') {
+      // CocoaPods on macOS can crash when locale is `C`/`C.UTF-8` even if the terminal locale is set.
+      // Force a known UTF-8 locale for the local build subprocess tree.
+      buildEnv.LANG = 'en_US.UTF-8';
+      buildEnv.LC_ALL = 'en_US.UTF-8';
+    }
+
 
     const stageForEas = shouldStageRepoForEasLocalBuild({ env: baseEnv, dryRun });
     // Stage the repo for EAS local builds so:
