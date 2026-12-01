@@ -30,6 +30,7 @@ import { MachineAdministrationTargetSelector } from '@/components/settings/machi
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { openPluginAddModal } from './add/openPluginAddModal';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -121,11 +122,15 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const requestedView = routeParams.view === 'kind' && routeParams.kind === 'plugin' ? 'browse' : routeParams.view;
     const settingsHost = host === 'settings';
     const legacyDiscoveryHandoff = settingsHost && requestedView === 'browse';
+    const { openItem, open: setOpenItem, close: closePane } = usePluginsOpenItem();
     const addressedItem = readPluginsOpenItem(routeParams);
     const state = usePluginSettingsScreenState({ focused: isFocused && !legacyDiscoveryHandoff,
-        ...(legacyDiscoveryHandoff ? { management: false } : addressedItem ? { management: true }
+        ...(legacyDiscoveryHandoff ? { management: false } : (openItem ?? addressedItem) ? { management: true }
             : requestedView === 'browse' ? { management: false } : {}),
         ...(requestedView === 'browse' ? { initialView: 'discover' } : {}),
+        // The collection uses only installed-package and Agent mark facts.
+        projectionSections: openItem || addressedItem ? 'complete' : DAEMON_AGENT_CATALOG_SECTIONS,
+        paneListing: openItem?.kind === 'listing' ? openItem : undefined,
         initialCatalogSourceId: requestedView === 'browse' && !requestedPlugin && typeof requestedSource === 'string' ? requestedSource : undefined });
     const activeView = settingsHost ? 'installed' : state.activeView;
     // A card's Install or a plugin's Update opens its evaluated review here, where it was pressed.
@@ -231,7 +236,6 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
 
     // The detail beside the collection, in the app's details pane; without one, its own page.
     const besidePage = useDetailsPaneAvailable();
-    const { openItem, open: setOpenItem, close: closePane } = usePluginsOpenItem();
     // A selected detail stays in the existing pane instance while the layout owner recomposes
     // it into a full-width overlay. Availability chooses where a NEW open goes, not what to retain.
     const paneOpen = openItem !== null;
@@ -422,6 +426,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                         pluginId={openItem.pluginId}
                         itemId={openItem.itemId}
                         version={openItem.version}
+                        state={state}
                     />
                 ),
             } : null}

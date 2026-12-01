@@ -8,6 +8,7 @@ import { preparePluginWorkflowTemplateDraft } from '@/sync/domains/workflows/wor
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -27,7 +28,7 @@ import { t } from '@/text';
 import { useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 
 import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPluginIdsByCatalogEntry } from '../model/pluginMarketplaceModel';
-import { usePluginSettingsScreenState, type PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
+import { usePluginSettingsScreenState, type PluginListingPaneState, type PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
 import { buildPluginDetailRoute, buildPluginsHomeRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
 import type { PluginListingRouteParams, PluginsSurfaceHost } from '../model/pluginsSurfaceRoutes';
@@ -58,11 +59,24 @@ export const PluginListingScreen = React.memo(function PluginListingScreen(props
     return <PluginListingView {...props} state={state} presentation="page" listingRequested />;
 });
 
-/** The visible pane uses the same exact-listing operation owner as the page. */
-export const PluginListingPane = React.memo(function PluginListingPane(props: PluginListingRouteParams) {
-    const isFocused = useIsFocused();
-    const state = usePluginSettingsScreenState({ focused: isFocused, listing: props });
-    return <PluginListingView {...props} presentation="pane" state={state} listingRequested />;
+/** The visible pane shares its Home's administration state and exact listing read. */
+export const PluginListingPane = React.memo(function PluginListingPane({ state, ...selection }: PluginListingRouteParams & {
+    state: PluginSettingsScreenState & { listingPane: PluginListingPaneState | null };
+}) {
+    // The pane shares acquisition and mutation admission with Home. An approval
+    // still belongs to the mounted surface that asked for it.
+    const { approval, execute, isCurrent, getSignal } = useMountedActionExecution(state.selectedServerIdentityId);
+    const pane = state.listingPane;
+    const runPaneAction = pane?.runCatalogAction;
+    const runPaneInstall = pane?.runCatalogInstallOnMachines;
+    const runCatalogAction = React.useCallback<PluginSettingsScreenState['runCatalogAction']>(
+        async request => runPaneAction?.(request, { execute, isCurrent }) ?? null, [runPaneAction, execute, isCurrent]);
+    const runCatalogInstallOnMachines = React.useCallback<PluginSettingsScreenState['runCatalogInstallOnMachines']>(
+        async (listing, targets) => runPaneInstall?.(listing, targets, getSignal), [runPaneInstall, getSignal]);
+    if (!pane) return null;
+    return <PluginListingView {...selection} presentation="pane" state={{ ...state, ...pane,
+        pluginActionApproval: approval, runCatalogAction, runCatalogInstallOnMachines,
+    }} listingRequested />;
 });
 
 /**

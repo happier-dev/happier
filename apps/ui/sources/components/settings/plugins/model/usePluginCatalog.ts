@@ -15,6 +15,7 @@ import type { RegistryFailureStatus } from '@/registries/describeRegistrySourceS
 
 export type PluginCatalogSelection = PluginListingRouteParams | Readonly<Omit<RegistryItemPointerV1, 'version'> & { version?: string }>;
 type CatalogQuery = Readonly<{ text: string; sourceId: string | null; sourceIds?: readonly string[]; listing?: PluginCatalogSelection }>;
+type InstallListing = Readonly<{ pluginId: string; sourceId?: string }>;
 
 export type PluginCatalogState = Readonly<{
     execution: ReturnType<typeof useMountedActionExecution>;
@@ -22,7 +23,14 @@ export type PluginCatalogState = Readonly<{
     current: boolean;
     selectedItem: RegistryItemV1 | null;
     unresolvedListing: boolean;
-    resolveInstallEntry: (listing: Readonly<{ pluginId: string; sourceId?: string }>) => PluginMarketplaceDiscoverPage['entries'][number] | null;
+    resolveInstallEntry: (listing: InstallListing, pane?: true) => PluginMarketplaceDiscoverPage['entries'][number] | null;
+    paneListing: Readonly<{
+        discoverEntries: PluginMarketplaceDiscoverPage['entries'];
+        loadingDiscover: boolean;
+        unresolvedListing: boolean;
+        current: boolean;
+        refreshDiscover: () => void;
+    }> | null;
     discoverEntries: PluginMarketplaceDiscoverPage['entries'];
     discoverNextCursor: string | null;
     discoverSources: readonly Readonly<{ id: string; title: string; kind: PluginMarketplaceCatalogSourceKind }>[];
@@ -51,6 +59,7 @@ type PluginCatalogParams = Readonly<{
     enabled?: boolean;
     browse?: boolean;
     selection?: PluginCatalogSelection;
+    paneSelection?: PluginListingRouteParams;
     /** Shared Add uses the same producer with its mounted search/source draft. */
     query?: Readonly<{ text: string; sourceId: string | null; sourceIds?: readonly string[] }>;
     initialSourceId?: string;
@@ -75,11 +84,12 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
         ? { text: '', sourceId: params.selection.sourceId, listing: params.selection }
         : params.query ?? (requested?.accountKey === accountKey ? requested.query : null),
     [params.selection, params.query?.text, params.query?.sourceId, params.query?.sourceIds, requested, accountKey]);
-    const listing = desired?.listing;
+    const primaryListing = desired?.listing;
+    const listing = params.paneSelection ?? primaryListing;
     const pluginId = listing && 'pluginId' in listing ? listing.pluginId : undefined;
     const browse = useRegistryItems({ kind: 'plugin', ...(desired?.sourceIds ? { sourceIds: desired.sourceIds }
         : desired?.sourceId ? { sourceIds: [desired.sourceId] } : {}),
-        query: desired?.text.trim() ?? '' }, enabled && desired !== null && !listing && execution.ready);
+        query: desired?.text.trim() ?? '' }, enabled && desired !== null && !primaryListing && execution.ready);
     const source = sources.sources.find(source => source.enabled && source.id === listing?.sourceId);
     const admitted = listing && (!listing.itemId || !listing.version) && browse.items.find(item => item.sourceId === listing.sourceId
         && item.pluginListing?.pluginId === pluginId && (!listing.version || item.version === listing.version));
@@ -99,17 +109,19 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
     const projection = React.useRef<Parameters<typeof projectRegistryMarketplacePage>[1]>(undefined);
     const page = React.useMemo(() => {
         const input = {
-            items: !enabled || !desired ? [] : listing ? selectedSummary ? [selectedSummary] : [] : browse.items,
-            pages: !enabled || !desired || listing ? [] : browse.pages, sources: sources.sources,
+            items: !enabled || !desired ? [] : primaryListing ? selectedSummary ? [selectedSummary] : [] : browse.items,
+            pages: !enabled || !desired || primaryListing ? [] : browse.pages, sources: sources.sources,
         };
         const page = projectRegistryMarketplacePage(input, projection.current);
         projection.current = { input, page };
         return page;
-    }, [enabled, desired?.text, desired?.sourceId, desired?.sourceIds, listing?.sourceId, pluginId, listing?.itemId, listing?.version,
-        selectedSummary, browse.items, browse.pages, sources.sources]);
+    }, [enabled, desired, primaryListing, primaryListing ? selectedSummary : null, browse.items, browse.pages, sources.sources]);
+    const paneEntries = React.useMemo(() => params.paneSelection && selectedSummary
+        ? projectRegistryMarketplacePage({ items: [selectedSummary], pages: [], sources: sources.sources }).entries
+        : [], [params.paneSelection, selectedSummary, sources.sources]);
     const [loadingMore, setLoadingMore] = React.useState(false);
     const [pagingError, setPagingError] = React.useState<string | null>(null);
-    const refresh = listing ? selected.refresh : browse.refresh;
+    const refresh = primaryListing ? selected.refresh : browse.refresh;
     const request = React.useCallback((query: CatalogQuery) => {
         setPagingError(null);
         if (requested?.accountKey === accountKey && JSON.stringify(requested.query) === JSON.stringify(query)) void refresh();
@@ -131,7 +143,7 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
         setSourceId(selection.sourceId); request({ text: '', sourceId: selection.sourceId, listing: selection });
     }, [request]);
     const loadMoreDiscover = React.useCallback(() => {
-        if (listing || !browse.hasNextPage || browse.loading || loadingMore) return;
+        if (primaryListing || !browse.hasNextPage || browse.loading || loadingMore) return;
         setLoadingMore(true);
         void browse.nextPage().catch((error: unknown) => {
             if (!execution.isCurrent()) return;
@@ -142,35 +154,39 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
                     .map(line => [line.key, line.value])),
             });
         }).finally(() => { if (execution.isCurrent()) setLoadingMore(false); });
-    }, [listing, browse.hasNextPage, browse.loading, browse.nextPage, loadingMore, execution.isCurrent]);
+    }, [primaryListing, browse.hasNextPage, browse.loading, browse.nextPage, loadingMore, execution.isCurrent]);
     React.useEffect(() => {
         setSearchText(''); setSourceId(params.initialSourceId ?? null); setRequested(null); setPagingError(null); setLoadingMore(false);
     }, [accountKey, params.initialSourceId]);
     React.useEffect(() => {
         if (enabled && params.browse && execution.ready && accountKey && desired === null) refreshDiscover();
     }, [enabled, params.browse, execution.ready, accountKey, desired, refreshDiscover]);
-    const loading = enabled && desired !== null && (!execution.ready || (listing
-        ? sources.loading || itemId !== undefined && selected.loading : browse.loading));
-    const current = enabled && execution.ready && desired !== null && (listing ? selectedItem !== null : !browse.stale);
-    const resolveInstallEntry = React.useCallback((listing: Readonly<{ pluginId: string; sourceId?: string }>) => {
-        const entry = page.entries.find(entry => entry.id === listing.pluginId && entry.sourceId === listing.sourceId);
-        return current && entry?.installable && (entry.version || entry.gitCatalogItemId) ? entry : null;
-    }, [current, page.entries]);
+    const listingLoading = !execution.ready || sources.loading || itemId !== undefined && selected.loading;
+    const listingCurrent = enabled && execution.ready && selectedItem !== null;
+    const loading = enabled && desired !== null && (!execution.ready || (primaryListing ? listingLoading : browse.loading));
+    const current = enabled && execution.ready && desired !== null && (primaryListing ? listingCurrent : !browse.stale);
+    const resolveInstallEntry = React.useCallback((listing: InstallListing, pane?: true) => {
+        const entries = pane ? paneEntries : page.entries;
+        const entry = entries.find(entry => entry.id === listing.pluginId && entry.sourceId === listing.sourceId);
+        return (pane ? listingCurrent : current) && entry?.installable && (entry.version || entry.gitCatalogItemId) ? entry : null;
+    }, [current, listingCurrent, page.entries, paneEntries]);
     const discoverSources = React.useMemo(() => sources.sources.flatMap(source => {
         if ('packageContent' in source || !source.enabled) return [];
         return [{ id: source.id, title: source.title, kind: registryMarketplaceSourceV1(source).kind }];
     }), [sources.sources]);
-    return { execution, accountKey, current, selectedItem, unresolvedListing, resolveInstallEntry,
+    return { execution, accountKey, current, selectedItem, unresolvedListing: !!primaryListing && unresolvedListing, resolveInstallEntry,
+        paneListing: params.paneSelection ? { current: listingCurrent, discoverEntries: paneEntries,
+            loadingDiscover: enabled && listingLoading, unresolvedListing, refreshDiscover: selected.refresh } : null,
         discoverEntries: page.entries, discoverNextCursor: page.nextCursor, discoverSources,
         discoverSourceStatuses: page.sources, discoverDiagnostics: page.diagnostics, discoverNonInstallable: page.nonInstallable,
         discoverSourceFailures: browse.sourceFailures,
         discoverSearchText: searchText, setDiscoverSearchText: setSearchText, selectedDiscoverSourceId: sourceId,
         discoverResultsSearchText: desired && !browse.stale ? desired.text.trim() : null,
-        discoverStale: !listing && (browse.stale || !params.query && desired !== null
+        discoverStale: !primaryListing && (browse.stale || !params.query && desired !== null
             && (desired.text.trim() !== searchText.trim() || desired.sourceId !== sourceId)),
         loadingDiscover: loading, loadingMoreDiscover: loadingMore,
-        discoverError: pagingError ?? (listing ? selected.error : browse.error),
-        discoverFailureStatus: listing ? selected.status : browse.status,
+        discoverError: pagingError ?? (primaryListing ? selected.error : browse.error),
+        discoverFailureStatus: primaryListing ? selected.status : browse.status,
         canRefreshDiscover: execution.ready && !loading && !loadingMore,
         refreshDiscover, clearDiscoverSearch, setSelectedDiscoverSourceId, openDiscoverListing, loadMoreDiscover,
     };

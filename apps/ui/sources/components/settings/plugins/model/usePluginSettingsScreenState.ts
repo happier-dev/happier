@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { useActivePluginAccountAvailabilityReader, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import type { DaemonProjectionSectionDemand } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { usePluginSettingsAvailability } from '@/sync/domains/plugins/availability/projection';
 
 import {
     getMachineCapabilitiesCacheState,
@@ -282,20 +283,34 @@ export type PluginGitSourcePreviewResult =
     | Readonly<{ kind: 'preview'; preview: z.infer<typeof PluginGitPreviewActionOutputSchema> }>
     | Readonly<{ kind: 'failed'; message: string }>;
 
-export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolean; management?: boolean; initialView?: PluginSettingsViewId; listing?: PluginCatalogSelection; initialCatalogSourceId?: string }> = {}): PluginSettingsScreenState & Pick<PluginCatalogState, 'selectedItem'> {
+type PluginListingActionExecution = Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
+export type PluginListingPaneState = Pick<PluginSettingsScreenState, 'discoverEntries' | 'loadingDiscover' | 'unresolvedListing'
+    | 'refreshDiscover' | 'canRunDiscoverActions'> & Readonly<{
+    runCatalogAction: (request: PluginMarketplaceActionRequest, execution: PluginListingActionExecution) => Promise<PluginRoutineOperationSettlement | null>;
+    runCatalogInstallOnMachines: (listing: Parameters<PluginSettingsScreenState['runCatalogInstallOnMachines']>[0],
+        targets: Parameters<PluginSettingsScreenState['runCatalogInstallOnMachines']>[1], getSignal: () => AbortSignal) => Promise<void>;
+}>;
+
+export function usePluginSettingsScreenState(params: Readonly<{
+    focused?: boolean;
+    management?: boolean;
+    initialView?: PluginSettingsViewId;
+    listing?: PluginCatalogSelection;
+    paneListing?: PluginListingRouteParams;
+    initialCatalogSourceId?: string;
+    projectionSections?: DaemonProjectionSectionDemand;
+}> = {}): PluginSettingsScreenState & Pick<PluginCatalogState, 'selectedItem'> & { listingPane: PluginListingPaneState | null } {
     const layoutPresented = useLayoutPresentationActive();
     const presented = params.focused !== false && layoutPresented;
     const [activeView, setActiveView] = React.useState<PluginSettingsViewId>(params.initialView ?? 'installed');
-    const catalog = usePluginCatalog({ enabled: presented && (activeView === 'discover' || params.listing !== undefined), browse: activeView === 'discover',
-        selection: params.listing, initialSourceId: params.initialCatalogSourceId });
+    const catalog = usePluginCatalog({ enabled: presented && (activeView === 'discover' || params.listing !== undefined || params.paneListing !== undefined),
+        browse: activeView === 'discover', selection: params.listing, paneSelection: params.paneListing, initialSourceId: params.initialCatalogSourceId });
     // Store's native reference acquires listing operations once its exact item resolves.
     const defaultManagement = params.listing
         ? 'pluginId' in params.listing || catalog.selectedItem !== null
         : activeView === 'installed';
     const managementDemanded = presented && (params.management ?? defaultManagement);
     const activeServer = useActiveServerSnapshot();
-    const availabilityReader = useActivePluginAccountAvailabilityReader();
-    const accountInstalledAdmission = React.useMemo(() => availabilityReader?.readInstalledPlugins() ?? null, [availabilityReader]);
     const [projectionRefreshKey, setProjectionRefreshKey] = React.useState(0);
     // The one administration-target owner. It supplies the selection, the exact
     // Settings/Secrets record target, and the single currentness fence every
@@ -313,7 +328,8 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         developmentPlugins,
         daemonMergedProjection,
         projectionInputs,
-    } = usePluginsAdministrationTarget({ enabled: managementDemanded, projectionRefreshKey });
+    } = usePluginsAdministrationTarget({ enabled: managementDemanded, projectionRefreshKey, projectionSections: params.projectionSections,
+        listingChoices: presented && Boolean(params.listing || params.paneListing) });
     const administrationTargetSelection = administration.selection;
     const accountServerIdentityId = React.useMemo(
         () => resolveScopedPluginSettingsServerIdentity(activeServer.serverId),
@@ -324,7 +340,10 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
     // differ from the Account currently supplying Discover's registry reads.
     const installedExecution = useMountedActionExecution(administration.selectedServerIdentityId);
     const selectedServerIdentityId = administration.selectedServerIdentityId;
-    const installedAvailabilityReader = usePluginAccountAvailabilityReader(installedExecution.binding?.scope ?? null);
+    const machinePluginIds = React.useMemo(() => administeredInstalledPlugins.filter(entry => entry.machineEnabled !== undefined)
+        .map(entry => entry.pluginId), [administeredInstalledPlugins]);
+    const availability = usePluginSettingsAvailability(installedExecution.binding?.scope ?? null, machinePluginIds, presented);
+    const accountInstalledPlugins = availability[0];
     const executionMachineId = executionTarget?.machine.id ?? null;
     const executionMachineHomeDir = executionTarget?.machine.metadata?.homeDir ?? null;
     const executionServerId = executionTarget?.serverId ?? null;
@@ -352,12 +371,16 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         setRoutineOperationSettlement(null);
     }, [selectedMachineScopeKey]);
 
-    const scopedInstalledPlugins = React.useMemo(() => administeredInstalledPlugins.map(entry => {
-        if (entry.machineEnabled === undefined) return entry;
-        const accountEnabled = installedAvailabilityReader?.readCurrentAccountEnablement(entry.pluginId) ?? undefined;
-        return accountEnabled === entry.accountEnabled ? entry : { ...entry, accountEnabled };
-    }), [administeredInstalledPlugins, installedAvailabilityReader]);
-    const installedPlugins = React.useMemo(() => projectAccountInstalledPlugins(scopedInstalledPlugins, accountInstalledAdmission), [accountInstalledAdmission, scopedInstalledPlugins]);
+    const scopedInstalledPlugins = React.useMemo(() => {
+        let enablementIndex = 1;
+        return administeredInstalledPlugins.map(entry => {
+            if (entry.machineEnabled === undefined) return entry;
+            const intent = availability[enablementIndex++];
+            const accountEnabled = typeof intent === 'boolean' ? intent : undefined;
+            return accountEnabled === entry.accountEnabled ? entry : { ...entry, accountEnabled };
+        });
+    }, [administeredInstalledPlugins, availability]);
+    const installedPlugins = React.useMemo(() => projectAccountInstalledPlugins(scopedInstalledPlugins, accountInstalledPlugins), [accountInstalledPlugins, scopedInstalledPlugins]);
     const installedPluginById = React.useMemo(
         () => new Map(scopedInstalledPlugins.map((entry) => [entry.pluginId, entry] as const)),
         [scopedInstalledPlugins],
@@ -425,7 +448,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         daemonAdministrationAvailable,
         projectionPhase: daemonMergedProjection.phase,
     });
-    const installedPluginsRead = accountInstalledAdmission?.kind === 'available'
+    const installedPluginsRead = accountInstalledPlugins !== null
         || (executionTarget !== null && administeredInstalledPluginsRead);
     const registryDiagnostics = projectionInputs?.registryDiagnostics ?? EMPTY_REGISTRY_DIAGNOSTICS;
     const currentDiagnostics = React.useMemo(() => [
@@ -513,9 +536,11 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
     const runCatalogAction = React.useCallback(async (
         params: PluginMarketplaceActionRequest,
         reviewedInstallEntry?: PluginMarketplaceCatalogEntry,
+        paneExecution?: PluginListingActionExecution,
     ): Promise<PluginRoutineOperationSettlement | null> => {
         const initialTarget = resolveCurrentExecutionTarget(executionTarget);
-        const isAuthorityCurrent = captureMutationPublication();
+        const isTargetCurrent = captureMutationPublication();
+        const isAuthorityCurrent = () => isTargetCurrent() && (paneExecution?.isCurrent() ?? true);
         if (
             (params.method !== 'install' && !daemonOperationsAvailableRef.current)
             || !selectedMachineScopeKey
@@ -665,7 +690,8 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                             } };
                             // Listing Install & Trust and Browse's "+" both consent to this exact release and Machine.
                             // Installed updates leave scope review to the receiver.
-                            const execution = await installedExecution.execute('plugins.install', actionInput,
+                            const execute = paneExecution?.execute ?? installedExecution.execute;
+                            const execution = await execute('plugins.install', actionInput,
                                 params.method === 'install' ? { confirmed: true } : undefined);
                             if (!execution.ok) return actionFailure(execution, 'plugins.install');
                             return { supported: true as const, response: { ok: true as const,
@@ -782,6 +808,13 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         const entry = catalog.resolveInstallEntry(listing);
         if (entry) runCatalogAction({ method: 'install', ...listing }, entry);
     }, [canRunDiscoverActions, catalog.resolveInstallEntry, runCatalogAction]);
+
+    const runPaneCatalogAction = React.useCallback<PluginListingPaneState['runCatalogAction']>(async (request, execution) => {
+        const entry = request.method === 'install' ? catalog.resolveInstallEntry(request, true) : null;
+        return entry && execution.isCurrent() ? runCatalogAction(request, entry, execution) : null;
+    }, [catalog.resolveInstallEntry, runCatalogAction]);
+    const runPaneInstallOnMachines = React.useCallback<PluginListingPaneState['runCatalogInstallOnMachines']>(
+        (listing, targets, getSignal) => installReviewSet.run(listing, targets, { pane: true, getSignal }), [installReviewSet.run]);
 
     const runInstalledPluginAction = React.useCallback(async (
         action: InstalledPluginActionId,
@@ -1088,6 +1121,12 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         executionMachineHomeDir,
         isDaemonSettingsTargetCurrent,
         ...catalog,
+        listingPane: catalog.paneListing ? {
+            ...catalog.paneListing,
+            canRunDiscoverActions: daemonTransportOnline && catalog.paneListing.current,
+            runCatalogAction: runPaneCatalogAction,
+            runCatalogInstallOnMachines: runPaneInstallOnMachines,
+        } : null,
         catalogAccountLifetime: catalog.execution.binding,
         catalogAccountLifetime: catalog.execution.binding,
         canRunDiscoverActions,

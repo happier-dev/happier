@@ -2,6 +2,7 @@ import * as React from 'react';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { useScopedPluginSettingsDaemonTargetBinding } from '@/sync/domains/machines/administration/scopedPluginSettingsTarget';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import type { DaemonProjectionSectionDemand } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 
 import { usePluginMachineDetails } from './usePluginMachineDetails';
 import { readDevelopmentPlugins } from './pluginMarketplaceModel';
@@ -12,11 +13,18 @@ export { MARKETPLACE_CAPABILITY_REQUEST } from './usePluginMachineDetails';
  * reader shared with explicit Store Machine detail. Administration supplies its preference-bound
  * target; the extracted reader owns the cache/reconnect lifecycle without selecting a Machine.
  */
-export function usePluginsAdministrationTarget(params: Readonly<{ enabled?: boolean; projectionRefreshKey?: number }> = {}) {
+export function usePluginsAdministrationTarget(params: Readonly<{
+    enabled?: boolean;
+    projectionRefreshKey?: number;
+    projectionSections?: DaemonProjectionSectionDemand;
+    listingChoices?: boolean;
+}> = {}) {
     // The one administration-target owner. It supplies the selection, the exact Settings/Secrets
     // record target, and the single currentness fence every asynchronous write re-checks.
     const administration = useScopedPluginSettingsDaemonTargetBinding(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins,
+        // A visible listing offers Install on Machines and needs its eligible choices.
+        { rows: params.listingChoices ? 'choices' : 'selected' },
     );
     const executionTarget = administration.executionTarget;
     const details = usePluginMachineDetails({ selectedTarget: administration.selection.selectedTarget,
@@ -26,8 +34,7 @@ export function usePluginsAdministrationTarget(params: Readonly<{ enabled?: bool
         serverId: executionTarget?.serverId,
         enabled: params.enabled !== false && params.projectionRefreshKey !== undefined && executionTarget !== null,
         refreshKey: `${params.projectionRefreshKey ?? 0}:${details.daemonCacheFreshnessKey}`,
-        // Plugins administration presents every plugin's Actions, Resources, settings and contribution kinds.
-        sections: 'complete',
+        sections: params.projectionSections ?? 'complete',
     });
     const state = details.machineCapabilities.state;
     const hasCapabilitySnapshot = (state.status === 'loaded' || state.status === 'loading' || state.status === 'error')

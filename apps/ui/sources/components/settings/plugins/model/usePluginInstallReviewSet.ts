@@ -46,10 +46,11 @@ export function usePluginInstallReviewSet(params: Readonly<{
         review: PluginInstallReviewSet;
         isCurrent: () => boolean;
     }> | null>(null);
-    const run = React.useCallback(async (listing: InstallListing, targets: readonly MachineAdministrationTargetV1[]) => {
-        const entry = params.resolveInstallEntry(listing);
+    const run = React.useCallback(async (listing: InstallListing, targets: readonly MachineAdministrationTargetV1[],
+        presentation?: Readonly<{ pane: true; getSignal: () => AbortSignal }>) => {
+        const entry = params.resolveInstallEntry(listing, presentation?.pane);
         if (!account?.isCurrent() || !entry || targets.length === 0) return;
-        const signal = params.getSignal();
+        const signal = (presentation?.getSignal ?? params.getSignal)();
         const isCurrent = () => account.isCurrent() && !signal.aborted;
         // Snapshot every operand before the first suspension. Later picker/listing
         // edits cannot retarget any of the approvals in this operation.

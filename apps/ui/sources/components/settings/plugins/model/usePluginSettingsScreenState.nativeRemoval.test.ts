@@ -8,6 +8,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { PluginDevelopmentStatusV1Schema } from '@happier-dev/protocol/capabilities';
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { CapabilitiesInvokeRequest } from '@/sync/api/capabilities/capabilitiesProtocol';
 import type { IModal } from '@/modal';
 
@@ -280,6 +281,10 @@ async function renderRemovalOwner(
         ...nativeInstallBoundaries[0]?.machine,
         installationId: 'installation-1', runnerContentKeyBinding: null, presenceProtocolVersion: 1 as const,
     };
+    const secondMachineCensus = {
+        ...machineCensus, ...nativeInstallBoundaries[1]?.machine,
+        id: 'controller-2', installationId: 'installation-2',
+    };
     boundary.rpc.mockImplementation(async request => {
         if (request.method === RPC_METHODS.CAPABILITIES_DETECT) {
             const installedPlugins = options.catalog
@@ -338,10 +343,10 @@ async function renderRemovalOwner(
                 sourceUrl: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, kind: 'curated', entries: [],
             }));
             if (String(rawUrl).startsWith('https://registry.npmjs.org/-/v1/search')) return Response.json({ total: 0, objects: [] });
-            if (path === '/v1/machines') return Response.json(twoMachines ? [machineCensus, { ...machineCensus, id: 'controller-2' }] : [machineCensus]);
+            if (path === '/v1/machines') return Response.json(twoMachines ? [machineCensus, secondMachineCensus] : [machineCensus]);
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
                 id => id === machineCensus.id ? machineCensus
-                    : twoMachines && id === 'controller-2' ? nativeInstallBoundaries[1]?.machine ?? { ...machineCensus, id: 'controller-2' } : null);
+                    : twoMachines && id === 'controller-2' ? secondMachineCensus : null);
             if (usesNativeInstall) {
                 const raw = init?.body ? JSON.parse(String(init.body)) : undefined;
                 const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(raw);
@@ -396,7 +401,7 @@ async function renderRemovalOwner(
     }, serverVersion);
     const machine = createMachineFixture({ id: 'controller-1', installationId: 'installation-1', activeAt: Date.now(),
         presenceProtocolVersion: 1 });
-    storage.getState().applyMachines(twoMachines ? [machine, { ...machine, id: 'controller-2' }] : [machine], true, { sourceServerId: scope.serverId });
+    storage.getState().applyMachines(twoMachines ? [machine, { ...machine, id: 'controller-2', installationId: 'installation-2' }] : [machine], true, { sourceServerId: scope.serverId });
     storage.setState({ isDataReady: true,
         machineListStatusByServerId: { [scope.serverId]: 'idle' },
     });
@@ -443,6 +448,21 @@ async function renderRemovalOwner(
     };
     return { hook, requests, actionRequests, storage, scope, machine, publishMachine, publishAccountEnabled, catalog, censusReads, artifacts, decideInstall, nativeExecutions, nativeInvocations,
         nativeApprovalProofs, nativeInstallCommitCount: () => nativeInstallCommits };
+}
+
+async function renderMountedPluginListing(sourceId: string) {
+    const { ModalProvider } = await import('@/modal');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { PluginSettingsHomeScreen } = await import('../PluginSettingsHomeScreen');
+    return renderSettingsView(React.createElement(DestinationInstanceHost, {
+        tabId: 'store', ref: { kind: 'plugins', params: { view: 'browse', source: sourceId,
+            plugin: 'example.compute', itemId: 'example.compute', version: '1.2.3' } },
+        pathname: '/plugins', focused: true, visible: true,
+        navigation: { push: boundary.push, pushRetainingCurrent: boundary.push, replace: boundary.push,
+            back: () => {}, setParams: () => {} },
+        children: React.createElement(ModalProvider, null,
+            React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen))),
+    }), { wrapper: CatalogPresentation });
 }
 
 describe('Plugin install/update originating approval state', () => {
@@ -666,10 +686,8 @@ describe('Plugin install/update originating approval state', () => {
     it('installs directly from the listing and carries consent for that exact Machine and release', async () => {
         const { catalog, artifacts, actionRequests, nativeInstallCommitCount, nativeInvocations, nativeApprovalProofs } =
             await renderRemovalOwner('disable', [], { catalog: true, deferredInstall: true });
-        const { Modal, ModalProvider } = await import('@/modal');
-        const { PluginListingPane } = await import('../listing/PluginListingScreen');
-        const screen = await renderSettingsView(React.createElement(ModalProvider, null, React.createElement(PluginListingPane, {
-            sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3' })));
+        const { Modal } = await import('@/modal');
+        const screen = await renderMountedPluginListing(catalog.source.id);
         await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.listing.install')?.props.disabled).toBe(false));
         await act(async () => { screen.pressByTestId('settings.plugins.listing.install'); });
         await vi.waitFor(() => {
@@ -697,10 +715,8 @@ describe('Plugin install/update originating approval state', () => {
     it('uses the chooser’s Install press and shows a Machine refusal beside the successful install', async () => {
         const owner = await renderRemovalOwner('disable', [], { catalog: true, deferredInstall: true, secondMachine: true,
             installErrorsByMachine: { 'controller-2': 'plugin_change_daemon_unavailable' } });
-        const { Modal, ModalProvider } = await import('@/modal');
-        const { PluginListingPane } = await import('../listing/PluginListingScreen');
-        const screen = await renderSettingsView(React.createElement(ModalProvider, null, React.createElement(PluginListingPane, {
-            sourceId: owner.catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3' })));
+        const { Modal } = await import('@/modal');
+        const screen = await renderMountedPluginListing(owner.catalog.source.id);
         await vi.waitFor(() => {
             const install = screen.findByTestId('settings.plugins.listing.installOnMachines');
             expect(install).not.toBeNull();
@@ -760,6 +776,56 @@ function textWithin(node: import('react-test-renderer').ReactTestInstance | null
 }
 
 describe('My plugins presented demand and shared Add continuation', () => {
+    it('loads the Installed inventory without downloading contribution bodies', async () => {
+        await renderRemovalOwner('disable', [], { focused: false });
+        const pluginId = 'example.compute';
+        const projection = buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64),
+            projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+                installedPackagesById: { [pluginId]: {
+                    id: pluginId, displayName: 'Example compute', enabled: true,
+                    source: { kind: 'local', locator: '/plugins/example.compute' },
+                } },
+                actionsById: { [pluginId + '/run']: {
+                    id: 'run', pluginId, occurrenceId: 'ex:1', title: 'Run example',
+                    scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' },
+                    dangerLevel: 'safe', available: true,
+                } },
+            }),
+        });
+        const rpc = boundary.rpc.getMockImplementation()!;
+        const bodies = new Set<string>();
+        boundary.rpc.mockImplementation(async request => {
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return rpc(request);
+            const { sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            if (!sectionRead) return projection.manifest;
+            bodies.add(sectionRead.digest);
+            for (const digest of sectionRead.includeDigests ?? []) bodies.add(digest);
+            return projection.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests);
+        });
+        const { PluginSettingsHomeScreen } = await import('../PluginSettingsHomeScreen');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const renderPlugins = (selected?: string) => React.createElement(DestinationInstanceHost, {
+            tabId: 'store', ref: { kind: 'plugins', params: selected ? { plugin: selected } : {} },
+            pathname: '/plugins', focused: true, visible: true,
+            navigation: { push: boundary.push, pushRetainingCurrent: boundary.push, replace: boundary.push,
+                back: () => {}, setParams: () => {} },
+            children: React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen)),
+        });
+        const screen = await renderSettingsView(renderPlugins(), { wrapper: CatalogPresentation });
+        await waitForControl(screen, 'settings.plugins.page');
+        await vi.waitFor(() => expect(bodies.has(projection.manifest.sections.installedPackagesById!)).toBe(true));
+        await act(async () => {});
+        const actionDigests = Object.entries(projection.manifest.sections)
+            .filter(([section]) => section.startsWith('actionsById'))
+            .map(([, digest]) => digest);
+        expect(actionDigests.length).toBeGreaterThan(0);
+        expect(actionDigests.filter(digest => bodies.has(digest))).toHaveLength(0);
+
+        await screen.update(renderPlugins(pluginId));
+        await vi.waitFor(() => expect(actionDigests.every(digest => bodies.has(digest))).toBe(true));
+    });
+
     it('keeps no selected Machine distinct from disconnected through the real settings hook', async () => {
         const { hook, storage, scope } = await renderRemovalOwner('disable', [], { noTarget: true });
         await vi.waitFor(() => expect(hook.getCurrent().administrationTargetSelection.state.kind).toBe('unselected'));

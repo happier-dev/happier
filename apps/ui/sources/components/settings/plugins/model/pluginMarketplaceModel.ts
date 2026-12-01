@@ -99,12 +99,12 @@ const ACCOUNT_INSTALLATION_SOURCE_KIND = {
 /** Account discovery extends the display; the administered daemon's records stay exact. */
 export function projectAccountInstalledPlugins(
     administered: readonly InstalledPluginEntry[],
-    admission: PluginAccountInstalledPluginsAdmission | null,
+    accountPlugins: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'] | null,
 ): readonly InstalledPluginEntry[] {
-    if (admission?.kind !== 'available') return administered;
+    if (!accountPlugins?.length) return administered;
     const administeredIds = new Set(administered.map((entry) => entry.pluginId));
     const observed: InstalledPluginEntry[] = [];
-    for (const plugin of admission.plugins) {
+    for (const plugin of accountPlugins) {
         if (administeredIds.has(plugin.pluginId) || plugin.installations.length === 0) continue;
         observed.push(projectAccountInstalledPlugin(plugin));
     }

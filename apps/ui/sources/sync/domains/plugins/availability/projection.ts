@@ -27,6 +27,7 @@ import { registerPluginAccountAvailabilityCursorReader } from './availabilityCur
 import {
     createPluginAccountAvailabilityReaderStore,
     projectPluginAccountAvailabilityMaterializationIdentity,
+    type PluginAccountInstalledPluginsAdmission,
     type PluginAccountAvailabilityReader,
     type PluginAccountAvailabilityReleaseClassificationV1,
     type PluginAccountAvailabilitySnapshot,
@@ -256,6 +257,27 @@ export function usePluginAccountInstallationCensus(scope: ServerAccountScope | n
         const [complete, ...pluginIds] = census;
         return { pluginIds: new Set(pluginIds), complete };
     }, [census]);
+}
+
+/** Settings reads Account inventory and exact Machine-Home intent from one Availability observation. */
+export function usePluginSettingsAvailability(
+    machineScope: ServerAccountScope | null,
+    machinePluginIds: readonly string[],
+    enabled: boolean,
+) {
+    const activeScope = useActiveServerAccountScope();
+    const read = useShallow(React.useCallback((): readonly [
+        Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'] | null,
+        ...(boolean | null)[],
+    ] => {
+        const installed = activeScope ? readPluginAccountAvailability(activeScope).readInstalledPlugins() : null;
+        const machine = machineScope ? readPluginAccountAvailability(machineScope) : null;
+        return [installed?.kind === 'available' ? installed.plugins : null,
+            ...machinePluginIds.map(id => machine?.readCurrentAccountEnablement(id) ?? null)];
+    }, [activeScope, machineScope, machinePluginIds]));
+    useAvailabilityScopeRetirement(activeScope?.accountId ?? null, activeScope?.serverId ?? null);
+    return React.useSyncExternalStore(enabled && (activeScope || machineScope) ? subscribeToReactProjection
+        : noAvailabilitySubscription, read, read);
 }
 
 /** Exact Home consumers share Availability's descriptive projection and scope admission. */
