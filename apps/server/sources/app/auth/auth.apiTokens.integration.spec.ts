@@ -7,6 +7,7 @@ import { sealPrivateLabelV1 } from "@happier-dev/protocol";
 import { prepareSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import { admitApiTokenSessionOperation } from "@/app/api/utils/apiTokenRouteAdmission";
 import { auth } from "@/app/auth/auth";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
@@ -18,6 +19,7 @@ import { db, getActivePrismaRuntime } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { holdSqliteWriteLock } from "@/testkit/sqliteWriteLock";
 import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import {
     API_TOKEN_FULL_GRANT_V1,
@@ -115,6 +117,42 @@ describe("auth (API tokens)", () => {
                 expect(response.json()).toEqual({ error: "invalid_token" });
             }
         });
+    });
+
+    it("reads exact token encryption availability and Session scope while the SQLite writer is held", async () => {
+        vi.useRealTimers();
+        const account = await db.account.create({ data: { publicKey: "token-read-with-writer", encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}",
+        } });
+        const minted = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Token read with writer"),
+        });
+        const principal = (await auth.verifyToken(minted.token))?.apiTokenPrincipal;
+        if (!principal) throw new Error("Missing verified PAT principal");
+        const encryption = () => auth.getApiTokenEncryptionAccess(principal)
+            .then(() => "available", (error: unknown) => error instanceof Error && "code" in error ? error.code : error);
+        const admission = () => admitApiTokenSessionOperation({
+            principal, sessionId: session.id, actionId: "session.transcript.get", capability: "readTranscript",
+        }).then(result => result.ok ? "allowed" : result.error, (error: unknown) => error);
+        expect(await encryption()).toBe("api_token_encryption_unavailable");
+        expect(await admission()).toBe("allowed");
+        const lock = await holdSqliteWriteLock();
+        let encryptionResult: unknown, admissionResult: unknown;
+        const reads = [
+            encryption().then(result => { encryptionResult = result; }),
+            admission().then(result => { admissionResult = result; }),
+        ];
+        try {
+            await vi.waitFor(() => {
+                expect(encryptionResult).toBe("api_token_encryption_unavailable");
+                expect(admissionResult).toBe("allowed");
+            }, { timeout: 2_000 });
+        } finally {
+            await lock.release();
+            await Promise.all(reads);
+            await db.session.delete({ where: { id: session.id } });
+        }
     });
 
     it("stores Account token labels as sealed content, projects one reader envelope, and refuses a mode mismatch", async () => {

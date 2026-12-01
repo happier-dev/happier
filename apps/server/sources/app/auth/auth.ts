@@ -37,7 +37,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { assertAccountActive } from "./accountStatus";
 import { admitExternalActionBrowserSessionInTx } from './externalActionBrowserAdmission';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { isMachinePresetFiniteOperationActionIdV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { log, warn } from "@/utils/logging/log";
@@ -1753,7 +1753,7 @@ class AuthModule {
     /** Selects only the credential authenticated by the request; never admits or repairs keys. */
     async getApiTokenEncryptionAccess(principal: VerifiedApiTokenPrincipal): Promise<AccountApiTokenEncryptionAccessResponseV1> {
         const serverIdentityId = await getOrCreateServerIdentityId();
-        return await inTx(async (tx) => {
+        return await inReadSnapshot(async (tx) => {
             const row = await tx.accountApiToken.findFirst({
                 where: { id: principal.credentialId, accountId: principal.accountId },
                 select: { parentTokenId: true, encryptionAccess: true, expiresAt: true, Account: { select: {

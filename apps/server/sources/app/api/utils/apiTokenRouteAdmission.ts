@@ -11,8 +11,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { VerifiedApiTokenPrincipal } from "@/app/auth/auth";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { resolveSessionAccessForOperation, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
-import { inTx } from "@/storage/inTx";
+import { readCurrentSessionAccessForOperation, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
 import { readExternalActionPendingResetStartPurpose } from '@/app/auth/externalActionPendingResetStartPurpose';
 import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionApprovalReplyPurpose';
 import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -53,11 +52,11 @@ export async function admitApiTokenSessionOperation(input: Readonly<{
         authenticationEvidence: input.principal.authenticationEvidence,
         apiTokenGrant: grant,
     } satisfies SessionAccessAuthentication;
-    const decision = await inTx(tx => resolveSessionAccessForOperation(tx, {
+    const decision = await readCurrentSessionAccessForOperation({
         accountId: input.principal.accountId, sessionId: input.sessionId, authentication,
         apiTokenAction: { actionId: input.actionId, targetMachineId: input.targetMachineId },
         ...(input.capability ? { capability: input.capability } : {}),
-    }));
+    });
     if (decision.status !== "allowed") return { ok: false, error: "credential_scope_denied" };
     if (input.capability === "approveRuntimePermissions"
         && !canCredentialDecideV1({ authority: authentication.authority, grant })) {
