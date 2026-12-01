@@ -164,7 +164,7 @@ describe('Docker Sandboxes managed provisioner roles', () => {
     expect(process.run.mock.calls.map(([request]) => request.args)).toEqual([
       ['template', 'ls', '--quiet'],
       ['create', '--name', resource.sandboxName, '--template', launch.templateId, 'shell'],
-      ['ls', '--json'], ['run', '-d', '--name', resource.sandboxName], ['ls', '--json'],
+      ['run', '-d', '--name', resource.sandboxName], ['ls', '--json'],
     ]);
   });
 

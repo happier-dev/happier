@@ -48,6 +48,13 @@ function sandbox(value: unknown): Sandbox {
     ...(timeouts?.expiresAt === undefined ? {} : { expiresAt: text(timeouts.expiresAt) }) };
 }
 type Reconciled = ProtocolSchemaOutput<typeof RECONCILIATION.result>;
+const endpointPermissions = {
+  exec: ['sandboxesExec'],
+  file: ['sandboxesFilesWrite'],
+  stdin: ['sandboxesExec', 'sandboxesFilesWrite'],
+} as const;
+type EndpointScope = keyof typeof endpointPermissions;
+type EndpointCredential = { base: string; token: string; expiresAt: number };
 
 /** One invocation owns one account selection and token exchange; no persistent token cache. */
 export type CloudContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'> & {
@@ -55,13 +62,18 @@ export type CloudContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs
 };
 export function createCloudClient(context: CloudContext) {
   let managementToken: Promise<string> | undefined;
+  const credentials = new Map<string, Promise<EndpointCredential>>();
   async function request(url: string, method: HttpRequest['method'], token: string | undefined,
     body?: Uint8Array, headers: Record<string, string> = {}) {
     context.signal.throwIfAborted();
     let response;
     try { response = await context.services.http.request({ url, method, redirect: 'error',
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers }, ...(body ? { body } : {}) }, { signal: context.signal }); }
-    catch (error) { if (error instanceof PluginError) throw error; throw new CloudError('docker_cloud_unavailable'); }
+    catch (error) {
+      context.signal.throwIfAborted();
+      if (error instanceof PluginError) throw error;
+      throw new CloudError('docker_cloud_unavailable');
+    }
     if (response.status >= 400) {
       let code: unknown;
       try { code = object(json(response.body)).code; } catch { /* Non-JSON failures retain HTTP status only. */ }
@@ -71,6 +83,7 @@ export function createCloudClient(context: CloudContext) {
     return response;
   }
   function authorize() {
+    context.signal.throwIfAborted();
     return managementToken ??= (async () => {
       const selected = await prepareDockerAccount(context.services.connectedAccounts, context.signal);
       const response = await request('https://hub.docker.com/v2/auth/token', 'POST', undefined,
@@ -79,8 +92,22 @@ export function createCloudClient(context: CloudContext) {
     })();
   }
   async function management(path: string, method: HttpRequest['method'] = 'GET', value?: unknown, headers?: Record<string, string>) {
-    return request(base + '/v1/' + path, method, await authorize(), value === undefined ? undefined : encode(value),
+    const send = (token: string) => request(base + '/v1/' + path, method, token, value === undefined ? undefined : encode(value),
       { ...(value === undefined ? {} : { 'content-type': 'application/json' }), ...headers });
+    const token = authorize();
+    const current = await token;
+    try { return await send(current); }
+    catch (error) {
+      if (!(error instanceof CloudError && error.status === 401)) throw error;
+      if (managementToken === token) managementToken = undefined;
+      const refreshed = authorize();
+      const current = await refreshed;
+      try { return await send(current); }
+      catch (retryError) {
+        if (retryError instanceof CloudError && retryError.status === 401 && managementToken === refreshed) managementToken = undefined;
+        throw retryError;
+      }
+    }
   }
   async function read(resource: Resource) {
     const item = sandbox(json((await management(resource.sandboxName)).body));
@@ -153,29 +180,69 @@ export function createCloudClient(context: CloudContext) {
       return { kind: 'pending', nativeOperationRef: reference(operation) };
     }
   }
-  async function endpoint(resource: Resource, permission: 'sandboxesExec' | 'sandboxesFilesWrite') {
+  async function issueEndpointCredential(resource: Resource, scope: EndpointScope): Promise<EndpointCredential> {
     const item = await read(resource), endpoint = object(item.endpoint), authentication = object(endpoint.authentication);
     if (endpoint.protocol !== 'http' || endpoint.apiVersion !== 'v1' || authentication.scheme !== 'scopedBearer'
       || endpoint.sandbox !== item.name || endpoint.sandboxUid !== item.name.slice('sandboxes/'.length)) return invalidResponse();
     const uri = new URL(text(endpoint.uri));
     if (uri.protocol !== 'https:' || uri.username || uri.password || uri.search || uri.hash) return invalidResponse();
-    const credential = object(json((await management(item.name + '/endpoint-credentials', 'POST', { permissions: [permission] })).body));
+    const permissions = endpointPermissions[scope];
+    const credential = object(json((await management(item.name + '/endpoint-credentials', 'POST', { permissions })).body));
+    const granted = credential.permissions;
     if (credential.sandbox !== item.name || credential.audience !== text(endpoint.credentialAudience)
-      || !Array.isArray(credential.permissions) || !credential.permissions.includes(permission)) return invalidResponse();
-    return { base: uri.href.replace(/\/$/, ''), token: text(credential.token) };
+      || !Array.isArray(granted) || !permissions.every(permission => granted.includes(permission))) return invalidResponse();
+    const expiresAt = Date.parse(text(credential.expireTime));
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return invalidResponse();
+    return { base: uri.href.replace(/\/$/, ''), token: text(credential.token), expiresAt };
   }
-  async function execute(resource: Resource, argv: readonly string[], env?: Readonly<Record<string, string>>) {
-    const target = await endpoint(resource, 'sandboxesExec');
-    const result = object(json((await request(target.base + '/v1/processes/exec', 'POST', target.token,
-      encode({ cmd: argv, ...(env ? { env } : {}) }), { 'content-type': 'application/json' })).body));
+  async function withEndpoint<T>(resource: Resource, scope: EndpointScope, send: (credential: EndpointCredential) => Promise<T>): Promise<T> {
+    context.signal.throwIfAborted();
+    const key = `${scope}:${resource.sandboxName}`;
+    const issue = () => {
+      const issued = issueEndpointCredential(resource, scope);
+      credentials.set(key, issued);
+      return issued;
+    };
+    const invalidate = (issued: Promise<EndpointCredential>) => {
+      if (credentials.get(key) === issued) credentials.delete(key);
+    };
+    const resolve = async (issued: Promise<EndpointCredential>) => {
+      try { return await issued; }
+      catch (error) { invalidate(issued); throw error; }
+    };
+    let issued = credentials.get(key) ?? issue();
+    let credential = await resolve(issued);
+    if (credential.expiresAt <= Date.now()) {
+      invalidate(issued);
+      issued = credentials.get(key) ?? issue();
+      credential = await resolve(issued);
+    }
+    try { return await send(credential); }
+    catch (error) {
+      if (!(error instanceof CloudError && error.status === 401)) throw error;
+      // An HTTP authentication refusal precedes dispatch. Transport errors or
+      // unsuccessful guest exits do not authorize replaying an exec.
+      invalidate(issued);
+      const refreshed = credentials.get(key) ?? issue();
+      try { return await send(await resolve(refreshed)); }
+      catch (retryError) {
+        if (retryError instanceof CloudError && retryError.status === 401) invalidate(refreshed);
+        throw retryError;
+      }
+    }
+  }
+  async function execute(resource: Resource, argv: readonly string[], env?: Readonly<Record<string, string>>, scope: 'exec' | 'stdin' = 'exec') {
+    const response = await withEndpoint(resource, scope, target => request(target.base + '/v1/processes/exec', 'POST', target.token,
+      encode({ cmd: argv, ...(env ? { env } : {}) }), { 'content-type': 'application/json' }));
+    const result = object(json(response.body));
     if (!Number.isInteger(result.exitCode) || typeof result.stdout !== 'string' || typeof result.stderr !== 'string'
       || typeof result.incomplete !== 'boolean') return invalidResponse();
     return { exitCode: result.exitCode as number, stdout: result.stdout, stderr: result.stderr, incomplete: result.incomplete };
   }
-  async function putFile(resource: Resource, path: string, bytes: Uint8Array, mode?: number) {
-    const target = await endpoint(resource, 'sandboxesFilesWrite');
-    await request(target.base + '/v1/files/content?path=' + encodeURIComponent(path) + (mode === undefined ? '' : `&mode=${mode}`),
-      'PUT', target.token, bytes, { 'content-type': 'application/octet-stream' });
+  async function putFile(resource: Resource, path: string, bytes: Uint8Array, mode?: number, scope: 'file' | 'stdin' = 'file') {
+    await withEndpoint(resource, scope, target => request(target.base + '/v1/files/content?path='
+      + encodeURIComponent(path) + (mode === undefined ? '' : `&mode=${mode}`),
+      'PUT', target.token, bytes, { 'content-type': 'application/octet-stream' }));
     return { kind: 'confirmed' } as const;
   }
   async function exec(input: ProtocolSchemaOutput<typeof ROLE.execInput>) : Promise<MachineProvisionerNativeExecResultV1> {
@@ -186,13 +253,13 @@ export function createCloudClient(context: CloudContext) {
     }
     let argv = input.argv;
     if (input.inputBase64 !== undefined) {
-      const temporary = await execute(input.resource, ['mktemp', '-d']);
+      const temporary = await execute(input.resource, ['mktemp', '-d'], undefined, 'stdin');
       const directory = Buffer.from(temporary.stdout, 'base64').toString('utf8').trim();
       if (temporary.exitCode !== 0 || temporary.incomplete || !/^\/[^\r\n]+$/.test(directory)) return invalidResponse();
-      await putFile(input.resource, directory + '/stdin', Buffer.from(input.inputBase64, 'base64'), 0o600);
+      await putFile(input.resource, directory + '/stdin', Buffer.from(input.inputBase64, 'base64'), 0o600, 'stdin');
       argv = ['sh', '-c', 'trap ' + quote('rm -rf -- ' + quote(directory)) + ' EXIT; ' + input.argv.map(quote).join(' ') + ' <' + quote(directory + '/stdin')];
     }
-    const result = await execute(input.resource, argv);
+    const result = await execute(input.resource, argv, undefined, input.inputBase64 === undefined ? 'exec' : 'stdin');
     return { termination: { observed: { kind: 'exit', exitCode: result.exitCode }, requestedBy: { kind: 'none' } },
       stdoutBase64: result.stdout, stderrBase64: result.stderr, stdoutTruncated: result.incomplete, stderrTruncated: result.incomplete };
   }

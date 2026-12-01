@@ -38,7 +38,9 @@ async function fixture(options: { async?: boolean; lostCapture?: boolean; failed
       return json({ exitCode: options.failedSetup && input.cmd.join(' ').includes('run-fixture-setup') ? 1 : 0,
         stdout: '', stderr: '', incomplete: false });
     }
-    if (url.pathname.endsWith('/endpoint-credentials')) return json(endpointCredentialFixture);
+    if (url.pathname.endsWith('/endpoint-credentials')) return json({ ...endpointCredentialFixture,
+      expireTime: new Date(Date.now() + 60_000).toISOString(),
+    });
     if (url.pathname.endsWith('/sandboxes') && request.method === 'POST') {
       builder = true; builderReady = !options.async; return json(sandbox(), options.async ? 202 : 201);
     }
@@ -78,7 +80,8 @@ async function fixture(options: { async?: boolean; lostCapture?: boolean; failed
   } as unknown as PluginTestServicesFixture;
   const kit = await createPluginTestkit({ manifest: DOCKER_SANDBOXES_PLUGIN.manifest, module: DOCKER_SANDBOXES_PLUGIN, services });
   return { requests, wait, dispose: () => kit.dispose(),
-    invoke: (id: string, input: unknown, signal?: AbortSignal) => kit.invokeAction(id, input, { surface: 'plugin', ...(signal ? { signal } : {}) }) };
+    invoke: (id: string, input: Parameters<typeof kit.invokeAction>[1], signal?: AbortSignal) =>
+      kit.invokeAction(id, input, { surface: 'plugin', ...(signal ? { signal } : {}) }) };
 }
 
 describe('Docker cloud registered preparation', () => {

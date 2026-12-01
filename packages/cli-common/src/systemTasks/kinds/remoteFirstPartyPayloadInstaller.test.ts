@@ -761,11 +761,18 @@ exec "${nativeRm}" "$@"
     const fixture = await createPayloadRootFixture();
     try {
       vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', fixture.payloadRoot);
-      const installed = await installRemoteFirstPartyComponent({
+      vi.stubEnv('TMPDIR', dirname(fixture.payloadRoot));
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', JSON.stringify({
+        root: fixture.payloadRoot, identity: createHash('sha256').update(fixture.payloadRoot).digest('hex'),
+      }));
+      let inventories = 0;
+      vi.mocked(lstat).mockClear();
+      const install = () => installRemoteFirstPartyComponent({
         componentId: 'happier-cli', strategy: 'remote-self-download', ssh: { target: 'guest.test', auth: 'agent' },
       }, {
         resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
         runRemoteText: async ({ remoteCommand }) => {
+          if (remoteCommand.includes('printf "current=')) inventories++;
           const result = await execFileAsync('/bin/sh', ['-c', remoteCommand], { env: { ...process.env, HOME: home } });
           return { status: 0, stdout: result.stdout, stderr: result.stderr };
         },
@@ -778,7 +785,12 @@ exec "${nativeRm}" "$@"
         // A network boundary must not be used for an explicit local payload.
         resolveSelfDownloadInstallPlan: async () => { throw new Error('Release lookup must not run'); },
       });
-      expect(installed.source).toBe(`local-payload:${fixture.payloadRoot}`);
+      expect((await install()).source).toBe(`local-payload:${fixture.payloadRoot}`);
+      await install();
+      expect({
+        archives: vi.mocked(lstat).mock.calls.filter(([path]) => path === fixture.payloadRoot).length,
+        inventories,
+      }).toEqual({ archives: 1, inventories: 2 });
       expect(await readFile(join(home, '.happier/cli/current/happier'), 'utf8')).toBe(await readFile(join(fixture.payloadRoot, 'happier'), 'utf8'));
     } finally {
       await fixture.cleanup();

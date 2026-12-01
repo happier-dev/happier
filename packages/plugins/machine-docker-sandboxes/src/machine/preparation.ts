@@ -51,10 +51,10 @@ export function createDockerSandboxesPreparation(exec: Pick<ExecService, 'run'>,
         // No workspace path, mounts, host skills, static MCP servers, environment,
         // enrollment or account/Agent materialization enter the image builder.
         failureCode = 'docker_sandbox_prepare_create_failed';
-        if ((await native.create({ name: builder.sandboxName, templateId: input.launch.choices.templateId }, signal,
-          { hostIntegrations: 'disabled' })).status !== 'allocated') return unknown(operation, failureCode);
-        failureCode = 'docker_sandbox_prepare_start_failed';
-        if ((await native.start(builder, signal)).status !== 'start-accepted') return unknown(operation, failureCode);
+        const started = await native.createAndStart({ name: builder.sandboxName, templateId: input.launch.choices.templateId }, signal,
+          { hostIntegrations: 'disabled' });
+        if (started.status !== 'start-accepted') return unknown(operation,
+          started.status === 'unknown' && started.nativeCause.command === 'run' ? 'docker_sandbox_prepare_start_failed' : failureCode);
         failureCode = 'docker_sandbox_prepare_setup_failed';
         const directory = `/tmp/${builder.sandboxName}`;
         if (!isSuccessfulProcessResult(await native.exec(builder, ['mkdir', '-p', '--', directory], signal))) return unknown(operation, failureCode);

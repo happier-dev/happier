@@ -73,15 +73,11 @@ export function createDockerSandboxesProvider(exec: Pick<ExecService, 'run'> & P
       if (templates.status !== 'available') return { kind: 'rejected' as const, code: 'provider_unavailable' as const };
       if (!templates.templateIds.includes(launch.data.templateId)) return { kind: 'rejected' as const, code: 'provider_unavailable' as const,
         nativeCause: { localCause: 'native_options_changed' as const } };
-      const acquired = await native.create({ ...launch.data, name: resource.sandboxName }, signal);
-      if (acquired.status !== 'allocated') {
-        return acquired.status === 'refused' ? { kind: 'rejected' as const, code: 'invalid_request' as const }
-          : pending(resource, acquired.nativeCause);
-      }
       // Detached mode is native sbx state, not a host keeper. A mere create or
       // foreground process exit does not establish retained guest lifetime.
-      const started = await native.start(resource, signal);
-      if (started.status !== 'start-accepted') return pending(resource, 'nativeCause' in started ? started.nativeCause : undefined);
+      const started = await native.createAndStart({ ...launch.data, name: resource.sandboxName }, signal);
+      if (started.status === 'refused') return { kind: 'rejected' as const, code: 'invalid_request' as const };
+      if (started.status !== 'start-accepted') return pending(resource, started.nativeCause);
       if (await native.power(resource, signal) !== 'running') return pending(resource);
       return { kind: 'bound' as const, resource: { origin: 'created' as const, contributionRef, schemaVersion: 1, value: resource } };
     },

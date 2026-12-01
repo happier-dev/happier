@@ -54,6 +54,17 @@ export function createDockerSandboxesNativeClient(exec: Pick<ExecService, 'run'>
       command, exitCode, stderr: result?.stderr, stderrTruncated: result?.stderrTruncated,
     });
   }
+  async function startPresent(resource: SandboxLocator, signal?: AbortSignal) {
+    let failed: PluginProcessResult | undefined;
+    try {
+      const result = await run(['run', '-d', '--name', resource.sandboxName], signal);
+      if (isSuccessfulProcessResult(result)) {
+        return { status: 'start-accepted', resource: readLocator(resource) } as const;
+      }
+      failed = result;
+    } catch (error) { projectMachineProvisionerActionFailure(error, () => {}); /* Native acceptance may precede loss of the process reply. */ }
+    return { status: 'unknown', resource: readLocator(resource), nativeAbsence: 'unproven', nativeCause: commandFailure('run', failed) } as const;
+  }
   const client = {
     async stream(resource: SandboxLocator, command: readonly string[], signal?: AbortSignal) {
       const args = execArguments(resource, command, true);
@@ -102,6 +113,12 @@ export function createDockerSandboxesNativeClient(exec: Pick<ExecService, 'run'>
       } catch (error) {
         return projectMachineProvisionerActionFailure(error, () => ({ status: 'unavailable', readiness: 'unqualified' } as const));
       }
+    },
+    async createAndStart(input: DockerSandboxesLaunchV1, signal?: AbortSignal, options?: { hostIntegrations: 'disabled' }) {
+      const allocation = await client.create(input, signal, options);
+      if (allocation.status !== 'allocated') return allocation;
+      // Only a successful create of this exact name can supply presence here.
+      return startPresent(allocation.resource, signal);
     },
     async templates(signal?: AbortSignal) {
       try {
@@ -171,15 +188,7 @@ export function createDockerSandboxesNativeClient(exec: Pick<ExecService, 'run'>
       if (!('presence' in observation)) return observation;
       if (observation.presence !== 'present') return { status: 'refused', code: observation.presence === 'absent'
         ? 'docker_sandbox_absent' : 'docker_sandbox_presence_unknown' } as const;
-      let failed: PluginProcessResult | undefined;
-      try {
-        const result = await run(['run', '-d', '--name', resource.sandboxName], signal);
-        if (isSuccessfulProcessResult(result)) {
-          return { status: 'start-accepted', resource: readLocator(resource) } as const;
-        }
-        failed = result;
-      } catch (error) { projectMachineProvisionerActionFailure(error, () => {}); /* Native acceptance may precede loss of the process reply. */ }
-      return { status: 'unknown', resource: readLocator(resource), nativeAbsence: 'unproven', nativeCause: commandFailure('run', failed) } as const;
+      return startPresent(observation.resource, signal);
     },
     async stop(resource: SandboxLocator, signal?: AbortSignal) {
       if (!isSandboxName(resource.sandboxName)) return invalidName();

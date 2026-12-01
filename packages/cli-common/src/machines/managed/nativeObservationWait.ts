@@ -3,7 +3,7 @@ import { ManagedMachineControllerError } from './controllerErrors.js';
 
 /** CD32/CD33: external native APIs have no completion push. This cadence is not a deadline. */
 export function createManagedNativeObservationWait(signal?: AbortSignal) {
-    let intervalMs = 5_000;
+    let intervalMs = 250;
     return async (changes?: Readonly<{
         waitForChange(signal: AbortSignal): Promise<void>;
         onChange(): Promise<boolean>;

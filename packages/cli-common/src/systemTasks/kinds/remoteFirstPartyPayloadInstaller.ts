@@ -174,8 +174,7 @@ export function readManagedGuestCliLocalPayloadRoot(): string {
   return String(process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT ?? '').trim();
 }
 
-async function readManagedGuestCliLocalBuildPayloadSource(target: ManagedGuestCliBuildTarget) {
-  const root = readManagedGuestCliLocalPayloadRoot();
+function readFinalizedLocalCliPayloadIdentity(root: string, target: ManagedGuestCliBuildTarget): string {
   let metadata: unknown;
   try { metadata = JSON.parse(process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA ?? ''); }
   catch { throw new SystemTaskExecutionError('guest_cli_identity_unavailable', 'The source runtime has no finalized guest CLI payload identity.'); }
@@ -196,6 +195,12 @@ async function readManagedGuestCliLocalBuildPayloadSource(target: ManagedGuestCl
     }
     identity = selected;
   }
+  return identity;
+}
+
+async function readManagedGuestCliLocalBuildPayloadSource(target: ManagedGuestCliBuildTarget) {
+  const root = readManagedGuestCliLocalPayloadRoot();
+  const identity = readFinalizedLocalCliPayloadIdentity(root, target);
   const payloadRoot = await resolveLocalCliPayloadRoot(root, target);
   const versionId = await readLocalCliPayloadVersion(payloadRoot);
   if (!versionId) throw new SystemTaskExecutionError('guest_cli_version_unavailable', 'The source runtime CLI payload version is unavailable.');
@@ -211,7 +216,7 @@ export async function readManagedGuestCliLocalBuildPayloadMetadata(target: Manag
 /** Filesystem adapter for the portable image supplier; the source producer owns identity. */
 export async function prepareManagedGuestCliLocalBuildPayload(target: ManagedGuestCliBuildTarget): Promise<ManagedGuestCliLocalBuildPayload> {
   const { identity, versionId, payloadRoot } = await readManagedGuestCliLocalBuildPayloadSource(target);
-  const archive = await createScpReadyPayloadArchive(payloadRoot);
+  const archive = await createScpReadyPayloadArchive(payloadRoot, identity);
   try {
     return { identity, versionId, target, archive: {
       contentsBase64: (await readFile(join(archive.archiveStageRoot, archive.archiveFileName))).toString('base64'),
@@ -373,8 +378,14 @@ export async function installRemoteFirstPartyComponentPayload(
 
   params.signal?.throwIfAborted();
   let prepared: PreparedFirstPartyComponentPayload;
+  let archiveIdentity: string | undefined;
   if (localCliPayloadRoot) {
     const payloadRoot = await resolveLocalCliPayloadRoot(localCliPayloadRoot, target);
+    try { archiveIdentity = readFinalizedLocalCliPayloadIdentity(localCliPayloadRoot, target); }
+    catch (error) {
+      // Operator-provided directories may have no producer-attested identity.
+      if (!(error instanceof SystemTaskExecutionError)) throw error;
+    }
     prepared = {
       componentId: params.componentId, channel, versionId: `local-${channel}-${resolvedDeps.now()}`,
       payloadRoot, source: `local-payload:${payloadRoot}`, cleanup: async () => undefined,
@@ -396,7 +407,7 @@ export async function installRemoteFirstPartyComponentPayload(
     }
     params.signal?.throwIfAborted();
     params.onPhase?.('archive');
-    const scpReadyPayload = await createScpReadyPayloadArchive(prepared.payloadRoot).catch((error: unknown) => {
+    const scpReadyPayload = await createScpReadyPayloadArchive(prepared.payloadRoot, archiveIdentity).catch((error: unknown) => {
       params.signal?.throwIfAborted();
       if (localCliPayloadRoot) throw new SystemTaskExecutionError('invalid_payload', 'The local CLI payload could not be prepared for delivery.', { cause: error });
       throw error;
@@ -449,7 +460,10 @@ export async function installRemoteFirstPartyComponentPayload(
         ...(params.signal ? { signal: params.signal } : {}),
       });
       assertRemotePayloadCommandSucceeded(promotionResult, 'promotion');
-      await pruneRemoteVersions();
+      // Finalized source CLI payloads prune after activation in self
+      // __install-payload. Retain the sweep for other installable payloads,
+      // including operator-provided and older archives.
+      if (!archiveIdentity) await pruneRemoteVersions();
     } catch (error) {
       // Promotion's remote trap cannot clean a transfer that never reaches it.
       // Cleanup must survive cancellation and preserve the original failure.

@@ -1,7 +1,57 @@
-import { lstat, readdir, readlink, realpath } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { link, lstat, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { create } from 'tar';
-import { createHappierTempDir, removeHappierTempDirAsync } from '../../tempDirs/createHappierTempDir.js';
+import { createHappierTempDir, getHappierTempRoot, removeHappierTempDirAsync } from '../../tempDirs/createHappierTempDir.js';
+
+// Keep finalized payloads for this process only. The temp-dir owner can reclaim
+// the whole cache when its controller exits or the source runtime is replaced.
+const archiveCacheRoots = new Map<string, string>();
+
+async function archiveDigest(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+function resolveCacheEntry(identity: string | undefined, archiveFileName: string): string | undefined {
+  if (!identity || !/^[a-f0-9]{64}$/u.test(identity)) return undefined;
+  const namespace = getHappierTempRoot();
+  let root = archiveCacheRoots.get(namespace);
+  if (!root) {
+    root = createHappierTempDir({ purpose: 'first-party-scp-cache' });
+    archiveCacheRoots.set(namespace, root);
+  }
+  // The archive includes the payload's basename as its root directory.
+  return join(root, `${identity}-${archiveFileName}`);
+}
+
+async function restoreCachedArchive(entry: string, stagedArchive: string): Promise<boolean> {
+  const cachedArchive = join(entry, 'payload.tar.gz');
+  try {
+    const info = await lstat(cachedArchive);
+    if (info.isFile() && info.size > 0) {
+      const expected = await readFile(join(entry, 'sha256'), 'utf8');
+      await link(cachedArchive, stagedArchive);
+      if (await archiveDigest(stagedArchive) === expected) return true;
+    }
+    await rm(entry, { recursive: true, force: true });
+  } catch { /* Missing or unusable cache entries can be regenerated. */ }
+  await rm(stagedArchive, { force: true });
+  return false;
+}
+
+async function publishCachedArchive(entry: string, stagedArchive: string): Promise<void> {
+  const temporary = await mkdtemp(join(dirname(entry), 'archive-'));
+  try {
+    await link(stagedArchive, join(temporary, 'payload.tar.gz'));
+    await writeFile(join(temporary, 'sha256'), await archiveDigest(stagedArchive), { mode: 0o600 });
+    // Both files become visible together. A concurrent writer may already have
+    // published a complete entry for the same finalized payload.
+    await rename(temporary, entry);
+  } finally { await rm(temporary, { recursive: true, force: true }); }
+}
 
 // Name materialized entries without staging their bytes. A full installed CLI
 // plus its compressed archive exceeded the managed guest's temporary quota.
@@ -26,7 +76,7 @@ async function listPayloadEntries(sourcePath: string, archivePath: string, entri
   }
 }
 
-export async function createScpReadyPayloadArchive(payloadRoot: string): Promise<Readonly<{
+export async function createScpReadyPayloadArchive(payloadRoot: string, identity?: string): Promise<Readonly<{
   archiveStageRoot: string;
   archiveFileName: string;
   extractedPayloadDirName: string;
@@ -37,11 +87,17 @@ export async function createScpReadyPayloadArchive(payloadRoot: string): Promise
   const archiveFileName = `${extractedPayloadDirName}.tar.gz`;
 
   try {
-    const cwd = dirname(payloadRoot);
-    const entries: string[] = [];
-    await listPayloadEntries(payloadRoot, relative(cwd, payloadRoot), entries, new Set());
-    await create({ cwd, file: join(archiveStageRoot, archiveFileName), gzip: true, portable: true,
-      follow: true, noDirRecurse: true, strict: true }, entries);
+    const stagedArchive = join(archiveStageRoot, archiveFileName);
+    let cacheEntry: string | undefined;
+    try { cacheEntry = resolveCacheEntry(identity, archiveFileName); }
+    catch { /* Cache creation is optional; the independent SCP stage is ready. */ }
+    if (!cacheEntry || !await restoreCachedArchive(cacheEntry, stagedArchive)) {
+      const cwd = dirname(payloadRoot);
+      const entries: string[] = [];
+      await listPayloadEntries(payloadRoot, relative(cwd, payloadRoot), entries, new Set());
+      await create({ cwd, file: stagedArchive, gzip: true, portable: true, follow: true, noDirRecurse: true, strict: true }, entries);
+      if (cacheEntry) await publishCachedArchive(cacheEntry, stagedArchive).catch(() => undefined);
+    }
     return {
       archiveStageRoot,
       archiveFileName,
