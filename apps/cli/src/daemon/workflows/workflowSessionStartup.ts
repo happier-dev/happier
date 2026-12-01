@@ -86,6 +86,15 @@ type CachedAccountSettingsEntry = Readonly<{
   promise: Promise<Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>>;
 }>;
 
+/** Per-child-step-admission Account settings reuse (shared within one child step only, never across steps). */
+export type WorkflowStepAccountSettingsScope = Readonly<{
+  entries: CachedAccountSettingsEntry[];
+}>;
+
+export function createWorkflowStepAccountSettingsScope(): WorkflowStepAccountSettingsScope {
+  return { entries: [] };
+}
+
 type AuthorizedLeadSession = NonNullable<Awaited<ReturnType<typeof resolveWorkflowAuthorizedSession>>>;
 
 type CachedAuthorizedLeadSessionEntry = Readonly<{
@@ -98,6 +107,7 @@ type CachedAuthorizedLeadSessionEntry = Readonly<{
 type WorkflowRoleResolverInvocationBinding = Readonly<{
   signal?: AbortSignal;
   workflowStepRoleDefaultEngine: RoleEngineV1;
+  savedSecretOperationContext: SavedSecretOperationContextV1;
 }>;
 
 type CachedRoleResolverEntry = Readonly<{
@@ -116,7 +126,6 @@ type WorkflowRunSessionStartupScopeState = {
   readonly features: CachedFeaturesEntry[];
   readonly harnesses: CachedHarnessEntry[];
   readonly teamSummaries: CachedTeamSummaryEntry[];
-  readonly accountSettings: CachedAccountSettingsEntry[];
   readonly leadSessions: CachedAuthorizedLeadSessionEntry[];
   readonly roleResolvers: CachedRoleResolverEntry[];
 };
@@ -138,7 +147,6 @@ export function createWorkflowRunSessionStartupScope(params: Readonly<{
     features: [],
     harnesses: [],
     teamSummaries: [],
-    accountSettings: [],
     leadSessions: [],
     roleResolvers: [],
   };
@@ -147,7 +155,6 @@ export function createWorkflowRunSessionStartupScope(params: Readonly<{
     state.features.length = 0;
     state.harnesses.length = 0;
     state.teamSummaries.length = 0;
-    state.accountSettings.length = 0;
     state.leadSessions.length = 0;
     state.roleResolvers.length = 0;
     params.signal?.removeEventListener('abort', clearAndDispose);
@@ -241,33 +248,33 @@ function buildWorkflowRoleResolver(params: Readonly<{
   serverHttpBaseUrl: string;
   originSessionId: string;
   lead: AuthorizedLeadSession;
-  settingsContext: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>;
-  scopeSignal?: AbortSignal;
 }>): Pick<CachedRoleResolverEntry, 'lead' | 'invocationStorage' | 'resolveAgentStartContext'> {
   const invocationStorage = new AsyncLocalStorage<WorkflowRoleResolverInvocationBinding>();
-  const roleOperationContext = createInvocationSavedSecretOperationContextV1({
-    credentials: params.credentials,
-    snapshot: params.settingsContext,
-    serverHttpBaseUrl: params.serverHttpBaseUrl,
-    isCurrent: async () => !(invocationStorage.getStore()?.signal?.aborted ?? params.scopeSignal?.aborted ?? false),
+  const scopedSecretOperationContext: SavedSecretOperationContextV1 = new Proxy({} as SavedSecretOperationContextV1, {
+    get(_target, prop) {
+      const current = invocationStorage.getStore()?.savedSecretOperationContext;
+      if (!current) return undefined;
+      const value = Reflect.get(current, prop, current);
+      return typeof value === 'function' ? value.bind(current) : value;
+    },
   });
   const leadTarget = resolveAgentExecutionTargetFromSessionMetadata(params.lead.metadata);
   const leadAgent = leadTarget ? resolveSessionCreationAgentTarget(leadTarget) : null;
   // Pass params directly with a getter for workflowStepRoleDefaultEngine so concurrent/sequential
   // fresh Session steps in the same Run claim share one createCliActionDeps graph while preserving
-  // each step's exact agent/model default engine via AsyncLocalStorage.
+  // each step's exact agent/model default engine and fresh private Account settings via AsyncLocalStorage.
   const actionDepsParams: CliActionDepsParams = {
     token: params.credentials.token,
     credentials: params.credentials,
     sessionId: params.originSessionId,
     serverId: params.serverId,
     serverHttpBaseUrl: params.serverHttpBaseUrl,
-    savedSecretOperationContext: roleOperationContext,
+    savedSecretOperationContext: scopedSecretOperationContext,
     actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
-      const snapshot = roleOperationContext.readSnapshot();
+      const snapshot = invocationStorage.getStore()?.savedSecretOperationContext.readSnapshot();
       if (!snapshot) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
       return snapshot;
-    }, roleOperationContext),
+    }, scopedSecretOperationContext),
     rawSession: params.lead.target.rawSession,
     ...(params.lead.target.mode === 'plain'
       ? { mode: 'plain' as const, ctx: null }
@@ -282,43 +289,47 @@ function buildWorkflowRoleResolver(params: Readonly<{
   return { lead: params.lead, invocationStorage, resolveAgentStartContext };
 }
 
-function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
+async function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
-  runStartupScope?: WorkflowRunSessionStartupScope;
+  stepAccountSettingsScope?: WorkflowStepAccountSettingsScope;
   signal?: AbortSignal;
 }>): Promise<Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>> {
-  const scopeState = readActiveStartupScopeState(params.runStartupScope);
-  const existing = scopeState?.accountSettings.find(entry =>
+  const existing = params.stepAccountSettingsScope?.entries.find(entry =>
     entry.serverHttpBaseUrl === params.serverHttpBaseUrl
     && sameStoredCredentials(entry.credentials, params.credentials));
-  if (existing) return existing.promise;
-  const fetchSignal = scopeState?.signal ?? params.signal;
+  if (existing) {
+    const snapshot = await existing.promise;
+    params.signal?.throwIfAborted();
+    return snapshot;
+  }
   const promise = bootstrapAccountSettingsContext({
     credentials: params.credentials,
     mode: 'blocking',
     publication: 'invocation',
-    ...(fetchSignal ? { signal: fetchSignal } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
   });
-  if (scopeState && !scopeState.disposed && !scopeState.signal?.aborted) {
+  if (params.stepAccountSettingsScope) {
     const entry: CachedAccountSettingsEntry = {
       serverHttpBaseUrl: params.serverHttpBaseUrl,
       credentials: params.credentials,
       promise,
     };
-    scopeState.accountSettings.push(entry);
+    params.stepAccountSettingsScope.entries.push(entry);
     void promise.catch(() => {
-      const idx = scopeState.accountSettings.indexOf(entry);
-      if (idx >= 0) scopeState.accountSettings.splice(idx, 1);
+      const idx = params.stepAccountSettingsScope!.entries.indexOf(entry);
+      if (idx >= 0) params.stepAccountSettingsScope!.entries.splice(idx, 1);
     });
   }
-  return promise;
+  const snapshot = await promise;
+  params.signal?.throwIfAborted();
+  return snapshot;
 }
 
 /**
- * Run-claim-scoped lead Session, Account settings bootstrap, and role-resolution
- * `createCliActionDeps` reuse for fresh Workflow Session steps. Never shared across
- * distinct requesters, Sessions, or Run claims; cleared immediately on claim abort.
+ * Run-claim-scoped lead Session and role-resolution `createCliActionDeps` reuse for fresh
+ * Workflow Session steps, paired with per-child-admission private Account settings freshness.
+ * Never shared across distinct requesters, Sessions, or Run claims; cleared immediately on claim abort.
  */
 export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
   credentials: StoredCredentials;
@@ -329,12 +340,19 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
   permissionMode: PermissionMode | null;
   frozenRole?: ResolvedRoleV1;
   runStartupScope?: WorkflowRunSessionStartupScope;
+  stepAccountSettingsScope?: WorkflowStepAccountSettingsScope;
   signal?: AbortSignal;
 }>): Promise<SessionRolesV1> {
   params.signal?.throwIfAborted();
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   const scopeState = readActiveStartupScopeState(params.runStartupScope);
   const fetchSignal = scopeState?.signal ?? params.signal;
+  const settingsPromise = resolveScopedWorkflowAccountSettingsSnapshot({
+    credentials: params.credentials,
+    serverHttpBaseUrl,
+    ...(params.stepAccountSettingsScope ? { stepAccountSettingsScope: params.stepAccountSettingsScope } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
 
   let resolver = scopeState?.roleResolvers.find(entry =>
     entry.serverHttpBaseUrl === serverHttpBaseUrl
@@ -342,6 +360,7 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
     && entry.sessionId === params.originSessionId
     && sameStoredCredentials(entry.credentials, params.credentials));
 
+  let settingsSnapshot: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>;
   if (!resolver) {
     let leadEntry = scopeState?.leadSessions.find(entry =>
       entry.serverHttpBaseUrl === serverHttpBaseUrl
@@ -382,15 +401,11 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
 
     const [leadResult, settingsResult] = await Promise.allSettled([
       leadEntry.promise,
-      resolveScopedWorkflowAccountSettingsSnapshot({
-        credentials: params.credentials,
-        serverHttpBaseUrl,
-        runStartupScope: params.runStartupScope,
-        ...(params.signal ? { signal: params.signal } : {}),
-      }),
+      settingsPromise,
     ]);
     if (leadResult.status === 'rejected') throw leadResult.reason;
     if (settingsResult.status === 'rejected') throw settingsResult.reason;
+    settingsSnapshot = settingsResult.value;
     params.signal?.throwIfAborted();
 
     const activeAfterAwait = readActiveStartupScopeState(params.runStartupScope);
@@ -406,8 +421,6 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
         serverHttpBaseUrl,
         originSessionId: params.originSessionId,
         lead: leadResult.value,
-        settingsContext: settingsResult.value,
-        scopeSignal: activeAfterAwait?.signal,
       });
       const entry: CachedRoleResolverEntry = {
         serverHttpBaseUrl,
@@ -421,14 +434,28 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
       }
       resolver = entry;
     }
+  } else {
+    settingsSnapshot = await settingsPromise;
+    params.signal?.throwIfAborted();
   }
 
+  const activeScopeState = readActiveStartupScopeState(params.runStartupScope);
+  const roleOperationContext = createInvocationSavedSecretOperationContextV1({
+    credentials: params.credentials,
+    snapshot: settingsSnapshot,
+    serverHttpBaseUrl,
+    isCurrent: async () => !(params.signal?.aborted ?? activeScopeState?.signal?.aborted ?? false),
+  });
   const workflowStepRoleDefaultEngine: RoleEngineV1 = {
     agentTargetKey: buildBackendTargetKeyV2(params.resolvedAgentBackendTarget),
     ...(params.authoredModelId ? { modelId: params.authoredModelId } : {}),
   };
   const startContext = await resolver.invocationStorage.run(
-    { ...(params.signal ? { signal: params.signal } : {}), workflowStepRoleDefaultEngine },
+    {
+      ...(params.signal ? { signal: params.signal } : {}),
+      workflowStepRoleDefaultEngine,
+      savedSecretOperationContext: roleOperationContext,
+    },
     () => resolver!.resolveAgentStartContext({
       surface: 'agent',
       defaultSessionId: params.originSessionId,
@@ -719,7 +746,8 @@ export async function runObservedWorkflowSessionStartup(
             const sessionId = context.defaultSessionId ?? 'cli';
             const activeScopeState = readActiveStartupScopeState(input.runStartupScope);
             const useScopedAccountSettings = Boolean(
-              activeScopeState && canReadPrivateSessionDefaults(input.request.credentials, context),
+              (activeScopeState || input.stepAccountSettingsScope)
+              && canReadPrivateSessionDefaults(input.request.credentials, context),
             );
             const cachedHarness = activeScopeState?.harnesses.find(entry =>
               sameStoredCredentials(entry.credentials, input.request.credentials)
@@ -790,7 +818,7 @@ export async function runObservedWorkflowSessionStartup(
               ? await resolveScopedWorkflowAccountSettingsSnapshot({
                   credentials: input.request.credentials,
                   serverHttpBaseUrl,
-                  runStartupScope: input.runStartupScope,
+                  ...(input.stepAccountSettingsScope ? { stepAccountSettingsScope: input.stepAccountSettingsScope } : {}),
                   signal: operation.signal,
                 })
               : undefined;

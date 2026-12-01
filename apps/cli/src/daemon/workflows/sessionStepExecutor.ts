@@ -21,10 +21,12 @@ import type { CreateSpawnedSessionParams } from '@/session/services/createSpawne
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
 import {
+  createWorkflowStepAccountSettingsScope,
   deriveWorkflowSessionCreationTag,
   resolveScopedWorkflowOriginSessionRoles,
   resolveScopedWorkflowTeamSummary,
   type WorkflowRunSessionStartupScope,
+  type WorkflowStepAccountSettingsScope,
 } from './workflowSessionStartup';
 import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -173,6 +175,8 @@ export type WorkflowSessionStartup = (input: Readonly<{
   }>;
   /** Run-claim-scoped reuse of startup harness and /v1/features; cleared on claim abort. */
   runStartupScope?: WorkflowRunSessionStartupScope;
+  /** Per-child-step-admission Account settings reuse (shared within one child step only). */
+  stepAccountSettingsScope?: WorkflowStepAccountSettingsScope;
   onObservation?: (operation: ActionOperationSnapshotV1) => Promise<void>;
 }>) => Promise<Readonly<{ sessionId: string }>>;
 
@@ -420,6 +424,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       agentTarget: selection.agentTarget, modelSelection: selection.modelSelection,
       teamCredentialBindings: sessionChoices.teamCredentialBindings,
     });
+    const stepAccountSettingsScope = createWorkflowStepAccountSettingsScope();
     let initialSessionRolesV1: SessionRolesV1 | undefined = deps.originSessionId
       ? await resolveScopedWorkflowOriginSessionRoles({
           credentials: deps.credentials,
@@ -430,6 +435,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           permissionMode,
           ...(frozenRole ? { frozenRole } : {}),
           runStartupScope: deps.runStartupScope,
+          stepAccountSettingsScope,
           ...(signal ? { signal } : {}),
         })
       : undefined;
@@ -578,6 +584,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     const created = await deps.sessionStartup!({ creationKey, request: creationRequest,
       authorization: startupAuthorization!, actionAdmission,
       ...(deps.runStartupScope ? { runStartupScope: deps.runStartupScope } : {}),
+      stepAccountSettingsScope,
       ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) })
       .catch((error: unknown) => rethrowWorkflowSessionStartupFailure(
         error, createSessionCreationSpawnNonce(correspondence.sessionCreationTag),

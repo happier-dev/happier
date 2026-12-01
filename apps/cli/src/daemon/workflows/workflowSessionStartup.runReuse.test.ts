@@ -36,6 +36,7 @@ import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionC
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createWorkflowRunSessionStartupScope, deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
 import {
   createAdmittedFreshWorkflowSessionConversation,
@@ -64,12 +65,18 @@ afterEach(() => {
 
 function installHomeAndMachineBoundaries(credentials: persistence.StoredCredentials, options: Readonly<{
   spawnDelayMs?: number;
+  getAccountSettingsResponse?: () => Readonly<{ version: number; settings: Record<string, unknown> }>;
 }> = {}) {
   let spawnCounter = 0;
   let authenticatedFeaturesHttpCalls = 0;
   let teamsGetHttpCalls = 0;
   let leadSessionGetHttpCalls = 0;
-  const spawnedRequests: Array<{ sessionId: string; spawnNonce?: string; sessionCreationTag?: string }> = [];
+  const spawnedRequests: Array<{
+    sessionId: string;
+    spawnNonce?: string;
+    sessionCreationTag?: string;
+    permissionMode?: string;
+  }> = [];
   const metadataBySessionId = new Map<string, ReturnType<typeof buildCommittedLaunchMetadata>>();
 
   vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -103,7 +110,10 @@ function installHomeAndMachineBoundaries(credentials: persistence.StoredCredenti
         },
       };
     }
-    if (path === '/v2/account/settings') return { status: 200, data: { version: 9, content: { t: 'plain', v: {} } } };
+    if (path === '/v2/account/settings') {
+      const response = options.getAccountSettingsResponse?.() ?? { version: 9, settings: {} };
+      return { status: 200, data: { version: response.version, content: { t: 'plain', v: response.settings } } };
+    }
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
@@ -264,6 +274,7 @@ function installHomeAndMachineBoundaries(credentials: persistence.StoredCredenti
       sessionId,
       spawnNonce: parsed.spawnNonce,
       sessionCreationTag: parsed.sessionCreationTag,
+      ...(parsed.permissionMode ? { permissionMode: parsed.permissionMode } : {}),
     });
     return {
       type: 'success',
@@ -656,7 +667,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     expect(new Set([step1.sessionId, step2.sessionId, step3.sessionId]).size).toBe(3);
     // Across 3 fresh Session steps in one Run claim:
     // - teams.get executes once (not 3x)
-    // - invocation Account settings bootstrap executes once (not 3x)
+    // - invocation Account settings bootstrap executes once per child step admission (6 -> 3: shared between role resolution and spawn within each step, fresh across steps)
     // - lead session resolution executes once (not 3x)
     // - role createCliActionDeps executes once (not 3x)
     const invocationBootstrapsClaim1 = settingsBootstrapSpy.mock.calls.filter(
@@ -674,7 +685,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       roleDepsBuilds: roleDepsBuildsClaim1,
     }).toEqual({
       teamsGetHttpCalls: 1,
-      invocationBootstraps: 1,
+      invocationBootstraps: 3,
       resolveLeadCalls: 1,
       roleDepsBuilds: 1,
     });
@@ -705,7 +716,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     expect(resolveLeadSpy.mock.calls.length).toBe(2);
     expect(settingsBootstrapSpy.mock.calls.filter(
       call => (call[0] as { publication?: string } | undefined)?.publication === 'invocation',
-    ).length).toBe(2);
+    ).length).toBe(4);
     expect(createCliActionDepsSpy.mock.calls.filter(isRoleDepsCall).length).toBe(2);
 
     // Aborting claim1 clears the scope immediately; a new Run claim must execute fresh reads.
@@ -740,7 +751,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     expect(resolveLeadSpy.mock.calls.length).toBe(3);
     expect(settingsBootstrapSpy.mock.calls.filter(
       call => (call[0] as { publication?: string } | undefined)?.publication === 'invocation',
-    ).length).toBe(3);
+    ).length).toBe(5);
     expect(createCliActionDepsSpy.mock.calls.filter(isRoleDepsCall).length).toBe(3);
   });
 
@@ -978,7 +989,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     expect(harnessSpy).toHaveBeenCalledTimes(1);
     expect(harnessSpy.mock.calls[0]?.[0]?.savedSecretOperationContext).toBeUndefined();
 
-    // stored_session inside the same active Run scope still uses scoped account settings and reuses 1 invocation bootstrap.
+    // stored_session inside the same active Run scope still uses scoped account settings, performing 1 fresh invocation bootstrap per child step admission.
     const storedStep1 = await runStep(storedSessionCredentials, 'workflow-account-stored-session', 'workflow:sec58-f1:stored-1');
     const storedStep2 = await runStep(storedSessionCredentials, 'workflow-account-stored-session', 'workflow:sec58-f1:stored-2');
     runStartupScope.dispose();
@@ -989,6 +1000,73 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     expect(harnessSpy.mock.calls[1]?.[0]?.savedSecretOperationContext).toBeDefined();
     expect(settingsBootstrapSpy.mock.calls.filter(
       call => (call[0] as { publication?: string } | undefined)?.publication === 'invocation',
-    ).length).toBe(1);
+    ).length).toBe(2);
+  });
+
+  it('re-reads private Account settings at each child Session step admission so tightened default permission mode applies to Step 2 while keeping harness reuse intact (SEC-CUT72 F10)', async () => {
+    const credentials: persistence.StoredCredentials = {
+      token: makeToken('workflow-account-sec72-f10'),
+      encryption: null,
+      credentialProvenance: 'stored_session',
+    };
+    const claudeTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const claudeTargetKey = buildBackendTargetKeyV2(claudeTarget);
+    let currentSettingsResponse: { version: number; settings: Record<string, unknown> } = {
+      version: 10,
+      settings: { sessionDefaultPermissionModeByTargetKey: { [claudeTargetKey]: 'yolo' } },
+    };
+    const boundary = installHomeAndMachineBoundaries(credentials, {
+      getAccountSettingsResponse: () => currentSettingsResponse,
+    });
+    const settingsBootstrapSpy = vi.spyOn(accountSettingsBootstrap, 'bootstrapAccountSettingsContext');
+    const harnessSpy = vi.spyOn(cliActionExecutorHarness, 'createCliActionExecutorHarness');
+
+    const claim = new AbortController();
+    const runStartupScope = createWorkflowRunSessionStartupScope({ signal: claim.signal });
+    const createStep = createAdmittedFreshWorkflowSessionConversation({
+      credentials,
+      serverId: 'server-1',
+      machineId: 'machine-1',
+      workDepth: 0,
+      originRunId: 'workflow-run-sec72-f10',
+      runStartupScope,
+      machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }),
+    });
+    settingsBootstrapSpy.mockClear();
+    harnessSpy.mockClear();
+
+    await runWithServerHttpBaseUrl('https://workflow-home.example', () => createStep({
+      selection: { agentTarget: claudeTarget },
+      workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      creationKey: 'workflow:sec72-f10:step-1',
+      signal: claim.signal,
+    }));
+
+    // Account tightens its default permission mode between Step 1 and Step 2 in the same Run claim.
+    currentSettingsResponse = {
+      version: 11,
+      settings: { sessionDefaultPermissionModeByTargetKey: { [claudeTargetKey]: 'read-only' } },
+    };
+
+    await runWithServerHttpBaseUrl('https://workflow-home.example', () => createStep({
+      selection: { agentTarget: claudeTarget },
+      workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      creationKey: 'workflow:sec72-f10:step-2',
+      signal: claim.signal,
+    }));
+    runStartupScope.dispose();
+
+    expect(boundary.spawnedRequests.map(req => req.permissionMode)).toEqual(['yolo', 'read-only']);
+
+    const invocationBootstraps = settingsBootstrapSpy.mock.calls.filter(
+      call => (call[0] as { publication?: string } | undefined)?.publication === 'invocation',
+    ).length;
+    expect({
+      invocationBootstraps,
+      harnessBuilds: harnessSpy.mock.calls.length,
+    }).toEqual({
+      invocationBootstraps: 2,
+      harnessBuilds: 1,
+    });
   });
 });
