@@ -706,6 +706,58 @@ it('shares the socket witness with a Home Action opening across transport acquis
     } finally { context.dispose(); }
 });
 
+it('opens demanded Workflow names with the held Account witness and refuses a retired mode', async () => {
+    const { readAutomationDefinitionDisplaysByIds } = await import('@/sync/engine/automations/syncAutomations');
+    const accountId = 'home-workflow-names';
+    const serverUrl = 'https://home-workflow-names.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Workflow names', serverUrl, accountId, credentials, currentAccount: true });
+    let reads = 0;
+    let changeDuringQuery = false;
+    let currentness: AccountEncryptionCurrentnessResponse = createPlainAccountEncryptionCurrentnessFixture();
+    setRuntimeFetch(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness') {
+            reads++;
+            return Response.json(currentness);
+        }
+        if (path === '/v3/automations/query') {
+            if (changeDuringQuery) {
+                currentness = { ...currentness, mode: 'e2ee', version: 2, updatedAt: 2,
+                    signingKeyFingerprint: 'changed-signing', contentKeyFingerprint: 'changed-content',
+                    recipientEnvelopeReadiness: { status: 'available' } };
+                invalidateAccountEncryptionModeCacheForChanges([{ kind: 'account', entityId: 'self',
+                    hint: { encryptionMode: 'e2ee' } }], { serverId });
+            }
+            return Response.json({ nextCursor: null, automations: [{
+                id: 'workflow-one', name: 'Automation', description: null, enabled: true, triggers: [],
+                assignments: [], targetType: null, existingSessionId: null, lastRunAt: null,
+                templateVersion: 1, createdAt: 1, updatedAt: 1,
+                executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                    workflow: { t: 'plain', v: { workspace: { directory: '/workspace/project' },
+                        executionTarget: { kind: 'session' }, display: { name: 'Private Workflow', description: null } } } },
+            }] });
+        }
+        return home.request(url, init);
+    });
+    let socket: Socket | undefined;
+    installDisconnectedServerSocketBoundary(current => { socket = current; configureConnectedServerSocketBoundary(current); });
+    apiSocket.initialize({ endpoint: serverUrl, token: credentials.token, credentials, serverId,
+        generation: getActiveServerSnapshot().generation,
+        request: createServerFetchAtEndpoint({ endpointUrl: serverUrl, serverId, credentials }), isCurrent: () => true }, null);
+    await waitForHomeGovernance(() => expect(socket?.connected).toBe(true));
+    const context = await captureLazyActionAccountContext(serverId);
+    try {
+        const read = () => readAutomationDefinitionDisplaysByIds(['workflow-one'], { accountLifetime: context.accountLifetime });
+        await expect(read()).resolves.toEqual([{ automationId: 'workflow-one', displayName: 'Private Workflow' }]);
+        const beforeChange = reads;
+        changeDuringQuery = true;
+        await expect(read()).rejects.toMatchObject({ code: 'automation_stored_content_unavailable' });
+        expect(reads - beforeChange).toBe(1);
+        expect(beforeChange).toBe(1);
+    } finally { context.dispose(); }
+});
+
 it('discloses read catalogs under the connection admitted mode while pushed mode changes, credential changes and writes stay fresh', async () => {
     const { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
     const { readConnectedMetadataCatalogInContext, setConnectedAcknowledgementInContext } = await import('@/sync/api/account/apiConnectedMetadataCatalog');

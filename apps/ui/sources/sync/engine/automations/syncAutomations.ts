@@ -24,13 +24,14 @@ import {
     readAutomationDefinitionDisplayV1,
 } from '@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1';
 import { fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { deriveAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 async function openAutomationListDisplays<T extends AutomationDefinitionListResponse['automations'][number]>(params: Readonly<{
     credentials: AuthCredentials;
     requestContext?: AutomationRequestContext;
+    readCurrentness?: (signal: AbortSignal) => ReturnType<typeof fetchBorrowedAccountEncryptionCurrentness>;
     serverId: string | null | undefined;
     automations: T[];
     shouldContinue: () => boolean;
@@ -39,15 +40,16 @@ async function openAutomationListDisplays<T extends AutomationDefinitionListResp
     // Opening stored displays is a read: it borrows the held Account observation
     // (pushed mode/key changes retire it) instead of a fresh read per sync.
     const requestContext = params.requestContext;
-    const request = requestContext ? bindAccountEncryptionObservation(
+    const request = requestContext ? lendAccountEncryptionObservation(
         (path: string, init?: RequestInit) => requestContext.request(path, init, { includeAuth: false }),
-        readAccountEncryptionObservationBinding(requestContext.request, params.credentials) ?? undefined,
+        requestContext.request,
     ) : undefined;
     const resolveEncryption = async (): Promise<AvailableAutomationAccountEncryptionV1> => {
         const resolved = await resolveValidatedAutomationAccountEncryptionV1({
             signal: new AbortController().signal,
-            resolveAccountEncryptionCurrentness: async signal => await fetchBorrowedAccountEncryptionCurrentness(params.credentials,
-                request ? { request, signal } : { signal }),
+            resolveAccountEncryptionCurrentness: params.readCurrentness ?? (signal => fetchBorrowedAccountEncryptionCurrentness(
+                params.credentials, { request, readTransport: requestContext?.readTransport, signal },
+            )),
             resolveAccountEncryptionMaterial: async () => deriveAccountScopedCryptoMaterialSnapshot(
                 params.credentials,
                 params.serverId,
@@ -92,7 +94,8 @@ export async function readAutomationDefinitionDisplaysByIds(
         }
         if (!shouldContinue()) return [];
         const opened = await openAutomationListDisplays({ credentials: context.credentials, requestContext: context,
-            serverId: context.serverId, automations: rows, shouldContinue });
+            serverId: context.serverId, automations: rows, shouldContinue,
+            readCurrentness: context.readBorrowedAccountEncryptionCurrentness });
         return shouldContinue() ? opened.flatMap(row =>
             row.name ? [{ automationId: row.id, displayName: row.name }] : []) : [];
     } finally { context.dispose(); }
