@@ -25,10 +25,11 @@ export function resolveHappierTitleRowInsetPx(rowHeightPx: number): number {
 export const HAPPIER_SHELL_TITLE_ROW_GLYPH_PX = 18;
 
 /**
- * The drawn square of a title-row control: a rail item and every column header icon button (search, view menu, ⋯,
- * +). The page's control height, so the rail, the column headers and a page's title-line controls are one size.
+ * The drawn square of a column header's icon button (search, filter, view menu, ⋯, +): the small control, around the
+ * title row's one glyph, so a column of 320 holds its title and five controls on one line (owner, 2026-12-01: 28 boxes,
+ * the same 18 glyph; the rails keep the page's control height).
  */
-export const HAPPIER_SHELL_TITLE_ROW_CONTROL_PX = HAPPIER_PAGE_METRICS.controlHeightPx;
+export const HAPPIER_SHELL_TITLE_ROW_CONTROL_PX = HAPPIER_PAGE_METRICS.smallControlHeightPx;
 
 /** An icon-only control's drawn square and glyph. */
 export type HappierTitleRowControl = Readonly<{ sizePx: number; glyphPx: number }>;

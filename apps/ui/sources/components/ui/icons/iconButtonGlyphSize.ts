@@ -23,8 +23,8 @@ export function resolveIconButtonGlyphSize(size: number): number {
 export type HeaderControlMetrics = Readonly<{ sizePx: number; glyphPx: number }>;
 
 /**
- * The shell title row's control under a precise pointer: every column header's icon buttons (search, view menu, ⋯, +)
- * and a page head's, the same square and glyph as a rail item (owner, 2026-12-01: one 18 px glyph in a 32 px control).
+ * The shell title row's control under a precise pointer: every column header's icon buttons (search, view menu, ⋯, +),
+ * the rail's glyph in the title row's smaller square (owner, 2026-12-01: one 18 px glyph; 28 px column-header boxes).
  */
 export const TITLE_ROW_HEADER_CONTROL: HeaderControlMetrics = Object.freeze({
     sizePx: HAPPIER_SHELL_TITLE_ROW_CONTROL_PX,

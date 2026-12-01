@@ -1,4 +1,4 @@
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_SHELL_RAIL_STEP_PX, HAPPIER_SHELL_TITLE_ROW_CONTROL_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, resolveHappierTitleRowInsetPx } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_SHELL_RAIL_STEP_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, resolveHappierTitleRowInsetPx } from '@happier-dev/plugin-ui/presentation';
 
 import {
     DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX,
@@ -7,8 +7,11 @@ import {
 
 /** The air either side of a rail item. */
 const APP_RAIL_SIDE_MARGIN_PX = 8;
-/** The visible square of a rail icon button: the title row's control (owner, 2026-12-01: 32, was 36). */
-export const APP_RAIL_ITEM_SIZE_PX = HAPPIER_SHELL_TITLE_ROW_CONTROL_PX;
+/**
+ * The visible square of a rail icon button: the page's control (owner, 2026-12-01: 32, was 36). The column headers'
+ * controls are the smaller title-row control around the same glyph.
+ */
+export const APP_RAIL_ITEM_SIZE_PX = HAPPIER_PAGE_METRICS.controlHeightPx;
 /**
  * Geometry of the app rail: its items centred with 8 px either side (owner, 2026-12-01: 48 wide, from lab `xrail-R1`'s
  * 56 with 36 items).
