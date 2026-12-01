@@ -228,6 +228,24 @@ describe('How-you-work admitted projection', () => {
             byAnsweringClient: { ios: 1, android: 0, web: 0, desktop: 0, unknown: 0 } } });
     });
 
+    it('returns witnessed compactions as valid public autopsy events', () => {
+        const observedAtMs = day + 1000;
+        const fact = { evidenceId: 'native-compaction', sessionId: 'owned-session', turnId: 'turn', observedAtMs };
+        const result = resolveUsageHowYouWork({
+            period: { startMs: day, endMs: day + hour },
+            timeZoneOffsetMinutes: 0,
+            detail: {
+                status: 'partial',
+                coach: { detail: { coverage: 'partial', compactions: [{ ...fact, immediateRefillToLimit: true }] } },
+            },
+        });
+
+        expect(UsageHowYouWorkSchema.parse(result).autopsy).toEqual({
+            coverage: 'partial',
+            events: [{ ...fact, kind: 'compaction', method: 'native_event' }],
+        });
+    });
+
     it('leaves unpaired decision latency and historical answering devices unknown', () => {
         const result = resolveUsageHowYouWork({ period: { startMs: day, endMs: day + hour }, timeZoneOffsetMinutes: 0,
             detail: { status: 'available', facts: [], acceptedInputs: [], permissions: [

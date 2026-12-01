@@ -432,8 +432,18 @@ function prepareUsagePrivateSource(detail: UsageHowYouWorkDetailInput,
     if (previous) return previous;
     const inPeriod = (instant: number) => Number.isSafeInteger(instant) && instant >= period.startMs && instant < period.endMs;
     const events = [...(detail.phaseEvents ?? []).map(source => ({ source, event: { ...source }, nativeCompaction: false })),
-        ...(detail.coach?.detail?.compactions ?? []).map(source => ({ source, nativeCompaction: true,
-            event: { ...source, kind: 'compaction' as const, method: 'native_event' as const } }))]
+        ...(detail.coach?.detail?.compactions ?? []).map(source => ({
+            source,
+            nativeCompaction: true,
+            event: {
+                evidenceId: source.evidenceId,
+                sessionId: source.sessionId,
+                turnId: source.turnId,
+                observedAtMs: source.observedAtMs,
+                kind: 'compaction' as const,
+                method: 'native_event' as const,
+            },
+        }))]
         .filter(({ event }) => inPeriod(event.observedAtMs))
         .map(row => ({ ...row, identity: JSON.stringify([row.event.sessionId, row.event.evidenceId, row.event.kind]) }));
     const inputs = (detail.acceptedInputs ?? []).map(source => {
