@@ -8823,6 +8823,7 @@ const ja: typeof en = {
         S3_HOST: 'S3 ホスト',
         S3_PORT: 'S3 ポート',
         S3_USE_SSL: 'S3 で TLS を使用',
+        S3_PUBLIC_READ_ACL: "公開ファイルをリンクで読み取り可能",
         S3_REGION: 'S3 リージョン',
         S3_BUCKET: 'S3 バケット',
         S3_PUBLIC_URL: 'S3 公開アドレス',

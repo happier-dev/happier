@@ -263,4 +263,37 @@ describe('storage/files (S3 env parsing)', () => {
     await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).resolves.toBeUndefined();
     expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]));
   });
+
+  it.each([
+    [undefined, []],
+    ['true', [1, { 'x-amz-acl': 'public-read' }]],
+  ] as const)('marks public objects public-read only when S3_PUBLIC_READ_ACL=%s', async (flag, extra) => {
+    vi.resetModules();
+    const putObject = vi.fn().mockResolvedValue(undefined);
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'), putObject,
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
+      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret', S3_PUBLIC_READ_ACL: flag });
+    await files.loadFiles();
+    await files.writePublicFile('logo', Uint8Array.of(7));
+    await files.writePrivateFile('artifacts/a/b', Uint8Array.of(1));
+    expect(putObject).toHaveBeenCalledWith('public', 'logo', Buffer.from([7]), ...extra);
+    expect(putObject).toHaveBeenCalledWith('private', 'artifacts/a/b', Buffer.from([1]));
+  });
+
+  it('keeps the private bucket available on S3 services without bucket policies (NotImplemented)', async () => {
+    vi.resetModules();
+    const putObject = vi.fn().mockResolvedValue(undefined);
+    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), putObject,
+      getBucketPolicy: vi.fn().mockRejectedValue(Object.assign(new Error('Not implemented.'), { code: 'NotImplemented' })),
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
+      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
+    await files.loadFiles();
+    await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).resolves.toBeUndefined();
+  });
 });

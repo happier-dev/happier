@@ -8867,6 +8867,7 @@ const ca: typeof en = {
         S3_HOST: 'Host d’S3',
         S3_PORT: 'Port d’S3',
         S3_USE_SSL: 'S3 amb TLS',
+        S3_PUBLIC_READ_ACL: "Fitxers públics llegibles per enllaç",
         S3_REGION: 'Regió d’S3',
         S3_BUCKET: 'Bucket d’S3',
         S3_PUBLIC_URL: 'Adreça pública d’S3',

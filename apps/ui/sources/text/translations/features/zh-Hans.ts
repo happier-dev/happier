@@ -8763,6 +8763,7 @@ const zhHans: typeof en = {
         S3_HOST: 'S3 主机',
         S3_PORT: 'S3 端口',
         S3_USE_SSL: 'S3 使用 TLS',
+        S3_PUBLIC_READ_ACL: "公开文件可通过链接读取",
         S3_REGION: 'S3 区域',
         S3_BUCKET: 'S3 存储桶',
         S3_PUBLIC_URL: 'S3 公开地址',

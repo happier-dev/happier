@@ -5977,6 +5977,8 @@ and restart the Home.
 - `METRICS_PORT`: metrics server port (default `9090`).
 - `S3_PORT`: optional S3 port.
 - `S3_USE_SSL`: `true`/`false` (default `true`).
+- `S3_PUBLIC_READ_ACL`: `true` uploads each public file with a `public-read` object ACL, for S3 services
+  without bucket policies (OVHcloud). Default `false`; AWS buckets with ACLs disabled reject it.
 
 **Development 0.3 private file storage**
 - `S3_PRIVATE_BUCKET`: a separate provisioned S3 bucket for binary Artifact bytes and new Account Pet assets,

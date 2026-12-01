@@ -8874,6 +8874,7 @@ const it: typeof en = {
         S3_HOST: 'Host S3',
         S3_PORT: 'Porta S3',
         S3_USE_SSL: 'S3 su TLS',
+        S3_PUBLIC_READ_ACL: "File pubblici leggibili tramite link",
         S3_REGION: 'Regione S3',
         S3_BUCKET: 'Bucket S3',
         S3_PUBLIC_URL: 'Indirizzo pubblico S3',

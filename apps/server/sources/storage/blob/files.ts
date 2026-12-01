@@ -122,6 +122,10 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
         return;
     }
 
+    // Some S3 services (OVHcloud) have no bucket policies, so a public bucket cannot
+    // grant anonymous reads; the operator opts in to per-object public-read ACLs.
+    // Off by default: AWS buckets with ACLs disabled reject them.
+    const publicObjectMetadata = env.S3_PUBLIC_READ_ACL?.trim() === 'true' ? { 'x-amz-acl': 'public-read' } : undefined;
     if (!s3bucket || !s3public) {
         markPublicStorageUnavailable(invalidS3Setting(s3bucket ? 'S3_PUBLIC_URL' : 'S3_BUCKET'));
     } else backend = {
@@ -143,7 +147,9 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
             markPublicStorageUnavailable(new PublicStorageUnavailableError({ status: 'unavailable', reason: 's3_public_bucket_missing' }));
         },
         async writePublicFile(path: string, data: Uint8Array) {
-            await s3client.putObject(s3bucket, path, Buffer.from(data));
+            const body = Buffer.from(data);
+            if (publicObjectMetadata) await s3client.putObject(s3bucket, path, body, body.byteLength, publicObjectMetadata);
+            else await s3client.putObject(s3bucket, path, body);
         },
         async deletePublicFile(path: string) { await s3client.removeObject(s3bucket, path); },
     };
@@ -200,8 +206,10 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
                 if (!await s3client.bucketExists(privateBucket)) return false;
                 return !hasAnonymousGrant(await s3client.getBucketPolicy(privateBucket));
             } catch (error: unknown) {
-                // MinIO/S3 reports the absence of any bucket policy explicitly.
-                return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'NoSuchBucketPolicy');
+                // MinIO/S3 reports the absence of any bucket policy explicitly; services
+                // without bucket policies (OVHcloud) cannot hold an anonymous policy grant.
+                const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+                return code === 'NoSuchBucketPolicy' || code === 'NotImplemented';
             }
         });
     }

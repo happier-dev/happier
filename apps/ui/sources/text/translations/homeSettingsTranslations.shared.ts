@@ -416,6 +416,7 @@ export const en = {
         S3_HOST: 'S3 host',
         S3_PORT: 'S3 port',
         S3_USE_SSL: 'S3 over TLS',
+        S3_PUBLIC_READ_ACL: "Public files readable by link",
         S3_REGION: 'S3 region',
         S3_BUCKET: 'S3 bucket',
         S3_PUBLIC_URL: 'S3 public address',

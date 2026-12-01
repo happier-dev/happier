@@ -8763,6 +8763,7 @@ const zhHant: typeof en = {
         S3_HOST: 'S3 主機',
         S3_PORT: 'S3 連接埠',
         S3_USE_SSL: 'S3 使用 TLS',
+        S3_PUBLIC_READ_ACL: "公開檔案可透過連結讀取",
         S3_REGION: 'S3 區域',
         S3_BUCKET: 'S3 貯體',
         S3_PUBLIC_URL: 'S3 公開位址',

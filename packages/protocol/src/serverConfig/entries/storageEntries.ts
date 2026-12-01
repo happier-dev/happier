@@ -343,6 +343,18 @@ export const STORAGE_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'S3 region.',
         docs: 'self-hosting/env#storage-backends',
     },
+    S3_PUBLIC_READ_ACL: {
+        appliesWhen: { key: 'HAPPIER_FILES_BACKEND', values: ['s3'] },
+        type: 'boolean',
+        default: false,
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'home',
+        section: 'server',
+        group: 'storage',
+        description: 'Upload each public file with a `public-read` object ACL. For S3 services without bucket policies, such as OVHcloud; leave off on AWS buckets with ACLs disabled. Only the exact value `true` turns it on.',
+        docs: 'self-hosting/env#storage-backends',
+    },
     S3_BUCKET: {
         appliesWhen: { key: 'HAPPIER_FILES_BACKEND', values: ['s3'] },
         type: 'string',

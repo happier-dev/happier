@@ -8898,6 +8898,7 @@ const ru: typeof en = {
         S3_HOST: 'Хост S3',
         S3_PORT: 'Порт S3',
         S3_USE_SSL: 'S3 через TLS',
+        S3_PUBLIC_READ_ACL: "Публичные файлы доступны по ссылке",
         S3_REGION: 'Регион S3',
         S3_BUCKET: 'Бакет S3',
         S3_PUBLIC_URL: 'Публичный адрес S3',
