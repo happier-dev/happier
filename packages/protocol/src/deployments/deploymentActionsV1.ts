@@ -1120,6 +1120,7 @@ export function readDeploymentEnvironmentOperationRequestIdV1(input: Readonly<{
 /** The host producer and reconnecting caller observe the same native intent,
  * independently of the transport envelope that carried it. */
 export function readDeploymentActionOperationRequestIdV1(actionId: string, input: unknown): string | undefined {
+  if (isDeploymentPreviewActionOperationBypassV1(actionId, input)) return undefined;
   if (actionId === 'deployments.targets.link') {
     const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
     // Native creation must never replay after response loss. Association already has
@@ -1153,11 +1154,23 @@ export function isDeploymentCatalogCreateApplyV1(input: unknown): boolean {
   return parsed.success && parsed.data.mode !== 'preview' && parsed.data.definition?.from === 'catalogApp';
 }
 
+/** Preview inputs for operation-backed deployment actions never create a host receipt or claim a requestKey. */
+export function isDeploymentPreviewActionOperationBypassV1(actionId: string, input: unknown): boolean {
+  if (actionId === 'deployments.templates.instantiate') {
+    const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
+    return parsed.success && parsed.data.mode === 'preview';
+  }
+  if (actionId === 'deployments.teardown') {
+    const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
+    return parsed.success && 'mode' in parsed.data && parsed.data.mode === 'preview';
+  }
+  return false;
+}
+
 /** Template preview has an operation declaration but never creates a host receipt. */
 export function isDeploymentTemplatePreviewInputV1(actionId: string, input: unknown): boolean {
-  if (actionId !== 'deployments.templates.instantiate') return false;
-  const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
-  return parsed.success && parsed.data.mode === 'preview';
+  return actionId === 'deployments.templates.instantiate'
+    && isDeploymentPreviewActionOperationBypassV1(actionId, input);
 }
 
 /** The signer and Home derive the same body binding; the proof itself is never part of its digest. */

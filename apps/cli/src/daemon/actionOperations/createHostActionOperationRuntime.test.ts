@@ -398,6 +398,40 @@ describe('finite host operation custody', () => {
       .toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
   });
 
+  it('bypasses host operation tracking for teardown preview so a reviewed teardown can reuse the same requestKey', async () => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'owner' });
+    const base = { serverId: 'home', environmentId: 'environment', requestKey: 'cleanup', reason: 'manual' as const };
+    let executions = 0;
+    const invoke = (value: Record<string, unknown>) => runtime.runActionOperation({
+      actionId: 'deployments.teardown',
+      input: value,
+      context: { actionRequestId: crypto.randomUUID() },
+      execute: async () => {
+        executions++;
+        return { ok: true, result: { ok: true, state: 'succeeded' } };
+      },
+    });
+    expect(await invoke({ ...base, mode: 'preview' })).toMatchObject({ ok: true });
+    expect(executions).toBe(1);
+    expect((await runtime.handlers.listV2({})).items).toHaveLength(0);
+
+    const applyInput = {
+      ...base,
+      volumes: [{ name: 'app_data', disposition: 'delete', confirmation: 'app_data' }],
+    };
+    expect(await invoke(applyInput)).toMatchObject({ ok: true });
+    expect(executions).toBe(2);
+    const requestId = readDeploymentEnvironmentOperationRequestIdV1(base)!;
+    expect((await runtime.handlers.listV2({ requestIdentity: { actionId: 'deployments.teardown', requestId } })).items)
+      .toMatchObject([{ actionId: 'deployments.teardown', requestId, state: 'succeeded' }]);
+
+    expect(await invoke({
+      ...base,
+      volumes: [{ name: 'app_data', disposition: 'keep' }],
+    })).toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
+    expect(executions).toBe(2);
+  });
+
   it.each([undefined, 'Production Europe'])('retains a failed teardown title with optional owner subject %s', async (subjectLabel) => {
     const runtime = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'owner' });
     const input: DeploymentTeardownInputV1 = { serverId: 'home', environmentId: 'environment', targetLinkId: 'target',

@@ -26,7 +26,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readDeploymentArchiveOperationIdentityForHost } from '@/deployments/targets/ownServer/archiveFilesystemAdmission';
 import type { ManagedNativeOperationSettlement, ManagedMachineOperationSettlementContext } from '@/machines/managed/managedIntentReconciler';
 import { DeploymentActionInputSchemasV1, DeploymentReceiptResultV1Schema, DeploymentDeployInputV1Schema,
-  readDeploymentActionOperationRequestIdV1, isDeploymentTemplatePreviewInputV1,
+  readDeploymentActionOperationRequestIdV1, isDeploymentPreviewActionOperationBypassV1,
   type DeploymentDeployInputV1, type DeploymentDeployIntentInputV1,
   type DeploymentPendingAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isDeploymentChildEffectActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -346,7 +346,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
     const actionId = ActionIdSchema.safeParse(request.actionId);
     const spec = actionId.success ? getActionSpec(actionId.data) : null;
     if (!scope || !spec || !(request.operation ?? spec.operation)
-      || isDeploymentTemplatePreviewInputV1(request.actionId, request.input)) {
+      || isDeploymentPreviewActionOperationBypassV1(request.actionId, request.input)) {
       // Actions without a host operation consume their carried review in the action executor.
       if (!scope && (request.operation ?? spec?.operation)
         && carriesNativeConfirmation(request.actionId, request.rpcContext)) return { ok: false,

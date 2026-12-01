@@ -10,6 +10,7 @@ import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentUpdateInpu
   DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema,
   DeploymentReceiptResultV1Schema, DeploymentActionInputSchemasV1, DeploymentRollbackInputV1Schema, DeploymentTeardownInputV1Schema,
   DeploymentAccountChangeHintV1Schema, buildDeploymentAccountChangeV1, readDeploymentAccountChangeV1,
+  isDeploymentPreviewActionOperationBypassV1,
   readDeploymentActionOperationRequestIdV1, readDeploymentEnvironmentOperationRequestIdV1 } from './deploymentActionsV1.js';
 import { isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1 } from './deploymentActionsV1.js';
 import { bindHomeDomainHttpRequestV1 } from '../actions/homeDomainHttpBinding.js';
@@ -184,10 +185,13 @@ describe('existing deployment restart', () => {
     expect(readDeploymentChildRpcV1({ rootActionId: 'deployments.backups.restore', deploymentChildRoot: true,
       effectActionId: 'deployments.backups.restore', method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: child })).toEqual(child);
   });
-  it('recovers the same retained native intent without conflating restore preparation', () => {
+  it('recovers the same retained native intent without conflating restore preparation or teardown preview', () => {
     const teardown = { serverId: 'home', environmentId: 'environment', requestKey: 'remove', reason: 'manual' };
     expect(readDeploymentActionOperationRequestIdV1('deployments.teardown', teardown))
       .toBe(readDeploymentEnvironmentOperationRequestIdV1(teardown));
+    expect(isDeploymentPreviewActionOperationBypassV1('deployments.teardown', teardown)).toBe(false);
+    expect(readDeploymentActionOperationRequestIdV1('deployments.teardown', { ...teardown, mode: 'preview' })).toBeUndefined();
+    expect(isDeploymentPreviewActionOperationBypassV1('deployments.teardown', { ...teardown, mode: 'preview' })).toBe(true);
     expect(readDeploymentActionOperationRequestIdV1('deployments.teardown', { ...teardown, requestKey: undefined })).toBeUndefined();
     const restore = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId: 'installation',
       targetLinkId: 'target', deploymentId: 'deployment', source: { kind: 'repository', snapshotId: 'backup' }, expectedRevision: 1 };
