@@ -44,8 +44,8 @@ import {
     SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1,
     SessionBirthLaunchWitnessV1Schema,
 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
+import { encodeBase64 } from "privacy-kit";
 import { readAcceptedSessionTeamCredentialProviderModelBindingInTx } from '@/app/teams/credentials/sessionBinding';
-import { listQueuedExecutionRunPendingTargetsForSessions } from '@/app/session/pending/pendingMessageService';
 import { projectStoredSessionOrigin } from "@/app/session/listing/rows";
 
 import { type Fastify } from "../../types";
@@ -265,6 +265,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
         });
 
         let createdFresh = false;
+        let createdOwnerDataEncryptionKey: string | null = null;
         let resolvedSession;
         let resolvedOwnerAccountMode = accountEncryptionMode;
         let resolvedOrganizationPlacement: SessionOrganizationPlacement | undefined;
@@ -322,7 +323,10 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 return sendSessionCreateRejection(outcome.rejection);
             }
             createdFresh = outcome.kind === "created";
-            if (outcome.kind === "created") machineAccessBindingCommittedFor = outcome.machineAccessBindingCommittedFor;
+            if (outcome.kind === "created") {
+                machineAccessBindingCommittedFor = outcome.machineAccessBindingCommittedFor;
+                createdOwnerDataEncryptionKey = outcome.ownerDataEncryptionKey;
+            }
             resolvedSession = outcome.session;
             resolvedOwnerAccountMode = outcome.ownerAccountMode;
             resolvedOrganizationPlacement = outcome.organizationPlacement;
@@ -345,6 +349,9 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 resolvedSession = await inTx(async (tx) => {
                     log({ module: "session-create", userId, tag }, `Creating new session for user ${userId} with tag ${tag}`);
 
+                    const legacyDataKeyBytes = dataEncryptionKey
+                        ? new Uint8Array(Buffer.from(dataEncryptionKey, "base64"))
+                        : null;
                     const created = await createLegacyLayout0SessionInTx(tx, {
                         accountId: userId,
                         tag,
@@ -353,12 +360,13 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                         agentState: agentState ?? null,
                         encryptionMode: effectiveEncryptionMode,
                         requestedStorageState,
-                        dataEncryptionKey: dataEncryptionKey
-                            ? new Uint8Array(Buffer.from(dataEncryptionKey, "base64"))
-                            : null,
+                        dataEncryptionKey: legacyDataKeyBytes,
                         sessionCreationAuthorization,
                     });
                     createdFresh = true;
+                    createdOwnerDataEncryptionKey = effectiveEncryptionMode === "e2ee" && legacyDataKeyBytes
+                        ? encodeBase64(legacyDataKeyBytes)
+                        : null;
                     return created;
                 }, {
                     isolationLevel: "ReadCommitted", // The creation owner admits Account authority before reading it.
@@ -440,15 +448,15 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
             });
         }
 
-        // Always answer with the stored tuple rather than echoing the submitted
-        // bytes. A rejoin or a lost unique-insert race must return the winner's
-        // actual owner envelope; echoing the request would hand this client a key
-        // the Session was never encrypted with.
-        const ownerEnvelopeRow = await db.session.findUniqueOrThrow({
-            where: { id: resolvedSession.id },
-            select: withSessionContentSelect(createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: userId })),
-        }).then(decodeSessionStoredContent);
-        const viewerDataEncryptionKey = projectViewerSessionDataKey(ownerEnvelopeRow);
+        // On fresh birth we already projected the persisted owner envelope
+        // inside the commit transaction. Rejoins and lost unique-insert races
+        // must read the stored winner's tuple rather than echoing the request.
+        const viewerDataEncryptionKey = createdFresh
+            ? createdOwnerDataEncryptionKey
+            : projectViewerSessionDataKey(await db.session.findUniqueOrThrow({
+                where: { id: resolvedSession.id },
+                select: withSessionContentSelect(createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: userId })),
+            }).then(decodeSessionStoredContent));
 
         let metadataProjection: ReturnType<
             typeof projectSessionMetadataForRecipient
@@ -499,40 +507,59 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
             ...(origin ? { origin } : {}),
         });
         // The relation can change independently of creation metadata. Reuse
-        // the authorized current-row projector, including on tag rejoins.
+        // the authorized current-row projector on rejoins and whenever a
+        // manager or team credential binding was attached at birth; a fresh
+        // birth without those relations has no manager, no team binding, and
+        // no queued pending execution-run targets.
         const includeLaunchWitness = createdFresh && isLayoutOneRequest
             && request.authTokenKind === 'account' && request.externalActionExecutionAuthorized !== true
             && request.headers[SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1] === '1';
         const projectKey = resolvedSession.projectKey;
-        const { organization, launchWitness } = await inReadSnapshot(async (tx) => {
-            const [organization] = await projectSessionManagerForRowsInTx(tx, {
-                accountId: userId,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
-                sessions: [session],
-                accessMode: "effective_access_v1",
-                nowMs: Date.now(),
-            });
-            if (!includeLaunchWitness) return { organization };
+        const needsManagerProjection = !createdFresh || layoutOneRequest?.manager !== undefined;
+        const needsTeamCredentialBinding = includeLaunchWitness
+            && (layoutOneRequest?.teamCredentialBindings?.length ?? 0) > 0;
+        let organization: { manager?: { sessionId: string } } | undefined;
+        let launchWitness: ReturnType<typeof SessionBirthLaunchWitnessV1Schema.parse> | undefined;
+        if (needsManagerProjection || needsTeamCredentialBinding) {
+            const projected = await inReadSnapshot(async (tx) => {
+                const projectedOrganization = needsManagerProjection
+                    ? (await projectSessionManagerForRowsInTx(tx, {
+                        accountId: userId,
+                        authentication: readSessionAccessAuthenticationFromRequest(request),
+                        sessions: [session],
+                        accessMode: "effective_access_v1",
+                        nowMs: Date.now(),
+                    }))[0]
+                    : undefined;
+                if (!includeLaunchWitness) return { organization: projectedOrganization };
 
-            // These are the stored launch facts of this newly committed owner
-            // Session, projected by the same owners as the detail route.
-            const acceptedTeamCredentialBinding = await readAcceptedSessionTeamCredentialProviderModelBindingInTx(
-                tx, session.id,
-            );
-            const targets = await listQueuedExecutionRunPendingTargetsForSessions({
-                accountId: userId, sessionIds: [session.id], reader: tx,
+                // These are the stored launch facts of this newly committed owner
+                // Session, projected by the same owners as the detail route.
+                const acceptedTeamCredentialBinding = needsTeamCredentialBinding
+                    ? await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, session.id)
+                    : null;
+                const witness = SessionBirthLaunchWitnessV1Schema.parse({
+                    v: 1,
+                    accountEncryptionMode: resolvedOwnerAccountMode,
+                    acceptedTeamCredentialBinding,
+                    projectKey,
+                    pendingExecutionRunIds: [],
+                });
+                return { organization: projectedOrganization, launchWitness: witness };
+            }, {
+                transactionClass: "session.creation-projection",
             });
-            const launchWitness = SessionBirthLaunchWitnessV1Schema.parse({
+            organization = projected.organization;
+            launchWitness = projected.launchWitness;
+        } else if (includeLaunchWitness) {
+            launchWitness = SessionBirthLaunchWitnessV1Schema.parse({
                 v: 1,
                 accountEncryptionMode: resolvedOwnerAccountMode,
-                acceptedTeamCredentialBinding,
+                acceptedTeamCredentialBinding: null,
                 projectKey,
-                pendingExecutionRunIds: targets.map(target => target.runId),
+                pendingExecutionRunIds: [],
             });
-            return { organization, launchWitness };
-        }, {
-            transactionClass: "session.creation-projection",
-        });
+        }
         log({ module: "session-create", sessionId: resolvedSession.id, userId }, `Session resolved: ${resolvedSession.id}`);
         return reply.serializer(JSON.stringify).send(parseProjectedSessionByIdResponse({
             created: createdFresh,

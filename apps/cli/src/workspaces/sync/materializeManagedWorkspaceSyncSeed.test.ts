@@ -72,7 +72,62 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     const result = await materializeManagedWorkspaceSyncSeed({ ...f, target, sourcePath: f.source,
       activeServerDir: f.root, registry: createScmBackendRegistry([]) });
     expect(await readFile(join(result.targetRoot, 'folder-39', 'file-4'), 'utf8')).toBe('39:4');
-    expect({ commands, streams }).toEqual({ commands: 2, streams: 1 });
+    expect({ commands, streams }).toEqual({ commands: 1, streams: 1 });
+  });
+
+  it('streams plain-folder seeds directly without /tmp staging and compresses remote SSH targets with gzip', async () => {
+    const f = await fixture();
+    await mkdir(join(f.source, 'src'));
+    await writeFile(join(f.source, 'src', 'index.ts'), 'export const value = 42;\n'.repeat(200));
+    await writeFile(join(f.source, 'ignored.log'), 'do not copy\n');
+
+    const beforeTmpEntries = new Set((await readdir(tmpdir())).filter(name => name.startsWith('happier-managed-seed-')));
+    let commands = 0;
+    let streams = 0;
+    let sawTempStagingDir = false;
+    let capturedUnpackArgv: readonly string[] = [];
+    const firstChunks: Buffer[] = [];
+
+    const target: ManagedWorkspaceSyncSeedTarget = {
+      transportKind: 'ssh',
+      exec: async (...args) => { commands++; return await f.target.exec(...args); },
+      openChannel: (argv, signal) => {
+        streams++;
+        capturedUnpackArgv = argv;
+        const inner = f.target.openChannel(argv, signal);
+        const origWrite = inner.write.bind(inner);
+        inner.write = ((chunk: unknown, ...rest: unknown[]) => {
+          if (firstChunks.length === 0 && Buffer.isBuffer(chunk)) firstChunks.push(Buffer.from(chunk));
+          return (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+        }) as typeof inner.write;
+        void readdir(tmpdir()).then(entries => {
+          if (entries.some(name => name.startsWith('happier-managed-seed-') && !beforeTmpEntries.has(name))) {
+            sawTempStagingDir = true;
+          }
+        });
+        return inner;
+      },
+    };
+
+    const result = await materializeManagedWorkspaceSyncSeed({
+      ...f,
+      target,
+      sourcePath: f.source,
+      activeServerDir: f.root,
+      registry: createScmBackendRegistry([]),
+      contentPolicy: {
+        selection: 'default',
+        extraIncludePatterns: [],
+        extraIgnorePatterns: ['ignored.log'],
+        contentOnly: false,
+      },
+    });
+
+    expect({ commands, streams, sawTempStagingDir }).toEqual({ commands: 1, streams: 1, sawTempStagingDir: false });
+    expect(capturedUnpackArgv.join(' ')).toContain('-xzpf');
+    expect(firstChunks[0]?.subarray(0, 2)).toEqual(Buffer.from([0x1f, 0x8b]));
+    expect(await readFile(join(result.targetRoot, 'src', 'index.ts'), 'utf8')).toBe('export const value = 42;\n'.repeat(200));
+    await expect(lstat(join(result.targetRoot, 'ignored.log'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('cleans a staged guest seed when its caller cancels before publication', async () => {

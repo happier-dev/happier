@@ -666,6 +666,8 @@ export type ManagedSessionTarget = Readonly<{
     home: string;
     /** Agent environment admitted by the target owner, independent of the host environment. */
     agentEnvironment?: Readonly<Record<string, string>>;
+    /** Carrier transport kind for archive compression selection. */
+    transportKind?: 'ssh' | 'native';
     exec(command: string, signal: AbortSignal): Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
     putFile(path: string, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
     openChannel(argv: readonly string[], signal: AbortSignal): import('node:stream').Duplex;
@@ -839,11 +841,13 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         });
         let placed: Readonly<{ platform: ManagedGuestPlatform }> & Partial<Pick<ManagedSessionTarget, 'holderPath' | 'helperPath' | 'socketDirectory'>>;
         let ensureWorkspaceRuntime!: ManagedSessionTarget['ensureWorkspaceRuntime'];
+        let transportKind: ManagedSessionTarget['transportKind'] = 'native';
         try {
             const carrier = ManagedBootstrapCarrierV1Schema.parse(await invoke('bootstrap', await authority.readBootstrapInput(), { signal: finiteSignal }));
             const canStreamInstall = carrier.kind === 'ssh'
                 || !!resolveRetainedMachineProvisioner(input.runtimeRegistry.contributes.machineProvisioners, current.launch)?.definition.bootstrapTransport?.stream;
             if (carrier.kind === 'ssh') {
+                transportKind = 'ssh';
                 const credential = await authority.materializeBootstrapCredential(carrier.credentialRef);
                 const release = () => { void credential.dispose().catch(() => logger.warn('[managed] Session SSH credential cleanup failed')); };
                 lifetime.addEventListener('abort', release, { once: true });
@@ -959,7 +963,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         }
         return Object.freeze({
             id: `managed:${current.id}`, holderPath: placed.holderPath, helperPath: placed.helperPath, socketDirectory: placed.socketDirectory,
-            platform: placed.platform, home: placed.platform.home, lifetime,
+            platform: placed.platform, home: placed.platform.home, lifetime, transportKind,
             // Only the creating provider can attest an isolated target that Happier created.
             ...(correlation.resource.origin === 'created' ? { agentEnvironment: { IS_SANDBOX: '1' } } : {}),
             putFile: (path, bytes, signal) => io.putFile({ path, bytes, signal }),

@@ -295,7 +295,7 @@ async function hashFile(path: string, signal: AbortSignal): Promise<string> {
  *   reached from a target: typed refusal.
  */
 export async function deliverSessionTargetLaunch(input: Readonly<{
-    target: Pick<ManagedSessionTarget, 'id' | 'holderPath' | 'home' | 'platform' | 'helperPath' | 'exec' | 'putFile' | 'openChannel' | 'agentEnvironment'> & Partial<Pick<ManagedSessionTarget, 'lifetime'>>;
+    target: Pick<ManagedSessionTarget, 'id' | 'holderPath' | 'home' | 'platform' | 'helperPath' | 'exec' | 'putFile' | 'openChannel' | 'agentEnvironment'> & Partial<Pick<ManagedSessionTarget, 'lifetime' | 'transportKind'>>;
     sessionKey: string;
     sessionId?: string;
     runnerEnvironment: Readonly<Record<string, string>>;

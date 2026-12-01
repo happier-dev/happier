@@ -16,12 +16,22 @@ import { logger } from '@/ui/logger';
 
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
-import { resolveWorkspaceTransferRootWithScmWorkspace } from '@/scm/workspace/workspaceTransferResolution';
+import { assertPortableWorkspaceEntriesWithScmWorkspace } from '@/scm/workspace';
+import {
+  assertWorkspaceMaterializationSymlinkTarget,
+  resolveContainedWorkspaceMaterializationPath,
+} from '@/scm/workspace/workspaceMaterializationSafety';
+import {
+  buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration,
+  resolveWorkspaceTransferRootWithScmWorkspace,
+} from '@/scm/workspace/workspaceTransferResolution';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { materializeLocalWorkspaceSyncSeed, resolveWorkspaceSyncSeedTransfer, WORKSPACE_SYNC_SEED_COPY_PROGRESS } from './workspaceSyncSeedTransfer';
+import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
+import { resolveWorkspaceSyncSeedTransfer, WORKSPACE_SYNC_SEED_COPY_PROGRESS } from './workspaceSyncSeedTransfer';
 
-export type ManagedWorkspaceSyncSeedTarget = Pick<ManagedSessionTarget, 'exec' | 'openChannel'>;
+export type ManagedWorkspaceSyncSeedTarget = Pick<ManagedSessionTarget, 'exec' | 'openChannel'>
+  & Partial<Pick<ManagedSessionTarget, 'transportKind'>>;
 
 /** Shared-kept targets keep their own work; source transport runs only for an empty target. */
 export async function inspectManagedWorkspaceSyncSeedTarget(input: Readonly<{
@@ -48,12 +58,6 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
 }>): Promise<Readonly<{ targetRoot: string; workspace: Readonly<{ hostRoot: string; targetRoot: string }>;
   baseline?: WorkspaceManifest; outcome: 'copied' | 'reused' }>> {
   const q = safeBashSingleQuote;
-  const run = async (command: string) => {
-    input.signal.throwIfAborted();
-    const result = await input.target.exec(command, input.signal);
-    if (result.status !== 0) throw new Error(result.stderr.trim() || 'Managed workspace transfer command failed');
-    return result.stdout;
-  };
   let directory: string | undefined;
   let stagedTarget: string | undefined;
   try {
@@ -69,41 +73,109 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
       const state = await inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath, signal: input.signal });
       if (state === 'reused') return { targetRoot, workspace, outcome: 'reused' as const };
       input.onProgress?.(WORKSPACE_SYNC_SEED_COPY_PROGRESS);
-      directory = await mkdtemp(join(tmpdir(), 'happier-managed-seed-'));
-      const stagedSource = join(directory, 'workspace');
-      const custody = await materializeLocalWorkspaceSyncSeed({ operationId: randomUUID(),
-        activeServerDir: input.activeServerDir, sourcePath: input.sourcePath, targetPath: stagedSource,
-        workspaceTransfer: input.contentPolicy ? resolveWorkspaceSyncSeedTransfer(input.contentPolicy)
-          : { includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] }, registry });
-      await custody.commit();
 
-      // Git's portable export is reconciled by the same SCM materialization
-      // owner as handoff before any bytes are delivered. Only this private,
-      // independent tree is copied. Publication follows both the producer's
-      // completion and the guest's unpack acknowledgement.
+      const workspaceTransfer = input.contentPolicy
+        ? resolveWorkspaceSyncSeedTransfer(input.contentPolicy)
+        : { includeIgnoredMode: 'exclude' as const, ignoredIncludeGlobs: [] };
+      const built = await buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration({
+        activeServerDir: input.activeServerDir,
+        sourcePath: input.sourcePath,
+        workspaceTransfer,
+        registry,
+      });
+      const manifest = built.workspaceExportArtifacts.manifest;
+      let tarCwd: string;
+      let tarEntries: string[];
+      let noDirRecurse: boolean;
+      try {
+        if (built.workspaceExportArtifacts.workspaceIntegrationMetadata) {
+          // Git's portable export is reconciled by the same SCM materialization
+          // owner as handoff before any bytes are delivered. Only this private,
+          // independent tree is copied.
+          directory = await mkdtemp(join(tmpdir(), 'happier-managed-seed-'));
+          const stagedSource = join(directory, 'workspace');
+          const materialized = await materializeWorkspaceExportArtifactsWithScmWorkspace({
+            workspaceExportArtifacts: built.workspaceExportArtifacts,
+            targetPath: stagedSource,
+            conflictPolicy: 'replace_existing',
+            blobProvider: built.blobProvider ?? { getBlobFilePath: () => undefined },
+            naming: {
+              siblingCopySuffixBase: 'happier-sync-seed',
+              backupDirectoryPrefix: '.happier-sync-backup',
+              stagingIdPrefix: 'workspace-sync-seed',
+            },
+            registry,
+            sourcePath: input.sourcePath,
+          });
+          await materialized.custody.commit();
+          tarCwd = stagedSource;
+          tarEntries = ['.'];
+          noDirRecurse = false;
+        } else {
+          // Plain folders and content-only exports stream directly from the
+          // validated host root without duplicating every byte to /tmp first.
+          await assertPortableWorkspaceEntriesWithScmWorkspace({
+            entries: manifest.entries,
+            registry,
+          });
+          for (const entry of manifest.entries) {
+            const entryPath = resolveContainedWorkspaceMaterializationPath({
+              workspaceRoot: hostRoot,
+              candidatePath: entry.relativePath,
+              errorMessage: `Workspace transfer path escapes target: ${entry.relativePath}`,
+            });
+            if (entry.kind !== 'symlink') continue;
+            assertWorkspaceMaterializationSymlinkTarget({
+              workspaceRoot: hostRoot,
+              linkPath: entryPath,
+              target: entry.target,
+              installed: true,
+            });
+          }
+          tarCwd = hostRoot;
+          tarEntries = manifest.entries.length > 0
+            ? manifest.entries.map(entry => entry.relativePath)
+            : ['.'];
+          noDirRecurse = true;
+        }
+      } finally {
+        await built.blobProvider?.dispose?.();
+      }
+
+      // Publication follows both the producer's completion and the guest's
+      // atomic unpack + rename acknowledgement. An empty destination can have
+      // been created by the native target; rmdir refuses newly populated work.
       input.signal.throwIfAborted();
+      const useGzip = input.target.transportKind === 'ssh';
+      const tarFlag = useGzip ? '-xzpf' : '-xpf';
       const targetParent = posix.dirname(targetPath);
       stagedTarget = posix.join(targetParent, `.happier-project-${randomUUID()}`);
       const stage = q(stagedTarget);
+      const target = q(targetPath);
       const unpack = [
         `set -eu; umask 077; mkdir -p ${q(targetParent)}; mkdir ${stage}`,
         `cleanup() { rm -rf ${stage}; }; trap cleanup EXIT; trap 'exit 1' HUP INT TERM`,
-        `tar --no-same-owner -xpf - -C ${stage}; chmod 700 ${stage}`,
-        `trap - EXIT; printf 'staged\n'`,
+        `tar --no-same-owner ${tarFlag} - -C ${stage}; chmod 700 ${stage}`,
+        `if [ -d ${target} ]; then rmdir ${target} || exit 1; fi; mv ${stage} ${target}`,
+        `trap - EXIT; printf 'published\n'`,
       ].join('\n');
       const channel = input.target.openChannel(['sh', '-c', unpack], input.signal);
       try {
-        const archive = Readable.from(createTar({ cwd: stagedSource, follow: false, portable: true, strict: true }, ['.']));
+        const archive = Readable.from(createTar({
+          cwd: tarCwd,
+          follow: false,
+          portable: true,
+          strict: true,
+          ...(noDirRecurse ? { noDirRecurse: true } : {}),
+          ...(useGzip ? { gzip: { level: 1 } } : {}),
+        }, tarEntries));
         const [reply] = await Promise.all([readStreamText(channel), pipeline(archive, channel, { signal: input.signal })]);
-        if (reply !== 'staged\n') throw new Error('Managed workspace archive did not finish unpacking');
+        if (reply !== 'published\n') throw new Error('Managed workspace archive did not finish unpacking');
       } finally {
         channel.destroy();
       }
-      // An empty destination can have been created by the native target. rmdir
-      // refuses newly populated work, keeping the person's copy recoverable.
-      await run(`if [ -d ${q(targetPath)} ]; then rmdir ${q(targetPath)} || exit 1; fi; mv ${stage} ${q(targetPath)}`);
       stagedTarget = undefined;
-      return { targetRoot, workspace, baseline: custody.manifest, outcome: 'copied' as const };
+      return { targetRoot, workspace, baseline: manifest, outcome: 'copied' as const };
     }, { includeHostingProviders: false }));
   } catch (cause) {
     input.signal.throwIfAborted();

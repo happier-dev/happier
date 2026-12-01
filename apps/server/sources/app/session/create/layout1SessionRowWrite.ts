@@ -62,6 +62,7 @@ export type Layout1SessionCreateOutcome<
     | Readonly<{
         kind: "created";
         session: CreatedSessionRow;
+        ownerDataEncryptionKey: string | null;
         machineAccessBindingCommittedFor?: string;
         ownerAccountMode: "e2ee" | "plain";
         organizationPlacement: SessionOrganizationPlacement;
@@ -174,7 +175,7 @@ export async function insertLayout1SessionRowInTx(
         validatedInitialAccessAudience?: readonly string[];
         sessionCreationAuthorization?: SessionCreationExecutionAuthorization;
     }>,
-): Promise<Readonly<{ session: CreatedSessionRow; machineAccessBindingCommittedFor?: string }>> {
+): Promise<Readonly<{ session: CreatedSessionRow; ownerDataEncryptionKey: string | null; machineAccessBindingCommittedFor?: string }>> {
     const { prepared, effectiveEncryptionMode } = params;
     const display = prepared.displayProjectionV1 == null ? null
         : validateSessionDisplayProjectionV1({ projection: prepared.displayProjectionV1,
@@ -403,8 +404,8 @@ export async function insertLayout1SessionRowInTx(
             );
         }
     }
-    await publishSessionCreationInTx(tx, { session, ownerAccountMode: params.ownerAccountMode });
-    return { session, ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}) };
+    const ownerDataEncryptionKey = await publishSessionCreationInTx(tx, { session, ownerAccountMode: params.ownerAccountMode });
+    return { session, ownerDataEncryptionKey, ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}) };
 }
 
 /** Applies the submitted organization placement to a freshly created Session. */

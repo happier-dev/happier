@@ -20,7 +20,7 @@ export async function publishSessionCreationInTx(
         session: CreatedSessionRow;
         ownerAccountMode: "e2ee" | "plain";
     }>,
-): Promise<void> {
+): Promise<string | null> {
     const { session, ownerAccountMode } = params;
     const projection = projectSessionMetadataForRecipient({
         session,
@@ -63,4 +63,5 @@ export async function publishSessionCreationInTx(
             recipientFilter: { type: "user-scoped-only" },
         });
     });
+    return dataEncryptionKey;
 }
