@@ -108,6 +108,44 @@ async function fixture(candidate: WidgetInstanceV1 = instance, widgetInputs?: Ac
 }
 
 describe('destination-aware widget move through canonical owners', () => {
+  it('adds an installed Usage widget to a Session and reads back its independent pins', async () => {
+    const address = { serverId: board.serverId, sessionId: board.owner.sessionId };
+    const descriptor: WidgetInputDescriptorV1 = { sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [
+      { path: 'query.session', title: 'Session', widget: 'select', required: true,
+        inputType: { hostType: 'usageQuery', field: 'session' }, contextMode: 'follow' },
+      { path: 'query.period', title: 'Period', widget: 'select',
+        inputType: { hostType: 'usageQuery', field: 'period' } },
+      { path: 'query.metric', title: 'Metric', widget: 'text', contextMode: 'own' },
+    ] } };
+    const copy: WidgetInstanceV1 = { v: 1, id: 'outside-usage', definition: { kind: 'installed', surface: {
+      pluginId: 'example.usage', localId: 'spend',
+    } }, bindings: {
+      'query.session': { kind: 'context', slot: 'session' },
+      'query.period': { kind: 'value', value: { relative: 'today' } },
+      'query.metric': { kind: 'value', value: 'tokens' },
+    } };
+    const widgetInputs = createWidgetActionInputResolverV1({
+      readDescriptor: async () => descriptor,
+      readContext: async ({ ref }) => ref.surface.owner.kind === 'sessionBoard' ? { session: [address] } : {},
+      readViewerValues: async () => ({ values: {} }),
+      validateValue: async (field, value) => validateInputFieldSchema({ field, value }),
+      resolveOptions: async () => [],
+    });
+    const { executor } = await fixture(copy, widgetInputs);
+    const context = { surface: 'ui', authority: 'present_user', bypassApprovals: true } as const;
+    const ref = { surface: board, instanceId: copy.id };
+    const added = await executor.execute('widgets.item.add', { surface: board, instance: copy,
+      placement: { tabId: 'metrics', width: 'wide' } }, context);
+    expect.soft(added, JSON.stringify(added)).toMatchObject({ ok: true, result: { ref, instance: copy } });
+    expect(await executor.execute('widgets.item.inputs.get', { ref }, context))
+      .toEqual({ ok: true, result: { ref, bindings: copy.bindings } });
+    expect(await executor.execute('widgets.item.inputs.reset', { ref, paths: ['query.period'] }, context))
+      .toMatchObject({ ok: true });
+    expect(await executor.execute('widgets.item.inputs.get', { ref }, context)).toEqual({ ok: true, result: { ref, bindings: {
+      'query.session': copy.bindings['query.session'], 'query.metric': copy.bindings['query.metric'],
+    } } });
+  });
+
   it('adds and moves a checkout-backed builtin through the same authorized target admission', async () => {
     const checkout = { id: 'checkout', serverId: home.serverId, machineId: 'checkout-machine', rootPath: '/repo', createdAtMs: 1 };
     let workspaceRefs = [checkout];

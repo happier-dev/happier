@@ -12,6 +12,7 @@ import { WidgetDefinitionV1Schema } from './widgetDefinitionV1.js';
 import { UiSurfaceNetworkRequestV1Schema } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import { USAGE_BUILTIN_WIDGET_IDS_V1 } from './builtinWidgetDescriptorV1.js';
 import { USAGE_QUERY_INPUT_FIELDS } from '../inputs/usageQuery.js';
+import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedSessionAddressV1.js';
 
 const id = z.string().check(z.trim(), z.minLength(1));
 export const WidgetDefinitionRefV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -148,8 +149,16 @@ function projectWidgetBindingsV1(options: Pick<WidgetBindingResolutionInputV1, '
     else if (binding.kind === 'viewer') value = options.viewerValues[field.path];
     else {
       const candidates = options.context[binding.slot] ?? [];
-      if (candidates.length === 1) value = candidates[0];
-      else unresolved.set(field.path, candidates.length ? 'widget_context_ambiguous' : 'widget_context_missing');
+      if (candidates.length === 1) {
+        value = candidates[0];
+        const type = field.inputType;
+        // Session surfaces supply a qualified address. UsageQuery is scoped to the current Account and uses only its Session ID.
+        if (binding.slot === 'session' && type && 'hostType' in type && type.hostType === 'usageQuery' && type.field === 'session'
+          && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+          const address = VoiceTrackedSessionAddressV1Schema.safeParse(value);
+          if (address.success) value = address.data.sessionId;
+        }
+      } else unresolved.set(field.path, candidates.length ? 'widget_context_ambiguous' : 'widget_context_missing');
     }
     if (value === undefined) {
       if (!unresolved.has(field.path)) unresolved.set(field.path, 'widget_viewer_selection_missing');
