@@ -112,6 +112,8 @@ type FlatContext = Readonly<{
     registry: ReturnType<typeof useTreeDropRegistry>;
     rowNodes: Map<string, View>;
     getBounds(): WindowBounds | null;
+    readInternalScrollOffset: (() => number) | null;
+    readViewportBounds: (() => WindowBounds | null) | null;
     measure(): Promise<void>;
     autoscroll(pointer: WindowPointer): void;
     /** Landing belongs to the admitted effect, not the last destination a chooser enumerated. */
@@ -178,6 +180,11 @@ export function EntityFlatReorderList(props: Readonly<{
     const scrollRef = props.scrollRef ?? inheritedScroll;
     const latest = React.useRef(props);
     latest.current = props;
+    const hasInternalViewport = typeof props.children === 'function';
+    const readInternalScrollOffset = React.useCallback(() => latest.current.scrollMetrics?.offsetY.value
+        ?? latest.current.scrollOffsetY ?? 0, []);
+    const readViewportBounds = React.useCallback(() => readWindowBounds(webScrollNode(scrollRef?.current))
+        ?? viewportBounds.current, [scrollRef]);
     const measure = React.useCallback(async () => {
         nativeBounds.current = await measureWindowBounds(node.current);
         const scroll = scrollRef?.current;
@@ -271,7 +278,13 @@ export function EntityFlatReorderList(props: Readonly<{
     const landedItemId = landed?.itemId ?? null;
     const axis = props.axis ?? 'vertical';
     const itemsById = React.useMemo(() => new Map(props.binding.items.map(item => [item.id, item])), [props.binding.items]);
-    const context = React.useMemo(() => ({ id, runtime, binding: props.binding, itemsById, organizing, pointerInteraction, axis, registry, rowNodes, getBounds, measure, autoscroll, admittedMoves, landedItemId }), [id, runtime, props.binding, itemsById, organizing, pointerInteraction, axis, registry, rowNodes, getBounds, measure, autoscroll, admittedMoves, landedItemId]);
+    const context = React.useMemo(() => ({
+        id, runtime, binding: props.binding, itemsById, organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
+        readInternalScrollOffset: hasInternalViewport ? readInternalScrollOffset : null,
+        readViewportBounds: hasInternalViewport ? readViewportBounds : null,
+        measure, autoscroll, admittedMoves, landedItemId,
+    }), [id, runtime, props.binding, itemsById, organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
+        hasInternalViewport, readInternalScrollOffset, readViewportBounds, measure, autoscroll, admittedMoves, landedItemId]);
     const carriedSourceId = React.useSyncExternalStore(runtime.subscribe, () => {
         const snapshot = runtime.getSnapshot();
         return snapshot.phase === 'carrying' || snapshot.phase === 'pending' ? snapshot.sourceId : null;
@@ -282,7 +295,7 @@ export function EntityFlatReorderList(props: Readonly<{
     const organizeControl = canOrganize ? <RoundButton testID={`${props.testID}.organize`} size="small" display="secondary"
             title={t(organizing ? 'entityDragDrop.organize.done' : 'entityDragDrop.organize.enter')}
             onPress={() => { if (props.binding.items.some(item => rowSourceId(context, item.id) === runtime.getSnapshot().sourceId)) runtime.cancel('organize-exit'); setOrganizing(value => !value); }} /> : null;
-    const children = typeof props.children === 'function'
+    const children = hasInternalViewport
         ? props.children({ order: landed?.order ?? props.binding.items.map(item => item.id), retainedItemKeys: carriedItemId ? [carriedItemId] : [], organizeControl })
         : projectFlatChildren(props.children, props.binding.items.map(item => item.id), landed);
     return <FlatContext.Provider value={context}>
@@ -292,7 +305,7 @@ export function EntityFlatReorderList(props: Readonly<{
             <FlatFeedback context={context} testID={props.testID} />
         </View>
         {/* Under a vertical list the toggle is one quiet operation at the trailing edge, never a full-width band. */}
-        {typeof props.children === 'function' ? null : axis === 'vertical' && organizeControl
+        {hasInternalViewport ? null : axis === 'vertical' && organizeControl
             ? <View style={ORGANIZE_CONTROL_TRAILING_STYLE}>{organizeControl}</View> : organizeControl}
     </FlatContext.Provider>;
 }
@@ -358,10 +371,20 @@ function FlatSemanticItem(props: Readonly<{ id: string; context: FlatContext; sc
         const row = registry.getContentGeometry().rows.find(row => row.id === id);
         if (!row) return null;
         const list = latest.current.getBounds();
-        return list ? { x: list.x + row.bounds.x, y: list.y + row.bounds.y, width: row.bounds.width, height: row.bounds.height } : null;
+        return list ? {
+            x: list.x + row.bounds.x,
+            y: list.y + row.bounds.y - (latest.current.readInternalScrollOffset?.() ?? 0),
+            width: row.bounds.width,
+            height: row.bounds.height,
+        } : null;
     };
     // The foreground list owns its row kind even where a smaller page target lies behind it.
     useEntityDropTarget(runtime, { id: targetId, scope, acceptedKinds: [context.binding.kind], captureKinds: [context.binding.kind], isCurrent: current, getBounds,
+        containsPointer: pointer => {
+            const viewport = latest.current.readViewportBounds?.();
+            return !viewport || (pointer.x >= viewport.x && pointer.x <= viewport.x + viewport.width
+                && pointer.y >= viewport.y && pointer.y <= viewport.y + viewport.height);
+        },
         // Each place is listed once: a gap between two rows is "before" the lower one; only the end is "after" a row.
         listDestinations: () => (latest.current.binding.items.at(-1)?.id === id ? ['before', 'after'] as const : ['before'] as const).map(placement => {
             const position = { anchorId: id, placement };
@@ -510,12 +533,20 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
     const contents = typeof props.children === 'function' ? props.children({ renderHandle: showHandle ? handle : () => null, isDragging: reorderable && active.phase === 'carrying', moveBy })
         : <View style={{ flexDirection: 'row', alignItems: 'center' }}>{showHandle ? handle() : null}<View style={{ flex: 1 }}>{props.children}</View></View>;
     const body = <View ref={setRowNode} onLayout={(event: LayoutChangeEvent) => {
-        registry.registerRow({ id, containerId: context.id, parentId: null, depth: 0, kind: 'leaf', bounds: event.nativeEvent.layout });
-        void latest.current.measure().then(async () => {
-            const row = await measureWindowBounds(rowNode.current);
+        // Recycler cells report layout relative to their own wrapper. Measure those in window space.
+        if (!context.readInternalScrollOffset) {
+            registry.registerRow({ id, containerId: context.id, parentId: null, depth: 0, kind: 'leaf', bounds: event.nativeEvent.layout });
+        }
+        const node = rowNode.current;
+        void latest.current.measure().then(() => measureWindowBounds(node, row => {
             const list = latest.current.getBounds();
-            if (row && list) registry.registerRow({ id, containerId: context.id, parentId: null, depth: 0, kind: 'leaf', bounds: { x: row.x - list.x, y: row.y - list.y, width: row.width, height: row.height } });
-        });
+            if (!list || node !== rowNode.current) return;
+            const offset = latest.current.readInternalScrollOffset?.() ?? 0;
+            registry.registerRow({
+                id, containerId: context.id, parentId: null, depth: 0, kind: 'leaf',
+                bounds: { x: row.x - list.x, y: row.y - list.y + offset, width: row.width, height: row.height },
+            });
+        }));
     }} style={{ opacity: waiting ? PENDING_SOURCE_OPACITY : active.phase === 'carrying' ? HAPPIER_CARRIED_SOURCE_OPACITY : 1 }}>
         {contents}<FlatRowIndicator runtime={runtime} targetId={targetId} admittedMoves={context.admittedMoves} axis={context.axis} />
     </View>;

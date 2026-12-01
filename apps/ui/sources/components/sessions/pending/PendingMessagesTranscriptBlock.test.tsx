@@ -54,7 +54,8 @@ vi.mock('./PendingMessagesDragReorderList', () => ({
                 }),
             )
             : null;
-        return React.createElement('PendingMessagesDragReorderList', props, children);
+        return React.createElement('PendingMessagesDragReorderList', props,
+            React.createElement('ScrollView', { ...props.scroll, testID: 'pendingMessages.scroll' }, children, props.footer));
     },
 }));
 
@@ -980,6 +981,7 @@ describe('PendingMessagesTranscriptBlock', () => {
     it('on a phone, hangs a pending-message menu from the bubble it acts on instead of covering it', async () => {
         windowSize.width = 390;
         windowSize.height = 844;
+        vi.stubGlobal('navigator', { ...globalThis.navigator, userAgent: 'iPhone', maxTouchPoints: 5 });
         try {
             const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
             const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
@@ -1001,6 +1003,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         } finally {
             windowSize.width = 1280;
             windowSize.height = 900;
+            vi.unstubAllGlobals();
         }
     });
 

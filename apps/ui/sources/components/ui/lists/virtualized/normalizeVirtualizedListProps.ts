@@ -33,6 +33,7 @@ export type NormalizedSharedListProps<T> = Readonly<{
     keyboardShouldPersistTaps?: VirtualizedListProps<T>['keyboardShouldPersistTaps'];
     keyboardDismissMode?: VirtualizedListProps<T>['keyboardDismissMode'];
     horizontal?: boolean;
+    nestedScrollEnabled?: boolean;
     showsVerticalScrollIndicator?: boolean;
     showsHorizontalScrollIndicator?: boolean;
     scrollEventThrottle?: number;
@@ -112,6 +113,7 @@ export function normalizeVirtualizedListProps<T>(
             keyboardShouldPersistTaps: props.keyboardShouldPersistTaps ?? 'handled',
             keyboardDismissMode: props.keyboardDismissMode,
             horizontal: props.horizontal,
+            nestedScrollEnabled: props.nestedScrollEnabled,
             showsVerticalScrollIndicator: props.showsVerticalScrollIndicator,
             showsHorizontalScrollIndicator: props.showsHorizontalScrollIndicator,
             scrollEventThrottle: props.scrollEventThrottle,

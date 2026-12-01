@@ -6,7 +6,7 @@ import { resolveTranscriptPaint } from '@/components/sessions/transcript/transcr
 import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
 import { readApprovalResultReceiptText } from '@/components/sessions/transcript/references/approvalResultInput';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
-import { Platform, Pressable, ScrollView, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -312,10 +312,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             ? Math.max(1, Math.trunc(collapsedLinesSetting))
             : settingsDefaults.transcriptPendingMessageCollapsedLines;
 
-    // M1 (2026-08-10): no longer a drag-layout input — the queued rows are in normal flow and the
-    // drag geometry uses their MEASURED heights. This repo keeps the setting because it has a
-    // second, unrelated consumer below: the floor under the block's own viewport height when a web
-    // content measurement underflows (`estimatedPendingContentHeightPx`).
+    // The recycler measures mounted rows for drag geometry. This estimate seeds the initial
+    // scroll extent and the block's viewport height before that measurement arrives.
     const reorderRowHeightSetting = useSetting('transcriptPendingQueueReorderRowHeightPx');
     const reorderEstimatedRowHeightPx =
         typeof reorderRowHeightSetting === 'number' && Number.isFinite(reorderRowHeightSetting)
@@ -359,11 +357,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const phone = useDeviceType() === 'phone';
     const menuHangsFromBubble = touchPrimaryPointer || phone;
     const [hoveredMessageId, setHoveredMessageId] = React.useState<string | null>(null);
-    const [scrollViewportHeightPx, setScrollViewportHeightPx] = React.useState<number | null>(null);
-    const [scrollOffsetY, setScrollOffsetY] = React.useState<number | null>(null);
     const [materializingLocalIdMap, setMaterializingLocalIdMap] = React.useState<Record<string, true>>({});
     const deliveryActionInFlightRef = React.useRef<Record<string, true>>({});
-    const scrollRef = React.useRef<ScrollView | null>(null);
     const materializingLocalIds = React.useMemo(
         () => new Set(Object.keys(materializingLocalIdMap)),
         [materializingLocalIdMap],
@@ -1399,43 +1394,28 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         ) : null}
 
                         <View style={{ position: 'relative' }}>
-                            <ScrollView
-                                testID="pendingMessages.scroll"
-                                style={{ height: clampedViewportHeightPx, maxHeight: maxHeight, marginTop: 0 }}
-                                // A track only when rows really pass the bound: the last row's action targets (their
-                                // 24 px pointer floor) reach a few pixels under it, which is not more queue to scroll to.
-                                showsVerticalScrollIndicator={effectiveScrollContentHeightPx > maxHeight}
-                                contentContainerStyle={{ paddingTop: theme.space.s6, paddingBottom: 0 }}
-                                ref={scrollRef}
-                                nestedScrollEnabled={true}
-                                scrollEventThrottle={16}
-                                onLayout={(e) => {
-                                    setScrollViewportHeightPx(e.nativeEvent.layout.height);
-                                    scrollEdge.onViewportLayout(e);
+                            <PendingMessagesDragReorderList
+                                scope={accountActorViewerScope}
+                                sessionId={props.sessionId}
+                                recipient={props.recipient ?? null}
+                                messages={pendingMessages}
+                                presentation={pendingPresentation}
+                                scroll={{
+                                    style: { height: clampedViewportHeightPx, maxHeight, marginTop: 0 },
+                                    // The last row's action targets can reach under the bound without creating more queue.
+                                    showsVerticalScrollIndicator: effectiveScrollContentHeightPx > maxHeight,
+                                    contentContainerStyle: { paddingTop: theme.space.s6, paddingBottom: 0 },
+                                    estimatedItemSize: reorderEstimatedRowHeightPx,
+                                    drawDistance: maxHeight,
+                                    onLayout: scrollEdge.onViewportLayout,
+                                    onScroll: scrollEdge.onScroll,
+                                    onContentSizeChange: (w, h) => {
+                                        setScrollContentHeightPx(h);
+                                        scrollEdge.onContentSizeChange(w, h);
+                                    },
                                 }}
-                                onContentSizeChange={(w, h) => {
-                                    setScrollContentHeightPx(h);
-                                    scrollEdge.onContentSizeChange(w, h);
-                                }}
-                                onScroll={(e) => {
-                                    const y = e.nativeEvent.contentOffset.y;
-                                    setScrollOffsetY(typeof y === 'number' && Number.isFinite(y) ? Math.max(0, Math.trunc(y)) : null);
-                                    scrollEdge.onScroll(e);
-                                }}
-                            >
-                                <PendingMessagesDragReorderList
-                                    scope={accountActorViewerScope}
-                                    sessionId={props.sessionId}
-                                    recipient={props.recipient ?? null}
-                                    messages={pendingMessages}
-                                    presentation={pendingPresentation}
-                                    scrollRef={scrollRef}
-                                    viewportHeightPx={scrollViewportHeightPx}
-                                    contentHeightPx={scrollContentHeightPx}
-                                    scrollOffsetY={scrollOffsetY}
-                                    renderItem={({ message, index, renderDragHandle }) => renderMessage({ message, index, renderDragHandle })}
-                                />
-                                {displayedDiscarded.length > 0 ? (
+                                renderItem={({ message, index, renderDragHandle }) => renderMessage({ message, index, renderDragHandle })}
+                                footer={displayedDiscarded.length > 0 ? (
                                     <View style={{ marginTop: theme.space.s4 }}>
                                         {/* With no queued row above, the header already says it: the title is said once. */}
                                         {headerLabel !== retainedTitle ? <Text style={[styles.discardedTitle, { color: theme.colors.text.secondary }]}>
@@ -1448,8 +1428,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                             {displayedDiscarded.map(renderDiscardedMessage)}
                                         </View>
                                     </View>
-                                ) : null}
-                            </ScrollView>
+                                ) : undefined}
+                            />
 
                             <ScrollEdgeFades
                                 color={theme.colors.surface.base}

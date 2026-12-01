@@ -8,8 +8,17 @@ import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { EntityFlatReorderList } from '@/components/ui/treeDragDrop/ui/EntityFlatReorder';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
-import { PendingMessagesDragReorderList } from './PendingMessagesDragReorderList';
+import { PendingMessagesDragReorderList as PendingQueue } from './PendingMessagesDragReorderList';
 import { resolvePendingMessagesPresentation } from './pendingMessageVisualState';
+
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true, renderItemLimit: 3, refHandle: {
+        getNativeScrollRef: vi.fn(() => ({
+            measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 300, 180),
+        })),
+    } });
+});
 
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -30,6 +39,10 @@ vi.mock('react-native-reanimated', async () => {
 
 const scope = { serverId: 'home', accountId: 'account' };
 const recipient = { kind: 'execution_run' as const, runId: 'run' };
+const viewport = { style: { height: 180, maxHeight: 180 }, estimatedItemSize: 60, drawDistance: 180 };
+function PendingMessagesDragReorderList(props: Omit<React.ComponentProps<typeof PendingQueue>, 'scroll'>) {
+    return <PendingQueue {...props} scroll={viewport} />;
+}
 function message(id: string): PendingMessage {
     return { id: `projection-${id}`, localId: id, text: id, createdAt: 1, updatedAt: 1, rawRecord: {}, recipient };
 }
@@ -52,6 +65,26 @@ function StatefulPendingRow(props: Readonly<{
 }
 
 describe('PendingMessagesDragReorderList · shared reorder and flow layout', () => {
+    it('mounts only viewport rows while keeping offscreen reorder destinations addressable', async () => {
+        const backlog = Array.from({ length: 517 }, (_, index) => message(String(index)));
+        const hook = await renderHook(() => useEntityDragDropRuntime());
+        const runtime = hook.getCurrent();
+        const screen = await renderScreen(<PendingMessagesDragReorderList scope={scope} sessionId="session"
+            recipient={recipient} messages={backlog} renderItem={renderItem} />);
+        expect(screen.findHostByTestId('row-0')).not.toBeNull();
+        expect(screen.tree.root.findAll(node => typeof node.type === 'string'
+            && typeof node.props.testID === 'string' && node.props.testID.startsWith('row-'))).toHaveLength(3);
+        await screen.pressByTestIdAsync('pendingMessages.reorder.organize');
+        const gripGesture = screen.findAllByType('GestureDetector')[0]!.props.gesture as TestGestureChain;
+        await act(async () => { gripGesture.__handlers.onStart?.({ absoluteX: 25, absoluteY: 25 }); });
+        const sourceId = runtime.getSnapshot().sourceId!;
+        expect(runtime.getDestinations(sourceId)).toContainEqual(expect.objectContaining({
+            destination: { anchorId: '516', placement: 'after' },
+            admission: expect.objectContaining({ status: 'allowed' }),
+        }));
+        await act(async () => runtime.cancel('test-complete'));
+    });
+
     it('paints only its transcript slot while accepting an eligible source from another slot in the same queue', async () => {
         const queueContext = resolvePendingMessagesPresentation(messages);
         const presentation = resolvePendingMessagesPresentation(messages, {
@@ -156,7 +189,7 @@ describe('PendingMessagesDragReorderList · shared reorder and flow layout', () 
         const screen = await renderScreen(element(messages));
         const assertFlowRows = () => {
             for (const row of screen.tree.root.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('row-'))) {
-                for (let node = row; node && node.type !== EntityFlatReorderList; node = node.parent!) {
+                for (let node = row; node && node.type !== 'LegendList'; node = node.parent!) {
                     const style = Array.isArray(node.props.style) ? Object.assign({}, ...node.props.style) : node.props.style ?? {};
                     expect(style).not.toHaveProperty('position', 'absolute');
                     expect(style).not.toHaveProperty('height');
@@ -169,5 +202,39 @@ describe('PendingMessagesDragReorderList · shared reorder and flow layout', () 
         assertFlowRows();
         expect(screen.tree.root.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('row-') && typeof node.type === 'string').map(row => row.props.testID)).toEqual(['row-b', 'row-c', 'row-a']);
         expect(screen.findByTestId('obsolete-grip')).toBeNull();
+    });
+
+    it('updates native pointer targets as an already mounted cell scrolls', async () => {
+        const hook = await renderHook(() => useEntityDragDropRuntime());
+        const runtime = hook.getCurrent();
+        const screen = await renderScreen(<PendingMessagesDragReorderList scope={scope} sessionId="session"
+            recipient={recipient} messages={messages} renderItem={renderItem} />, {
+            createNodeMock: element => {
+                const row = Array.isArray(element.props.children) ? element.props.children[0]?.props?.testID : undefined;
+                const index = messages.findIndex(item => row === `row-${item.localId}`);
+                return {
+                    measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) =>
+                        callback(0, index === -1 ? 0 : index * 60, 300, index === -1 ? 180 : 60),
+                };
+            },
+        });
+        await act(async () => {
+            for (const id of ['a', 'b', 'c']) {
+                let body = screen.findHostByTestId(`row-${id}`)!.parent!;
+                while (body && typeof body.props.onLayout !== 'function') body = body.parent!;
+                body.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 60 } } });
+            }
+        });
+        await screen.pressByTestIdAsync('pendingMessages.reorder.organize');
+        const gesture = screen.findAllByType('GestureDetector')[0]!.props.gesture as TestGestureChain;
+        await act(async () => { gesture.__handlers.onStart?.({ absoluteX: 25, absoluteY: 145 }); });
+        const target = () => JSON.parse(runtime.getSnapshot().targetId ?? '[]').at(-1);
+        expect(target()).toBe('c');
+        await act(async () => {
+            screen.findByType('LegendList').props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 60 } } });
+            runtime.move({ x: 25, y: 85 });
+        });
+        expect(target()).toBe('c');
+        await act(async () => runtime.cancel('test-complete'));
     });
 });

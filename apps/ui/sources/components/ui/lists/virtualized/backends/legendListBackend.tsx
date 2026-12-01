@@ -70,6 +70,7 @@ function LegendListBackendInner<T>(
         initialNumToRender: _flatListInitialNumToRender,
         keyboardShouldPersistTaps,
         keyboardDismissMode,
+        nestedScrollEnabled,
         maxToRenderPerBatch: _flatListMaxToRenderPerBatch,
         disableVirtualization: _flatListDisableVirtualization,
         nativeID,
@@ -106,6 +107,7 @@ function LegendListBackendInner<T>(
         ? {}
         : {
             keyboardDismissMode,
+            nestedScrollEnabled,
             onContentSizeChange,
             onMomentumScrollBegin,
             onScrollEndDrag,
