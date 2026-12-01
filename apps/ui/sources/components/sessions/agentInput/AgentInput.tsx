@@ -20,8 +20,6 @@ import {
     Pressable,
     ScrollView,
     type LayoutChangeEvent,
-    type NativeScrollEvent,
-    type NativeSyntheticEvent,
 } from 'react-native';
 import { layout } from '@/components/ui/layout/layout';
 import { useComposerKeyboardLayout as useComposerKeyboardLayoutContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
@@ -180,7 +178,7 @@ import {
     type SessionInstrumentStripQuota,
 } from './instrumentStrip';
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
-import { AgentInputAttachmentsRow, AgentInputAttachmentsSummaryChip } from './components/AgentInputAttachmentsRow';
+import { AgentInputAttachmentsRow, AgentInputAttachmentsSummaryChip, AgentInputNativeAttachmentViewport } from './components/AgentInputAttachmentsRow';
 import { AgentInputReadOnlyDocumentText, AgentInputTextField, AgentInputTextSync } from './components/AgentInputTextLeaves';
 import { resolveComposerReferenceChipLabel } from './composerReferenceChipLabel';
 import { resolveAgentInputEngineOptionId } from './controls/resolveAgentInputEngineOptionId';
@@ -432,16 +430,6 @@ function updateLayoutHeight(
 ): void {
     const nextHeight = normalizeLayoutHeightPx(height);
     setHeight((currentHeight) => (currentHeight === nextHeight ? currentHeight : nextHeight));
-}
-
-function updateViewportMeasurement(
-    setMeasurement: React.Dispatch<React.SetStateAction<number>>,
-    measurement: number,
-): void {
-    const nextMeasurement = Number.isFinite(measurement) ? Math.max(0, measurement) : 0;
-    setMeasurement((currentMeasurement) => (
-        currentMeasurement === nextMeasurement ? currentMeasurement : nextMeasurement
-    ));
 }
 
 interface AgentInputProps {
@@ -1441,36 +1429,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // The web rail's natural height (kept while the rail is folded) and the presentation notices above it.
     const [variableContentBeforeInputHeightPx, setVariableContentBeforeInputHeightPx] = React.useState(0);
     const [presentationFeedbackHeightPx, setPresentationFeedbackHeightPx] = React.useState(0);
-    const [nativeAttachmentViewportOffsetPx, setNativeAttachmentViewportOffsetPx] = React.useState(0);
-    const [nativeAttachmentViewportHeightPx, setNativeAttachmentViewportHeightPx] = React.useState(0);
-    const [nativeAttachmentRowTopPx, setNativeAttachmentRowTopPx] = React.useState<number | null>(null);
-    // ScrollView reports content coordinates, while attachment body layouts
-    // are relative to the row itself. This existing native viewport owner
-    // translates between those spaces; the row retains the sole mount decision.
-    const nativeAttachmentViewport = React.useMemo(() => (
-        nativeAttachmentRowTopPx === null
-            ? { offset: 0, height: 0 }
-            : {
-                offset: nativeAttachmentViewportOffsetPx - nativeAttachmentRowTopPx,
-                height: nativeAttachmentViewportHeightPx,
-            }
-    ), [
-        nativeAttachmentRowTopPx,
-        nativeAttachmentViewportHeightPx,
-        nativeAttachmentViewportOffsetPx,
-    ]);
-    const handleNativeAttachmentViewportLayout = React.useCallback((event: LayoutChangeEvent) => {
-        updateViewportMeasurement(setNativeAttachmentViewportHeightPx, event.nativeEvent.layout.height);
-    }, []);
-    const handleNativeAttachmentViewportScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-        updateViewportMeasurement(setNativeAttachmentViewportOffsetPx, event.nativeEvent.contentOffset.y);
-    }, []);
-    const handleNativeAttachmentRowLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const nextTop = Number.isFinite(event.nativeEvent.layout.y)
-            ? Math.max(0, event.nativeEvent.layout.y)
-            : 0;
-        setNativeAttachmentRowTopPx((currentTop) => currentTop === nextTop ? currentTop : nextTop);
-    }, []);
     const panelVariableSectionMaxHeight = React.useMemo(() => {
         if (typeof hostPanelMaxHeight !== 'number') return undefined;
         return computeAgentInputKeyboardOpenVariableSectionMaxHeight({
@@ -3492,11 +3450,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         });
     }, [referencedAttachmentItems, props.sessionAddress, props.composerFileScope, props.composerReferenceHost, props.referenceStates, structuredInputMentions,
         composerDropScope, referenceRouter, openReferenceFile, canOpenReferenceFile]);
-    React.useEffect(() => {
-        if (attachmentRowItems.length === 0) {
-            setNativeAttachmentRowTopPx(null);
-        }
-    }, [attachmentRowItems.length]);
     const editorDecorations = React.useMemo<readonly ComposerEditorDecoration[]>(() => (
         (props.composerDecorations ?? []).flatMap((decoration) => decoration.decorations.ranges.map((entry) => ({
             ...entry.range, treatment: entry.treatment, ...(entry.label ? { label: entry.label } : {}),
@@ -4140,17 +4093,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const renderVariableContentBeforeInput = () => {
         if (!hasVariableContentBeforeInput) return null;
 
-        const attachmentsRow = (
-            <AgentInputAttachmentsRow
-                items={attachmentRowItems}
-                onRequestComposerFocus={requestComposerFocus}
-            />
-        );
-
         if (Platform.OS !== 'web') {
             return (
-                <ScrollView
-                    testID="agent-input-native-attachment-viewport"
+                <AgentInputNativeAttachmentViewport
+                    items={attachmentRowItems}
+                    onRequestComposerFocus={requestComposerFocus}
                     style={[
                         styles.nativeKeyboardVariableSection,
                         typeof panelVariableSectionMaxHeight === 'number'
@@ -4158,22 +4105,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             : null,
                     ]}
                     contentContainerStyle={styles.nativeKeyboardVariableSectionContent}
-                    keyboardShouldPersistTaps="handled"
-                    alwaysBounceVertical={false}
-                    onLayout={handleNativeAttachmentViewportLayout}
-                    onScroll={handleNativeAttachmentViewportScroll}
-                    scrollEventThrottle={16}
                 >
                     {composerPresentationFeedback}
-                    <AgentInputAttachmentsRow
-                        items={attachmentRowItems}
-                        verticalViewport={nativeAttachmentViewport}
-                        onLayout={handleNativeAttachmentRowLayout}
-                        onRequestComposerFocus={requestComposerFocus}
-                    />
-                </ScrollView>
+                </AgentInputNativeAttachmentViewport>
             );
         }
+
+        const attachmentsRow = (
+            <AgentInputAttachmentsRow
+                items={attachmentRowItems}
+                onRequestComposerFocus={requestComposerFocus}
+            />
+        );
 
         // Notices above the rail measure their own height; the rail measures its natural height, which the layout
         // owner keeps while the rail is folded into its summary chip (`attachmentRailFolded`). While shown, the rail

@@ -3385,7 +3385,10 @@ function PluginSurfaceHostMount(props: Readonly<(
     // private bindings. Keep that composition stable across equivalent parent
     // renders: the map is its only package-data authority, while the bound
     // controller remains its only currentness authority.
-    const installedPackageBrandTargetIdentity = readInstalledPackageBrandTargetIdentity(installedPackagesById);
+    const installedPackageBrandTargetIdentity = React.useMemo(
+        () => readInstalledPackageBrandTargetIdentity(installedPackagesById),
+        [installedPackagesById],
+    );
     const resolveBrandTarget = React.useMemo(
         () => createInstalledPackageBrandTargetResolver(installedPackagesById),
         // The semantic key contains every package fact the private resolver

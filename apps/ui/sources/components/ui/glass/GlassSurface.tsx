@@ -3,7 +3,7 @@ import { useHappierThemeSurfaceOverridesEnabled, useThemeSurfaceInspectionBindin
 import * as React from 'react';
 import { Platform, StyleSheet, View, type StyleProp, type ViewStyle, type ViewProps } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { HappierMaterialPlaneTransfer, HappierMaterialRoleProvider, HappierOpenedLayer, useContainingHappierMaterialPlane, HappierSurfaceGradientLayer, happierSurfaceGradientWebStyle, happierSurfaceFinishLift, resolveHappierSurfaceFinish, useContainingHappierMaterialRole, type HappierSurfaceGradient, type HappierSurfaceFinishRole, type HappierMaterialSurfaceRender } from '@happier-dev/plugin-ui/presentation';
+import { HappierMaterialPlaneTransfer, HappierMaterialRoleProvider, HappierOpenedLayer, useContainingHappierMaterialPlane, HappierSurfaceGradientLayer, happierSurfaceGradientWebStyle, happierSurfaceFinishLift, useContainingHappierMaterialRole, type HappierSurfaceGradient, type HappierSurfaceFinishRole, type HappierMaterialSurfaceRender } from '@happier-dev/plugin-ui/presentation';
 import { resolveAndroidTranslucentUnlift, resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
 import { resolveThemeHairlineBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
 import { readSurfaceStyleProperty } from '@/components/ui/surfaces/surfaceStyle';
@@ -198,9 +198,9 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
         ? { ...runtimeEnvironment, atmosphereBehind: 'none' as const, desktopWindow: false, nativeWindowMaterialLive: false } : runtimeEnvironment;
     const finishRole = props.finishRole === undefined ? (group === 'floating' ? 'floating' : null) : props.finishRole;
     const inheritsFinish = nested && containingSurface?.group === group && containingSurface?.finish === true;
-    const gradient = props.noCoat ? props.gradient ?? null : finishRole ? (props.gradient === undefined
-        ? resolveThemeSurfaceFinish(theme, finishRole, undefined, inheritsFinish)
-        : resolveHappierSurfaceFinish({ role: finishRole, gradients: { [finishRole]: props.gradient }, nested: inheritsFinish })) : null;
+    const gradient = props.noCoat ? props.gradient ?? null
+        : !finishRole || inheritsFinish ? null
+        : props.gradient === undefined ? resolveThemeSurfaceFinish(theme, finishRole) : props.gradient;
     const finishLift = finishRole ? happierSurfaceFinishLift(gradient, finishRole, theme.dark, Platform.OS === 'web') : null;
     const controlEdge = props.controlEdge ? resolveThemeHairlineBorderStyle(theme.colors.border.default) : null;
     const controlLift = props.controlEdge && !theme.dark ? shadowLevelStyle(theme.colors.shadowLevels[1]) : null;

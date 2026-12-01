@@ -7,6 +7,7 @@ import {
     type LayoutChangeEvent,
     type NativeScrollEvent,
     type NativeSyntheticEvent,
+    type ScrollViewProps,
 } from 'react-native';
 import Reanimated, { FadeIn } from 'react-native-reanimated';
 
@@ -476,6 +477,55 @@ function AttachmentRowPreviewTrigger(props: Readonly<{
                 onRequestClose: closePreview,
             })}
         </>
+    );
+}
+
+/** Owns native scroll-content coordinates without re-rendering the composer. */
+export function AgentInputNativeAttachmentViewport(props: Readonly<{
+    items: readonly AgentInputAttachmentsRowItem[];
+    onRequestComposerFocus?: () => void;
+    style: ScrollViewProps['style'];
+    contentContainerStyle: ScrollViewProps['contentContainerStyle'];
+    children: React.ReactNode;
+}>) {
+    const [offset, setOffset] = React.useState(0);
+    const [height, setHeight] = React.useState(0);
+    const [rowTop, setRowTop] = React.useState<number | null>(null);
+    React.useEffect(() => {
+        if (props.items.length === 0) setRowTop(null);
+    }, [props.items.length]);
+    const onViewportLayout = React.useCallback((event: LayoutChangeEvent) => {
+        setHeight(normalizeLayoutLength(event.nativeEvent.layout.height));
+    }, []);
+    const onViewportScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+        setOffset(normalizeLayoutLength(event.nativeEvent.contentOffset.y));
+    }, []);
+    const onRowLayout = React.useCallback((event: LayoutChangeEvent) => {
+        setRowTop(normalizeLayoutLength(event.nativeEvent.layout.y));
+    }, []);
+    // Scroll events use content coordinates. Attachment layouts use row coordinates.
+    const verticalViewport = React.useMemo(() => (
+        rowTop === null ? { offset: 0, height: 0 } : { offset: offset - rowTop, height }
+    ), [height, offset, rowTop]);
+    return (
+        <ScrollView
+            testID="agent-input-native-attachment-viewport"
+            style={props.style}
+            contentContainerStyle={props.contentContainerStyle}
+            keyboardShouldPersistTaps="handled"
+            alwaysBounceVertical={false}
+            onLayout={onViewportLayout}
+            onScroll={onViewportScroll}
+            scrollEventThrottle={16}
+        >
+            {props.children}
+            <AgentInputAttachmentsRow
+                items={props.items}
+                verticalViewport={verticalViewport}
+                onLayout={onRowLayout}
+                onRequestComposerFocus={props.onRequestComposerFocus}
+            />
+        </ScrollView>
     );
 }
 

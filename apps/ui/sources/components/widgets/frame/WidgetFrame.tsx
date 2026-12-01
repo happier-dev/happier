@@ -569,7 +569,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
         </HappierWidgetFrame>
     );
     return (
-        <SurfaceStateContentContext.Provider value={reportContentState}>
+        <SurfaceStateContentContext.Provider value={body?.kind === 'content' ? reportContentState : null}>
         <WidgetFrameResourceActivityContext.Provider value={reportResourceActivity}>
         <View testID={`${props.testID}.hover`} style={props.fill && !contentSized ? styles.hoverFill : styles.hover}
             onPointerEnter={engagement.engage} onPointerLeave={engagement.release}

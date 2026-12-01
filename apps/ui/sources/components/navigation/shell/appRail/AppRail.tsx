@@ -142,7 +142,7 @@ export const AppRail = React.memo(function AppRail() {
     }, [items]);
     return <>
         <AppRailSurface entries={entries} activeId={activeId} onOpen={open} preferences={preferences}
-            updatesVisible={updatesVisible} arrived={arrived} onCustomize={customize} focusBoundary={focusBoundary} />
+            placementItems={items} onCustomize={customize} focusBoundary={focusBoundary} />
         <AppRailArrivals scope={scope} arrived={arrived} preferences={preferences} titles={arrivalTitles} />
     </>;
 });
@@ -153,6 +153,8 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
     activeId: string | null;
     onOpen: (entry: AppRailEntry) => void;
     preferences?: NavigationPlacementPreferences;
+    /** The shell also uses placement items for arrival labels and customization. */
+    placementItems?: readonly AppRailPlacementItem[];
     updatesVisible?: boolean;
     /** The rail arrivals the person already has something in (owner 11-28): they stand on the rail by default. */
     arrived?: ReadonlySet<string>;
@@ -169,7 +171,11 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
     const railRef = useVerticalRailNavigation(props.focusBoundary?.ref);
     const botNeighbors = React.useMemo(() => {
         const byHome = new Map<string, AppRailBotSlot[]>();
-        for (const bot of entries.bots) byHome.set(bot.serverId, [...(byHome.get(bot.serverId) ?? []), bot]);
+        for (const bot of entries.bots) {
+            const siblings = byHome.get(bot.serverId);
+            if (siblings) siblings.push(bot);
+            else byHome.set(bot.serverId, [bot]);
+        }
         const neighbors = new Map<string, { previous?: string; next?: string }>();
         for (const bots of byHome.values()) bots.forEach((bot, index) => neighbors.set(bot.id, {
             previous: bots[index - 1]?.sessionId, next: bots[index + 1]?.sessionId,
@@ -182,8 +188,9 @@ export const AppRailSurface = React.memo(function AppRailSurface(props: Readonly
         const height = Math.max(0, event.nativeEvent.layout.height - APP_RAIL_PADDING_TOP_PX - RAIL_PADDING_BOTTOM_PX);
         setAvailableHeight(current => current === height ? current : height);
     }, []);
-    const items = React.useMemo(() => buildAppRailPlacementItems(entries, props.updatesVisible === true, props.arrived),
-        [entries, props.arrived, props.updatesVisible]);
+    const { placementItems, updatesVisible, arrived } = props;
+    const items = React.useMemo(() => placementItems ?? buildAppRailPlacementItems(entries, updatesVisible === true, arrived),
+        [placementItems, entries, arrived, updatesVisible]);
     const placements = resolveNavigationPlacements(items, props.preferences);
     // Bots pinned to the rail stand right under the one Bots entry, in the person's order (60s3). A pin
     // is its own explicit placement: when the Bots entry is in overflow or hidden, the pins close the top.

@@ -80,7 +80,8 @@ async function renderAgentInput(element: React.ReactElement) {
 installAgentInputCommonModuleMocks({ reactNative: createAgentInputReactNativeModule });
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
-const { installSessionPaneRuntimeTestHarness } = await import('@/components/sessions/panes/sessionPaneRuntimeTestHarness');
+const { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } = await import('@/components/sessions/panes/sessionPaneRuntimeTestHarness');
+await prepareSessionPaneRuntimeForTests();
 const { activateStorageAccountScope } = await import('@/dev/testkit/mocks/storage');
 const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
 beforeAll(() => {
@@ -573,6 +574,16 @@ describe('AgentInput (action bar auto layout)', () => {
     it('keeps many native attachment surfaces lazy and reachable through one bounded viewport while the multiline input remains its sibling', async () => {
         layoutMockState.platform = 'ios';
         const { AgentInput } = await import('./AgentInput');
+        // AgentInput reads this subscription once per render. The viewport and its bodies do not consume it.
+        const composerRenders = vi.fn();
+        const subscribe = () => () => {};
+        const surfacePresentation = {
+            get: () => true,
+            get subscribe() {
+                composerRenders();
+                return subscribe;
+            },
+        };
         const attachmentRowItems = projectAgentInputAttachmentRowItems({
             items: Array.from({ length: 64 }, (_value, index) => ({
                 kind: 'surface' as const,
@@ -595,6 +606,7 @@ describe('AgentInput (action bar auto layout)', () => {
                 inputMaxHeight={245}
                 maxPanelHeight={700}
                 attachmentRowItems={attachmentRowItems}
+                surfacePresentation={surfacePresentation}
             />,
         );
         const mountedBodies = screen.tree.root.findAll((node) => (
@@ -630,9 +642,14 @@ describe('AgentInput (action bar auto layout)', () => {
         expect(screen.findAllByTestId('native-content-body:0')).toHaveLength(1);
         expect(screen.findAllByTestId('native-content-body:63')).toHaveLength(0);
 
-        act(() => {
-            attachmentViewport?.props.onScroll?.({ nativeEvent: { contentOffset: { x: 0, y: 63 * 48 } } });
-        });
+        expect(composerRenders).toHaveBeenCalled();
+        composerRenders.mockClear();
+        for (const y of [16, 32, 63 * 48]) {
+            act(() => {
+                attachmentViewport?.props.onScroll?.({ nativeEvent: { contentOffset: { x: 0, y } } });
+            });
+        }
+        expect(composerRenders).not.toHaveBeenCalled();
 
         expect(screen.findAllByTestId('native-content-body:0')).toHaveLength(0);
         expect(screen.findAllByTestId('native-content-body:63')).toHaveLength(1);

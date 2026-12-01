@@ -9585,7 +9585,24 @@ describe('PluginSurfacePlacementHost', () => {
 
         const initialPresentationHost = props.privateHostBindings?.presentationHost;
         const initialSignal = props.renderContext?.signal;
-        await screen.update(renderPlacement(structuredClone(generatedProjection)));
+        const stringify = vi.spyOn(JSON, 'stringify');
+        const brandSerializations = () => stringify.mock.calls.filter(([value]) => (
+            Array.isArray(value) && value.some(row => (
+                Array.isArray(row) && row[0] === 'acme.disabled-provider' && row[7] === 'missing'
+            ))
+        )).length;
+        try {
+            const renderedCount = reactNativeSurfaceProps.length;
+            await screen.update(renderPlacement({ ...generatedProjection }));
+            await screen.update(renderPlacement({ ...generatedProjection }));
+            expect(reactNativeSurfaceProps.length).toBeGreaterThan(renderedCount);
+            expect(brandSerializations()).toBe(0);
+
+            await screen.update(renderPlacement(structuredClone(generatedProjection)));
+            expect(brandSerializations()).toBe(1);
+        } finally {
+            stringify.mockRestore();
+        }
         const semanticallyEquivalentProps = reactNativeSurfaceProps.at(-1) as typeof props;
         expect(semanticallyEquivalentProps.renderContext?.signal).toBe(initialSignal);
         expect(semanticallyEquivalentProps.privateHostBindings?.presentationHost)
