@@ -106,7 +106,7 @@ function billingDatabase(): DatabaseDescriptorV1 {
   };
 }
 
-it('opens a mount-bound SQLite file from the workspace Files details in the existing Workbench', async () => {
+it('opens a mount-bound SQLite file when the workspace host admits its Machine', async () => {
   const descriptor = billingDatabase();
   if (descriptor.target.kind !== 'worktree') throw new Error('Expected a worktree database');
   const target = { ...descriptor.target, source: { kind: 'sqlite_file' as const, path: 'fixture.sqlite', readOnly: true as const } };
@@ -118,22 +118,35 @@ it('opens a mount-bound SQLite file from the workspace Files details in the exis
     lastLook() { throw new Error('The preview did not open a statistics comparison'); },
   };
   const daemon = daemonAnswers([connected]);
+  const connection = connectionResourceHandlers(connected);
+  let ready = false;
+  const watchResource = vi.fn(async () => {
+    if (!ready) throw new PluginError({ code: 'plugin_resource_transport_unavailable' });
+    return connection.watchResource();
+  });
+  const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+    pluginId: 'happier.database', localId: 'sqlite-project-file' }, container: 'detailsTab' },
+    target: { kind: 'project', projectKey: target.projectKey },
+    machineConnectionPending: true, machineExecutionReady: false });
   const page = await createPluginUiTestkit({
     identity: { instanceId: 'sqlite-file-details', mountNonce: 'sqlite-file-details' },
     authorPlugin: { id: 'happier.database', version: '0.0.0' },
     launchInput: { kind: 'workspaceFile', handle: 'workspaceFile_selected' },
-    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
-      pluginId: 'happier.database', localId: 'sqlite-project-file' }, container: 'detailsTab' },
-      target: { kind: 'project', projectKey: target.projectKey } }),
+    surfaceContext,
     surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
       renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
       databaseWorkbench,
     }}>{renderPage(context)}</PluginUiHostPresentationScope>,
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-    handlers: { ...connectionResourceHandlers(connected), executeAction: daemon },
+    handlers: { ...connection, watchResource, executeAction: daemon },
   });
   try {
+    await settle(20);
+    expect(await page.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+    ready = true;
+    await page.updateSurface({ ...surfaceContext, machineConnectionPending: false, machineExecutionReady: true });
     await page.findByRole('button', { name: 'invoices' });
+    expect(watchResource).toHaveBeenCalledTimes(1);
     expect(await page.queryByText('Open a database from Dev servers')).toBeUndefined();
   } finally { await page.dispose(); }
 });

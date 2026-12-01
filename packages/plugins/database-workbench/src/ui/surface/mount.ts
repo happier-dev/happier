@@ -7,7 +7,7 @@ import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { databaseStatementRangesV1 } from '@happier-dev/databases/statements';
 import { useSurfaceContext } from '@happier-dev/plugin-ui';
-import { useHostDatabaseWorkbench, usePluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui/hostApi';
+import { useHostDatabaseWorkbench, usePluginHostReadiness, usePluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui/hostApi';
 import {
   createWorkbenchInstance,
   type WorkbenchInstance,
@@ -110,25 +110,28 @@ export function useLinkedWorkbench(
 ): LinkedWorkbench {
   const { hostApi } = context;
   const targetKey = workbenchTargetKey(target);
+  const { pending, revision } = usePluginHostReadiness(target.kind === 'worktree');
   const [attempt, setAttempt] = React.useState(0);
   const retry = React.useCallback(() => setAttempt(current => current + 1), []);
   const [settled, setSettled] = React.useState<{
     hostApi: RenderContext['hostApi'];
     targetKey: string;
     attempt: number;
+    revision: number;
     result: LinkedWorkbenchFailure | LinkedWorkbenchReady;
   }>();
   React.useEffect(() => {
+    if (pending) return;
     const client = createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target,
       pageDisplay: display });
     let active = true;
     const request = new AbortController();
     void client.describe(target, request.signal).then(
       description => {
-        if (active) setSettled({ hostApi, targetKey, attempt, result: { status: 'ready', ...description, client } });
+        if (active) setSettled({ hostApi, targetKey, attempt, revision, result: { status: 'ready', ...description, client } });
       },
       error => {
-        if (active) setSettled({ hostApi, targetKey, attempt, result: { status: 'unavailable', error } });
+        if (active) setSettled({ hostApi, targetKey, attempt, revision, result: { status: 'unavailable', error } });
       },
     );
     return () => {
@@ -138,8 +141,9 @@ export function useLinkedWorkbench(
     };
     // The target key keeps the same demand when only the relation changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostApi, targetKey, attempt, pageLocation]);
-  if (settled?.hostApi !== hostApi || settled.targetKey !== targetKey || settled.attempt !== attempt)
+  }, [hostApi, targetKey, attempt, pageLocation, pending, revision]);
+  if (pending || settled?.hostApi !== hostApi || settled.targetKey !== targetKey
+    || settled.attempt !== attempt || settled.revision !== revision)
     return { status: 'loading' };
   return settled.result.status === 'unavailable' ? { ...settled.result, retry } : settled.result;
 }
