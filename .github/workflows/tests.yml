@@ -380,11 +380,45 @@ jobs:
         run: pnpm run test:policy
       - name: Report the exact dependency cache result
         run: echo "Exact dependency cache hit=${{ steps.dependencies.outputs.cache-hit }}; mandatory frozen install and non-compiling postinstalls completed. Cold and warm install durations are distinct measurements."
+      - name: Key the canonical Iroh native outputs
+        id: iroh-native-key
+        # The build covers the Node addon and the host and cross-target Session holders.
+        # Git objects exclude Cargo scratch outputs and cover the pinned toolchain and build owner.
+        run: |
+          set -euo pipefail
+          inputs="$(
+            {
+              git rev-parse HEAD:packages/iroh-native/rust HEAD:packages/iroh-native/rust-toolchain.toml \
+                HEAD:packages/iroh-native/package.json HEAD:packages/iroh-native/scripts/build-node-addon.mjs \
+                HEAD:packages/iroh-native/scripts/ensure-rust-toolchain.mjs \
+                HEAD:apps/cli/src/test-setup.ts HEAD:packages/cli-common/src/componentArtifacts/prepareProcessCustodyRuntime.ts
+              cc --version
+              ld --version
+              getconf GNU_LIBC_VERSION
+            } | sha256sum | cut -d ' ' -f 1
+          )"
+          echo "key=gate-iroh-native-v1-ubuntu-24.04-${RUNNER_ARCH}-${inputs}" >> "$GITHUB_OUTPUT"
+          node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
+          import { readFileSync } from 'node:fs';
+          import { readPinnedRustChannel } from './packages/iroh-native/scripts/ensure-rust-toolchain.mjs';
+          console.log('toolchain=' + readPinnedRustChannel(readFileSync('packages/iroh-native/rust-toolchain.toml', 'utf8')));
+          NODE
+      - name: Restore the canonical Iroh native outputs
+        id: iroh-native-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            packages/iroh-native/native
+            apps/cli/.project/tmp/session-holder-publication.json
+            apps/cli/.project/tmp/session-target-holder-*-publication.json
+          key: ${{ steps.iroh-native-key.outputs.key }}
       - name: Setup pinned Rust for shared native preparation
+        if: steps.iroh-native-cache.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
         with:
-          toolchain: 1.94.1
+          toolchain: ${{ steps.iroh-native-key.outputs.toolchain }}
       - name: Prepare the canonical Iroh native runtime
+        if: steps.iroh-native-cache.outputs.cache-hit != 'true'
         run: pnpm --filter @happier-dev/iroh-native run build:native
       - name: Generate the Protocol source inputs unit suites import
         # Protocol's build runs this generator first; run it independently so a
@@ -456,6 +490,15 @@ jobs:
           node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module --eval
           "import { prepareNativeCustody } from './apps/cli/src/test-setup.ts'; await prepareNativeCustody(process.argv[1]);"
           "$GITHUB_WORKSPACE/apps/cli"
+      - name: Save the canonical Iroh native outputs
+        if: ${{ github.event_name == 'push' && steps.iroh-native-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            packages/iroh-native/native
+            apps/cli/.project/tmp/session-holder-publication.json
+            apps/cli/.project/tmp/session-target-holder-*-publication.json
+          key: ${{ steps.iroh-native-key.outputs.key }}
       - name: Load the prepared Iroh native runtime
         # The loader is iroh-native's built dist; CLI unit jobs recheck it themselves.
         if: ${{ steps.workspace-build.outcome == 'success' }}
@@ -517,6 +560,9 @@ jobs:
             --exclude='.env' --exclude='.env.*' --exclude='.happier' \
             --exclude='.project' --null --files-from="$archive_paths"
           # Only these canonical public build-state files cross the .project boundary.
+          for publication in apps/cli/.project/tmp/{session-holder,session-target-holder-*,process-custody,process-custody-target-*}-publication.json; do
+            [ ! -f "$publication" ] || tar --append --file "$RUNNER_TEMP/gate-prepared-workspace.tar" "$publication"
+          done
           if [ -f .project/tmp/cli-source-dev-shared-deps-sync.json ]; then
             tar --append --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/cli-source-dev-shared-deps-sync.json
           fi
@@ -648,7 +694,7 @@ jobs:
           prepared-artifact: gate-prepared-workspace
       - name: Prepare Chromium for real UI geometry unit tests
         if: ${{ contains(matrix.packages, 'ui') }}
-        run: ./apps/stack/bin/hstack-exec -- pnpm exec playwright install --with-deps chromium
+        uses: ./.github/actions/install-ci-chromium
       - name: Load the prepared Iroh native runtime
         id: cli-native-load
         if: ${{ contains(matrix.packages, 'cli') && steps.gate-unit-install.outcome == 'success' }}
@@ -758,7 +804,7 @@ jobs:
         run: |
           test "$(id -u)" -gt 0
           sudo -n true
-          sudo apt-get update
+          # The CLI dependency step above already refreshed the package indices.
           sudo apt-get install --yes --no-install-recommends acl
           pnpm --dir apps/cli exec vitest run --config vitest.source.integration.config.ts src/daemon/agentIsolation/agentIsolation.real.integration.test.ts
       - name: Upload CLI unit bundled-plugin preparation diagnostics
@@ -771,11 +817,24 @@ jobs:
           include-hidden-files: true
 
   gate-build-artifacts:
-    name: Gate — build artifacts and staged import smoke
+    name: Gate — build artifacts and staged import smoke (${{ matrix.part }})
     needs: [gate-prepare]
     runs-on: ubuntu-24.04
     # Successful complete artifact job: 46m12s; twice that sample rounded up.
     timeout-minutes: 95
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: cli
+            output: apps/cli/dist
+          - part: host-rest
+          - part: server
+            output: apps/server/dist/runtime
+          - part: stack
+            output: dist/release-assets/stack
+          - part: web
+            output: dist/release-assets/ui-web
     permissions:
       contents: read
       # Reads the exact-base run's web boot weight artifact.
@@ -797,21 +856,21 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: ${{ needs.gate-prepare.outputs.node_version }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - if: matrix.part != 'host-rest'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: apps/stack/scripts/provision/.bun-version
       - uses: ./.github/actions/install-pnpm-dependencies
         with:
           prepared-artifact: gate-prepared-workspace
       - name: Setup pinned Rust and the browser target
+        if: matrix.part == 'web'
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
         with:
           toolchain: 1.94.1
           targets: wasm32-unknown-unknown
       - name: Add swap headroom for the native compiler peak
-        # Mitigation: UI core peaks near 14.5 GB RSS on this 15 GiB runner and the
-        # host job was shut down mid-compile (run 39526709939). Swap keeps the
-        # runner alive at the peak; the fix is smaller UI compiler partitions.
+        if: matrix.part == 'cli' || matrix.part == 'host-rest'
         run: |
           swapfile=/mnt/gate-compiler.swap
           [ -w /mnt ] || sudo test -d /mnt || swapfile=/gate-compiler.swap
@@ -819,23 +878,34 @@ jobs:
           sudo chmod 600 "$swapfile"
           sudo mkswap "$swapfile" >/dev/null
           sudo swapon "$swapfile"
-      - name: Check non-UI compiler projects from the shared preparation
+      - name: Check and emit CLI declarations
+        if: matrix.part == 'cli'
         env:
           HAPPIER_TYPESCRIPT_COMPILER: microsoft
           HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS: "1"
-          HAPPIER_TYPECHECK_REPORT_DIR: ${{ runner.temp }}/gate-compiler-host-reports
-        # Divide the compiler owners across the two existing compiler/build jobs.
-        # Each native project is a separate process; neither job replays the suite.
+          HAPPIER_TYPECHECK_REPORT_DIR: ${{ runner.temp }}/gate-compiler-cli-reports
         run: |
           mkdir -p "$HAPPIER_TYPECHECK_REPORT_DIR"
-          pnpm run typecheck:compiler --prepared-workspaces --compiler-partition=host
+          pnpm run typecheck:compiler --prepared-workspaces --compiler-partition=cli
+      - name: Check the remaining host compiler projects
+        if: matrix.part == 'host-rest'
+        env:
+          HAPPIER_TYPESCRIPT_COMPILER: microsoft
+          HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS: "1"
+          HAPPIER_TYPECHECK_REPORT_DIR: ${{ runner.temp }}/gate-compiler-host-rest-reports
+        run: |
+          mkdir -p "$HAPPIER_TYPECHECK_REPORT_DIR"
+          pnpm run typecheck:compiler --prepared-workspaces --compiler-partition=host-rest
       - name: Build the CLI distribution
+        if: matrix.part == 'cli'
         # This job has just checked and emitted the current CLI source graph.
         # Consume those declarations without loading that graph a second time.
         run: pnpm --filter @happier-dev/cli run build:prepared --prepared-declarations
       - name: Load the prepared Iroh native runtime
+        if: matrix.part == 'cli'
         run: pnpm --filter @happier-dev/iroh-native run verify:native --package-root "$GITHUB_WORKSPACE/apps/cli/node_modules/@happier-dev/iroh-native"
       - name: Probe the staged CLI runtime through its canonical owner
+        if: matrix.part == 'cli'
         run: |
           node --input-type=module <<'NODE'
           import { resolve } from 'node:path';
@@ -843,17 +913,21 @@ jobs:
           await probeCliDistRuntimeImport(resolve('apps/cli/dist/index.mjs'));
           NODE
       - name: Build the server runtime
+        if: matrix.part == 'server'
         run: pnpm --dir apps/server run build:runtime
       - name: Build and smoke the HStack binary
+        if: matrix.part == 'stack'
         run: ./apps/stack/bin/hstack-exec -- node --test apps/stack/scripts/self_host_binary_smoke.integration.test.mjs
       - name: Install the pinned browser boundary generator
-        run: ./apps/stack/bin/hstack-exec -- cargo install wasm-bindgen-cli --version 0.2.127 --locked
+        if: matrix.part == 'web'
+        uses: ./.github/actions/install-ci-wasm-bindgen
       - name: Build the web artifact
+        if: matrix.part == 'web'
         run: ./apps/stack/bin/hstack-exec -- node scripts/pipeline/release/build-ui-web-bundle.mjs --channel preview --version 0.0.0-ci.${{ github.run_id }}
       - name: Fetch the exact-base web boot weight
         # The Gate's selection baseline (PR base, or the newest earlier started push run).
         # Exact base only: no "latest" fallback, so a missing base shows no deltas.
-        if: ${{ needs.gate-prepare.outputs.base_sha != '' }}
+        if: ${{ matrix.part == 'web' && needs.gate-prepare.outputs.base_sha != '' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -868,6 +942,7 @@ jobs:
             echo "::notice title=Web boot weight::No exact-base measurement for $BASE_SHA; reporting absolute values only."
           fi
       - name: Measure web boot weight
+        if: matrix.part == 'web'
         # Report only: growth is shown in the job summary and never fails the job (owner decision pending).
         run: |
           set -euo pipefail
@@ -876,27 +951,25 @@ jobs:
           [ -f "$RUNNER_TEMP/base-boot/web-boot-weight.json" ] && baseline=(--baseline "$RUNNER_TEMP/base-boot/web-boot-weight.json")
           node scripts/pipeline/perf/web-boot-weight.mjs --export "${tarballs[0]}" --out "$RUNNER_TEMP/web-boot-weight.json" "${baseline[@]}"
       - name: Publish the web boot weight
+        if: matrix.part == 'web'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: perf-web-boot-weight
           path: ${{ runner.temp }}/web-boot-weight.json
           if-no-files-found: error
       - name: Upload artifact-build bundled-plugin preparation diagnostics
-        if: ${{ always() }}
+        if: ${{ always() && matrix.part == 'cli' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: gate-artifact-build-bundled-plugin-publication-failures
           path: apps/cli/.project/tmp/bundled-plugin-publication/failures.json
           if-no-files-found: ignore
           include-hidden-files: true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - if: matrix.output
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gate-build-artifacts
-          path: |
-            apps/cli/dist
-            apps/server/dist/runtime
-            dist/release-assets/stack
-            dist/release-assets/ui-web
+          name: gate-build-artifacts-${{ matrix.part }}
+          path: ${{ matrix.output }}
           if-no-files-found: error
 
   # v0.3 pushes run only the journey tests whose import graph reaches the
@@ -1050,7 +1123,7 @@ jobs:
         with:
           prepared-artifact: gate-prepared-workspace
       - name: Install Playwright browsers
-        run: pnpm exec playwright install --with-deps chromium
+        uses: ./.github/actions/install-ci-chromium
       - name: Run selected UI E2E
         env:
           SPECS: ${{ matrix.specs }}
@@ -1263,7 +1336,7 @@ jobs:
 
       - name: Install Playwright browsers
         if: inputs.select_jobs_explicitly || github.event_name == 'schedule' || steps.changes.outputs.ui_e2e == 'true'
-        run: npx playwright install --with-deps chromium
+        uses: ./.github/actions/install-ci-chromium
 
       - name: Install sqlite3 (if missing)
         if: inputs.select_jobs_explicitly || github.event_name == 'schedule' || steps.changes.outputs.ui_e2e == 'true'
@@ -1801,7 +1874,7 @@ jobs:
         run: pnpm --filter @happier-dev/protocol run test
 
       - name: Prepare Chromium for real UI geometry unit tests
-        run: ./apps/stack/bin/hstack-exec -- pnpm exec playwright install --with-deps chromium
+        uses: ./.github/actions/install-ci-chromium
 
       - name: Run unit tests
         id: unit-tests
@@ -2129,10 +2202,10 @@ jobs:
           HAPPIER_IROH_REQUIRE_NODE_ADDON: "1"
         run: pnpm --filter @happier-dev/iroh-native run test
 
-      - name: Install the browser Iroh build boundary and Chromium
-        run: |
-          cargo install wasm-bindgen-cli --version 0.2.127 --locked
-          pnpm exec playwright install --with-deps chromium
+      - name: Install the pinned browser boundary generator
+        uses: ./.github/actions/install-ci-wasm-bindgen
+      - name: Install Chromium for browser Iroh tests
+        uses: ./.github/actions/install-ci-chromium
 
       - name: Run the canonical pinned Rust suite
         run: pnpm --filter @happier-dev/iroh-native run test:rust
@@ -3461,7 +3534,9 @@ jobs:
           pnpm --dir packages/tests exec node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts "${files[@]}"
 
       - name: Install browser for Triage regression journeys
-        run: pnpm --dir packages/tests exec playwright install --with-deps chromium
+        uses: ./.github/actions/install-ci-chromium
+        with:
+          working-directory: packages/tests
 
       # Plugin Actions are loaded dynamically, so source-import selection alone
       # cannot select their regressions. Reuse the real DB runner, one file per call.
@@ -3534,7 +3609,7 @@ jobs:
           args: --frozen-lockfile
 
       - name: Install exact-compatibility Playwright browser
-        run: npx playwright install --with-deps chromium
+        uses: ./.github/actions/install-ci-chromium
 
       - name: Run exact server-v0.2.1 compatibility gate
         env:

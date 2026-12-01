@@ -1,0 +1,41 @@
+name: Install CI wasm-bindgen
+description: Restore or build the locked browser boundary generator using this runner's Rust toolchain
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the generator cache key
+      id: tool
+      shell: bash
+      env:
+        WASM_BINDGEN_VERSION: '0.2.127'
+      run: |
+        . /etc/os-release
+        toolchain="$(rustc -vV | sha256sum | cut -d ' ' -f 1)"
+        echo "key=wasm-bindgen-cli-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ID}-${VERSION_ID}-${toolchain}-${WASM_BINDGEN_VERSION}" >> "$GITHUB_OUTPUT"
+        echo "version=$WASM_BINDGEN_VERSION" >> "$GITHUB_OUTPUT"
+    - name: Restore the generator binaries
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.temp }}/ci-wasm-bindgen/bin
+        key: ${{ steps.tool.outputs.key }}
+    - name: Build the locked generator
+      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      env:
+        WASM_BINDGEN_VERSION: ${{ steps.tool.outputs.version }}
+      run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --root "$RUNNER_TEMP/ci-wasm-bindgen"
+    - name: Check the generator version and expose it to later steps
+      shell: bash
+      env:
+        WASM_BINDGEN_VERSION: ${{ steps.tool.outputs.version }}
+      run: |
+        test "$("$RUNNER_TEMP/ci-wasm-bindgen/bin/wasm-bindgen" --version)" = "wasm-bindgen $WASM_BINDGEN_VERSION"
+        echo "$RUNNER_TEMP/ci-wasm-bindgen/bin" >> "$GITHUB_PATH"
+    - name: Save the generator binaries
+      if: ${{ steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.temp }}/ci-wasm-bindgen/bin
+        key: ${{ steps.tool.outputs.key }}

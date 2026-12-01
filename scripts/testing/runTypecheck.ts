@@ -166,11 +166,25 @@ const ROOT_COMPILER_TYPECHECK_COMMANDS: readonly CommandSuiteEntry[] = [
   })),
 ];
 
+const COMPILER_PARTITIONS = ['ui', 'host', 'cli', 'host-rest'] as const;
+type CompilerPartition = typeof COMPILER_PARTITIONS[number];
+
+function matchesCompilerPartition(id: string, partition: CompilerPartition): boolean {
+  const ui = id === 'apps/ui/tsconfig.json';
+  const cli = id === 'apps/cli/tsconfig.json';
+  switch (partition) {
+    case 'ui': return ui;
+    case 'host': return !ui;
+    case 'cli': return cli;
+    case 'host-rest': return !ui && !cli;
+  }
+}
+
 export interface RunRootTypecheckOptions {
   rootDir?: string;
   commands?: readonly CommandSuiteEntry[];
   compilerOnly?: boolean;
-  compilerPartition?: 'ui' | 'host';
+  compilerPartition?: CompilerPartition;
   // The caller must have restored this run's successful canonical preparation,
   // including generated sources and physical workspace dependency outputs.
   preparedWorkspaces?: boolean;
@@ -192,8 +206,9 @@ export async function runRootTypecheck(
   if (options.baselineMode && !options.compilerOnly) throw new Error('compiler baseline requires compiler-only mode');
   const rootDir = options.rootDir ?? process.cwd();
   const selectedCommands = options.commands ?? (options.compilerOnly ? ROOT_COMPILER_TYPECHECK_COMMANDS : ROOT_TYPECHECK_COMMANDS);
-  const commands = options.compilerPartition
-    ? selectedCommands.filter(({ id }) => (id === 'apps/ui/tsconfig.json') === (options.compilerPartition === 'ui'))
+  const { compilerPartition } = options;
+  const commands = compilerPartition
+    ? selectedCommands.filter(({ id }) => matchesCompilerPartition(id, compilerPartition))
     : selectedCommands;
   const runCommand = options.runCommand ?? ((command) => runPnpmCommand(command, rootDir));
   const prepared = options.compilerOnly && !options.commands && !options.preparedWorkspaces
@@ -217,9 +232,10 @@ export async function runRootTypecheck(
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   void (async () => {
-    const compilerPartition = process.argv.find((arg) => arg.startsWith('--compiler-partition='))?.slice('--compiler-partition='.length);
-    if (process.argv.includes('--compiler-partition') || (compilerPartition !== undefined && compilerPartition !== 'ui' && compilerPartition !== 'host')) {
-      throw new Error('compiler partition must be ui or host');
+    const requestedPartition = process.argv.find((arg) => arg.startsWith('--compiler-partition='))?.slice('--compiler-partition='.length);
+    const compilerPartition = COMPILER_PARTITIONS.find((partition) => partition === requestedPartition);
+    if (process.argv.includes('--compiler-partition') || (requestedPartition !== undefined && !compilerPartition)) {
+      throw new Error(`compiler partition must be one of: ${COMPILER_PARTITIONS.join(', ')}`);
     }
     const baselineMode = process.argv.find(arg => arg.startsWith('--compiler-baseline='))?.slice('--compiler-baseline='.length);
     if (process.argv.includes('--compiler-baseline') || (baselineMode !== undefined && baselineMode !== 'check' && baselineMode !== 'initialize' && baselineMode !== 'refresh')) {

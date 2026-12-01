@@ -1,0 +1,39 @@
+name: Install CI Chromium
+description: Restore pinned Playwright browser binaries and install their Linux system dependencies
+
+inputs:
+  working-directory:
+    description: Workspace whose Playwright CLI owns the browser revision
+    default: '.'
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the browser cache key
+      id: browser
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        . /etc/os-release
+        version="$(pnpm exec playwright --version)"
+        version="${version#Version }"
+        echo "key=playwright-chromium-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ID}-${VERSION_ID}-${version}" >> "$GITHUB_OUTPUT"
+        echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" >> "$GITHUB_ENV"
+    - name: Restore Chromium binaries
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.browser.outputs.key }}
+    - name: Install Chromium and its system dependencies
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      # Playwright reuses installed browser revisions. Its Linux system dependencies
+      # are installed on every runner, including on an exact browser cache hit.
+      run: pnpm exec playwright install --with-deps chromium
+    - name: Save Chromium binaries
+      if: ${{ steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.browser.outputs.key }}
