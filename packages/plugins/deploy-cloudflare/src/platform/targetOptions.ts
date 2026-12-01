@@ -40,6 +40,10 @@ function options(rows: readonly Option[], query?: string) {
   return rows.filter(row => !search || row.label.toLocaleLowerCase().includes(search));
 }
 
+function workerScriptOption({ scriptName, workerTag }: { scriptName: string; workerTag: string }): Option {
+  return { label: scriptName, icon: 'terminal', value: { kind: 'native', selection: { kind: 'script', scriptName, workerTag } } };
+}
+
 /** One explicit request reads one provider page. Scripts are an unpaged vendor endpoint;
  * Pages and Accounts use vendor result_info. No prefetch, cache, polling or secret projection.
  * Evidence: Cloudflare API Accounts/List, Workers/Scripts/List and Pages/Projects/List (2026-11-03).
@@ -53,6 +57,7 @@ async function read(input: Input, context: DeploymentContext) {
   if (input.cursor) params.set('page', input.cursor);
   let reply;
   let selectedScript: string | undefined;
+  let selectedScriptOption: Option | undefined;
   if (input.fieldPath === 'providerIdentity.providerAccountId' || input.fieldPath === 'providerAccountId') {
     if (input.query) params.set('name', input.query);
     reply = await requestAccounts(context, params.size ? `?${params}` : '');
@@ -93,8 +98,15 @@ async function read(input: Input, context: DeploymentContext) {
       if (!selectedScript) {
         const scripts = await readWorkerScripts(accountId, context);
         if ('code' in scripts) refuse(scripts);
-        return { options: options(scripts.map(({ scriptName, workerTag }) => ({ label: scriptName, icon: 'terminal' as const,
-          value: input.fieldPath === 'providerEnvironment' ? { kind: 'native', selection: { kind: 'script', scriptName, workerTag } } : workerTag })), input.query) };
+        return { options: options(scripts.map(script => input.fieldPath === 'providerEnvironment'
+          ? workerScriptOption(script) : { value: script.workerTag, label: script.scriptName, icon: 'terminal' }), input.query) };
+      }
+      if (!input.cursor && (!input.query || selectedScript.toLocaleLowerCase().includes(input.query.toLocaleLowerCase()))) {
+        // The preview list is scoped to one script. Keep the original script
+        // choice, including the immutable tag supplied by the catalog.
+        const workerTag = await resolveWorkerTag(accountId, selectedScript, context);
+        if (typeof workerTag !== 'string') refuse(workerTag);
+        selectedScriptOption = workerScriptOption({ scriptName: selectedScript, workerTag });
       }
       if (input.query) params.set('name', input.query);
       path = `/workers/workers/${encodeURIComponent(selectedScript)}/previews${params.size ? `?${params}` : ''}`;
@@ -140,7 +152,7 @@ async function read(input: Input, context: DeploymentContext) {
       throw error;
     }
   }
-  if (selectedScript) rows.unshift({ value: { kind: 'native', selection: { kind: 'script', scriptName: selectedScript } }, label: selectedScript, icon: 'terminal' });
+  if (selectedScriptOption) rows.unshift(selectedScriptOption);
   return { options: options(rows, input.query), ...(nextCursor ? { nextCursor } : {}) };
 }
 

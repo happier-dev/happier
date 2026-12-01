@@ -4,6 +4,7 @@ import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { resolveEffectiveActionInputFields } from '@happier-dev/plugin-sdk/actions';
 import { normalizePluginActionInputHintsV2, PluginActionInputHintsV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
+import { validateInputFieldValue } from '@happier-dev/protocol/inputs/inputTypeRuntime';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import * as entry from '../index.js';
 
@@ -95,10 +96,11 @@ it.each([
   const inputType = entry.manifest.contributes.inputTypes?.find(type => type.id === typeId);
   const resourceRef = inputType?.options?.resource;
   const resourceId = typeof resourceRef === 'string' ? resourceRef : resourceRef?.localId;
-  if (typeof resourceId !== 'string') throw new Error('Missing project options Resource');
+  if (!inputType || typeof resourceId !== 'string') throw new Error('Missing project options Resource');
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
+    if (new URL(request.url).pathname.endsWith('/previews')) return json([]);
     return new URL(request.url).pathname.endsWith('/workers/workers/worker-tag')
       ? json({ id: 'worker-tag', name: 'selected-worker' }) : json([row]);
   } });
@@ -129,6 +131,24 @@ it.each([
     const listPath = `/client/v4/accounts/account${endpoint}`;
     expect(requests.filter(request => new URL(request.url).pathname === listPath)).toHaveLength(1);
     expect(picked).toEqual({ options: [expected], ...(targetKind === 'cloudflare-pages' ? { nextCursor: '2' } : {}) });
+    if (targetKind === 'cloudflare-workers') {
+      const field = resolveEffectiveActionInputFields({ inputHints: normalizePluginActionInputHintsV2({ fields }) }, {})
+        .find(field => field.path === projectPath)!;
+      const actionId = formatQualifiedPluginActionId({ pluginId: entry.manifest.id, localId: target.actions.inspect });
+      const selectedDraft = { ...selectionDraft, providerEnvironment: picked.options[0].value };
+      const type = { identity: { pluginId: entry.manifest.id, localId: typeId }, occurrenceId: 'serving', definition: inputType };
+      for (const draftInput of [projectInputOptionsDependencies(selectedDraft, undefined, actionId, field.optionsDraftDependencies), selectedDraft]) {
+        const selectedBytes = await resource.read(createTestResourceInvocationContext({
+          query: { draftInput, fieldPath: projectPath },
+          readAction: async (ref, input) => ({ ok: true, result: await kit.invokeAction(ref.localId, input) }) }));
+        const selectedOptions = JSON.parse(typeof selectedBytes === 'string' ? selectedBytes : new TextDecoder().decode(selectedBytes)).options;
+        expect(selectedOptions).toContainEqual(expected);
+        expect(validateInputFieldValue({ field, type, value: picked.options[0].value, options: selectedOptions })).toMatchObject({ status: 'valid' });
+        expect(validateInputFieldValue({ field, type, value: {
+          kind: 'native', selection: { kind: 'script', scriptName: row.id, workerTag: 'unlisted-worker' },
+        }, options: selectedOptions })).toMatchObject({ status: 'invalid' });
+      }
+    }
   } finally { await kit.dispose(); }
 });
 
