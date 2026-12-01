@@ -486,22 +486,47 @@ async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
     row: RunFacts; runId: string; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[]; ownerContentPublicKeyFingerprint?: string;
 }>): Promise<WorkflowRunRecipientKeyEnvelopeCommitResponseV1> {
     const audience = new Set(await audienceFromFactsInTx(tx, input.row));
-    const appliedRecipientAccountIds: string[] = [];
+    const fingerprints = new Map<string, string>();
+    const ownerOverride = input.ownerContentPublicKeyFingerprint;
+    const recipientIds = input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)
+        .filter(id => audience.has(id) && (id !== input.row.accountId || ownerOverride === undefined));
+    for (const ids of portableQueryChunks({ values: recipientIds, bindingsPerValue: 1 })) {
+        const accounts = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: RECIPIENT_READINESS_SELECT });
+        for (const account of accounts) {
+            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+            if (readiness.status === "available") fingerprints.set(account.id, readiness.binding.contentPublicKeyFingerprint);
+        }
+    }
+    if (ownerOverride !== undefined && audience.has(input.row.accountId)) fingerprints.set(input.row.accountId, ownerOverride);
+
+    const accepted: Prisma.WorkflowRunDataKeyEnvelopeCreateManyInput[] = [];
     const skippedRecipientAccountIds: string[] = [];
     for (const envelope of input.recipientKeyEnvelopes) {
-        const account = await tx.account.findUnique({ where: { id: envelope.recipientAccountId }, select: RECIPIENT_READINESS_SELECT });
-        const readiness = account ? deriveAccountRecipientEnvelopeReadinessFromRow(account) : null;
-        const fingerprint = envelope.recipientAccountId === input.row.accountId && input.ownerContentPublicKeyFingerprint !== undefined
-            ? input.ownerContentPublicKeyFingerprint : readiness?.status === "available" ? readiness.binding.contentPublicKeyFingerprint : null;
-        if (!audience.has(envelope.recipientAccountId) || fingerprint === null || fingerprint !== envelope.recipientContentPublicKeyFingerprint) {
+        if (fingerprints.get(envelope.recipientAccountId) !== envelope.recipientContentPublicKeyFingerprint) {
             skippedRecipientAccountIds.push(envelope.recipientAccountId);
             continue;
         }
-        const data = { encryptedDataKey: new Uint8Array(privacyKit.decodeBase64(envelope.encryptedDataKey)),
-            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint };
-        await tx.workflowRunDataKeyEnvelope.upsert({ where: { runId_recipientAccountId: { runId: input.runId, recipientAccountId: envelope.recipientAccountId } },
-            create: { runId: input.runId, recipientAccountId: envelope.recipientAccountId, ...data }, update: data });
-        appliedRecipientAccountIds.push(envelope.recipientAccountId);
+        accepted.push({ runId: input.runId, recipientAccountId: envelope.recipientAccountId,
+            encryptedDataKey: new Uint8Array(privacyKit.decodeBase64(envelope.encryptedDataKey)),
+            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint });
+    }
+    const appliedRecipientAccountIds = accepted.map(row => row.recipientAccountId);
+    if (accepted.length === 1) {
+        const [row] = accepted;
+        await tx.workflowRunDataKeyEnvelope.upsert({
+            where: { runId_recipientAccountId: { runId: row.runId, recipientAccountId: row.recipientAccountId } },
+            create: row, update: { encryptedDataKey: row.encryptedDataKey,
+                recipientContentPublicKeyFingerprint: row.recipientContentPublicKeyFingerprint },
+        });
+    } else {
+        // The Run publication lock serializes key writers. Replacing these
+        // exact composite keys is atomic within that transaction.
+        for (const rows of portableQueryChunks({ values: accepted, bindingsPerValue: 4 })) {
+            await tx.workflowRunDataKeyEnvelope.deleteMany({ where: {
+                runId: input.runId, recipientAccountId: { in: rows.map(row => row.recipientAccountId) },
+            } });
+            await tx.workflowRunDataKeyEnvelope.createMany({ data: [...rows] });
+        }
     }
     return { appliedRecipientAccountIds, skippedRecipientAccountIds };
 }

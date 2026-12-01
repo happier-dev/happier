@@ -69,7 +69,6 @@ import { claimAutomationRun, heartbeatAutomationRun, toAutomationV3WorkerClaimRe
 import { automationRunWithAutomationSelect } from "@/app/automations/automationPersistenceSelect";
 import { encodeAutomationRunCause, projectAutomationOriginRun } from "@/app/automations/automationRunCauseCodec";
 import { admitAutomationRunTx } from "@/app/automations/automationRunAdmissionService";
-import { encodeAutomationSessionLifecycleConfiguration } from "@/app/automations/automationSessionLifecycleConfigurationCodec";
 import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "@/app/automations/automationTypes";
 import { createAutomation, deleteAutomation, updateAutomation } from "@/app/automations/automationCrudService";
@@ -509,7 +508,7 @@ describe("workflowRunService (integration)", () => {
         } });
         const trigger = await db.automationTrigger.create({ data: { automationId: automation.id,
             kind: 'sessionLifecycle', enabled: true, revision: 1,
-            ...encodeAutomationSessionLifecycleConfiguration({ kind: 'sessionLifecycle', sourceSessionId: seeded.sessionId,
+            ...await createAutomationSessionLifecycleFixtureFields({ automationId: automation.id, kind: 'sessionLifecycle', sourceSessionId: seeded.sessionId,
                 events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } }) } });
         await retainLegacyMachineShape(seeded.machineId, 'encrypted_uninstalled');
         await db.machine.update({ where: { id: seeded.machineId }, data: { replacedByMachineId: replacement.machineId } });
@@ -1284,7 +1283,7 @@ describe("workflowRunService (integration)", () => {
             assignments: [{ machineId: seeded.machineId, enabled: true, priority: 0 }], triggers: [] } });
         const trigger = await db.automationTrigger.create({ data: { automationId: automation.id,
             kind: "sessionLifecycle", enabled: true, revision: 1,
-            ...encodeAutomationSessionLifecycleConfiguration({ kind: "sessionLifecycle", sourceSessionId: seeded.sessionId,
+            ...await createAutomationSessionLifecycleFixtureFields({ automationId: automation.id, kind: "sessionLifecycle", sourceSessionId: seeded.sessionId,
                 events: ["parentTurnCompleted"], policy: { kind: "everyMatch" } }) } });
         const cause = AutomationRunCauseSchema.parse({ kind: "trigger", triggerKind: "sessionLifecycle",
             triggerId: trigger.id, triggerRevision: 1, occurrenceKey: "A".repeat(43), occurredAt: Date.now(),
@@ -1507,9 +1506,10 @@ describe("workflowRunService (integration)", () => {
             recordId: rootId, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" };
         const first = { sourceKey: "$root", blockId: "first", sessionIds: [] };
         const second = { sourceKey: "$root", blockId: "second", sessionIds: [] };
+        const third = { sourceKey: "$root", blockId: "third", sessionIds: [] };
         const initial = { kind: "happier.workflow-progress.v1" as const, invocationPath: { blockId: "$root" as const, scope: [] },
             blockKind: "root" as const, logicalInvocationRecordId: rootId, attempt: "0",
-            stepProgress: { completed: 0, total: 2, destinations: [first, second] } };
+            stepProgress: { completed: 0, total: 3, destinations: [first, second, third] } };
         const write = async (request: ReturnType<typeof prepareWorkflowDestinationPublicationV1>, expectedContentRevision: bigint) =>
             await commitWorkflowInvocationFact({ accountId, runId, machineId, parentAttempt: 1,
                 invocationId: rootId, invocationAttempt: 0n, expectedLifecycle: "pending", lifecycle: "pending",
@@ -1522,13 +1522,20 @@ describe("workflowRunService (integration)", () => {
             openWorkflowProgressSnapshotV1({ mode, binding, envelope: parseWorkflowStoredContentEnvelopeV1(raw?.contentEnvelope),
                 destinationEnvelopes: raw?.destinationEnvelopes });
         const prepared = prepareWorkflowDestinationPublicationV1({ mode, accountId, runId, progress: initial });
-        await expect(write(prepared, 0n)).resolves.toMatchObject({ contentRevision: "1" });
+        let destinationWrites = 0;
+        const stopObserving = observeSqliteRequests({ before(request) {
+            if (request.model === "WorkflowRunDestination" && /^(upsert|delete|create|update)/.test(request.action)) destinationWrites++;
+        } });
+        try {
+            await expect(write(prepared, 0n)).resolves.toMatchObject({ contentRevision: "1" });
+            expect(destinationWrites).toBeLessThanOrEqual(2);
+        } finally { stopObserving(); }
         const prior = open((await getWorkflowRun({ accountId, runId })).rootProgress);
         if (prior.kind !== "available") throw new Error(prior.kind);
         const observation = { recordId: seeded.invocationId, sequence: "1", attempt: "0", contentRevision: "1",
             lifecycle: "admitting" as const, blockKind: "step" as const };
         const updated = prepareWorkflowDestinationPublicationV1({ mode, accountId, runId, previous: prior.content,
-            progress: { ...initial, stepProgress: { ...initial.stepProgress, destinations: [{ ...first, observation }, second] } } });
+            progress: { ...initial, stepProgress: { ...initial.stepProgress, destinations: [{ ...first, observation }, second, third] } } });
         expect(updated.destinationWrites).toHaveLength(1);
         await expect(write(updated, 0n)).rejects.toMatchObject({ code: "currentness_conflict" });
         expect(open((await getWorkflowRun({ accountId, runId })).rootProgress)).toEqual(prior);
@@ -1537,7 +1544,7 @@ describe("workflowRunService (integration)", () => {
         await expect(write(updated, 1n)).resolves.toMatchObject({ contentRevision: "2" });
         const exact = await getWorkflowRunInvocation({ accountId, runId, invocationId: rootId });
         const expected = open(exact.invocation);
-        expect(expected).toMatchObject({ kind: "available", content: { stepProgress: { destinations: [{ ...first, observation }, second] } } });
+        expect(expected).toMatchObject({ kind: "available", content: { stepProgress: { destinations: [{ ...first, observation }, second, third] } } });
         const list = await listWorkflowRuns({ accountId, runId, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         expect(open(list.rootProgressByRunId[runId])).toEqual(expected);
         const control = await workflowRunService.getWorkflowRunControl({ accountId, runId, projection: "control" });

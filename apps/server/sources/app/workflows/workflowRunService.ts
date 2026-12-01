@@ -899,6 +899,26 @@ function validateWorkflowDestinationWrites(params: Readonly<{
     }
 }
 
+async function writeWorkflowDestinationsInTx(tx: Tx, rootRecordId: string, writes: readonly WorkflowRunDestinationWriteV1[]) {
+    if (writes.length === 1) {
+        const [write] = writes;
+        await tx.workflowRunDestination.upsert({
+            where: { rootRecordId_ordinal: { rootRecordId, ordinal: write.ordinal } },
+            create: { rootRecordId, ...write },
+            update: { contentEnvelope: write.contentEnvelope },
+        });
+        return;
+    }
+    // Callers hold the Run publication lock and have won the root revision CAS.
+    // Replace only the named ordinals before the transaction exposes the new root.
+    for (const rows of portableQueryChunks({ values: writes, bindingsPerValue: 3 })) {
+        await tx.workflowRunDestination.deleteMany({
+            where: { rootRecordId, ordinal: { in: rows.map(row => row.ordinal) } },
+        });
+        await tx.workflowRunDestination.createMany({ data: rows.map(row => ({ rootRecordId, ...row })) });
+    }
+}
+
 export async function initializeWorkflowRunExecution(params: Readonly<{
     accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number;
     checkpointEnvelope: string; rootInvocation: Readonly<{ id: string; contentEnvelope: string; destinationWrites?: readonly WorkflowRunDestinationWriteV1[] }>;
@@ -2954,13 +2974,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             data: { lifecycle: params.lifecycle, contentEnvelope: params.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now },
         });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        for (const write of destinationWrites) {
-            await tx.workflowRunDestination.upsert({
-                where: { rootRecordId_ordinal: { rootRecordId: current.id, ordinal: write.ordinal } },
-                create: { rootRecordId: current.id, ...write },
-                update: { contentEnvelope: write.contentEnvelope },
-            });
-        }
+        await writeWorkflowDestinationsInTx(tx, current.id, destinationWrites);
         let frontierCommitted = false;
         if (frontier && params.parentAttempt !== undefined && current.parentRecordId
             && run.revision === frontier.expectedParentRevision && run.state === "running") {
@@ -3047,13 +3061,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
                     data: { contentEnvelope: rootProgress.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now },
                 });
                 if (rootChanged.count === 1) {
-                    for (const write of rootDestWrites) {
-                        await tx.workflowRunDestination.upsert({
-                            where: { rootRecordId_ordinal: { rootRecordId: rootRow.id, ordinal: write.ordinal } },
-                            create: { rootRecordId: rootRow.id, ...write },
-                            update: { contentEnvelope: write.contentEnvelope },
-                        });
-                    }
+                    await writeWorkflowDestinationsInTx(tx, rootRow.id, rootDestWrites);
                     rootProgressCommitted = projectInvocation({
                         ...rootRow,
                         contentEnvelope: rootProgress.contentEnvelope,

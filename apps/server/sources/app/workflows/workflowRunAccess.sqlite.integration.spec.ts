@@ -662,6 +662,9 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const late = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const lateMembership = await db.teamMembership.create({ data: { teamId: f.team.id, accountId: late.id, role: "member" } });
         const lateEnvelope = envelopeFor(late);
+        const secondLate = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        await db.teamMembership.create({ data: { teamId: f.team.id, accountId: secondLate.id, role: "member" } });
+        const outsider = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
             const send = (operation: "run-key.census" | "run-key.commit", fields: Record<string, unknown> = {}) => app.inject({
                 method: "POST", url: "/v3/automations/runs/workflow-storage", headers: { "x-test-user-id": viewer.id },
@@ -674,10 +677,22 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(census.json().recipients).toEqual(expect.arrayContaining([expect.objectContaining({
                 recipientAccountId: late.id, encryptedDataKey: null,
             })]));
-            const commit = await send("run-key.commit", { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
-                recipientKeyEnvelopes: [lateEnvelope] });
-            expect(commit.statusCode).toBe(200);
-            expect(commit.json()).toEqual({ appliedRecipientAccountIds: [late.id], skippedRecipientAccountIds: [] });
+            const readinessReads: string[] = [];
+            const stopObserving = observeSqliteRequests({ before: request => {
+                const args = request.args as { select?: { contentPublicKeySig?: boolean } } | undefined;
+                if (request.model === "Account" && request.action.startsWith("find") && args?.select?.contentPublicKeySig) {
+                    readinessReads.push(request.action);
+                }
+            } });
+            try {
+                const commit = await send("run-key.commit", { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                    recipientKeyEnvelopes: [lateEnvelope, envelopeFor(outsider), envelopeFor(secondLate)] });
+                expect(commit.statusCode).toBe(200);
+                expect(commit.json()).toEqual({ appliedRecipientAccountIds: [late.id, secondLate.id], skippedRecipientAccountIds: [outsider.id] });
+                expect(readinessReads.filter(action => action === "findMany")).toHaveLength(2);
+                expect(readinessReads.filter(action => action === "findUnique").length).toBeLessThan(3);
+            } finally { stopObserving(); }
+            expect(await db.workflowRunDataKeyEnvelope.count({ where: { runId: f.runId, recipientAccountId: outsider.id } })).toBe(0);
             await db.account.update({ where: { id: late.id }, data: createSignedAccountContentBinding() });
             const stale = await send("run-key.commit", { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
                 recipientKeyEnvelopes: [lateEnvelope] });
