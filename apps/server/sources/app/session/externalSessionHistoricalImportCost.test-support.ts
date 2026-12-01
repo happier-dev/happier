@@ -36,7 +36,8 @@ function countBatchStatements(statements: readonly string[]) {
     const ownerReads = shapes.slice(transitionIndex + 1).filter(shape => shape === "SELECT Session").length;
     const admissions = shapes.filter(shape => shape === "SELECT Session transcript admission").length;
     const dedupeReads = shapes.filter(shape => shape === "SELECT SessionMessage deduplication").length;
-    return { total: dml.length, admissions, reads, dedupeReads, allocations, inserts, ownerReads, shapes };
+    const jobReads = shapes.filter(shape => shape === "SELECT SessionSystemRecord").length;
+    return { total: dml.length, admissions, reads, dedupeReads, allocations, inserts, ownerReads, jobReads, shapes };
 }
 
 export async function assertExternalSessionHistoricalImportBatchCost(provider: "sqlite" | "postgres"): Promise<void> {
@@ -93,7 +94,7 @@ export async function assertExternalSessionHistoricalImportBatchCost(provider: "
             console.info("Historical import SQL", JSON.stringify({ provider, newRows: expected.length, ...cost }));
             nonInsertStatementCounts.push(cost.total - cost.inserts);
             expect(accepted).toMatchObject({ kind: "batch_accepted", acceptedThroughServerSeq: 1 + expected.length });
-            expect.soft(cost).toMatchObject({ admissions: 1, reads: 2, dedupeReads: 1, allocations: 1, ownerReads: 0 });
+            expect.soft(cost).toMatchObject({ admissions: 1, reads: 2, dedupeReads: 1, allocations: 1, ownerReads: 0, jobReads: 1 });
             // Prisma splits the maximum-size batch to stay under SQLite's bind limit.
             expect.soft(cost.inserts).toBeGreaterThan(0);
             expect.soft(cost.inserts).toBeLessThanOrEqual(provider === "sqlite" ? 4 : 1);
@@ -101,7 +102,7 @@ export async function assertExternalSessionHistoricalImportBatchCost(provider: "
             expect(await execute(batch)).toEqual(accepted);
             const replayCost = countBatchStatements(statements);
             console.info("Historical import replay SQL", JSON.stringify({ provider, items: items.length, ...replayCost }));
-            expect.soft(replayCost).toMatchObject({ admissions: 1, reads: 1, dedupeReads: 1, allocations: 0, inserts: 0 });
+            expect.soft(replayCost).toMatchObject({ admissions: 1, reads: 1, dedupeReads: 1, allocations: 0, inserts: 0, jobReads: 1 });
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { seq: true } }))
                 .toEqual({ seq: 1 + expected.length });
             const rows = await db.sessionMessage.findMany({ where: { sessionId: session.id }, orderBy: { seq: "asc" },

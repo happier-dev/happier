@@ -18,6 +18,7 @@ import {
 import {
     findExactHostSessionSystemRecordInTx,
     writeExternalSessionHistoricalImportRecordInTx,
+    type ExactHostSessionSystemRecordLookup,
 } from "@/app/session/systemRecords/sessionSystemRecordService";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -734,7 +735,10 @@ async function readJobInTx(
     tx: Tx,
     actorUserId: string,
     command: ExternalSessionOperationSocketCommandV1,
-): Promise<DurableAuthorityRead<HistoricalImportJob>> {
+): Promise<
+    | Exclude<DurableAuthorityRead<HistoricalImportJob>, { kind: "valid" }>
+    | Readonly<{ kind: "valid"; record: HistoricalImportJob; observed: ExactHostSessionSystemRecordLookup }>
+> {
     const lookup = await findExactHostSessionSystemRecordInTx(tx, {
         accountId: actorUserId,
         sessionId: command.claim.sessionId,
@@ -747,13 +751,14 @@ async function readJobInTx(
         throw new HistoricalImportSystemRecordKindConflictError();
     }
     const record = readJob(lookup.row.content);
-    return record ? { kind: "valid", record } : { kind: "invalid_present" };
+    return record ? { kind: "valid", record, observed: lookup } : { kind: "invalid_present" };
 }
 
 async function writeJobInTx(
     tx: Tx,
     actorUserId: string,
     job: HistoricalImportJob,
+    observed?: ExactHostSessionSystemRecordLookup,
 ): Promise<void> {
     const {
         insertedMessageIds,
@@ -774,6 +779,7 @@ async function writeJobInTx(
         kind: HISTORICAL_IMPORT_KIND,
         localId,
         content,
+        observed,
     });
     if (result.ok) return;
     if (result.code === "address_collision") throw new HistoricalImportSystemRecordAddressCollisionError();
@@ -1280,7 +1286,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             };
         }
 
-        if (!job) return errorResponse("wrong_operation", "Historical import operation was not begun.");
+        if (!job || jobRead.kind !== "valid") return errorResponse("wrong_operation", "Historical import operation was not begun.");
         const rejection = command.kind === "discard"
             ? authorizeDiscardJob(job, params.transportMachineId, command)
             : command.kind === "admit_persisted_takeover"
@@ -1479,7 +1485,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 insertedMessageIds,
                 insertedSequenceSpans,
             };
-            await writeJobInTx(tx, params.actorUserId, job);
+            await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
             if (job.priorStorageState === "machine_only") {
                 const transitioned = await tx.session.updateMany({
                     where: {

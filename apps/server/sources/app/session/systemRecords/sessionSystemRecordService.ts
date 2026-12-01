@@ -389,6 +389,10 @@ type WriteExternalSessionHistoricalImportRecordInTxResult =
         code: "address_collision" | "kind_conflict" | "create_race";
     }>;
 
+export type ExactHostSessionSystemRecordLookup = Extract<
+    Awaited<ReturnType<typeof findExactHostSessionSystemRecordInTx>>, { ok: true }
+>;
+
 /**
  * Persist an External Sessions historical-import authority record after its
  * orchestrator has performed domain authorization and currentness checks.
@@ -403,13 +407,15 @@ export async function writeExternalSessionHistoricalImportRecordInTx(
         kind: "historical_import" | "takeover_admission";
         localId: string;
         content: object;
+        /** Exact host address already read by the import owner in this transaction. */
+        observed?: ExactHostSessionSystemRecordLookup;
     }>,
 ): Promise<WriteExternalSessionHistoricalImportRecordInTxResult> {
     const namespace = "external_sessions";
     // These two schema-owned records are JSON objects; Prisma's input type cannot
     // represent their readonly protocol fields and conditionally omitted members.
     const content = systemRecordContentForStorage(params.content);
-    const lookup = await findExactHostSessionSystemRecordInTx(tx, { ...params, namespace });
+    const lookup = params.observed ?? await findExactHostSessionSystemRecordInTx(tx, { ...params, namespace });
     if (!lookup.ok) return { ok: false, code: "address_collision" };
     if (lookup.row) {
         if (lookup.row.kind !== params.kind) return { ok: false, code: "kind_conflict" };
