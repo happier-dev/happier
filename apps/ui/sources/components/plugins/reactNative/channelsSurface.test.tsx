@@ -1674,6 +1674,58 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-binding-saved-pending-machine-reconciliation').length).toBeGreaterThan(0);
   });
 
+  it('offers Reload when a newer Account policy wins before the offline Save', async () => {
+    const connection = offlineConnectionStateRow();
+    let queryFailure: Error | undefined;
+    const data = createOfflineChannelsDataClient({ rows: [connection], queryFailure: () => queryFailure });
+    const host = createChannelsHostApi({
+      methods: ['admitAction', 'executeAction', 'watchContext'],
+      readResource: async () => {
+        throw new Error('Offline Save uses the Account Collection.');
+      },
+    });
+
+    renderer = await renderChannelsSurface(host.hostApi, undefined, undefined, data.client);
+    await act(async () => {
+      findPressableByTestId(renderer!, 'channels-connection-connection-offline-1').props.onPress();
+    });
+    await act(async () => {
+      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
+    });
+    const newer = offlineConnectionStateRow({ revision: connection.revision + 1 });
+    data.rows.set(connection.rowId, newer);
+    // Keep the list on the revision the person edited, even during the
+    // post-Save refresh. The next get sees the concurrent writer's revision.
+    queryFailure = new Error('Temporary Collection query failure');
+
+    await act(async () => {
+      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+    });
+    await flushHookEffects();
+
+    expect(data.rows.get(connection.rowId)).toEqual(newer);
+    expect(data.batch).not.toHaveBeenCalled();
+    expect(findByTestId(renderer, 'channels-connection-source-changed').length).toBeGreaterThan(0);
+    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
+    expect(findByTestId(renderer, 'channels-save-error')).toHaveLength(0);
+
+    await act(async () => {
+      findPressableByTestId(renderer!, 'channels-connection-source-changed-reload').props.onPress();
+    });
+    await flushHookEffects();
+    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
+
+    queryFailure = undefined;
+    await act(async () => {
+      findPressableByTestId(renderer!, 'channels-connection-source-changed-reload').props.onPress();
+    });
+    await flushHookEffects();
+
+    expect(findByTestId(renderer, 'channels-connection-source-changed')).toHaveLength(0);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(true);
+  });
+
   it('paginates the bounded 256-row Account-local binding index through the Data-owned 200-row page ceiling', async () => {
     const connection = offlineConnectionStateRow();
     const bindings = Array.from({ length: 256 }, (_, index) => offlineBindingStateRow({

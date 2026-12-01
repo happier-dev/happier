@@ -67,6 +67,7 @@ import {
   type PluginActionExecution,
   type PluginUiFocusTarget,
   isPluginActionConfirmationDeclined,
+  projectPluginActionRejectionV1,
   useExecutePluginAction,
   useListMultiSelectionController,
   useLivePluginResource,
@@ -1015,33 +1016,6 @@ function useAccountLocalBindingPolicy(input: Readonly<{
   });
 }
 
-function directConnectionWriteFailure(error: unknown): PluginActionExecution {
-  const candidate = error !== null && typeof error === 'object'
-    ? error as Readonly<{ code?: unknown; retryable?: unknown }>
-    : undefined;
-  const code = typeof candidate?.code === 'string'
-    ? candidate.code
-    : 'plugin_collection_mutation_failed';
-  // A direct Data request can cross its mutation boundary before cancellation.
-  // Keep the same explicit-reread discipline as the online Action helper.
-  if (code === 'timeout'
-    || code === 'aborted'
-    || code === 'plugin_collection_cancelled'
-    || code === 'channels_connection_update_cancelled') {
-    return {
-      status: 'outcomeUnknown',
-      code,
-      message: 'The connection policy change may have reached the Account.',
-    };
-  }
-  return {
-    status: 'error',
-    code,
-    message: 'The connection policy change did not complete.',
-    retryable: candidate?.retryable === true,
-  };
-}
-
 /** The direct-Data counterpart of the complete online connection policy Action. */
 function useAccountLocalConnectionPolicy(input: Readonly<{
   collection: ChannelStateCollection;
@@ -1050,6 +1024,15 @@ function useAccountLocalConnectionPolicy(input: Readonly<{
 }>): ConnectionPolicyOperation {
   const { collection } = input;
   const host = usePluginHostApi();
+  const t = usePluginTranslation();
+  const describeFailure = React.useCallback((error: unknown): PluginActionExecution => {
+    const execution = projectPluginActionRejectionV1(error, t);
+    if (execution.status === 'error'
+      && (execution.code === 'plugin_collection_cancelled' || execution.code === 'channels_connection_update_cancelled')) {
+      return { ...execution, status: 'outcomeUnknown' };
+    }
+    return execution;
+  }, [t]);
   const commit = React.useCallback(async (
     write: ConnectionPolicyInput,
     signal: AbortSignal,
@@ -1061,7 +1044,7 @@ function useAccountLocalConnectionPolicy(input: Readonly<{
     signal: input.signal,
     onCommitted: input.onCommitted,
     commit,
-    describeFailure: directConnectionWriteFailure,
+    describeFailure,
   });
 }
 
@@ -10125,7 +10108,8 @@ function ConnectionRow(props: Readonly<{
   const provider = useConversationProviderDisplayName(props.connection.providerPluginId)
     ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider');
 
-  const sourceChanged = connectionPolicyDraftSourceChanged(currentDraft, props.connection);
+  const policyConflict = policyExecution.status === 'error' && policyExecution.code === 'channels_connection_update_conflict';
+  const sourceChanged = connectionPolicyDraftSourceChanged(currentDraft, props.connection) || policyConflict;
 
   React.useEffect(() => {
     // Commit the rebase decision that render already made. A dirty editor is
@@ -10137,11 +10121,16 @@ function ConnectionRow(props: Readonly<{
     mutationPendingRef.current = false;
     resetPolicy();
   }, [resetPolicy]);
+  const onPolicyReread = React.useCallback(() => {
+    if (policyConflict) setDraft(connectionPolicyDraft(props.connection));
+    resetMutationExecution();
+  }, [policyConflict, props.connection, resetMutationExecution]);
   const requestRefresh = useExplicitFreshRereadAfterUnknownOutcome({
-    outcomeUnknown: mutationOutcomeUnknown,
+    // A compare-and-swap refusal also needs a fresh read before another Save.
+    outcomeUnknown: mutationOutcomeUnknown || policyConflict,
     resource: props.resource,
     onRefresh: props.onRefresh,
-    onReconciled: resetMutationExecution,
+    onReconciled: onPolicyReread,
   });
 
   const onEnabledChange = React.useCallback((enabled: boolean) => {
@@ -10158,9 +10147,9 @@ function ConnectionRow(props: Readonly<{
    * still-newer revision visible immediately.
    */
   const reloadPolicyDraft = React.useCallback(() => {
-    setDraft(connectionPolicyDraft(props.connection));
+    if (!policyConflict) setDraft(connectionPolicyDraft(props.connection));
     requestRefresh();
-  }, [props.connection, requestRefresh]);
+  }, [policyConflict, props.connection, requestRefresh]);
 
   const save = React.useCallback(async () => {
     if (updateUnavailable || mutationOutcomeUnknown || sourceChanged || mutationPendingRef.current) return;
@@ -10302,7 +10291,7 @@ function ConnectionRow(props: Readonly<{
           connection={props.connection}
           provider={provider}
           draft={currentDraft}
-          execution={policyExecution}
+          execution={policyConflict ? { status: 'idle' } : policyExecution}
           providerDependentOperationsAvailable={providerDependentOperationsAvailable}
           resource={props.resource}
           sourceChanged={sourceChanged}
@@ -10571,15 +10560,11 @@ function ConnectionPolicyEditor(props: Readonly<{
       ) : null}
 
       {props.execution.status === 'error' ? (
-        <Banner
-          testID="channels-save-error"
-          tone="danger"
-          title={props.t('plugins.channels.surface.saveFailedTitle', 'Could not save connection policy')}
-          description={props.t(
-            'plugins.channels.surface.saveFailedDescription',
-            'The Account policy was not saved. Refresh connection details before trying again.',
-          )}
-        />
+        <Stack testID="channels-save-error">
+          <Action.Failure execution={props.execution}
+            onRetry={props.onRefresh} retryLabel={props.t('plugins.channels.surface.refresh', 'Refresh')}
+          />
+        </Stack>
       ) : null}
 
       {props.execution.status === 'outcomeUnknown' ? (
