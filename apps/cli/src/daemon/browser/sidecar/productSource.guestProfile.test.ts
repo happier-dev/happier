@@ -105,8 +105,10 @@ it.each([
         },
     })({ machineId: 'machine', readMachineMemory: () => ({ reported: true, totalBytes: 8 * 1024 ** 3,
         availableBytes: 8 * 1024 ** 3, usedBytes: 0, pressure: { level: 'calm', source: 'none' } }) });
-    if (!runtime.ok || !runtime.contextCapture?.subscribeViewLifecycle) throw new Error('Browser fixture unavailable');
+    if (!runtime.ok) throw new Error(runtime.errorCode);
     const contextCapture = runtime.contextCapture;
+    const subscribeViewLifecycle = contextCapture?.subscribeViewLifecycle;
+    if (!contextCapture || !subscribeViewLifecycle) throw new Error('Browser fixture unavailable');
     const broker = createBrowserDaemonControlBroker();
     broker.registerAdapter(runtime.adapter);
     const context = createBrowserContextRoutes({ ownerAccountId: 'owner',
@@ -123,7 +125,7 @@ it.each([
     const diagnosticsInteraction = createBrowserDiagnosticsInteractionTransport({ contextCapture: {
         transport: contextCapture.transport,
         resolvePageHandle: contextCapture.resolvePageHandle,
-        subscribeViewLifecycle: contextCapture.subscribeViewLifecycle,
+        subscribeViewLifecycle,
         ...(contextCapture.subscribeCdpEvents ? { subscribeCdpEvents: contextCapture.subscribeCdpEvents } : {}),
     } });
     const discarded: string[] = [];

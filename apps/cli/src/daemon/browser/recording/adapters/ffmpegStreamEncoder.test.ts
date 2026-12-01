@@ -48,7 +48,7 @@ const captureSource: BrowserRecordingMachineLiveStreamCaptureSourceV1 = {
   sourceId: 'source_1',
 };
 
-const registeredSource: MachineLiveStreamRegisteredCaptureSource = {
+const registeredSource = {
   sourceId: 'source_1',
   streamFamily: 'simulator.preview',
   capabilities: {
@@ -64,7 +64,7 @@ const registeredSource: MachineLiveStreamRegisteredCaptureSource = {
   adapter: {
     start: vi.fn(),
   },
-};
+} satisfies MachineLiveStreamRegisteredCaptureSource;
 
 class FakeFfmpegProcess extends EventEmitter {
   readonly chunks: Buffer[] = [];
