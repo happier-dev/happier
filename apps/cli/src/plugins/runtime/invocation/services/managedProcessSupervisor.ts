@@ -2027,6 +2027,13 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                                 ? await spec.mode.builtinLifecycle.stop()
                                 : await spec.mode.lifecycle.stop(spec.mode.instance);
                             if ('kind' in result) throwNativeServiceControlFailure(result);
+                            if (result.status === 'unsupported') {
+                                throw new PluginError({
+                                    code: 'plugin_managed_service_unavailable',
+                                    message: 'Native service stop is unsupported',
+                                    details: { reason: 'stop_unsupported' },
+                                });
+                            }
                             nativeStopped = result.status === 'stopped';
                             if (!nativeStopped) {
                                 try {
@@ -2864,6 +2871,17 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 } catch (error) {
                     if (
                         isPluginError(error)
+                        && error.code === 'plugin_managed_service_unavailable'
+                        && error.details
+                        && !Array.isArray(error.details)
+                        && typeof error.details === 'object'
+                        && 'reason' in error.details
+                        && error.details.reason === 'stop_unsupported'
+                    ) {
+                        return Object.freeze({ status: 'unsupported' });
+                    }
+                    if (
+                        isPluginError(error)
                         && error.code === 'plugin_managed_server_termination_incomplete'
                     ) {
                         return Object.freeze({ status: 'termination_incomplete' });
@@ -2890,6 +2908,10 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     if (operation === 'stop') {
                         const result = await nativeControl.stop(options);
                         if ('kind' in result) throwNativeServiceControlFailure(result);
+                        if (result.status === 'unsupported') {
+                            undoExpectedStop?.();
+                            return { kind: 'unsupported', reason: 'unsupported' };
+                        }
                         if (result.status === 'accepted') return { kind: 'accepted' };
                         if (result.status === 'termination_incomplete') return { kind: 'outcome_unknown' };
                         observation = { phase: 'stopped', readiness: 'not_reported', endpoint: null,
