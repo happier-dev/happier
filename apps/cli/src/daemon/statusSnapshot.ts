@@ -6,7 +6,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
 import { readDaemonState } from '@/persistence';
-import { inspectPublishedDaemonPresence } from '@/daemon/controlClient';
+import { inspectPublishedDaemonPresence } from './controlLiveness';
 import { resolveDaemonServiceInstallationSnapshotFromEnv } from '@/daemon/service/cli';
 
 export type DaemonStatusSnapshot = NonNullable<DoctorSnapshot['daemonStatus']>;

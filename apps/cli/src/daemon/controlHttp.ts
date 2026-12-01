@@ -92,6 +92,10 @@ function positiveTimeout(raw: string | number | undefined, fallback: number, max
   return Number.isFinite(parsed) ? Math.min(max, Math.max(100, Math.trunc(parsed))) : fallback;
 }
 
+export function resolveDaemonPingTimeoutMs(): number {
+  return positiveTimeout(process.env.HAPPIER_DAEMON_PING_TIMEOUT_MS, 3_000, 300_000);
+}
+
 async function resolveTimeout(path: string, options: DaemonControlRequestOptions): Promise<number | null> {
   if (options.timeoutMs === null) return null;
   if (options.timeoutMs !== undefined) {

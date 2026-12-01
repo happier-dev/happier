@@ -144,6 +144,19 @@ describe('Action command admission cost', () => {
     expect(eager.filter(path => path.endsWith('/actions/compiledCommands.ts'))).toEqual([]);
   }, 60_000);
 
+  it('keeps command-specific execution owners cold until the corresponding branch runs', async () => {
+    const cases = [
+      ['src/cli/commands/plugins.ts', '/plugins/authoring/packedTest.ts'],
+      ['src/cli/commands/plugins.ts', '/cli/commands/pluginsManagementCommands.ts'],
+      ['src/cli/commands/attach.ts', '/settings/accountSettings/bootstrapAccountSettingsContext.ts'],
+      ['src/daemon/statusSnapshot.ts', '/daemon/service/installer.ts'],
+    ] as const;
+    for (const [command, owner] of cases) {
+      const eager = await readEagerStaticGraph(command);
+      expect.soft(eager.filter(path => path.endsWith(owner)), command).toEqual([]);
+    }
+  }, 60_000);
+
   it('keeps publishedHelp, compileSingleCommand, commandRegistry, and executeCommand static import graphs decoupled from monolithic protocol actionSpecs and runtime executors', async () => {
     const [publishedHelpEager, compileSingleEager, commandRegistryEager, executeCommandEager] = await Promise.all([
       readEagerStaticGraph('src/cli/actions/publishedHelp.ts'),

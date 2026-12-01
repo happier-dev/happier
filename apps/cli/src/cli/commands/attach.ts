@@ -11,21 +11,16 @@ import {
   type AttachSessionMetadataV1,
 } from '@happier-dev/agents';
 
-import { probeSessionRunnerPresence } from '@/daemon/sessions/isSessionRunnerActive';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { configuration } from '@/configuration';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { resolveSessionStartAccountSettingsContext } from '@/settings/accountSettings/resolveSessionStartAccountSettingsContext';
-import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
-import { fetchSessionById, fetchSessionsPage, type RawSessionListRow, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import type { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
+import type { fetchSessionById, RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView, resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
-import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import type { SessionProviderCliAttachPrepareRequestV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isHostProviderCliAttachSurface, attachObservedNativeClient } from '@/session/attach/providerCliAttach';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
 import { buildAttachSessionMetadata } from '@/session/attach/evaluateCliSessionAttachEligibility';
 import { resolveCliSessionAttachBackendId } from '@/session/attach/resolveCliSessionAttachBackendId';
@@ -282,8 +277,7 @@ async function resolveAttachContext(
   deps: AttachCommandDeps,
 ): Promise<ResolvedAttachContext | null> {
   if (!credentials) return null;
-  const fetchSessionByIdFn = deps.fetchSessionByIdFn ?? fetchSessionById;
-  const resolveSessionIdOrPrefixFn = deps.resolveSessionIdOrPrefixFn ?? resolveSessionIdOrPrefix;
+  const fetchSessionByIdFn = deps.fetchSessionByIdFn ?? (await import('@/session/transport/http/sessionsHttp')).fetchSessionById;
   const tryDecryptSessionOwnerMetadataViewFn =
     deps.tryDecryptSessionOwnerMetadataViewFn ?? tryDecryptSessionOwnerMetadataView;
   const getAccountEncryptionCurrentnessFn = deps.getAccountEncryptionCurrentnessFn
@@ -292,6 +286,7 @@ async function resolveAttachContext(
 
   let rawSession = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: sessionIdOrPrefix });
   if (!rawSession) {
+    const resolveSessionIdOrPrefixFn = deps.resolveSessionIdOrPrefixFn ?? (await import('@/session/query/resolveSessionId')).resolveSessionIdOrPrefix;
     const resolved = await resolveSessionIdOrPrefixFn({ reason: 'session-control', credentials, idOrPrefix: sessionIdOrPrefix });
     if (!resolved.ok) {
       if (resolved.code === 'session_lookup_timeout') {
@@ -368,7 +363,6 @@ export async function handleAttachCommand(
   let sessionIdOrPrefix = argv[0]?.trim() ?? '';
   const readTerminalAttachmentInfoFn = deps.readTerminalAttachmentInfoFn ?? readTerminalAttachmentInfo;
   const readActiveMachineIdFn = deps.readActiveMachineIdFn ?? readActiveMachineId;
-  const fetchSessionsPageFn = deps.fetchSessionsPageFn ?? fetchSessionsPage;
   const runTmuxAttachFn = deps.runTmuxAttachFn ?? (async (params) => await runTmuxAttach(params, {
     isTmuxAvailableFn: deps.isTmuxAvailableFn,
   }));
@@ -381,6 +375,7 @@ export async function handleAttachCommand(
     const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
     const providerAttachSurface = (await getSessionHostBridge().resolveExecutionSurfaces(backendId)).attach;
     if (!providerAttachSurface) return 1;
+    const { isHostProviderCliAttachSurface, attachObservedNativeClient } = await import('@/session/attach/providerCliAttach');
     const result = managedObservation
       ? isHostProviderCliAttachSurface(providerAttachSurface)
         ? await attachObservedNativeClient({ surface: providerAttachSurface, request: { sessionId, metadata }, ...managedObservation })
@@ -425,6 +420,12 @@ export async function handleAttachCommand(
     }
 
     currentMachineId = await readActiveMachineIdFn();
+    const [{ bootstrapAccountSettingsContext }, { resolveSessionStartAccountSettingsContext }, selection] = await Promise.all([
+      import('@/settings/accountSettings/bootstrapAccountSettingsContext'),
+      import('@/settings/accountSettings/resolveSessionStartAccountSettingsContext'),
+      import('./attachInteractiveSelection'),
+    ]);
+    const fetchSessionsPageFn = deps.fetchSessionsPageFn ?? (await import('@/session/transport/http/sessionsHttp')).fetchSessionsPage;
     const accountSettingsSnapshot = await bootstrapAccountSettingsContext({
       credentials: credentialsForInteractive,
       mode: 'fast',
@@ -436,7 +437,7 @@ export async function handleAttachCommand(
     const accountEncryptionCurrentness = await getCommandAccountEncryptionCurrentness(
       credentialsForInteractive,
     );
-    const { buildAttachSelectionModel, formatAttachIneligibilityFooter } = await import('./attachInteractiveSelection');
+    const { buildAttachSelectionModel, formatAttachIneligibilityFooter } = selection;
     const selectionModel = await buildAttachSelectionModel({
       credentials: credentialsForInteractive,
       currentMachineId,
@@ -526,7 +527,7 @@ export async function handleAttachCommand(
     const sharedProviderLocal = currentLocalControl?.supported === true && currentLocalControl.topology === 'shared'
       && currentLocalControl.attachStrategy === 'provider_attach' && eligibility.attachScope === 'local';
     const runnerPresence = sharedProviderLocal
-      ? await probeSessionRunnerPresence({ sessionId: resolvedSessionId, trackedSessions: [] }) : null;
+      ? await (await import('@/daemon/sessions/isSessionRunnerActive')).probeSessionRunnerPresence({ sessionId: resolvedSessionId, trackedSessions: [] }) : null;
     // Opening the recorded pane is restoration intent, not controller custody.
     // A positively absent controller cannot service the managed Switch below.
     if (recordedTerminal.success && recordedTerminal.data.mode === 'herdr'
@@ -562,7 +563,7 @@ export async function handleAttachCommand(
         const code = await runProviderAttachFn({ agentId, backendId, sessionId: resolvedSessionId,
           metadata: buildAttachSessionMetadata(context.metadata), managedObservation: { providerSessionId: identity.vendorResumeId,
             herdr: { ...recorded, paneId: recorded.paneId, terminalId: inherited.herdrTerminalId },
-            observe: request => callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
+            observe: async request => (await import('@/session/transport/rpc/sessionRpc')).callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
               method: SESSION_RPC_METHODS.SESSION_PROVIDER_CLI_ATTACH_PREPARE, request,
               ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: ctx! }),
             }),
@@ -588,6 +589,7 @@ export async function handleAttachCommand(
       const mode = resolveSessionStoredContentEncryptionMode(context.rawSession);
       const ctx = resolveSessionEncryptionContextFromCredentials(context.credentials, context.rawSession);
       if (mode === 'e2ee' && !ctx) throw new Error('Session encryption context is unavailable for terminal restoration.');
+      const { callSessionRpc } = await import('@/session/transport/rpc/sessionRpc');
       const restored = await callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
         method: 'switch', request: { to: 'local' },
         ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: ctx! }),

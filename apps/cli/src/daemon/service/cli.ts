@@ -30,12 +30,6 @@ import { describeBackgroundServiceTargetMode } from '@happier-dev/cli-common/hap
 
 import { resolveCliVersionFromBinary } from './resolveCliVersionFromBinary';
 import {
-  describeDaemonServiceInstallConflict,
-  installDaemonService,
-  previewDaemonServiceInstall,
-  uninstallDaemonService,
-} from './installer';
-import {
   DAEMON_SERVICE_MANAGED_BY_ENV_KEY,
   parseDaemonServiceManagedBy,
   DAEMON_SERVICE_BUNDLE_ID_ENV_KEY,
@@ -76,8 +70,6 @@ import {
   doesCliLauncherUseInstallation,
   validateDesktopBundleId, readDesktopResourceOwnership, recordDesktopResourceUse, releaseDesktopResourceUse, withDesktopResourceOwnership,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import { stopDaemon } from '@/daemon/controlClient';
-import { restartDaemonAndWait } from '@/daemon/restartDaemonAndWait';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { readGuestServiceErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
@@ -489,7 +481,7 @@ async function stopCurrentWindowsServiceOwnerIfNeeded(params: Readonly<{
   }
 
   try {
-    await stopDaemon();
+    await (await import('@/daemon/controlClient')).stopDaemon();
   } catch (error) {
     const actionText = describeDaemonServiceLifecycleAction(params.action);
     const detail = error instanceof Error ? error.message : String(error);
@@ -921,12 +913,13 @@ async function withManualRelayTakeoverRecovery<T>(params: Readonly<{
   try {
     return await params.run(async () => {
       if (!params.shouldTakeOverManualOwner) return;
-      await stopDaemon();
+      await (await import('@/daemon/controlClient')).stopDaemon();
       stoppedManualOwner = true;
     });
   } catch (error) {
     // Preflight errors must preserve both the owner and their typed public error.
     if (!stoppedManualOwner) throw error;
+    const { restartDaemonAndWait } = await import('@/daemon/restartDaemonAndWait');
     const restored = await restartDaemonAndWait({ takeover: true }).catch(() => ({ ok: false }));
     const restoredOk = typeof restored === 'boolean' ? restored : restored.ok;
     const originalMessage = error instanceof Error ? error.message : String(error);
@@ -1802,6 +1795,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       : flags.yes ? 'add'
       : undefined;
 
+    const { describeDaemonServiceInstallConflict, installDaemonService, previewDaemonServiceInstall } = await import('./installer');
     if (flags.dryRun) {
       const preview = await previewDaemonServiceInstall({
         deadlineMs: ownershipDeadlineMs,
@@ -2094,7 +2088,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
             expectedServiceLabel: entry.label,
             action: 'uninstall',
           });
-          await uninstallDaemonService({
+          await (await import('./installer')).uninstallDaemonService({
             deadlineMs: ownershipDeadlineMs,
             platform: runtime.platform,
             uid: runtime.uid ?? undefined,
@@ -2151,7 +2145,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       expectedServiceLabel: paths.label,
       action: 'uninstall',
     });
-    await uninstallDaemonService({
+    await (await import('./installer')).uninstallDaemonService({
       deadlineMs: ownershipDeadlineMs,
       platform: runtime.platform,
       uid: runtime.uid ?? undefined,

@@ -123,7 +123,7 @@ import { daemonPost, type DaemonControlRequestOptions } from './controlHttp';
 import { DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema } from './lifecycle/admissionDrain';
 import { sanitizeConnectedServiceDiagnosticString } from './connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 export type { DaemonControlRequestOptions } from './controlHttp';
-import { inspectDaemonPublicationPresence, type DaemonPublicationPresenceInspection } from './controlLiveness';
+import { inspectPublishedDaemonPresence } from './controlLiveness';
 import {
   type PluginChangeDecision,
   type PluginChangeDecisionResult,
@@ -161,8 +161,6 @@ import { SKILL_SESSION_DIR_PATH, SKILL_USAGE_PATH, SkillSessionStartupIdentitySc
 import { EnsureSkillSessionDirResultSchema, type EnsureSkillSessionDirInput, type EnsureSkillSessionDirResult } from '@/prompts/skills/store/skillStore';
 import type { RecordSkillUseInput } from '@/prompts/skills/store/skillUsage';
 
-const DEFAULT_DAEMON_PING_TIMEOUT_MS = 3_000;
-
 export async function recordDaemonSkillUse(input: RecordSkillUseInput, options: DaemonControlRequestOptions = {}): Promise<void> {
   const response = RecordSkillUseResultSchema.safeParse(await daemonPost(SKILL_USAGE_PATH, RecordSkillUseInputSchema.parse(input), {
     ...options, mutation: true,
@@ -198,7 +196,6 @@ export async function admitDaemonExecutionRunStart(options: DaemonControlRequest
   if (!response.data.admitted) throw Object.assign(new Error(response.data.reason), { code: response.data.reason });
 }
 const DEFAULT_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS = 12_000;
-const DAEMON_PING_TIMEOUT_ENV_KEY = 'HAPPIER_DAEMON_PING_TIMEOUT_MS';
 const DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_ENV_KEY = 'HAPPIER_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS';
 const EXECUTION_RUN_CS_MATERIALIZE_TIMEOUT_ENV_KEY = 'HAPPIER_EXECUTION_RUN_CS_MATERIALIZE_TIMEOUT_MS';
 
@@ -246,13 +243,6 @@ export function resolveExecutionRunConnectedServiceMaterializeTimeoutMs(
   const raw = env[EXECUTION_RUN_CS_MATERIALIZE_TIMEOUT_ENV_KEY]?.trim();
   const parsed = raw ? Number(raw) : Number.NaN;
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-function resolveDaemonPingTimeoutMs(): number {
-  return resolvePositiveIntValue(process.env[DAEMON_PING_TIMEOUT_ENV_KEY], DEFAULT_DAEMON_PING_TIMEOUT_MS, {
-    min: 100,
-    max: 300_000,
-  });
 }
 
 function resolveDaemonStopWaitForDeathTimeoutMs(): number | null {
@@ -1763,12 +1753,6 @@ export async function stopDaemon(params: {
     logger.debug('Error stopping daemon', error);
     throw new DaemonStopIncompleteError({ reason: 'control_client_failure' });
   }
-}
-
-export async function inspectPublishedDaemonPresence(
-  state: Readonly<{ pid: number; httpPort: number; controlToken?: string; machineControlReady?: boolean }>,
-): Promise<DaemonPublicationPresenceInspection> {
-  return await inspectDaemonPublicationPresence({ ...state, timeoutMs: resolveDaemonPingTimeoutMs() });
 }
 
 export type PublishedDaemonOwnerObservation = Readonly<{

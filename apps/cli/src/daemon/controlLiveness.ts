@@ -1,7 +1,7 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { classifyDaemonLifecycleProcessByPid } from './processInspection';
-import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER } from './controlHttp';
+import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER, resolveDaemonPingTimeoutMs } from './controlHttp';
 
 export type DaemonControlLivenessProbeResult =
   | 'running'
@@ -108,4 +108,10 @@ export async function inspectDaemonPublicationPresence(input: Readonly<{
     };
   }
   return { status: liveness === 'unreachable' ? 'unverified' : 'not_running' };
+}
+
+export async function inspectPublishedDaemonPresence(
+  state: Readonly<{ pid: number; httpPort: number; controlToken?: string; machineControlReady?: boolean }>,
+): Promise<DaemonPublicationPresenceInspection> {
+  return await inspectDaemonPublicationPresence({ ...state, timeoutMs: resolveDaemonPingTimeoutMs() });
 }
