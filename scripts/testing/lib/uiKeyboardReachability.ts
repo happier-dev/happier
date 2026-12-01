@@ -17,7 +17,6 @@ export function collectKeyboardPaletteParity(
     findings.push({ code: 'action_palette_missing', operation: action.id });
   }
   for (const command of commands) {
-    if (!command.defaultBinding && !command.defaultBindings?.length) continue;
     if (!(command.settingsTitleKey?.trim() || command.settingsTitle?.trim())) {
       findings.push({ code: 'command_title_missing', operation: command.id });
     }

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { t } from '@/text';
 import { readFileSync } from 'node:fs';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveKeyboardCommands } from '@/keyboard/commands';
@@ -126,6 +127,29 @@ it('lists mounted keyboard commands with their personal binding and invokes thei
     await help!.action();
     expect(selected).toEqual(['session.panel.files.open', 'sessionList.source.toggle', 'shortcutsHelp.open']);
     expect(commands.some(command => command.id === 'session.panel.git.open')).toBe(false);
+});
+
+it('discovers contextual registry commands on open and removes them after their owner unmounts', async () => {
+    const selected: string[] = [];
+    let mounted = true;
+    const build = () => buildCommandPaletteCommands({
+        sessionsById: {}, isDev: false, activeSessionId: null,
+        features: { executionRunsEnabled: false, voiceEnabled: false },
+        shortcutLabels: { 'code.rename': 'F2' },
+        keyboardCommands: { isAvailable: id => mounted && (id === 'code.rename' || id === 'code.checkProjectProblems'),
+            execute: id => { selected.push(id); return true; } },
+        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+        actions: { execute: async () => ({ ok: true }) }, alert: () => {},
+    });
+    const commands = build();
+    const rename = commands.find(command => command.id === 'code.rename');
+    expect(rename).toMatchObject({ title: t('files.pane.menu.renameSymbol'), shortcut: 'F2' });
+    expect(rename?.category).toBeTruthy();
+    await rename!.action();
+    await commands.find(command => command.id === 'code.checkProjectProblems')!.action();
+    expect(selected).toEqual(['code.rename', 'code.checkProjectProblems']);
+    mounted = false;
+    expect(build().some(command => command.id === 'code.rename' || command.id === 'code.checkProjectProblems')).toBe(false);
 });
 
 it('offers New Window only when the mounted desktop window owner supplies it', async () => {

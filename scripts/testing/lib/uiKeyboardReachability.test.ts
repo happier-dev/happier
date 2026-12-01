@@ -9,10 +9,11 @@ test('keyboard parity reports absent catalog Actions and default commands, inclu
   assert.deepEqual(collectKeyboardPaletteParity([
     { id: 'demo.edit', surfaces: { ui: true }, placements: ['command_palette'] },
     { id: 'demo.private', surfaces: { ui: false } },
-  ], [{ id: 'open', defaultBinding: { binding: 'F2' } }, { id: 'optional' }], []), [
+  ], [{ id: 'open', defaultBinding: { binding: 'F2' } }, { id: 'optional', settingsTitleKey: 'common.open' }], []), [
     { code: 'action_palette_missing', operation: 'demo.edit' },
     { code: 'command_title_missing', operation: 'open' },
     { code: 'command_palette_missing', operation: 'open' },
+    { code: 'command_palette_missing', operation: 'optional' },
   ]);
   assert.deepEqual(collectKeyboardPaletteParity([{ id: 'demo.edit', surfaces: { ui: true }, placements: ['command_palette'] }],
     [{ id: 'open', settingsTitleKey: 'common.open', defaultBindings: [{ binding: 'F2' }] }],

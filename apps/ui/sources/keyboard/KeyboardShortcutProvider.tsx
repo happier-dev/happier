@@ -588,8 +588,11 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         if (!handler) return false;
         return handler() !== 'pass';
     }, []);
-    const isCommandAvailable = React.useCallback((commandId: KeyboardCommandId): boolean =>
-        dispatcherOptionsRef.current.handlers[commandId] !== undefined, []);
+    const isCommandAvailable = React.useCallback((commandId: KeyboardCommandId): boolean => {
+        const options = dispatcherOptionsRef.current;
+        return options.handlers[commandId] !== undefined
+            && (getKeyboardCommand(commandId)?.when?.(options.getContext()) ?? true);
+    }, []);
     const submitFindInput = React.useCallback((): boolean => {
         const currentOptions = dispatcherOptionsRef.current;
         const { 'find.next': next, 'find.previous': previous } = currentOptions.handlers;

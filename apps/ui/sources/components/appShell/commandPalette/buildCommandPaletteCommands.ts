@@ -21,7 +21,8 @@ import type { SessionComposerModelFavorite } from '@/components/sessions/present
 import { formatReasoningEffortTierLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { AskHappierContext } from '@/sync/domains/pending/pendingSetupIntent.shared';
 import type { KeyboardCommandId } from '@/keyboard';
-import { defaultKeyboardCommands, sessionPanelKeyboardCommands, triageKeyboardCommands } from '@/keyboard/commands';
+import { defaultKeyboardCommands } from '@/keyboard/commands';
+import { KEYBOARD_COMMAND_GROUP_TITLE_KEYS, resolveKeyboardShortcutCommandGroupId } from '@/keyboard/commandGroups';
 import {
   isCompactAppDestinationVisible,
   isCompactAppDestinationInvokable,
@@ -266,7 +267,7 @@ export function buildCommandPaletteCommands(
     }),
     ...(contextCategory ? (params.sessionCommands ?? []).map(command => ({ ...command, contextCategory })) : []),
     {
-      id: 'new-session',
+      id: 'new-session', shortcutCommandId: 'session.new',
       emptyQuerySuggested: true,
       title: readPageCreateAction()?.label ?? t('commandPalette.commands.newSessionTitle'),
       icon: 'plus-circle',
@@ -324,25 +325,6 @@ export function buildCommandPaletteCommands(
     title: t('common.newWindow'), icon: 'squares-four',
     category: t('commandPalette.commands.actionsCategory'), action: nav.openNewWindow,
   });
-
-  const focusedSessionSource = readFocusedSessionActionCommandSource();
-  for (const id of [
-    ...sessionPanelKeyboardCommands.map(command => command.id),
-    ...triageKeyboardCommands.map(command => command.id),
-    'workspace.recent.open', 'sessionList.source.toggle', 'permission.open', 'composer.attachFile', 'mode.cycle', 'permission.cycle', 'shortcutsHelp.open',
-  ] as const) {
-    const admittedHandler = focusedSessionSource?.keyboardCommands?.[id];
-    if (!admittedHandler && !params.keyboardCommands?.isAvailable(id)) continue;
-    const command = defaultKeyboardCommands.find(command => command.id === id);
-    if (!command?.settingsTitleKey) continue;
-    cmds.push({ id, title: t(command.settingsTitleKey), category: t('commandPalette.commands.actionsCategory'),
-      shortcut: params.shortcutLabels?.[id], action: async () => {
-        if (!admittedHandler) { params.keyboardCommands?.execute(id); return; }
-        focusedSessionSource?.setCommandPalettePresented(true);
-        try { await admittedHandler(); }
-        finally { focusedSessionSource?.setCommandPalettePresented(false); }
-      } });
-  }
 
   for (const [column, id, titleKey] of [
     ['navigation', 'shell.column.toggle', 'settingsKeyboard.commands.shellColumnToggle'],
@@ -865,9 +847,33 @@ export function buildCommandPaletteCommands(
       || spec?.inputHints?.fields.some(field => field.path === 'sessionId'))) command.contextCategory = contextCategory;
     // Derived dispatch chooses the first bespoke variant when an Action has several controls.
     if (!shortcutActions.has(command.actionSpecId)) {
-      command.shortcut = params.shortcutLabels?.[`action:${command.actionSpecId}` as KeyboardCommandId] ?? command.shortcut;
+      command.shortcut = params.shortcutLabels?.[command.shortcutCommandId ?? `action:${command.actionSpecId}` as KeyboardCommandId] ?? command.shortcut;
       shortcutActions.add(command.actionSpecId);
     }
+  }
+  // Bespoke presenters above retain their target derivation; every other mounted registry verb
+  // uses the same keyboard owner as its binding, including commands with no default key.
+  const represented = new Set(cmds.map(command => command.shortcutCommandId ?? command.id));
+  const representedActions = new Set(cmds.map(command => command.actionSpecId));
+  const focusedSessionSource = readFocusedSessionActionCommandSource();
+  for (const command of defaultKeyboardCommands) {
+    const id = command.id;
+    if (represented.has(id) || (id.startsWith('action:') && representedActions.has(id.slice('action:'.length)))) continue;
+    const admittedHandler = focusedSessionSource?.keyboardCommands?.[id];
+    if (!admittedHandler && !params.keyboardCommands?.isAvailable(id)) continue;
+    const group = resolveKeyboardShortcutCommandGroupId(id);
+    const category = t(KEYBOARD_COMMAND_GROUP_TITLE_KEYS[group]);
+    cmds.push({ id, title: command.settingsTitle ?? t(command.settingsTitleKey), category,
+      contextCategory: group === 'general' ? undefined : contextCategory ?? category,
+      shortcut: params.shortcutLabels?.[id], shortcutCommandId: id,
+      action: async () => {
+        if (!admittedHandler) { params.keyboardCommands?.execute(id); return; }
+        focusedSessionSource?.setCommandPalettePresented(true);
+        try { await admittedHandler(); }
+        finally { focusedSessionSource?.setCommandPalettePresented(false); }
+      },
+    });
+    represented.add(id);
   }
   return cmds;
 }

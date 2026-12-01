@@ -268,6 +268,21 @@ describe('KeyboardShortcutProvider', () => {
             expect(snapshot!.registration?.executeCommand('session.panel.files.open')).toBe(false);
         } finally { await screen.unmount(); }
     });
+    it('offers a mounted command only while its registry context predicate holds', async () => {
+        let snapshot: KeyboardShortcutContextSnapshot;
+        function Probe({ composer }: { composer: boolean }) {
+            useKeyboardShortcutHandlers({ 'mode.cycle': () => {} }, undefined, { isComposerTarget: composer });
+            snapshot = useKeyboardShortcutContextSnapshot();
+            return null;
+        }
+        const content = (composer: boolean) => <KeyboardShortcutProvider handlers={{}}><Probe composer={composer} /></KeyboardShortcutProvider>;
+        const screen = await renderScreen(content(false));
+        try {
+            expect(snapshot!.registration?.isCommandAvailable('mode.cycle')).toBe(false);
+            await screen.update(content(true));
+            expect(snapshot!.registration?.isCommandAvailable('mode.cycle')).toBe(true);
+        } finally { await screen.unmount(); }
+    });
     it('routes named focus commands through the registered region owner', async () => {
         const { paneRegionFocus } = await import('@/components/appShell/panes/paneRegionFocus');
         let execute: ReturnType<typeof useKeyboardCommand> = () => false;
