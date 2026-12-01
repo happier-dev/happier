@@ -524,6 +524,8 @@ export type ConnectedAccountConfigurationOwner = Readonly<{
         mode: PluginConnectedAccountAuthenticationModeV2;
         attemptId?: string;
         expectedConfigurationRevision?: string;
+        /** The attempt owner reserved a fresh id. Initial publication is create-only. */
+        newAttempt?: true;
         /** Exact record already admitted at the established invocation boundary. */
         established?: Readonly<{ record: ConnectedAccountConfigurationRecord | null }>;
         occurrenceId: string;
@@ -1061,6 +1063,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             mode: PluginConnectedAccountAuthenticationModeV2;
             attemptId?: string;
             expectedConfigurationRevision?: string;
+            newAttempt?: true;
             established?: Readonly<{ record: ConnectedAccountConfigurationRecord | null }>;
             occurrenceId: string;
             sourceCustody: ConnectedAccountSourceCustodyV1;
@@ -1085,7 +1088,8 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                 return Object.freeze({ status: 'ready', snapshot });
             }
             const effective = await resolveEffectiveMode(input.mode, target);
-            const record = input.established ? input.established.record : await params.read(target);
+            const initialAttempt = target.kind === 'attempt' && input.newAttempt === true;
+            const record = input.established ? input.established.record : initialAttempt ? null : await params.read(target);
             await assertRuntimeCurrent(input.service, runtimeIdentity);
             // An AccountChange hint is only a wake; a new operation must not use
             // a shared Saved Secret the Home no longer authorizes.
@@ -1105,7 +1109,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             const revision = normalized.revision ?? (
                 modeConfiguration(effective.displayMode) ? null : UNCONFIGURED_REVISION
             );
-            if (!input.established && !await isTargetRevisionCurrent(
+            if (!initialAttempt && !input.established && !await isTargetRevisionCurrent(
                 input.service,
                 runtimeIdentity,
                 target,

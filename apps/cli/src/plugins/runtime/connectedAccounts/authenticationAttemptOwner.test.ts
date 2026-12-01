@@ -600,10 +600,14 @@ describe('addressed manual attempts', () => {
         const admittedMode = { ...original, descriptor: PluginConnectedAccountAuthenticationModeV2Schema.parse({
             ...original.descriptor, configuration: accountScopedConfiguration(),
         }) };
-        let record: ConnectedAccountConfigurationRecord = { revision: 'configuration-1', values: { tenant: 'fixture' }, secretRefs: {} };
+        let record: ConnectedAccountConfigurationRecord | null = null;
         const configuration = createConnectedAccountConfigurationOwner({
             read: async () => record,
-            replace: async () => { throw new Error('No configuration writes expected'); },
+            replace: async input => {
+                if ((record?.revision ?? null) !== input.expectedRevision) return { status: 'conflict' };
+                record = { ...input.replacement, revision: 'configuration-1' };
+                return { status: 'committed', record };
+            },
             destroyAttempt: async () => {},
             secrets: { admit: async () => {}, has: async () => false, read: async () => null },
             isRuntimeCurrent: () => true,
@@ -613,9 +617,15 @@ describe('addressed manual attempts', () => {
         const first = harness(ports);
         const next = harness({ ...ports, attemptAddresses: first.transactions.address });
         try {
-            await first.owner.beginConnect({ service, modeId: 'manual' });
+            expect(await first.owner.beginConnect({ service, modeId: 'manual' })).toMatchObject({ status: 'configurationRequired' });
+            const control = await first.owner.resolveConfigurationControlTarget({ attemptId: 'attempt-1' });
+            expect(control).not.toBeNull();
+            expect(await configuration.replaceForControl({ ...control!, expectedRevision: null,
+                values: { tenant: 'fixture' }, secretValues: {} })).toMatchObject({ status: 'committed' });
+            expect(await first.owner.continueConnect({ attemptId: 'attempt-1', expectedConfigurationRevision: 'configuration-1' }))
+                .toMatchObject({ status: 'awaitingManual' });
             first.owner.dispose();
-            record = { ...record, revision: 'configuration-2' };
+            record = { revision: 'configuration-2', values: { tenant: 'fixture' }, secretRefs: {} };
             expect(await next.owner.ensureRestored({ attemptId: 'attempt-1' })).toMatchObject({
                 status: 'conflict', code: 'connected_account_configuration_changed',
             });
@@ -1080,15 +1090,15 @@ describe('provider-discovered manual configuration', () => {
                 { id: 'projectId', title: 'Project', schema: { type: 'string' }, required: false },
             ] },
         }) };
-        // An earlier form step committed the optional scope fields empty.
-        let record: ConnectedAccountConfigurationRecord | null = { revision: 'configuration-1', values: {}, secretRefs: {} };
+        let record: ConnectedAccountConfigurationRecord | null = null;
+        let revision = 0;
         const configuration = createConnectedAccountConfigurationOwner({
             // Persistent configuration is the only substituted boundary; the
             // admission, staging and attempt transaction owners stay real.
             read: async () => record,
             replace: async input => {
                 if ((record?.revision ?? null) !== input.expectedRevision) return { status: 'conflict' };
-                record = { ...input.replacement, revision: 'configuration-2' };
+                record = { ...input.replacement, revision: `configuration-${++revision}` };
                 return { status: 'committed', record };
             },
             destroyAttempt: async () => { record = null; },
@@ -1130,6 +1140,12 @@ describe('provider-discovered manual configuration', () => {
         });
         const submit = async () => {
             await expect(h.owner.beginConnect({ service, modeId: 'manual' }))
+                .resolves.toMatchObject({ status: 'configurationRequired' });
+            const control = await h.owner.resolveConfigurationControlTarget({ attemptId: 'attempt-1' });
+            expect(control).not.toBeNull();
+            await expect(configuration.replaceForControl({ ...control!, expectedRevision: null,
+                values: {}, secretValues: {} })).resolves.toMatchObject({ status: 'committed' });
+            await expect(h.owner.continueConnect({ attemptId: 'attempt-1', expectedConfigurationRevision: 'configuration-1' }))
                 .resolves.toMatchObject({ status: 'awaitingManual' });
             return h.owner.submitManual({ attemptId: 'attempt-1', fields: { token: 'pasted-token' } });
         };

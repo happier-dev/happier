@@ -11,6 +11,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -35,6 +36,7 @@ describe('MCP row HTTP inventory boundary', () => {
         let version = 7;
         let row: unknown = { status: 'absent' };
         let initialized: ReturnType<typeof McpServerCatalogRowMutationV1Schema.parse> | null = null;
+        let settingsReadsBeforeInitialization = 0;
         setRuntimeFetch(async (url, init) => {
             const parsed = new URL(String(url));
             expect(parsed.origin).toBe(new URL(home.serverUrl).origin);
@@ -78,9 +80,20 @@ describe('MCP row HTTP inventory boundary', () => {
         });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const context = await captureLazyActionAccountContext(home.id);
+        const request: typeof context.request = (path, init, options) => {
+            if (path === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET' && !initialized) {
+                settingsReadsBeforeInitialization += 1;
+            }
+            return context.request(path, init, options);
+        };
         try {
-            expect(await readMcpServerCatalogInContext(context)).toMatchObject({ status: 'ready', authority: 'active', revision: 0, catalog });
+            expect(await readMcpServerCatalogInContext({ ...context,
+                request: lendAccountEncryptionObservation(request, context.request) })).toMatchObject({
+                status: 'ready', authority: 'active', revision: 0, catalog,
+            });
             expect(initialized).toMatchObject({ content: { t: 'plain', v: catalog } });
+            // Legacy sources also reread their Settings head after writing the extracted strict policy.
+            expect(settingsReadsBeforeInitialization).toBe(sourceKind === 'fresh' ? 1 : 2);
             expect(raw.unrelatedSource).toEqual(unrelatedSource);
             expect(raw.mcpServersStrictMode).toBe(sourceKind === 'fresh' ? undefined : true);
         } finally { context.dispose(); resetRuntimeFetch(); }

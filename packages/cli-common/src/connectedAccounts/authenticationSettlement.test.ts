@@ -2,31 +2,99 @@ import { describe, expect, it } from 'vitest';
 import { PluginConnectedAccountAuthenticationModeV2Schema } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createConnectedAccountAuthenticationAttemptOwner } from './authenticationAttemptOwner.js';
-import { createConnectedAccountConfigurationOwner } from './configurationOwner.js';
+import { createConnectedAccountAttemptConfigurationStore, createConnectedAccountConfigurationOwner } from './configurationOwner.js';
 import { createConnectedAccountCredentialSettlement } from './credentialSettlement.js';
 import { invokeConnectedAccountAuthenticationRuntime } from './authenticationRuntimeDispatcher.js';
 import type { ConnectedAccountCompletionObservation } from './authenticationTypes.js';
 import { createConnectedAccountAttemptTransactionAdapters } from './attemptTransactionAdapters.js';
-import type { ConnectedAccountAttemptTransactionRecord, ConnectedAccountAttemptTransactionStoreApi } from './attemptTransactionApi.js';
+import { ConnectedAccountAttemptTransactionApiError, type ConnectedAccountAttemptTransactionRecord,
+    type ConnectedAccountAttemptTransactionStoreApi } from './attemptTransactionApi.js';
 
 // Review probes composed through real attempt/configuration/settlement owners;
 // only provider and persistence transports are synthetic boundaries.
 describe('admitted authentication settlement', () => {
+    it('opens a fresh manual configuration draft with one transaction request', async () => {
+        const service = { pluginId: 'acme.review', localId: 'account' };
+        const descriptor = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            id: 'manual', kind: 'manual', credentialOrigin: 'authentication', outcomeReconciliation: 'none',
+            fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }],
+            configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
+                { id: 'team', title: 'Team', schema: { type: 'string' }, required: false, secret: false },
+            ] },
+        });
+        const requests: string[] = [];
+        let record: ConnectedAccountAttemptTransactionRecord | null = null;
+        const transactions = createConnectedAccountAttemptTransactionAdapters({
+            api: {
+                async read() { requests.push('GET'); return record; },
+                async create(input) {
+                    requests.push('POST');
+                    if (record) throw new ConnectedAccountAttemptTransactionApiError('connected_account_attempt_transaction_conflict');
+                    return record = { ...input, expiresAtMs: 60_000, revision: 1 };
+                },
+                async replace() { throw new Error('Fresh draft must not replace a transaction'); },
+                async delete() { throw new Error('Fresh draft must not delete a transaction'); },
+                async listPending() { return []; },
+            },
+            randomBytes: size => new Uint8Array(size),
+            generatePkceCodes: async () => { throw new Error('Manual flow must not request PKCE'); },
+            seal: async payload => ({ t: 'plain', v: payload }),
+            open: async entry => entry.content.t === 'plain' ? entry.content.v : null,
+        });
+        const store = createConnectedAccountAttemptConfigurationStore({ createRevision: () => 'configuration-one', transactions });
+        const createOwner = () => createConnectedAccountAuthenticationAttemptOwner({
+            createAttemptId: () => 'attempt-one', createAccountId: () => 'account-one', now: () => 1000,
+            attemptAddresses: transactions.address, accounts: { readExact: async () => null },
+            configuration: createConnectedAccountConfigurationOwner({
+                read: target => target.kind === 'attempt' ? store.read(target) : Promise.resolve(null),
+                replace: async () => { throw new Error('Configuration has not been submitted'); },
+                destroyAttempt: store.destroy, secrets: { admit: async () => {}, has: async () => false, read: async () => null },
+                isRuntimeCurrent: () => true,
+            }),
+            runtime: {
+                admit: async () => ({ service, descriptor, occurrenceId: 'one',
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-one', installSource: 'archive' } }),
+                isCurrent: () => true,
+                invoke: async () => { throw new Error('Draft must not invoke provider'); },
+            },
+            settlement: { settle: async () => { throw new Error('Draft must not settle credentials'); } },
+            oauth: transactions.oauth, deviceTransactions: transactions.device,
+        });
+        const owner = createOwner();
+        const replacement = createOwner();
+        const duplicate = createOwner();
+        try {
+            const begun = await owner.beginConnect({ service, modeId: 'manual' });
+            expect(begun).toMatchObject({ status: 'configurationRequired', attemptId: 'attempt-one' });
+            expect(requests).toEqual(['POST']);
+            owner.dispose();
+            const published = record;
+            expect(await duplicate.beginConnect({ service, modeId: 'manual' })).toMatchObject({ status: 'unavailable' });
+            expect(requests).toEqual(['POST', 'POST']);
+            expect(record).toBe(published);
+            expect(await replacement.read({ attemptId: 'attempt-one' })).toEqual(begun);
+        } finally { owner.dispose(); duplicate.dispose(); replacement.dispose(); }
+    });
+
     it.each(['begin', 'submit', 'restore'] as const)('retains transaction failure causes during %s without disclosing transport data', async stage => {
         const service = { pluginId: 'acme.review', localId: 'account' };
         const descriptor = PluginConnectedAccountAuthenticationModeV2Schema.parse({
             id: 'manual', kind: 'manual', credentialOrigin: 'authentication', outcomeReconciliation: 'none', fields: [],
         });
-        let failRead = stage !== 'submit';
+        let failRead = stage === 'restore';
+        const unavailable = () => Object.assign(new Error('private transport body'), {
+            response: { status: 503, data: { error: 'database_transaction_timeout', private: 'private transport body' } },
+        });
         let record: ConnectedAccountAttemptTransactionRecord | null = null;
         const api: ConnectedAccountAttemptTransactionStoreApi = {
             async read() {
-                if (failRead) throw Object.assign(new Error('private transport body'), {
-                    response: { status: 503, data: { error: 'database_transaction_timeout', private: 'private transport body' } },
-                });
+                if (failRead) throw unavailable();
                 return record;
             },
-            async create(input) { return record = { ...input, expiresAtMs: 60_000, revision: 1 }; },
+            async create(input) {
+                if (stage === 'begin') throw unavailable();
+                return record = { ...input, expiresAtMs: 60_000, revision: 1 };
+            },
             async replace(input) { return record = { ...input, revision: input.expectedRevision + 1 }; },
             async delete() { record = null; }, async listPending() { return []; },
         };

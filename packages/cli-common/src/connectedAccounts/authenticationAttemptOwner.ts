@@ -249,7 +249,7 @@ export type ConnectedAccountAttemptAddressSnapshot = Readonly<{
 }>;
 
 export type ConnectedAccountAttemptAddressOwner = Readonly<{
-    acknowledge(snapshot: ConnectedAccountAttemptAddressSnapshot): Promise<Readonly<{ expiresAtMs: number }>>;
+    acknowledge(snapshot: ConnectedAccountAttemptAddressSnapshot, createOnly?: true): Promise<Readonly<{ expiresAtMs: number }>>;
     read(attemptId: string): Promise<ConnectedAccountAttemptTransactionRecord | null>;
     readManualDraft?(record: ConnectedAccountAttemptTransactionRecord): Promise<ConnectedAccountManualAttemptBasis | null>;
     readConfiguration?(record: ConnectedAccountAttemptTransactionRecord): Promise<ConnectedAccountConfigurationRecord | null>;
@@ -1033,6 +1033,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         target: AttemptTarget,
         admission: ConnectedAccountAttemptModeAdmission,
         attemptId?: string,
+        newAttempt?: true,
     ) {
         return await params.configuration.admit({
             intent: target.intent,
@@ -1042,6 +1043,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             occurrenceId: admission.occurrenceId,
             sourceCustody: admission.sourceCustody,
             ...(attemptId ? { attemptId } : {}),
+            ...(newAttempt ? { newAttempt } : {}),
             ...(target.expectedConfigurationRevision
                 ? { expectedConfigurationRevision: target.expectedConfigurationRevision }
                 : {}),
@@ -1090,10 +1092,12 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         const reservedAttemptId = restored?.attemptId ?? (needsAttemptTarget
             ? await reserveAttemptId()
             : null);
+        const newManualAttempt = !restored && admitted.descriptor.kind === 'manual' ? true : undefined;
         if (restored) reservedAttemptIds.add(restored.attemptId);
         let configuration: ConnectedAccountAttemptConfigurationAdmission;
         try {
-            configuration = await admitTargetConfiguration(input, admitted, reservedAttemptId ?? undefined);
+            configuration = await admitTargetConfiguration(input, admitted, reservedAttemptId ?? undefined,
+                newManualAttempt);
         } catch (error) {
             if (reservedAttemptId) {
                 reservedAttemptIds.delete(reservedAttemptId);
@@ -1150,7 +1154,8 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                     };
                     attempts.set(reservedAttemptId, attempt);
                     custodyTransferred = true;
-                    const addressFailure = restored ? null : await acknowledgeAttemptAddress(attempt, 'configurationRequired');
+                    const addressFailure = restored ? null : await acknowledgeAttemptAddress(attempt, 'configurationRequired',
+                        newManualAttempt);
                     if (addressFailure) return addressFailure;
                     attempt.phase = 'configurationRequired';
                     attempt.lastResponse = response;
@@ -1233,7 +1238,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             : { status: 'starting', attemptId };
         if (phase === 'awaitingManual') {
             attempt.phase = 'inFlight';
-            const addressFailure = restored ? null : await acknowledgeAttemptAddress(attempt, 'awaitingManual');
+            const addressFailure = restored ? null : await acknowledgeAttemptAddress(attempt, 'awaitingManual', newManualAttempt);
             if (addressFailure) return addressFailure;
             attempt.phase = 'awaitingManual';
         }
@@ -1294,6 +1299,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
     async function acknowledgeAttemptAddress(
         attempt: ActiveStoredAttempt,
         phase: ConnectedAccountAttemptAddressSnapshot['phase'],
+        createOnly?: true,
     ): Promise<AttemptResponse | null> {
         const finishDurableOperation = beginDurableOperation(attempt);
         try {
@@ -1316,7 +1322,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                         stagedAccountConfigurationContent: attempt.configuration.stagedAccountConfigurationContent,
                     }),
                 } } : {}),
-            });
+            }, createOnly);
             attempt.addressExpiresAtMs = acknowledgement.expiresAtMs;
             const ownershipFailure = attemptOwnershipFailure(attempt);
             if (ownershipFailure) {

@@ -115,7 +115,13 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
             // An existing destination only checks whether source maintenance is due, once per pass, from
             // Sync's current document. Activation and every reread after a source write stay genuine reads.
             let maintenanceCheckPending = first.status !== 'absent';
+            let activationSource: Awaited<ReturnType<typeof readSourceSnapshot>> | undefined;
             const readMaintenanceSourceSnapshot = async () => {
+                if (activationSource) {
+                    const source = activationSource;
+                    activationSource = undefined;
+                    return source;
+                }
                 if (!maintenanceCheckPending) return readSourceSnapshot();
                 maintenanceCheckPending = false;
                 const source = await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId },
@@ -124,7 +130,8 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                 return source;
             };
             if (first.status === 'absent') {
-                const retained = readRetainedMcpServerCatalogSourceV1((await readSourceSnapshot()).raw);
+                activationSource = await readSourceSnapshot();
+                const retained = readRetainedMcpServerCatalogSourceV1(activationSource.raw);
                 if (retained.status === 'opened') {
                     let needsPersonalImport: boolean;
                     try {
@@ -136,6 +143,8 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                         const imported = await importLegacySavedSecretsInContext(context, mode, { serverId: context.serverId, accountId: context.accountId });
                         context.assertCurrent();
                         if (imported.status !== 'complete') return { status: 'unavailable', reason: 'invalid-reference' };
+                        // Import can change both the Settings head and the destination row.
+                        activationSource = undefined;
                         first = await readMcpServerCatalogRowInContext(context, signal);
                     }
                 }

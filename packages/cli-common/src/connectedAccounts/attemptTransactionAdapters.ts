@@ -487,8 +487,10 @@ export function createConnectedAccountAttemptTransactionAdapters(
   });
 
   const address: ConnectedAccountAttemptAddressOwner = Object.freeze({
-    async acknowledge(snapshot) {
-      const current = await api.read({ attemptId: snapshot.attemptId });
+    async acknowledge(snapshot, createOnly) {
+      // Initial publication uses the Home's unique Account/attempt key as its
+      // admission. Subsequent transitions still compare the addressed revision.
+      const current = createOnly ? null : await api.read({ attemptId: snapshot.attemptId });
       if (!current && snapshot.phase === 'starting') {
         throw new ConnectedAccountAttemptTransactionApiError('connected_account_attempt_transaction_conflict');
       }
