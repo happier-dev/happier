@@ -3,8 +3,8 @@ import { Platform } from 'react-native';
 import { Slot, useLocalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useExpoSceneMirrorsWorkspace } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
-import { SessionRouteRetainedAddressProvider } from '@/components/sessions/shell/PhoneRetainedSessionViews';
-import { useNavigationState, useRoute } from '@react-navigation/native';
+import { SessionRouteRetentionProvider } from '@/components/sessions/shell/PhoneRetainedSessionViews';
+import { useNavigation, useNavigationState, useRoute } from '@react-navigation/native';
 
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -133,6 +133,14 @@ export default function OrdinarySessionRouteLayout() {
 /** The address keeps its identity while it stands, so the Session route below renders only when it moves. */
 function RetainedSessionAddress(props: Readonly<{ address: SessionAddress }>) {
     const { serverId, sessionId } = props.address;
-    const address = React.useMemo(() => ({ serverId, sessionId }), [serverId, sessionId]);
-    return <SessionRouteRetainedAddressProvider value={address}><Slot /></SessionRouteRetainedAddressProvider>;
+    const navigation = useNavigation();
+    const { replace } = useRouter();
+    // The global router starts Back at the focused child, which can pop a Session leaf.
+    // This layout is the Session screen in the app stack. Its header leaves that screen.
+    const back = React.useCallback(() => {
+        if (navigation.getState().index > 0) navigation.goBack();
+        else replace('/');
+    }, [navigation, replace]);
+    const value = React.useMemo(() => ({ address: { serverId, sessionId }, back }), [serverId, sessionId, back]);
+    return <SessionRouteRetentionProvider value={value}><Slot /></SessionRouteRetentionProvider>;
 }

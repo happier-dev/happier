@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { BaseNavigationContainer, CommonActions, createNavigationContainerRef, createNavigatorFactory, StackRouter, useNavigationBuilder, useRoute } from '@react-navigation/core';
+import { BaseNavigationContainer, CommonActions, createNavigationContainerRef, createNavigatorFactory, NavigationIndependentTree, StackActions, StackRouter, TabRouter, useIsFocused, useNavigationBuilder, useRoute } from '@react-navigation/core';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -22,7 +22,7 @@ installSessionRouteCommonModuleMocks({
         const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
         const core = await vi.importActual<typeof import('@react-navigation/core')>('@react-navigation/core');
         return { ...createReactNavigationNativeMock(), NavigationContext: core.NavigationContext, useIsFocused: core.useIsFocused,
-            useRoute: core.useRoute, useNavigationState: core.useNavigationState };
+            useNavigation: core.useNavigation, useRoute: core.useRoute, useNavigationState: core.useNavigationState };
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -36,9 +36,15 @@ installSessionRouteCommonModuleMocks({
         };
         return { ...createExpoRouterMock().module,
             useLocalSearchParams: routeParams,
-            usePathname: () => `/session/${String(routeParams().id)}`,
-            useRouter: () => ({ replace: () => {} }),
-            Slot: () => React.createElement(LeafRouteContext.Provider, { value: true }, React.createElement(sessionRoute.Index!)),
+            usePathname: () => { const { id } = routeParams(); return id ? `/session/${id}` : '/'; },
+            useRouter: () => expoRouter,
+            Slot: () => {
+                const nested = React.useContext(SessionSlotNavigationContext);
+                return nested ? <Root.Navigator>
+                    <Root.Screen name="files">{() => React.createElement('LegacySessionFiles')}</Root.Screen>
+                    <Root.Screen name="index" component={SessionIndex} />
+                </Root.Navigator> : <SessionIndex />;
+            },
         };
     },
 });
@@ -58,6 +64,17 @@ const leafRoute = vi.hoisted(() => {
 });
 /** Marks the Session leaf (what Expo's Slot renders) so the router boundary can serve it the leaf's own route. */
 const LeafRouteContext = React.createContext(false);
+const SessionSlotNavigationContext = React.createContext(false);
+function SessionIndex() {
+    const Index = sessionRoute.Index!;
+    return <LeafRouteContext.Provider value={true}><Index /></LeafRouteContext.Provider>;
+}
+const CHAT_ONLY_SESSION = 'cmw4wlck2002omcb23bdalxs6';
+function Chat() {
+    const router = useNewSessionEntryRouter();
+    const back = useSessionRouteBack(router);
+    return <SessionPaneHeader title="FINAL QA R19A Neighbours Three" onBackPress={back} />;
+}
 vi.mock('@/components/sessions/shell/SessionDestinationBody', async () => {
     const { useDestinationParams, useDestinationPathname, useDestinationVisibility } = await import('@/components/appShell/workspace/DestinationInstanceHost');
     return {
@@ -70,7 +87,15 @@ vi.mock('@/components/sessions/shell/SessionDestinationBody', async () => {
             bodies.visibleBy.set(String(id), visible);
             bodies.paramsBy.set(String(id), (bodies.paramsBy.get(String(id)) ?? new Set()).add(params));
             bodies.pathnameBy.set(String(id), pathname);
-            return React.createElement('SessionBody', { id, visible });
+            if (id !== CHAT_ONLY_SESSION) return React.createElement('SessionBody', { id, visible });
+            return React.createElement('View', { testID: 'session-cockpit-swipe-content' },
+                <NavigationIndependentTree>
+                    <BaseNavigationContainer>
+                        <Cockpit.Navigator><Cockpit.Screen name="chat">{() => React.createElement('View', {
+                            testID: 'session-cockpit-scene:chat',
+                        }, React.createElement('View', { testID: `session-view-retained-surface:${id}` }, <Chat />))}</Cockpit.Screen></Cockpit.Navigator>
+                    </BaseNavigationContainer>
+                </NavigationIndependentTree>);
         },
     };
 });
@@ -81,6 +106,9 @@ afterAll(() => network.dispose());
 const sessionRoute = vi.hoisted(() => ({ Index: null as React.ComponentType | null }));
 sessionRoute.Index = (await import('@/app/(app)/session/[id]/index')).default;
 const Layout = (await import('@/app/(app)/session/[id]/_layout')).default;
+const { SessionPaneHeader } = await import('@/components/sessions/shell/view/SessionPaneHeader');
+const { useNewSessionEntryRouter } = await import('@/components/sessions/new/navigation/newSessionEntry');
+const { useSessionRouteBack } = await import('@/components/sessions/shell/PhoneRetainedSessionViews');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
 const homesFixture = createSessionRouteHomesFixture();
@@ -91,9 +119,29 @@ afterEach(() => {
 
 function Navigator(props: Readonly<{ children: React.ReactNode }>) {
     const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, { children: props.children });
-    return <NavigationContent>{descriptors[state.routes[state.index].key].render()}</NavigationContent>;
+    return <NavigationContent>{state.routes.map(route =>
+        <React.Fragment key={route.key}>{descriptors[route.key].render()}</React.Fragment>)}</NavigationContent>;
 }
 const Root = createNavigatorFactory(Navigator)();
+function CockpitNavigator(props: Readonly<{ children: React.ReactNode }>) {
+    const { state, descriptors, NavigationContent } = useNavigationBuilder(TabRouter, { children: props.children });
+    return <NavigationContent>{descriptors[state.routes[state.index].key].render()}</NavigationContent>;
+}
+const Cockpit = createNavigatorFactory(CockpitNavigator)();
+
+const { WorkspaceRouteEntry } = await import('@/components/appShell/workspace/createWorkspaceRouteEntry');
+const { useLayoutPresentationActive } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+function HomeBody() {
+    return React.createElement('HomeList', { pathname: '/', presented: useLayoutPresentationActive() });
+}
+function Home() { return <WorkspaceRouteEntry Body={HomeBody} />; }
+
+let currentStack: ReturnType<typeof createNavigationContainerRef>;
+const expoRouter = {
+    canGoBack: () => currentStack.canGoBack(),
+    back: () => currentStack.dispatch(CommonActions.goBack()),
+    replace: () => currentStack.dispatch(StackActions.replace('Home')),
+};
 
 const tab = (id: string, sessionId: string) => ({ id, target: { kind: 'session', params: { id: sessionId, serverId: 'home-b' } }, pinned: false, preview: false });
 /** The phone's workspace: it lists the open tabs, while the native stack presents them. */
@@ -113,13 +161,20 @@ const phoneWorkspace = {
     registerBackStep: () => () => {}, back: () => {}, forward: () => {},
 };
 
-async function renderPhoneSessionScreen() {
+async function renderPhoneSessionScreen(options: Readonly<{ fromHome?: boolean; sessionSlotHistory?: boolean }> = {}) {
     homesFixture.seed(['home-b']);
     const navigation = createNavigationContainerRef();
-    await renderScreen(<InjectedAuthProvider credentials={null}><WorkspaceNavigationProvider value={phoneWorkspace}>
-        <BaseNavigationContainer ref={navigation} initialState={{ routes: [{ name: 'Session', params: { id: 'session-1', serverId: 'home-b' } }] }}>
-            <Root.Navigator><Root.Screen name="Session" component={Layout} /></Root.Navigator>
-        </BaseNavigationContainer>
+    currentStack = navigation;
+    const params = { id: options.sessionSlotHistory ? CHAT_ONLY_SESSION : 'session-1', serverId: 'home-b' };
+    const session = { name: 'Session', params, ...(options.sessionSlotHistory ? {
+        state: { routes: [{ name: 'files', params }, { name: 'index', params }] },
+    } : {}) };
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}><WorkspaceNavigationProvider value={phoneWorkspace}>
+        <SessionSlotNavigationContext.Provider value={options.sessionSlotHistory === true}>
+            <BaseNavigationContainer ref={navigation} initialState={{ routes: options.fromHome ? [{ name: 'Home' }, session] : [session] }}>
+                <Root.Navigator><Root.Screen name="Session" component={Layout} /><Root.Screen name="Home" component={Home} /></Root.Navigator>
+            </BaseNavigationContainer>
+        </SessionSlotNavigationContext.Provider>
     </WorkspaceNavigationProvider></InjectedAuthProvider>);
     const open = async (sessionId: string, options?: Readonly<{ leafFirst?: boolean }>) => {
         const params = { id: sessionId, serverId: 'home-b' };
@@ -132,8 +187,25 @@ async function renderPhoneSessionScreen() {
         const route = navigation.getCurrentRoute()!;
         await act(async () => { navigation.dispatch({ ...CommonActions.setParams({ screen }), source: route.key }); });
     };
-    return Object.assign(open, { showLeaf });
+    return Object.assign(open, { showLeaf, screen, navigation });
 }
+
+it.each([true, false])('the Back button in a retained Session’s Chat presents Home (preceding Home: %s)', async (fromHome) => {
+    // The cockpit only has Chat. Expo's Session Slot is a different stack and can still
+    // hold a previous Session leaf when this retained native screen shows the Session view again.
+    const open = await renderPhoneSessionScreen({ fromHome, sessionSlotHistory: true });
+    expect(open.screen.findHostByTestId(`session-view-retained-surface:${CHAT_ONLY_SESSION}`)).not.toBeNull();
+    expect(open.screen.findHostByTestId('session-cockpit-scene:chat')).not.toBeNull();
+    expect(open.navigation.getRootState()?.routes.map(route => route.name)).toEqual(fromHome ? ['Home', 'Session'] : ['Session']);
+    expect(open.navigation.getCurrentRoute()?.name).toBe('index');
+    if (fromHome) expect(open.screen.findByType('HomeList').props).toMatchObject({ pathname: '/', presented: false });
+
+    await open.screen.pressByTestIdAsync('session-header-back');
+
+    expect(open.navigation.getRootState()?.routes.map(route => route.name)).toEqual(['Home']);
+    expect(open.screen.findByType('HomeList').props).toMatchObject({ pathname: '/', presented: true });
+    expect(open.screen.findHostByTestId('session-cockpit-swipe-content')).toBeNull();
+});
 
 it('switching back to a recently opened Session on the phone stack mounts no Session view again', async () => {
     const open = await renderPhoneSessionScreen();

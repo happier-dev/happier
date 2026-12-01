@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useLocalSearchParams, usePathname } from 'expo-router';
+import { useLocalSearchParams, usePathname, type Router } from 'expo-router';
 
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -9,16 +9,25 @@ import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurfac
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
 /**
  * The Session route layout's qualified address when its native screen keeps presented Sessions mounted
  * (a phone's stack, where the workspace tracks tabs but does not host them); null when the layout keys a
  * single Session view by its address instead.
  */
-const SessionRouteRetainedAddressContext = React.createContext<SessionAddress | null>(null);
-export const SessionRouteRetainedAddressProvider = SessionRouteRetainedAddressContext.Provider;
+const SessionRouteRetentionContext = React.createContext<Readonly<{ address: SessionAddress; back: () => void }> | null>(null);
+export const SessionRouteRetentionProvider = SessionRouteRetentionContext.Provider;
 export function useSessionRouteRetainedAddress(): SessionAddress | null {
-    return React.useContext(SessionRouteRetainedAddressContext);
+    return React.useContext(SessionRouteRetentionContext)?.address ?? null;
+}
+
+export function useSessionRouteBack(router: Pick<Router, 'back' | 'canGoBack' | 'replace'>): () => void {
+    const retainedBack = React.useContext(SessionRouteRetentionContext)?.back;
+    return React.useCallback(() => {
+        if (retainedBack) retainedBack();
+        else safeRouterBack({ router, fallbackHref: '/' });
+    }, [retainedBack, router]);
 }
 
 type RetainedSession = Readonly<{

@@ -98,7 +98,7 @@ import { getActiveServerSnapshot } from "@/sync/domains/server/serverRuntime";
 import { shadowLevelStyle } from "@/shadowElevation";
 import { isVoiceConversationSystemSessionMetadata } from "@/voice/persistence/voiceConversationSystemSessionLookup";
 import { navigateWithBlurOnWeb } from "@/utils/platform/navigateWithBlurOnWeb";
-import { safeRouterBack } from "@/utils/navigation/safeRouterBack";
+import { useSessionRouteBack } from "@/components/sessions/shell/PhoneRetainedSessionViews";
 import { useAutomationsSupport } from "@/hooks/server/useAutomationsSupport";
 import { buildExactTurnAutomationRouteParams, EXACT_TURN_AUTOMATION_HEADER_ACTION_ID, readExactActiveParentTurn } from "@/components/automations/sessionLifecycle/exactTurnAutomationPrefill";
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
@@ -1126,12 +1126,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         ? { scopeKind: 'spawn', serverId: executionRunServerId }
         : undefined);
     const browserContextFeatureEnabled = useFeatureEnabled('browser.context');
-    const handleBackPress = React.useCallback(() => {
-        safeRouterBack({
-            router,
-            fallbackHref: '/',
-        });
-    }, [router]);
+    const handleBackPress = useSessionRouteBack(router);
     const acceptedSessionId = session ? sessionId : '';
     const sessionExecutionRunsSupported = useSessionExecutionRunsSupported(
         session?.metadataProjection === 'displayOnly' ? '' : acceptedSessionId,
