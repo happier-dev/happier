@@ -17,13 +17,13 @@ function webhookBatchSize(batchSize: number): number {
 
 function intrinsicRule(
     id: string,
-    pass: (batchSize: number) => Promise<Readonly<{ changed: number; full: boolean }>>,
+    pass: (batchSize: number, now: Date) => Promise<Readonly<{ changed: number; full: boolean }>>,
 ): RetentionRule {
     return {
         id,
-        run: async ({ batchSize }): Promise<RetentionRuleResult> => {
+        run: async ({ batchSize, now }): Promise<RetentionRuleResult> => {
             try {
-                const result = await pass(webhookBatchSize(batchSize));
+                const result = await pass(webhookBatchSize(batchSize), now);
                 return { id, deleted: result.changed, hasMore: result.full };
             } catch {
                 // These passes touch ciphertext metadata only. Keep the diagnostic to the
@@ -48,13 +48,13 @@ function intrinsicRule(
  */
 export function createIntrinsicExpiryRetentionRules(): readonly RetentionRule[] {
     return [
-        intrinsicRule('pluginWebhookClaimRecovery', async (batchSize) => {
-            const result = await recoverExpiredPluginWebhookClaimsV1({ batchSize });
+        intrinsicRule('pluginWebhookClaimRecovery', async (batchSize, now) => {
+            const result = await recoverExpiredPluginWebhookClaimsV1({ batchSize, now });
             const changed = result.requeued + result.deadLettered;
             return { changed, full: changed >= batchSize };
         }),
-        intrinsicRule('pluginWebhookDeliveryAging', async (batchSize) => {
-            const result = await ageOverduePluginWebhookDeliveriesV1({ batchSize });
+        intrinsicRule('pluginWebhookDeliveryAging', async (batchSize, now) => {
+            const result = await ageOverduePluginWebhookDeliveriesV1({ batchSize, now });
             return { changed: result.deadLettered, full: result.deadLettered >= batchSize };
         }),
         intrinsicRule('pluginWebhookCredentialRetirement', async (batchSize) => {
