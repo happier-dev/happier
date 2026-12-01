@@ -948,61 +948,6 @@ describe('mounted Usage page scope commands', () => {
         'a Session route has no consumer for unfiltered scope choices').toHaveLength(0);
     });
 
-    it.each([390, 1440])('keeps captions on Models and leaves Session value to name its scope in the body at %i px', async width => {
-        vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
-        const sessionId = 'session-usage-phone-band';
-        const read = createDeferred<void>();
-        currentRoute.segments = ['(app)', 'session', '[id]', 'usage'];
-        currentRoute.params = { id: sessionId };
-        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-session-phone-band.test', accountId: 'account-a' }],
-            route: async request => {
-                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
-                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
-                if (request.path === '/v2/usage/query') {
-                    await read.promise;
-                    return Response.json(accounting);
-                }
-                return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
-            } });
-        const server = home.homes.a!;
-        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
-        publishAppliedActiveServerRuntimeAvailability(true);
-        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
-        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
-            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
-                <UsageWidgetPage sessionId={sessionId} initialFilters={resolveUsagePageInitialFilters(currentRoute.params)} />
-            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
-        </InjectedAuthProvider>, width);
-        const frame = (title: string) => screen.findAllByType(WidgetFrame).find(node => node.props.title === title);
-        const frameSlot = (title: string, suffix: string) => {
-            const id = frame(title)?.props.testID;
-            return id ? screen.findHostByTestId(`${id}.${suffix}`) : null;
-        };
-        const models = t('usage.board.page.dimensionModel');
-        const sessionValue = t('usage.widgets.usage_session_value');
-        try {
-            await waitForHomeGovernance(() => {
-                expect(frame(models)?.props.sourceHeld).toBe(true);
-                expect(frame(sessionValue)).toBeDefined();
-            });
-            expect.soft(frame(sessionValue)?.props.sourceHeld).toBe(false);
-            expect.soft(frameSlot(sessionValue, 'source.held')).toBeNull();
-            if (width === 390) expect(frameSlot(models, 'source.held')).not.toBeNull();
-        } finally {
-            read.resolve();
-        }
-        await waitForHomeGovernance(() => {
-            expect(frame(models)?.props.source).toBe(t('usage.board.page.thisSession'));
-            const summary = frame(sessionValue)?.findAllByType(HappierDataMetric)
-                .find(metric => metric.props.label?.startsWith(t('usage.board.page.thisSession')));
-            expect(summary).toBeDefined();
-        });
-        expect(frameSlot(models, 'source')).not.toBeNull();
-        expect(frameSlot(sessionValue, 'source')).toBeNull();
-        expect(frameSlot(sessionValue, 'source.held')).toBeNull();
-    });
-
     it.each([
         { page: 'Session', metric: 'cost', stored: undefined, expected: 'cost', phone: false },
         { page: 'Session', metric: 'cost', stored: 'tokens', expected: 'cost', phone: true },
@@ -2596,6 +2541,69 @@ describe('mounted Usage page scope commands', () => {
         expect(presentationFlipCount, 'one-time admission never feeds proximity back into presentation').toBe(0);
         expect(shownAccounting).toContain(15);
         expect(shownAccounting, 'every committed scroll frame retains the loaded facts').not.toContain(null);
+    });
+
+    // The cold-chunk journey above must mount the lazy web body before these route visits warm it.
+    it.each([390, 1440])('keeps captions on Models and leaves Session value to name its scope in the body at %i px', async width => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
+        const sessionId = 'session-usage-phone-band';
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { SessionUsageScreenRoute } = await import('@/app/(app)/session/[id]/usage');
+        usageBodyPlatform.web = (await import('./widgets/UsageWidgetBodyHost.web')).UsageWidgetBody;
+        onTestFinished(() => { usageBodyPlatform.web = null; });
+        const read = createDeferred<void>();
+        currentRoute.segments = ['(app)', 'session', '[id]', 'usage'];
+        currentRoute.params = { id: sessionId };
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-session-phone-band.test', accountId: 'account-a' }],
+            route: async request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (request.path === '/v2/usage/query') {
+                    await read.promise;
+                    return Response.json(accounting);
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+            } });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        publishAppliedActiveServerRuntimeAvailability(true);
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        await act(async () => getStorage().getState().applySessions([createSessionFixture({ id: sessionId, serverId: server.id })]));
+        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <SessionUsageScreenRoute />
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>, width);
+        const frame = (title: string) => screen.findAllByType(WidgetFrame).find(node => node.props.title === title);
+        const frameSlot = (title: string, suffix: string) => {
+            const id = frame(title)?.props.testID;
+            return id ? screen.findHostByTestId(`${id}.${suffix}`) : null;
+        };
+        const models = t('usage.board.page.dimensionModel');
+        const sessionValue = t('usage.widgets.usage_session_value');
+        try {
+            await waitForHomeGovernance(() => {
+                expect(frame(models)?.props.sourceHeld).toBe(true);
+                expect(frame(sessionValue)).toBeDefined();
+            });
+            expect.soft(frame(sessionValue)?.props.sourceHeld).toBe(false);
+            expect.soft(frameSlot(sessionValue, 'source.held')).toBeNull();
+            if (width === 390) expect(frameSlot(models, 'source.held')).not.toBeNull();
+            else expect(frameSlot(models, 'source.held')).toBeNull();
+        } finally {
+            read.resolve();
+        }
+        await waitForHomeGovernance(() => {
+            expect(frame(models)?.props.source).toBe(t('usage.board.page.thisSession'));
+            const summary = frame(sessionValue)?.findAllByType(HappierDataMetric)
+                .find(metric => metric.props.label?.startsWith(t('usage.board.page.thisSession')));
+            expect(summary).toBeDefined();
+        });
+        // The group also contains the Models source. Read each card's own slot by its full ID.
+        expect(frameSlot(models, 'source')).not.toBeNull();
+        expect(frameSlot(sessionValue, 'source')).toBeNull();
+        expect(frameSlot(sessionValue, 'source.held')).toBeNull();
     });
 
     it('defers the default Overview Coach until near and shows its compact facts without reading transcripts', async () => {
