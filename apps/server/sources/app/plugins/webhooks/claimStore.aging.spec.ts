@@ -6,15 +6,10 @@ const mocks = vi.hoisted(() => ({
     markAccountChanged: vi.fn(async () => undefined),
 }));
 
-vi.mock("@/storage/db", () => ({
-    db: {
-        pluginWebhookDelivery: {
-            findMany: mocks.findMany,
-            updateMany: mocks.updateMany,
-        },
-    },
-}));
 vi.mock("@/storage/inTx", () => ({
+    inReadSnapshot: async (fn: (tx: Readonly<{
+        pluginWebhookDelivery: Readonly<{ findMany: typeof mocks.findMany }>;
+    }>) => Promise<unknown>) => await fn({ pluginWebhookDelivery: { findMany: mocks.findMany } }),
     inTx: async (fn: (tx: Readonly<{
         pluginWebhookDelivery: Readonly<{ updateMany: typeof mocks.updateMany }>;
     }>) => Promise<unknown>) => await fn({

@@ -1,7 +1,7 @@
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
@@ -221,26 +221,20 @@ export async function purgeExpiredPluginWebhookDeliveriesV1(params: Readonly<{
         throw new TypeError("Plugin webhook retention batch size must be an integer from 1 through 500");
     }
 
-    const candidates = await inTx(async (tx) => {
+    const expiredPayload = { state: "dead_letter", payloadBytes: { gt: 0n }, payloadPurgeAt: { lte: now } };
+    const expiredMetadata = { state: { in: ["succeeded", "dead_letter", "discarded"] }, payloadBytes: 0n, metadataDeleteAt: { lte: now } };
+    const candidates = await inReadSnapshot(async (tx) => {
         const expiredPayloadRows = await tx.pluginWebhookDelivery.findMany({
-            where: {
-                state: "dead_letter",
-                payloadBytes: { gt: 0n },
-                payloadPurgeAt: { lte: now },
-            },
+            where: expiredPayload,
             orderBy: [{ payloadPurgeAt: "asc" }, { id: "asc" }],
             take: batchSize,
-            select: { id: true, accountId: true, targetPluginId: true },
+            select: { id: true, accountId: true },
         });
         const expiredMetadataRows = await tx.pluginWebhookDelivery.findMany({
-            where: {
-                state: { in: ["succeeded", "dead_letter", "discarded"] },
-                payloadBytes: 0n,
-                metadataDeleteAt: { lte: now },
-            },
+            where: expiredMetadata,
             orderBy: [{ metadataDeleteAt: "asc" }, { id: "asc" }],
             take: batchSize,
-            select: { id: true, accountId: true, targetPluginId: true },
+            select: { id: true, accountId: true },
         });
         // The detached row is a closed replay-isolation tombstone, not a generic orphan.
         // It has no Account left to fence, so the exact persisted shape is its currentness guard.
@@ -253,66 +247,53 @@ export async function purgeExpiredPluginWebhookDeliveriesV1(params: Readonly<{
         return { expiredPayloadRows, expiredMetadataRows, expiredTombstones };
     });
 
-    const byAccount = new Map<string, Map<string, { payloadIds: string[]; metadataIds: string[] }>>();
-    for (const row of candidates.expiredPayloadRows) {
-        const plugins = byAccount.get(row.accountId) ?? new Map<string, { payloadIds: string[]; metadataIds: string[] }>();
-        const entry = plugins.get(row.targetPluginId) ?? { payloadIds: [], metadataIds: [] };
-        entry.payloadIds.push(row.id);
-        plugins.set(row.targetPluginId, entry);
-        byAccount.set(row.accountId, plugins);
-    }
-    for (const row of candidates.expiredMetadataRows) {
-        const plugins = byAccount.get(row.accountId) ?? new Map<string, { payloadIds: string[]; metadataIds: string[] }>();
-        const entry = plugins.get(row.targetPluginId) ?? { payloadIds: [], metadataIds: [] };
-        entry.metadataIds.push(row.id);
-        plugins.set(row.targetPluginId, entry);
-        byAccount.set(row.accountId, plugins);
+    const byAccount = new Map<string, { payloadIds: string[]; metadataIds: string[] }>();
+    for (const [kind, rows] of [["payloadIds", candidates.expiredPayloadRows], ["metadataIds", candidates.expiredMetadataRows]] as const) {
+        for (const { id, accountId } of rows) {
+            const account = byAccount.get(accountId) ?? { payloadIds: [], metadataIds: [] };
+            account[kind].push(id);
+            byAccount.set(accountId, account);
+        }
     }
 
     let payloadsPurged = 0;
     let metadataDeleted = 0;
-    for (const [accountId, candidatePlugins] of [...byAccount.entries()].sort(([left], [right]) => left.localeCompare(right))) {
+    for (const [accountId, { payloadIds, metadataIds }] of [...byAccount.entries()].sort(([left], [right]) => left.localeCompare(right))) {
         const accountResult = await inTx(async (tx) => {
             const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
             if (fence.status !== "ready") return { payloadsPurged: 0, metadataDeleted: 0 };
 
-            let payloadsPurged = 0;
-            let metadataDeleted = 0;
-            const changedPluginIds: string[] = [];
-            for (const [pluginId, candidateIds] of [...candidatePlugins.entries()].sort(([left], [right]) => left.localeCompare(right))) {
-                const purged = candidateIds.payloadIds.length === 0
-                    ? 0
-                    : (await tx.pluginWebhookDelivery.updateMany({
-                        where: {
-                            id: { in: candidateIds.payloadIds },
-                            accountId,
-                            state: "dead_letter",
-                            payloadBytes: { gt: 0n },
-                            payloadPurgeAt: { lte: now },
-                        },
-                        data: {
-                            payload: getActivePrismaRuntime().DbNull,
-                            payloadBytes: 0n,
-                            payloadPurgeAt: null,
-                            revision: { increment: 1 },
-                        },
-                    })).count;
-                const deleted = candidateIds.metadataIds.length === 0
-                    ? 0
-                    : (await tx.pluginWebhookDelivery.deleteMany({
-                        where: {
-                            id: { in: candidateIds.metadataIds },
-                            accountId,
-                            state: { in: ["succeeded", "dead_letter", "discarded"] },
-                            payloadBytes: 0n,
-                            metadataDeleteAt: { lte: now },
-                        },
-                    })).count;
-                payloadsPurged += purged;
-                metadataDeleted += deleted;
-                if (purged > 0 || deleted > 0) changedPluginIds.push(pluginId);
-            }
-            for (const pluginId of changedPluginIds) {
+            // Recheck the ordered candidates in the same writer that applies
+            // them. Only plugins with rows still eligible in this attempt
+            // receive a change. The two sets stay separate so payload purge
+            // cannot make another row eligible for deletion in this batch.
+            const payloadWhere = { ...expiredPayload, accountId, id: { in: payloadIds } };
+            const metadataWhere = { ...expiredMetadata, accountId, id: { in: metadataIds } };
+            const payloadRows = payloadIds.length === 0 ? [] : await tx.pluginWebhookDelivery.findMany({
+                where: payloadWhere,
+                select: { targetPluginId: true },
+                distinct: ["targetPluginId"],
+            });
+            const metadataRows = metadataIds.length === 0 ? [] : await tx.pluginWebhookDelivery.findMany({
+                where: metadataWhere,
+                select: { targetPluginId: true },
+                distinct: ["targetPluginId"],
+            });
+            const payloadsPurged = payloadRows.length === 0 ? 0 : (await tx.pluginWebhookDelivery.updateMany({
+                where: payloadWhere,
+                data: {
+                    payload: getActivePrismaRuntime().DbNull,
+                    payloadBytes: 0n,
+                    payloadPurgeAt: null,
+                    revision: { increment: 1 },
+                },
+            })).count;
+            const metadataDeleted = metadataRows.length === 0 ? 0 : (await tx.pluginWebhookDelivery.deleteMany({
+                where: metadataWhere,
+            })).count;
+
+            const changedPlugins = new Set([...payloadRows, ...metadataRows].map(row => row.targetPluginId));
+            for (const pluginId of [...changedPlugins].sort((left, right) => left.localeCompare(right))) {
                 await markPluginWebhookAccountChangedInTxV1(tx, { accountId, pluginId });
             }
             return { payloadsPurged, metadataDeleted };

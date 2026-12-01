@@ -23,6 +23,7 @@ import { resolveCurrentPluginWebhookTargetTxV1 } from "./currentTarget";
 import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
 import { ingestPluginWebhookV1 } from "./ingest";
 import { PLUGIN_WEBHOOK_ENDPOINT_PAYLOAD_BYTES_V1 } from "./policy";
+import { purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
 import { readPluginWebhookAccountStatusV1 } from "./statusStore";
 import { createPluginWebhookStoredEnvelopeV1 } from "./storedEnvelope";
 
@@ -47,6 +48,18 @@ vi.mock("@/storage/prismaClientConstruction", async (importOriginal) => {
 
 function readsFrom(table: string): string[] {
     return statements.filter(sql => new RegExp(`^\\s*SELECT\\b[\\s\\S]*\\bFROM\\s+"(?:public"\\.)?"?${table}"`, "i").test(sql));
+}
+
+function createStoredDeliveryFixture(receivedAt: Date) {
+    const stored = createPluginWebhookStoredEnvelopeV1({
+        account: { publicKey: null, encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null },
+        content: {
+            v: 1, receivedAtMs: receivedAt.getTime(), contentType: "application/json", headers: [],
+            rawBodyBytes: 2, rawBodyBase64: "e30=", verified: { verifier: "capabilityUrl_v1", providerDeliveryId: "webhook-cost-fixture" },
+        },
+    });
+    if (!stored.ok) throw new Error("Expected a plaintext test envelope");
+    return stored;
 }
 
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("plugin webhook delivery costs on PostgreSQL", () => {
@@ -141,14 +154,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         }
     });
 
-    async function createEndpoint(installationId = INSTALLATION_ID) {
+    async function createEndpoint(installationId = INSTALLATION_ID, pluginId = PLUGIN_ID) {
         const id = formatPluginWebhookEndpointIdV1(randomBytes(16));
         const route = await db.pluginWebhookRoute.create({ data: {
             opaqueRouteId: id, verifierKind: "capabilityUrl_v1", routingKind: "accountEndpoint",
         } });
         routeIds.push(route.id);
         return await db.pluginWebhookEndpoint.create({ data: {
-            id, routeId: route.id, accountId, pluginId: PLUGIN_ID, routingKind: "accountEndpoint",
+            id, routeId: route.id, accountId, pluginId, routingKind: "accountEndpoint",
             setupKind: "capabilityUrlV1", sourceInstanceId: id, webhookContributionId: "receive", handlerActionId: "handle",
             targetMachineId: machineId, targetMachineInstallationId: installationId,
             targetMaterializationId: "materialization", targetPluginVersion: VERSION,
@@ -494,14 +507,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         const endpoint = await createEndpoint();
         const earlier = new Date(NOW.getTime() - 1_000);
         const later = new Date(NOW.getTime() + 60_000);
-        const stored = createPluginWebhookStoredEnvelopeV1({
-            account: { publicKey: null, encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null },
-            content: {
-                v: 1, receivedAtMs: earlier.getTime(), contentType: "application/json", headers: [],
-                rawBodyBytes: 2, rawBodyBase64: "e30=", verified: { verifier: "capabilityUrl_v1", providerDeliveryId: "status-cost-fixture" },
-            },
-        });
-        if (!stored.ok) throw new Error("Expected a plaintext test envelope");
+        const stored = createStoredDeliveryFixture(earlier);
         const readWithDueRows = async (rowsPerTransition: number) => {
             await db.pluginWebhookDelivery.createMany({ data: Array.from({ length: 2 * rowsPerTransition }, (_, index) => {
                 const claimed = index < rowsPerTransition;
@@ -530,6 +536,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
                     accountId, input: { pageSize: 100, deadLetterPageSize: 0 }, now: NOW,
                 });
                 const cost = statements.length;
+                expect.soft(statements.filter(sql => /^SET TRANSACTION READ ONLY\b/i.test(sql))).toHaveLength(1);
                 expect(result.endpoints.find(row => row.webhookEndpointId === endpoint.id)?.queue).toMatchObject({
                     queued: rowsPerTransition, claimed: 0, deadLetter: rowsPerTransition,
                 });
@@ -540,7 +547,64 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         };
         const twoRows = await readWithDueRows(1);
         const twentyFourRows = await readWithDueRows(12);
-        expect(twoRows, "statements for two webhook delivery transitions").toBe(27);
+        expect(twoRows, "statements for two webhook delivery transitions").toBe(28);
         expect(twentyFourRows, "statements for 24 vs 2 webhook delivery transitions").toBe(twoRows);
+    });
+
+    it("deletes the ordered retention batch in one set while publishing each affected plugin", async () => {
+        const earlier = new Date(NOW.getTime() - 1_000);
+        const later = new Date(NOW.getTime() + 1_000);
+        const stored = createStoredDeliveryFixture(earlier);
+        const runForPlugins = async (pluginIds: string[]) => {
+            const endpoints = await Promise.all(pluginIds.map(pluginId => createEndpoint(INSTALLATION_ID, pluginId)));
+            const rows = endpoints.map((endpoint, index) => ({
+                id: `retention-${String(index).padStart(2, "0")}-a`,
+                endpointId: endpoint.id, accountId, routeId: endpoint.routeId,
+                deliveryIdentityDigest: randomBytes(32).toString("hex"), verifierKind: "capabilityUrl_v1",
+                targetMachineId: machineId, targetMachineInstallationId: INSTALLATION_ID,
+                targetMaterializationId: "materialization", targetPluginId: pluginIds[index], targetPluginVersion: VERSION,
+                endpointRevision: endpoint.revision, endpointWebhookContributionId: "receive",
+                endpointHandlerActionId: "handle", endpointSourceInstanceId: endpoint.id,
+                payloadKind: "plain", payloadBytes: 0n, wireVersion: 1, payloadVersion: 1,
+                state: "dead_letter", nextAttemptAt: NOW, metadataDeleteAt: earlier, receivedAt: earlier,
+            }));
+            const remaining = [
+                { ...rows[0], id: "retention-zz-tie" },
+                { ...rows[0], id: "retention-00-newer", metadataDeleteAt: NOW },
+                { ...rows[0], id: "retention-00-future", metadataDeleteAt: later },
+                { ...rows[0], id: "retention-00-payload", payload: stored.envelope, payloadBytes: BigInt(stored.payloadBytes), payloadPurgeAt: earlier },
+            ].map(row => ({ ...row, deliveryIdentityDigest: randomBytes(32).toString("hex") }));
+            const cursor = (await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } })).seq;
+            await db.pluginWebhookDelivery.createMany({ data: [...rows, ...remaining] });
+            try {
+                statements.length = 0;
+                await expect(purgeExpiredPluginWebhookDeliveriesV1({ now: NOW, batchSize: pluginIds.length })).resolves.toEqual({
+                    payloadsPurged: 1, metadataDeleted: pluginIds.length, tombstonesDeleted: 0,
+                });
+                const deletes = statements.filter(sql => /^\s*DELETE\s+FROM\s+.*"PluginWebhookDelivery"/i.test(sql)).length;
+                expect.soft(statements.filter(sql => /^SET TRANSACTION READ ONLY\b/i.test(sql))).toHaveLength(1);
+                const deliveries = await db.pluginWebhookDelivery.findMany({
+                    where: { endpointId: { in: endpoints.map(endpoint => endpoint.id) } },
+                    select: { id: true, payloadBytes: true },
+                    orderBy: { id: "asc" },
+                });
+                expect(deliveries).toEqual(remaining.map(({ id }) => ({ id, payloadBytes: 0n })).sort((a, b) => a.id.localeCompare(b.id)));
+                const changes = await db.accountChange.findMany({
+                    where: { accountId, kind: "pluginDomain", cursor: { gt: cursor } },
+                    orderBy: { cursor: "asc" },
+                    select: { hint: true },
+                });
+                expect(changes).toEqual([...pluginIds].sort((a, b) => a.localeCompare(b)).map(pluginId => ({
+                    hint: { pluginDomain: "webhook", pluginId },
+                })));
+                return deletes;
+            } finally {
+                await db.pluginWebhookDelivery.deleteMany({ where: { endpointId: { in: endpoints.map(endpoint => endpoint.id) } } });
+            }
+        };
+        const singlePlugin = await runForPlugins(["acme.retention-one"]);
+        const sixPlugins = await runForPlugins(["acme.retention-f", "acme.retention-a", "acme.retention-e", "acme.retention-d", "acme.retention-c", "acme.retention-b"]);
+        expect(singlePlugin, "delivery DELETE statements for one plugin").toBe(1);
+        expect(sixPlugins, "delivery DELETE statements for six plugins in one Account").toBe(singlePlugin);
     });
 });

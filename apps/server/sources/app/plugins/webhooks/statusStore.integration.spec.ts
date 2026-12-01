@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 
 import { readPluginWebhookAccountStatusV1 } from "./statusStore";
 
@@ -288,11 +289,15 @@ describe("plugin webhook Account status projection", () => {
     it("lists committed endpoints with exact target readiness and bounded queue/dead-letter metadata", async () => {
         await seedFixture({ providerConfirmedAt: NOW });
 
-        const result = await readPluginWebhookAccountStatusV1({
-            accountId: ACCOUNT_ID,
-            input: { pageSize: 50, deadLetterPageSize: 50 },
-            now: NOW,
-        });
+        const { result, readSnapshots, writeTransactions } = await captureSqliteTransactionModes(
+            "PluginWebhookEndpoint",
+            () => readPluginWebhookAccountStatusV1({
+                accountId: ACCOUNT_ID,
+                input: { pageSize: 50, deadLetterPageSize: 50 },
+                now: NOW,
+            }),
+        );
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
 
         expect(result).toMatchObject({
             endpoints: [{

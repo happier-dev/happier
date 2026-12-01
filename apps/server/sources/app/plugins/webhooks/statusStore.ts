@@ -4,7 +4,7 @@ import { resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/pl
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
 
 import { ageOverduePluginWebhookDeliveriesV1, recoverExpiredPluginWebhookClaimsV1 } from "./claimStore";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
@@ -32,7 +32,7 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
         const aged = await ageOverduePluginWebhookDeliveriesV1({ accountId: params.accountId, batchSize, now });
         if (aged.deadLettered < batchSize) break;
     }
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const rows = await tx.pluginWebhookEndpoint.findMany({
             where: {
                 accountId: params.accountId,

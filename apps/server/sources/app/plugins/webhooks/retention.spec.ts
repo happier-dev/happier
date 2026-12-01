@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("@/storage/inTx", () => ({
     inTx: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
+    inReadSnapshot: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
 }));
 vi.mock("@/storage/prisma", () => ({
     getActivePrismaRuntime: () => ({ DbNull: null }),

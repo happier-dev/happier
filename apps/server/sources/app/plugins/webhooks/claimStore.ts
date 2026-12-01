@@ -10,8 +10,7 @@ import {
     resolveCurrentClaimablePluginMachineMaterializationsTx,
 } from "@/app/plugins/availability/operations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { db } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { resolvePluginWebhookRetryDelayMsV1 } from "./retryPolicy";
@@ -950,7 +949,7 @@ export async function recoverExpiredPluginWebhookClaimsV1(params: Readonly<{
     if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > MAX_RECOVERY_BATCH_SIZE_V1) {
         throw new TypeError("Plugin webhook claim recovery batch size must be an integer from 1 through 500");
     }
-    const candidates = await db.pluginWebhookDelivery.findMany({
+    const candidates = await inReadSnapshot(tx => tx.pluginWebhookDelivery.findMany({
         where: {
             state: "claimed",
             leaseExpiresAt: { lte: now },
@@ -959,7 +958,7 @@ export async function recoverExpiredPluginWebhookClaimsV1(params: Readonly<{
         orderBy: [{ leaseExpiresAt: "asc" }, { id: "asc" }],
         take: batchSize,
         select: { id: true, accountId: true, targetPluginId: true, revision: true, attemptCount: true, executionStartedAt: true },
-    });
+    }), { singleStatementRead: true });
     let requeued = 0;
     let deadLettered = 0;
     for (const group of groupWebhookMaintenanceByTarget(candidates)) {
@@ -1084,7 +1083,7 @@ export async function ageOverduePluginWebhookDeliveriesV1(params: Readonly<{
         throw new TypeError("Plugin webhook queue aging batch size must be an integer from 1 through 500");
     }
     const offlineDeadline = new Date(now.getTime() - PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1);
-    const candidates = await db.pluginWebhookDelivery.findMany({
+    const candidates = await inReadSnapshot(tx => tx.pluginWebhookDelivery.findMany({
         where: {
             ...(params.accountId === undefined ? {} : { accountId: params.accountId }),
             state: "queued",
@@ -1107,7 +1106,7 @@ export async function ageOverduePluginWebhookDeliveriesV1(params: Readonly<{
             offlineSinceAt: true,
             metadataDeleteAt: true,
         },
-    });
+    }), { singleStatementRead: true });
     let deadLettered = 0;
     for (const group of groupWebhookMaintenanceByTarget(candidates)) {
         const [target] = group;
