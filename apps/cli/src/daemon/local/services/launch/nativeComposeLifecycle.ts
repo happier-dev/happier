@@ -1204,7 +1204,8 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         if (!context) throw new MachineNativeEffectAdmissionError('admission_unavailable');
         return await machineNativeEffectAdmission.runStage(context, () => effect({ context }));
     };
-    const render = async (options?: Parameters<NativeComposeEnvironmentProject['render']>[0]): Promise<NativeComposeProjectRender> => {
+    const render = async (options?: Parameters<NativeComposeEnvironmentProject['render']>[0],
+        previous?: NativeComposeProjectRender): Promise<NativeComposeProjectRender> => {
         const signal = options?.signal;
         await assertCurrent(signal);
         runtimePlatform = normalizeNativeComposePlatform((await run(['version', '--format', '{{.Server.Os}}/{{.Server.Arch}}'], signal)).stdout.trim());
@@ -1324,8 +1325,11 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                     }
                 }
             }
+            const previousProof = previous && previous.engineId === engineId
+                ? renderedCaptures.get(previous)?.identity.readProvenNativeImage : undefined;
             const identity = createNativeComposeImageIdentity({ run: (args, identitySignal, registry, authority) =>
-                run(args, identitySignal ?? signal, registry, args[1] !== 'inspect', authority), directory });
+                run(args, identitySignal ?? signal, registry, args[1] !== 'inspect', authority), directory,
+                ...(previousProof ? { previousProof } : {}) });
             const localImages = new Map<string, Readonly<{ reference: string; config: Record<string, unknown> }>>();
             let storage: NativeComposeStorageReview | undefined;
             if (input.storage || input.imageAcquisition) {
@@ -1389,7 +1393,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         if (activation || !renderedCaptures.has(request.render)) return nativeRefusal('deployment_generation_unavailable');
         const service = renderedCaptures.get(request.render)!.commandService;
         const current = await render(service === undefined ? (request.signal ? { signal: request.signal } : undefined)
-            : { purpose: 'serviceCommand', service, ...(request.signal ? { signal: request.signal } : {}) });
+            : { purpose: 'serviceCommand', service, ...(request.signal ? { signal: request.signal } : {}) }, request.render);
         if (JSON.stringify(current.basis) !== JSON.stringify(request.render.basis)) return nativeRefusal('deployment_input_changed');
         const authority = { context: request.context };
         const capture = renderedCaptures.get(current)!;

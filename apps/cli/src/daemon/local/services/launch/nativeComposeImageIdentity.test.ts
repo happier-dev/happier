@@ -8,6 +8,27 @@ import { createNativeComposeImageIdentity, removeNativeComposeDeploymentImageRef
 import { withFiniteComposeFixture } from './serviceExec.testkit';
 
 describe('native Compose image CONFIG identity', () => {
+    it('proves an exact classic-store receipt with one inspection and zero archive exports', async () => {
+        const configDigest = `sha256:${'a'.repeat(64)}`;
+        const manifestDigest = `sha256:${'b'.repeat(64)}`;
+        const reference = `app@${manifestDigest}`;
+        const image = { service: 'app', platform: 'linux/amd64', configDigest, manifestDigest };
+        const calls: string[][] = [];
+        const root = await mkdtemp(join(tmpdir(), 'happier-classic-image-proof-'));
+        try {
+            const config = { Volumes: { '/var/lib/data': {} } };
+            const owner = createNativeComposeImageIdentity({ directory: async () => root, async run(args) {
+                calls.push([...args]);
+                return args[1] === 'inspect'
+                    ? { stdout: JSON.stringify([{ Id: configDigest, RepoDigests: [reference], Os: 'linux', Architecture: 'amd64', Config: config }]) }
+                    : { stdout: '', exitCode: 1 };
+            } });
+            const proof = await owner.locate([reference], image).catch(error => ({ error }));
+            expect(calls).toEqual([['image', 'inspect', '--platform', image.platform, reference]]);
+            expect(proof).toMatchObject({ reference: configDigest, config: { config } });
+        } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
     it('reads a tagless local image CONFIG and platform through native archive bytes, not its different native Id', async () => {
         await withFiniteComposeFixture(async ({ docker, exec, root }) => {
             const image = await docker.registerImage('dangling-local-reader', 'exact-config');
@@ -115,8 +136,10 @@ describe('native Compose image CONFIG identity', () => {
             const image = { service: 'app', platform: 'linux/arm64/v8', configDigest, manifestDigest };
             await expect(owner.resolve({ service: 'app', reference: `app@${manifestDigest}`, platform: image.platform }))
                 .resolves.toEqual({ ...image, registryReference: `app@${manifestDigest}` });
+            const afterDiscovery = nativeReads;
             const actual = await owner.prove(`app@${manifestDigest}`, image);
             expect(actual.config).toEqual({ Volumes: { '/var/lib/data': {} } });
+            expect(nativeReads - afterDiscovery).toBe(0);
             // Docker's native default arm64 platform and explicit v8 describe
             // the same CONFIG in both image stores.
             await expect(owner.prove(nativeId, { ...image, platform: 'linux/arm64' })).resolves.toMatchObject({

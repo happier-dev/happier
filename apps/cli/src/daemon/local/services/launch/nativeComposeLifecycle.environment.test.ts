@@ -522,6 +522,7 @@ describe('Environment project native activation', () => {
             await writeFile(join(root, 'compose.yaml'), JSON.stringify(model));
             const project = createNativeComposeLifecycle({ kind: 'environmentProject', exec, envPort, source, files: ['compose.yaml'],
                 services: ['web', 'db'], images: ['web', 'db'].map(service => ({ service, platform: 'linux/amd64', configDigest, manifestDigest })), io,
+                imageAcquisition: { operation: 'deploy' },
                 async prepareReferenceContainerNetwork(request) {
                     if (ownCollector) throw new Error('Own collector must not acquire the managed bridge');
                     expect(request.networkId).toBe(localReference ? undefined : 'reference-consumer-network');
@@ -549,6 +550,7 @@ describe('Environment project native activation', () => {
             expect(JSON.stringify(rendered)).not.toContain('native-secret');
             const activation = await machineNativeEffectAdmission.run({ operation: { operationId: 'deploy', kind: 'deploy' }, keys: rendered.keys },
                 context => project.activate({ render: rendered, context }));
+            expect(requests.filter(request => request.args[0] === 'image' && request.args[1] === 'save')).toHaveLength(1);
             expect(referenceAddress).toBe(ownCollector ? reviewReferenceAddress : containerReferenceAddress);
             if (telemetry) expect(telemetryFacts).toContainEqual({ service: 'web', usesOwnCollector: ownCollector,
                 receivesTelemetry: !ownCollector, requiresTelemetryEndpoint: !ownCollector });

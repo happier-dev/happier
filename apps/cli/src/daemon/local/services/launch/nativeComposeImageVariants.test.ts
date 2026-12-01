@@ -35,7 +35,7 @@ it.each([
     });
 });
 
-function boundary(options: Readonly<{ corruptIndex?: boolean; corruptManifest?: boolean; defaultArm64Variant?: boolean; armOnly?: boolean; duplicateFirst?: boolean; publishedBuild?: boolean }> = {}) {
+function boundary(options: Readonly<{ corruptIndex?: boolean; corruptManifest?: boolean; defaultArm64Variant?: boolean; armOnly?: boolean; duplicateFirst?: boolean; publishedBuild?: boolean; localVariant?: boolean }> = {}) {
     const requests: string[][] = [];
     const repository = fixture.reference;
     const source = JSON.parse(fixture.index);
@@ -52,7 +52,11 @@ function boundary(options: Readonly<{ corruptIndex?: boolean; corruptManifest?: 
             signal?.throwIfAborted();
             requests.push([...args]);
             // Native Docker and registry IO are the only substituted boundary.
-            if (args[0] === 'image' && args[1] === 'inspect') { expect(registry).toBeUndefined(); return options.publishedBuild
+            if (args[0] === 'image' && args[1] === 'inspect') { expect(registry).toBeUndefined(); return options.localVariant
+                ? { stdout: JSON.stringify([{ Id: variants[0]!.digest, Descriptor: {
+                    digest: variants[0]!.digest, mediaType: JSON.parse(variants[0]!.manifest).mediaType },
+                    Os: 'linux', Architecture: 'amd64', Config: {}, RepoDigests: [`${repository}@${indexDigest}`] }]), exitCode: 0 }
+                : options.publishedBuild
                 ? { stdout: JSON.stringify([{ ...nativeDocker29LocalBuild.inspect[0], Identity: { Build: nativeDocker29LocalBuild.inspect[0].Identity.Build, Pull: [{ Repository: 'registry.k8s.io/pause' }] } }]), exitCode: 0 }
                 : { stdout: '', exitCode: 1 }; }
             if (args.slice(0, 3).join(' ') !== 'buildx imagetools inspect') throw new Error(`Unexpected native request ${args.join(' ')}`);
@@ -69,6 +73,15 @@ function boundary(options: Readonly<{ corruptIndex?: boolean; corruptManifest?: 
 }
 
 describe('preapproval native immutable index and variant discovery', () => {
+    it('uses the inspected platform of the exact selected manifest without a third registry command', async () => {
+        const { native, requests, variants, repository, indexDigest } = boundary({ localVariant: true });
+        const [image] = await native.resolveVariants({ service: 'app', reference: repository, platforms: ['linux/amd64'] });
+        expect(image).toMatchObject({ platform: 'linux/amd64', indexDigest, manifestDigest: variants[0]!.digest });
+        expect(requests.filter(args => args[0] === 'buildx')).toEqual([
+            ['buildx', 'imagetools', 'inspect', '--raw', repository],
+            ['buildx', 'imagetools', 'inspect', '--raw', `${repository}@${variants[0]!.digest}`],
+        ]);
+    });
     it('discovers one actual source seed without a host-platform assumption or fetching every index variant', async () => {
         const armOnly = boundary({ armOnly: true });
         const [arm] = await armOnly.native.resolveVariants({ service: 'app', reference: fixture.reference });
