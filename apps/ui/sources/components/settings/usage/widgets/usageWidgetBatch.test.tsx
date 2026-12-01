@@ -1641,7 +1641,7 @@ describe('Usage page batch', () => {
       await expect.poll(() => inventory?.requestedQuery).toMatchObject({
         ...Object.fromEntries(outputs.map(output => [output, false])), includeAccounting: true,
         includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false,
-        breakdown: ['agent', 'machine', 'project', 'source'], period: { startMs: 0, endMs: 1000 },
+        breakdown: [], scopeKeyDimensions: ['agent', 'machine', 'project', 'source'], period: { startMs: 0, endMs: 1000 },
       });
     } finally { await screen.unmount(); }
   });
