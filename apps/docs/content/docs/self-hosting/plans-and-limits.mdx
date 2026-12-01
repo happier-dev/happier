@@ -49,6 +49,8 @@ Development builds with Supporter tenure show completed months below the Pass wh
 
 In development builds, servers configured for Polar or RevenueCat billing can include the next Supporter number as a preview in `GET /v1/account/plan`. Your number is assigned when the server records the grant. Active Happier Cloud supporters can retrieve their code through the authenticated `POST /v1/supporter/code` endpoint. Using that code on another server carries the Supporter number and perks only. Lite and Plus stay with the Happier Cloud account.
 
+In development builds with GitHub claims enabled, a self-hosted account can use its supporter code to claim a Contributor pass for a merged pull request in `happier-dev/happier`. The Contributor pass has its own number and can coexist with a GitHub Sponsor pass on the same code. After verifying with GitHub from a self-hosted web origin, close the verification tab and return to Plans & Supporter. Use **Check again** if the pass has yet to appear.
+
 Polar Checkout Links copy `reference_id` into checkout, order, and subscription metadata. Use only the opaque Happier reference. Keep full checkout URLs containing a Supporter code out of application logs, analytics, and support messages. Send the code to Happier in the body of `POST /v1/supporter/lookup`. [Polar Checkout Links](https://polar.sh/docs/features/checkout/links#store-attribution-and-reference-metadata)
 
 ## Wallet passes

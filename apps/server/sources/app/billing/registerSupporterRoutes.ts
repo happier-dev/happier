@@ -11,6 +11,7 @@ import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx } from "@/app/plans/accountPlanState";
+import { CONTRIBUTOR_PASS_SELECT, toContributorPass } from "@/app/supporter/contributorRecords";
 import { registerSupporterWalletRoutes } from "@/app/supporter/wallet/registerSupporterWalletRoutes";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -128,8 +129,11 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
         },
     }, async (request, reply) => {
         const { code } = request.body as z.infer<typeof SupporterLookupRequestV1Schema>;
-        const record = await db.supporterRecord.findUnique({ where: { code }, select: SUPPORTER_RECORD_SELECT });
-        if (!record) return reply.code(404).send({ error: "not_found" });
-        return reply.send(toSupporterFactsV1(record));
+        const [record, contributor] = await Promise.all([
+            db.supporterRecord.findUnique({ where: { code }, select: SUPPORTER_RECORD_SELECT }),
+            db.contributorRecord.findUnique({ where: { code }, select: CONTRIBUTOR_PASS_SELECT }),
+        ]);
+        if (!record && !contributor) return reply.code(404).send({ error: "not_found" });
+        return reply.send(toSupporterFactsV1(record, contributor ? toContributorPass(contributor) : undefined));
     });
 }
