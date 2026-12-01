@@ -1,7 +1,9 @@
 import { Platform } from 'react-native';
 import type { UnistylesThemes } from 'react-native-unistyles';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 import { Typography } from '@/constants/Typography';
+import { MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
 import { buildGlassCastShadowStyle, resolveGlassRimStyle } from '@/shadowElevation';
@@ -150,12 +152,50 @@ export const AGENT_INPUT_FIELD_CONTAINER_STYLE = {
 };
 
 /**
- * The card's top padding for a given side padding: the typed line stands as far below the card's top edge as
- * it stands in from the leading edge (owner 2026-11-10: the top read tighter than the side).
+ * The field row's vertical rhythm, by primary pointer: its inset around the field, its one-line floor, and the step
+ * from it to the first chip rail. A finger keeps the roomy field (the phone composer as designed); a precise pointer
+ * gets the compact desktop card, one text line close over its chips, as Capy's empty composer (owner, 2026-12-01;
+ * supersedes 11-10's "text-to-chips up" on the desktop). The card's top padding follows from it.
  */
-export function resolveAgentInputPanelPaddingTop(panelPaddingX: number): number {
+export type AgentInputFieldRhythm = Readonly<{ containerPaddingY: number; containerMinHeight: number; chipRailGap: number }>;
+
+export const AGENT_INPUT_FIELD_RHYTHM: Readonly<Record<'touch' | 'precise', AgentInputFieldRhythm>> = Object.freeze({
+    touch: Object.freeze({
+        containerPaddingY: AGENT_INPUT_FIELD_CONTAINER_PADDING_Y,
+        containerMinHeight: AGENT_INPUT_FIELD_CONTAINER_STYLE.minHeight,
+        chipRailGap: AGENT_INPUT_FIELD_TO_CHIP_RAIL_GAP_PX,
+    }),
+    precise: Object.freeze({
+        containerPaddingY: 0,
+        // One composer line and the field's own padding.
+        containerMinHeight: MULTI_TEXT_INPUT_BASE_LINE_HEIGHT + 2 * AGENT_INPUT_FIELD_PADDING_Y,
+        chipRailGap: 4,
+    }),
+});
+
+/** The field row's rhythm for this device's primary pointer; a stable frozen object per pointer kind. */
+export function useAgentInputFieldRhythm(): AgentInputFieldRhythm {
+    return useHappierTouchPrimaryPointer(Platform.OS) ? AGENT_INPUT_FIELD_RHYTHM.touch : AGENT_INPUT_FIELD_RHYTHM.precise;
+}
+
+/** The field row's own inset and floor for a rhythm (`AgentInput` `inputContainer` takes it over its base style). */
+export const AGENT_INPUT_FIELD_CONTAINER_RHYTHM_STYLE: Readonly<Record<'touch' | 'precise', Readonly<{ paddingVertical: number; minHeight: number }>>> = Object.freeze({
+    touch: Object.freeze({ paddingVertical: AGENT_INPUT_FIELD_RHYTHM.touch.containerPaddingY, minHeight: AGENT_INPUT_FIELD_RHYTHM.touch.containerMinHeight }),
+    precise: Object.freeze({ paddingVertical: AGENT_INPUT_FIELD_RHYTHM.precise.containerPaddingY, minHeight: AGENT_INPUT_FIELD_RHYTHM.precise.containerMinHeight }),
+});
+
+export function resolveAgentInputFieldContainerRhythmStyle(rhythm: AgentInputFieldRhythm) {
+    return rhythm === AGENT_INPUT_FIELD_RHYTHM.precise ? AGENT_INPUT_FIELD_CONTAINER_RHYTHM_STYLE.precise : AGENT_INPUT_FIELD_CONTAINER_RHYTHM_STYLE.touch;
+}
+
+/**
+ * The card's top padding for a given side padding: the typed line stands as far below the card's top edge as
+ * it stands in from the leading edge (owner 2026-11-10: the top read tighter than the side), whatever the field
+ * row's own inset (`rhythm`).
+ */
+export function resolveAgentInputPanelPaddingTop(panelPaddingX: number, rhythm: AgentInputFieldRhythm = AGENT_INPUT_FIELD_RHYTHM.touch): number {
     return Math.max(0, panelPaddingX + AGENT_INPUT_CARD_CONTENT_LEADING_INSET
-        - AGENT_INPUT_FIELD_CONTAINER_PADDING_Y - AGENT_INPUT_FIELD_PADDING_Y);
+        - rhythm.containerPaddingY - AGENT_INPUT_FIELD_PADDING_Y);
 }
 
 /**

@@ -22,7 +22,7 @@ import { createAgentSelectionActionChip } from '@/components/sessions/agentInput
 import { createPermissionActionChip } from '@/components/sessions/agentInput/definitions/createPermissionActionChip';
 import { AgentInputFolderChip, type AgentInputFolderChipState } from '@/components/sessions/agentInput/definitions/AgentInputFolderChip';
 import { AgentInputSubmitButton } from '@/components/sessions/agentInput/components/AgentInputSubmitButton';
-import { MULTI_TEXT_INPUT_BASE_FONT_SIZE } from '@/components/ui/forms/multiTextInputTypography';
+import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 
 const PREVIEW_FOLDER_STATE: AgentInputFolderChipState = { kind: 'folder', path: '~/happier' };
 import { createActionMenuTriggerChip } from '@/components/sessions/agentInput/definitions/createActionMenuTriggerChip';
@@ -462,6 +462,7 @@ export const EmbeddedChatPreview = React.memo(function EmbeddedChatPreview(props
     const textStyle = React.useMemo(() => resolveAgentInputActionChipTextStyle(theme), [theme]);
     const panelStyle = React.useMemo(() => resolveAgentInputPanelStyle(theme), [theme]);
     const anchor = React.useRef<View | null>(null);
+    const fieldTextStyle = useComposerFieldTextStyle();
     return (
         <SessionTranscriptSourceProvider source={PREVIEW_SOURCE}>
             <View
@@ -487,7 +488,7 @@ export const EmbeddedChatPreview = React.memo(function EmbeddedChatPreview(props
                         </UserMessageBubble>
                     </View>
                     <View style={panelStyle}>
-                        <Text style={{ paddingHorizontal: theme.space.s8, paddingVertical: theme.space.s10, color: theme.colors.input.placeholder, fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE }}>
+                        <Text style={{ paddingHorizontal: theme.space.s8, paddingVertical: theme.space.s10, color: theme.colors.input.placeholder, fontSize: fieldTextStyle.fontSize }}>
                             {t('session.inputPlaceholder')}
                         </Text>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>

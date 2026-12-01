@@ -14,7 +14,7 @@ import { useNewSessionShellHost } from '@/components/sessions/new/navigation/new
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text, TextInput } from '@/components/ui/text/Text';
-import { MULTI_TEXT_INPUT_BASE_FONT_SIZE, MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
+import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { rememberOrdinaryNewSessionDraftId } from '@/sync/domains/state/newSessionTargetUiState';
@@ -150,6 +150,8 @@ function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () 
     const draftBadge = hasText ? t('sessionDrafts.badge') : null;
     const input = React.useRef<NativeTextInput>(null);
     const focus = React.useCallback(() => input.current?.focus(), []);
+    // The composer field's own size (the transcript's for this pointer), so the live field takes over without a jump.
+    const fieldTextStyle = useComposerFieldTextStyle();
     const setText = React.useCallback((next: string) => {
         if (!draftId || !lifetime?.isCurrent()) return;
         writeNewSessionDraft({ scope: lifetime.scope, draftId, patch: { text: next }, materializationIntent: 'userEdit' });
@@ -162,7 +164,7 @@ function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () 
                 <TextInput ref={input} testID="hub-composer.open" accessibilityLabel={label}
                     accessibilityValue={draftBadge ? { text: draftBadge } : undefined}
                     placeholder={label} placeholderTextColor={theme.colors.composer.chipTint}
-                    style={styles.input} multiline numberOfLines={1} value={text ?? ''} editable={Boolean(lifetime && draftId)}
+                    style={[styles.input, fieldTextStyle]} multiline numberOfLines={1} value={text ?? ''} editable={Boolean(lifetime && draftId)}
                     onFocus={onOpen} onBlur={props.onBlur} onChangeText={setText} />
             )} trailing={draftBadge
                 ? <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.secondary }}>{draftBadge}</Text>
@@ -229,8 +231,6 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{ c
 const styles = StyleSheet.create((theme) => ({
     input: {
         color: theme.colors.input.text,
-        fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE,
-        lineHeight: MULTI_TEXT_INPUT_BASE_LINE_HEIGHT,
         padding: 0,
     },
     pendingEditor: { ...NativeStyleSheet.absoluteFillObject, opacity: 0 },

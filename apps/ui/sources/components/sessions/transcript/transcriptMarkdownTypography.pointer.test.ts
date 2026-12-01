@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
-import { useTranscriptMarkdownTextStyle } from './transcriptMarkdownTypography';
+import { useComposerFieldTextStyle, useTranscriptMarkdownTextStyle } from './transcriptMarkdownTypography';
 
 // A browser's primary pointer is a boundary: a desktop reports a fine, hovering pointer; a phone browser neither.
 function stubPrimaryPointer(fine: boolean) {
@@ -19,14 +18,11 @@ describe('transcript body size by primary pointer', () => {
     vi.unstubAllGlobals();
   });
 
-  it('reads at the interface reading role under a precise pointer (desktop web)', async () => {
+  it('reads at 15/22 under a precise pointer (desktop web; owner, 2026-12-01)', async () => {
     stubPrimaryPointer(true);
     const hook = await renderHook(() => useTranscriptMarkdownTextStyle());
 
-    expect(hook.getCurrent()).toEqual({
-      fontSize: HAPPIER_TYPE_SCALE.reading.fontSize,
-      lineHeight: HAPPIER_TYPE_SCALE.reading.lineHeight,
-    });
+    expect(hook.getCurrent()).toEqual({ fontSize: 15, lineHeight: 22 });
   });
 
   it('keeps the 16/24 touch size under a finger (phone browser)', async () => {
@@ -34,5 +30,16 @@ describe('transcript body size by primary pointer', () => {
     const hook = await renderHook(() => useTranscriptMarkdownTextStyle());
 
     expect(hook.getCurrent()).toEqual({ fontSize: 16, lineHeight: 24 });
+  });
+
+  it('sizes the composer field like the transcript, on the composer line (owner, 2026-12-01)', async () => {
+    stubPrimaryPointer(true);
+    const desktop = await renderHook(() => useComposerFieldTextStyle());
+    expect(desktop.getCurrent()).toEqual({ fontSize: 15, lineHeight: 22 });
+    await standardCleanup();
+
+    stubPrimaryPointer(false);
+    const phone = await renderHook(() => useComposerFieldTextStyle());
+    expect(phone.getCurrent()).toEqual({ fontSize: 16, lineHeight: 22 });
   });
 });

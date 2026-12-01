@@ -23,6 +23,17 @@ export const HAPPIER_TYPE_SCALE = Object.freeze({
   micro: { fontSize: 11, lineHeight: 14, weight: 'regular', letterSpacing: 0.05, ios: { fontSize: 12, lineHeight: 14 } },
 } as const satisfies Readonly<Record<HappierTypeRole, HappierTypeScaleStep>>);
 
+/**
+ * Transcript body text, the domain scale beside the interface roles (transcript, Markdown and code keep their own
+ * scales): 16/24 under a finger, the phone-native size; 15/22 under a precise pointer, one step over the 14 px
+ * interface `reading` role, so the conversation leads the chrome around it (owner, 2026-12-01). The composer's typed
+ * text and placeholder read the same size, so what is typed matches what is sent.
+ */
+export const HAPPIER_TRANSCRIPT_TEXT = Object.freeze({
+  touch: Object.freeze({ fontSize: 16, lineHeight: 24 }),
+  precise: Object.freeze({ fontSize: 15, lineHeight: 22 }),
+} as const);
+
 export const HAPPIER_TYPE_WEIGHT = Object.freeze({ regular: '400', medium: '500', semiBold: '600' } as const);
 
 /** Resolve platform metrics at the consumer boundary; web on an iPhone still uses the web column. */

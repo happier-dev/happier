@@ -29,7 +29,7 @@ import {
     KeyPressEvent,
     type MultiTextInputSubmitBehavior,
 } from '@/components/ui/forms/MultiTextInput';
-import { MULTI_TEXT_INPUT_BASE_FONT_SIZE, MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
+import { MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
 import { resolveComposerEditorLineHeightPx } from '@/components/ui/forms/composerEditor/composerEditorLineHeight';
 import { scaleTextStyle } from '@/components/ui/text/uiFontScale';
 import { composerReferencesFromStructuredMentions, composerStructuredMentionsFromReferences } from '@/components/sessions/composer/composerScopeAdapters';
@@ -189,6 +189,7 @@ import { AgentInputExpansionToggle } from './components/AgentInputExpansionToggl
 import { AgentInputPermissionRequests } from './components/AgentInputPermissionRequests';
 import { useRetainedToolCallLocations } from '@/utils/sessions/permissions/useRetainedToolCallLocations';
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { resolveArmedComposerContinuation, type ArmedRouteContinuation } from './components/agentContinuationSubmitPresentation';
 import { AgentInputSubmitButton } from './components/AgentInputSubmitButton';
 import { resolveComposerStopPlacement } from './composerStopPlacement';
@@ -235,6 +236,8 @@ import {
     AGENT_INPUT_FIELD_CONTAINER_PADDING_Y,
     resolveAgentInputPanelPaddingTop,
     resolveAgentInputPhonePanelPaddingX,
+    resolveAgentInputFieldContainerRhythmStyle,
+    useAgentInputFieldRhythm,
     NATIVE_ACTION_CHIP_GAP_Y,
     NEW_SESSION_RESTING_RAILS_HEIGHT_PX,
     resolveAgentInputActionChipTextStyle,
@@ -380,7 +383,6 @@ const ACTION_BAR_SCROLL_CONTENT_PADDING_RIGHT = 30;
 const STATUS_ROW_ITEM_GAP = 8;
 const STATUS_ROW_WRAP_GAP = 4;
 const AGENT_INPUT_CONTAINER_VERTICAL_PADDING = AGENT_INPUT_FIELD_CONTAINER_PADDING_Y;
-const AGENT_INPUT_CONTAINER_VERTICAL_CHROME_HEIGHT = AGENT_INPUT_CONTAINER_VERTICAL_PADDING * 2;
 // Panel padding and corner radius come from the composer chrome owner; the radius is shared by the
 // panel surface, its cast-shadow wrapper and the auxiliary banners stacked above the panel.
 const AGENT_INPUT_VARIABLE_SECTION_CONTENT_PADDING_BOTTOM = AGENT_INPUT_FIELD_TO_CHIP_RAIL_GAP_PX;
@@ -1340,12 +1342,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     actionButtonIcon: {
         color: theme.colors.composer.chipTint,
     },
-    sessionInputText: {
-        fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE,
-    },
-    newSessionInputText: {
-        fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE,
-    },
 }));
 
 /** How long the recalled message's place in the history stays on screen after a flick. */
@@ -1441,24 +1437,38 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         });
     }, [actionFooterHeightPx, composerAttentionHeightPx, hostPanelMaxHeight]);
     const fallbackInputMaxHeight = props.inputMaxHeight ?? defaultInputMaxHeight;
+    // The field row's rhythm for this pointer: compact on the desktop, roomy under a finger (owner, 2026-12-01).
+    const fieldRhythm = useAgentInputFieldRhythm();
+    const fieldContainerChromeHeightPx = fieldRhythm.containerPaddingY * 2;
+    const panelPaddingTopPx = resolveAgentInputPanelPaddingTop(
+        isMobileLayoutWidth(screenWidth) ? resolveAgentInputPhonePanelPaddingX(theme) : theme.space.s8, fieldRhythm);
+    // The rhythm's parts of the card: its top padding, the field row's inset and floor, the step to the chips.
+    const rhythmStyles = React.useMemo(() => ({
+        panel: { paddingTop: panelPaddingTopPx },
+        container: resolveAgentInputFieldContainerRhythmStyle(fieldRhythm),
+        readOnlyContent: { paddingTop: fieldRhythm.containerPaddingY + AGENT_INPUT_FIELD_PADDING_Y, paddingBottom: fieldRhythm.containerPaddingY + AGENT_INPUT_FIELD_PADDING_Y },
+        textSectionContent: { paddingBottom: fieldRhythm.chipRailGap },
+    }), [fieldRhythm, panelPaddingTopPx]);
     // The card's chrome around its text section: the footer, attention and paddings. None of it depends on the rail.
     const panelChromeOutsideTextSection = actionFooterHeightPx
         + composerAttentionHeightPx
-        + resolveAgentInputPanelPaddingTop(isMobileLayoutWidth(screenWidth) ? resolveAgentInputPhonePanelPaddingX(theme) : theme.space.s8)
+        + panelPaddingTopPx
         + AGENT_INPUT_PANEL_PADDING_BOTTOM
-        + AGENT_INPUT_VARIABLE_SECTION_CONTENT_PADDING_BOTTOM;
+        + fieldRhythm.chipRailGap;
     const uiFontScale = useLocalSetting('uiFontScale');
+    // The field reads the transcript's size for this pointer (typed text and placeholder alike).
+    const fieldTextStyle = useComposerFieldTextStyle();
     const oneLineInputContainerHeightPx = React.useMemo(() => {
         const line = resolveComposerEditorLineHeightPx(
-            scaleTextStyle({ fontSize: MULTI_TEXT_INPUT_BASE_FONT_SIZE }, typeof uiFontScale === 'number' ? uiFontScale : 1),
+            scaleTextStyle(fieldTextStyle, typeof uiFontScale === 'number' ? uiFontScale : 1),
         );
         if (embeddedPanel) return line;
         return Math.max(
-            AGENT_INPUT_FIELD_CONTAINER_STYLE.minHeight,
+            fieldRhythm.containerMinHeight,
             props.minHeight ?? 0,
-            line + AGENT_INPUT_FIELD_PADDING_Y * 2 + AGENT_INPUT_CONTAINER_VERTICAL_CHROME_HEIGHT,
+            line + AGENT_INPUT_FIELD_PADDING_Y * 2 + fieldContainerChromeHeightPx,
         );
-    }, [embeddedPanel, props.minHeight, uiFontScale]);
+    }, [embeddedPanel, fieldContainerChromeHeightPx, fieldRhythm, fieldTextStyle, props.minHeight, uiFontScale]);
     // The rail never shows part of a chip (DESIGN-ACCEPT-4 R1 follow-up). When the host's room cannot hold the whole
     // rail and one line of the prompt, the rail folds to one summary chip in the prompt's row. Decided here, once, from
     // the rail's natural height (kept while folded), so folding never frees room that would unfold it again.
@@ -1478,13 +1488,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             panelMaxHeight: hostPanelMaxHeight,
             panelHeight: panelHeightPx,
             inputContainerHeight: inputContainerHeightPx,
-            inputContainerChromeHeight: AGENT_INPUT_CONTAINER_VERTICAL_CHROME_HEIGHT,
+            inputContainerChromeHeight: fieldContainerChromeHeightPx,
             minimumFixedChromeHeight: minimumMeasuredPanelFixedChromeHeight,
             fallbackMaxHeight: fallbackInputMaxHeight,
             fallbackMaxHeightMode: isConversation ? 'cap' : 'seed',
         });
     }, [
         fallbackInputMaxHeight,
+        fieldContainerChromeHeightPx,
         hostPanelMaxHeight,
         inputContainerHeightPx,
         minimumMeasuredPanelFixedChromeHeight,
@@ -1492,7 +1503,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         isConversation,
     ]);
     const textlessHeightPx = composerBlockHeightPx !== null && inputContainerHeightPx !== null
-        ? Math.max(0, Math.round(composerBlockHeightPx - inputContainerHeightPx + AGENT_INPUT_CONTAINER_VERTICAL_CHROME_HEIGHT))
+        ? Math.max(0, Math.round(composerBlockHeightPx - inputContainerHeightPx + fieldContainerChromeHeightPx))
         : null;
     const onTextlessHeightChange = props.onTextlessHeightChange;
     React.useEffect(() => {
@@ -4283,14 +4294,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             <TextSelectabilityScope selectable>
                 <View ref={overlayAnchorRef} testID="agent-input-composer" style={[styles.container, documentPanel ? styles.containerDocument : null, { paddingHorizontal: props.contentPaddingHorizontal ?? 0 }]}>
                     {instrumentStrip}
-                    <GlassSurface testID="agent-input-material-surface" themeSurface={{ surface: 'composer', part: 'root', state: props.disabled ? 'disabled' : 'default' }} {...panelMaterialProps} style={[styles.unifiedPanel, isMobileLayoutWidth(screenWidth) ? styles.unifiedPanelPhone : null, props.panelStyle, styles.readOnlyPanel, embeddedPanel ? styles.embeddedPanel : null]}>
+                    <GlassSurface testID="agent-input-material-surface" themeSurface={{ surface: 'composer', part: 'root', state: props.disabled ? 'disabled' : 'default' }} {...panelMaterialProps} style={[styles.unifiedPanel, isMobileLayoutWidth(screenWidth) ? styles.unifiedPanelPhone : null, rhythmStyles.panel, props.panelStyle, styles.readOnlyPanel, embeddedPanel ? styles.embeddedPanel : null]}>
                         {composerPresentationFeedback}
                         {headerControlsLine}
                         <AgentInputAttachmentsRow items={attachmentRowItems} />
-                        <View dataSet={themeSurfaceDataSet('composer', 'input', composerSurfaceState)} style={[styles.inputContainer, styles.readOnlyInputContent, documentPanel ? styles.readOnlyDocumentContent : null, embeddedPanel ? styles.embeddedInputContainer : null, inputSurfaceStyle]}>
+                        <View dataSet={themeSurfaceDataSet('composer', 'input', composerSurfaceState)} style={[styles.inputContainer, rhythmStyles.container, styles.readOnlyInputContent, rhythmStyles.readOnlyContent, documentPanel ? styles.readOnlyDocumentContent : null, embeddedPanel ? styles.embeddedInputContainer : null, inputSurfaceStyle]}>
                             {/* A reading document's card is calm: about three lines, then More (DESIGN-4 M4). */}
                             <AgentInputReadOnlyDocumentText source={textSource} mentions={structuredInputMentions} accessibilityLabel={props.inputAccessibilityLabel} clamp={documentPanel}
-                                style={[isConversation ? styles.sessionInputText : styles.newSessionInputText, styles.readOnlyText]} />
+                                style={[fieldTextStyle, styles.readOnlyText]} />
                         </View>
                         {renderedActionControlNodes.length > 0 || secondaryLeadingControlsForWrap.length > 0 || secondaryTrailingControlsForWrap.length > 0 || trailingAccessory != null ? (
                             <AgentInputReadOnlyChipRow testID="agent-input-read-only-chips"
@@ -4392,6 +4403,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 ]}
                 contentContainerStyle={[
                     styles.nativeKeyboardVariableSectionContent,
+                    rhythmStyles.textSectionContent,
                     styles.webVariableSectionContentInset,
                     styles.webVariableSectionContentShrinks,
                     embeddedPanel ? styles.embeddedTextSectionContent : null,
@@ -4404,7 +4416,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     ref={composerAnchorRef}
                     collapsable={false}
                     dataSet={themeSurfaceDataSet('composer', 'input', composerSurfaceState)}
-                    style={[styles.inputContainer, props.minHeight ? { minHeight: props.minHeight } : undefined, embeddedPanel ? styles.embeddedInputContainer : null, inputSurfaceStyle]}
+                    style={[styles.inputContainer, rhythmStyles.container, props.minHeight ? { minHeight: props.minHeight } : undefined, embeddedPanel ? styles.embeddedInputContainer : null, inputSurfaceStyle]}
                     onLayout={(event) => {
                         updateNullableLayoutHeight(setInputContainerHeightPx, event.nativeEvent.layout.height);
                     }}
@@ -4424,7 +4436,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         ref={inputRef}
                         composerRef={composerRef}
                         testID={isConversation ? AGENT_INPUT_TEST_IDS.sessionInput : AGENT_INPUT_TEST_IDS.newSessionInput}
-                        textStyle={isConversation ? styles.sessionInputText : styles.newSessionInputText}
+                        textStyle={fieldTextStyle}
                         paddingTop={fieldPaddingY}
                         attachmentIds={editorAttachmentIds}
                         decorations={editorDecorations}
@@ -4469,6 +4481,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 style={[
                     styles.nativeKeyboardVariableSection,
                     styles.nativeKeyboardVariableSectionContent,
+                    rhythmStyles.textSectionContent,
                     typeof panelVariableSectionMaxHeight === 'number'
                         ? { maxHeight: panelVariableSectionMaxHeight }
                         : null,
@@ -4480,7 +4493,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     ref={composerAnchorRef}
                     collapsable={false}
                     dataSet={themeSurfaceDataSet('composer', 'input', composerSurfaceState)}
-                    style={[styles.inputContainer, props.minHeight ? { minHeight: props.minHeight } : undefined, embeddedPanel ? styles.embeddedInputContainer : null, inputSurfaceStyle]}
+                    style={[styles.inputContainer, rhythmStyles.container, props.minHeight ? { minHeight: props.minHeight } : undefined, embeddedPanel ? styles.embeddedInputContainer : null, inputSurfaceStyle]}
                     onLayout={(event) => {
                         updateNullableLayoutHeight(setInputContainerHeightPx, event.nativeEvent.layout.height);
                     }}
@@ -4497,7 +4510,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         ref={inputRef}
                         composerRef={composerRef}
                         testID={isConversation ? AGENT_INPUT_TEST_IDS.sessionInput : AGENT_INPUT_TEST_IDS.newSessionInput}
-                        textStyle={isConversation ? styles.sessionInputText : styles.newSessionInputText}
+                        textStyle={fieldTextStyle}
                         paddingTop={nativeFieldPaddingY}
                         attachmentIds={editorAttachmentIds}
                         decorations={editorDecorations}
@@ -4705,6 +4718,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     style={[
                         styles.unifiedPanel,
                         isMobileLayoutWidth(screenWidth) ? styles.unifiedPanelPhone : null,
+                        rhythmStyles.panel,
                         isGlassComposer ? styles.unifiedPanelGlass : null,
                         documentPanel ? styles.documentPanel : null,
                         embeddedPanel ? styles.embeddedPanel : null,
