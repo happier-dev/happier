@@ -296,7 +296,7 @@ describe('useApprovalArtifact', () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-        const [{ TokenStorage }, { getServerProfileById }] = await Promise.all([
+        const [{ TokenStorage }, { getServerProfileById, upsertServerProfile }] = await Promise.all([
             import('@/auth/storage/tokenStorage'), import('@/sync/domains/server/serverProfiles'),
         ]);
         const serverUrl = getServerProfileById(serverId)!.serverUrl;
@@ -320,6 +320,8 @@ describe('useApprovalArtifact', () => {
             expect.soft(targetCredentialReads()).toBe(0);
             const rendersBefore = renders;
             await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
+            expect(renders).toBe(rendersBefore);
+            await act(async () => { await upsertServerProfile({ name: 'Other Home', serverUrl: 'https://other-approval-home.example' }); });
             expect(renders).toBe(rendersBefore);
             expect(hook.getCurrent()).toMatchObject({ homeUnavailable: false, isLoading: false, error: false, artifact: null });
             await act(async () => { storage.setState({ endpointStatus: 'online' }); });

@@ -75,7 +75,9 @@ export function useApprovalArtifact(input: Readonly<{
     includeAccountActorRoster?: boolean;
 }>) {
     const requestedServerIdentifier = input.serverId?.trim() || null;
-    const serverProfilesGeneration = useServerProfilesGeneration();
+    const hasApproval = input.artifactId !== null;
+    const serverProfilesGeneration = useServerProfilesGeneration(hasApproval);
+    // Refresh the mapping on the first demanded render, before the subscription resumes.
     const requestedServerTarget = React.useMemo(() => {
         if (!requestedServerIdentifier) return null;
 
@@ -108,7 +110,7 @@ export function useApprovalArtifact(input: Readonly<{
             portable: false,
             unresolved: false,
         } as const;
-    }, [requestedServerIdentifier, serverProfilesGeneration]);
+    }, [requestedServerIdentifier, serverProfilesGeneration, hasApproval]);
     const requestedServerIdentityId = requestedServerTarget?.serverIdentityId ?? null;
     const unresolvedServer = requestedServerTarget?.unresolved === true;
     const activeScope = useActiveServerAccountScope();
