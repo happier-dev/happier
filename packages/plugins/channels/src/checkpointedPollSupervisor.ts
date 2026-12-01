@@ -45,15 +45,13 @@ type WatchedPollInput = {
   pending?: PluginCollectionInvalidation;
 };
 
-function pollInputSelection(connectionId: string) {
-  return {
-    index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
-    prefixes: [
-      [connectionId, CHANNEL_STATE_RECORD_KIND.binding],
-      [connectionId, CHANNEL_STATE_RECORD_KIND.checkpoint],
-    ],
-    order: 'asc',
-  } as const;
+const POLL_INPUT_INDEX = { index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1, order: 'asc' } as const;
+
+function pollInputPrefixes(connectionId: string) {
+  return [
+    [connectionId, CHANNEL_STATE_RECORD_KIND.binding],
+    [connectionId, CHANNEL_STATE_RECORD_KIND.checkpoint],
+  ] as const;
 }
 
 function coversPollInputNotice(input: WatchedPollInput, notice: PluginCollectionInvalidation): boolean {
@@ -229,9 +227,10 @@ export function createIngressSupervisor(
     const wake = createSupervisorWake(supervisorController.signal);
     // null parks a permanent boundary failure until stored input changes;
     // Infinity remains an ordinary ineligible connection awaiting its watch.
-    const pollDeadlines = new Map<string, Omit<ConnectionDiscoveryRow, 'connectionId'> & {
+    type PollSchedule = Omit<ConnectionDiscoveryRow, 'connectionId'> & {
       deadline: number | null; thrownFailures?: number; input: WatchedPollInput; observation: { dispose(): void };
-    }>();
+    };
+    const pollDeadlines = new Map<string, PollSchedule>();
     let discoverConnections = true;
     let publishConnectionChanges = false;
     const observations: Array<{ dispose(): void }> = [];
@@ -378,7 +377,9 @@ export function createIngressSupervisor(
                   ? current.desiredKey === schedule.desiredKey
                   : current.revision === schedule.revision);
                 const input: WatchedPollInput = current?.input ?? {};
-                const observation = current?.observation ?? collection.watch(pollInputSelection(connectionId), notice => {
+                const observation = current?.observation ?? collection.watch({
+                  ...POLL_INPUT_INDEX, prefixes: pollInputPrefixes(connectionId),
+                }, notice => {
                   if (notice.kind === 'reset') {
                     // A restore can rebase the AccountChange cursor backwards.
                     input.coveredChangeCursor = undefined;
@@ -394,45 +395,60 @@ export function createIngressSupervisor(
                 pollDeadlines.set(connectionId, next);
               }
             }
+            const pollInputs = new Map<string, {
+              schedule: PollSchedule;
+              notice: PluginCollectionInvalidation | undefined;
+              bindings: Array<readonly [string, number]>;
+              checkpoints: Array<readonly [string, number]>;
+            }>();
             for (const [connectionId, schedule] of pollDeadlines) {
               const input = schedule.input;
               const notice = takePollInputNotice(input);
               if (input.revision !== undefined && (notice === undefined || coversPollInputNotice(input, notice))) continue;
-              const bindings: Array<readonly [string, number]> = [];
-              const checkpoints: Array<readonly [string, number]> = [];
+              pollInputs.set(connectionId, { schedule, notice, bindings: [], checkpoints: [] });
+            }
+            if (pollInputs.size > 0) {
+              const prefixes = [...pollInputs.keys()].flatMap(pollInputPrefixes);
               let cursor: string | undefined;
               let coveredChangeCursor = Number.POSITIVE_INFINITY;
               try {
                 do {
-                  const page = await collection.query({ ...pollInputSelection(connectionId), limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+                  const page = await collection.query({ ...POLL_INPUT_INDEX, prefixes, limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
                     ...(cursor === undefined ? {} : { cursor }),
                   }, { signal: supervisorController.signal });
                   for (const row of page.rows) {
+                    const connectionId = row.value[CHANNEL_STATE_FIELD.connectionId];
+                    if (typeof connectionId !== 'string') continue;
+                    const snapshot = pollInputs.get(connectionId);
+                    if (snapshot === undefined) continue;
                     const kind = row.value[CHANNEL_STATE_FIELD.recordKind];
-                    if (kind === CHANNEL_STATE_RECORD_KIND.binding) bindings.push([row.rowId, row.revision]);
-                    else if (kind === CHANNEL_STATE_RECORD_KIND.checkpoint) checkpoints.push([row.rowId, row.revision]);
+                    if (kind === CHANNEL_STATE_RECORD_KIND.binding) snapshot.bindings.push([row.rowId, row.revision]);
+                    else if (kind === CHANNEL_STATE_RECORD_KIND.checkpoint) snapshot.checkpoints.push([row.rowId, row.revision]);
                   }
                   // Each page only covers its own rows.
                   coveredChangeCursor = Math.min(coveredChangeCursor, page.changeCursor);
                   cursor = page.nextCursor;
                 } while (cursor !== undefined);
               } catch (error) {
-                input.pending ??= notice;
+                for (const { schedule, notice } of pollInputs.values()) schedule.input.pending ??= notice;
                 throw error;
               }
-              // A reset arriving during the read requires a new snapshot.
-              if (input.pending?.kind !== 'reset') input.coveredChangeCursor = coveredChangeCursor;
-              const revision = { binding: JSON.stringify(bindings), checkpoint: JSON.stringify(checkpoints) };
-              // Only a changed input releases the stored schedule.
-              if (input.revision !== undefined) {
-                const bindingChanged = input.revision.binding !== revision.binding;
-                const checkpointChanged = input.revision.checkpoint !== revision.checkpoint;
-                if (bindingChanged) invalidateProviderConnection(connectionId, schedule.providerPluginId);
-                if ((bindingChanged && !schedule.durablePush) || (checkpointChanged && schedule.deadline === null)) {
-                  pollDeadlines.set(connectionId, { ...schedule, deadline: 0, thrownFailures: 0 });
+              for (const [connectionId, { schedule, bindings, checkpoints }] of pollInputs) {
+                const input = schedule.input;
+                // A reset arriving during the read requires a new snapshot.
+                if (input.pending?.kind !== 'reset') input.coveredChangeCursor = coveredChangeCursor;
+                const revision = { binding: JSON.stringify(bindings), checkpoint: JSON.stringify(checkpoints) };
+                // Only a changed input releases the stored schedule.
+                if (input.revision !== undefined) {
+                  const bindingChanged = input.revision.binding !== revision.binding;
+                  const checkpointChanged = input.revision.checkpoint !== revision.checkpoint;
+                  if (bindingChanged) invalidateProviderConnection(connectionId, schedule.providerPluginId);
+                  if ((bindingChanged && !schedule.durablePush) || (checkpointChanged && schedule.deadline === null)) {
+                    pollDeadlines.set(connectionId, { ...schedule, deadline: 0, thrownFailures: 0 });
+                  }
                 }
+                input.revision = revision;
               }
-              input.revision = revision;
             }
           } catch (error) {
             if (supervisorController.signal.aborted) break;

@@ -277,6 +277,64 @@ describe('Checkpointed poll supervisor', () => {
     expect(watchers).toEqual([]);
   });
 
+  it.each([1, 2])('reads %i poll-input pages after a fleet reset and releases only the changed schedule', async pageCount => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const generation = new AbortController();
+    const connections = connectionRows(20);
+    const changedId = connections.at(-1)!.rowId;
+    const listeners: CollectionListener[] = [];
+    let revision = 1;
+    const bindingsPerConnection = pageCount === 1 ? 1 : Math.floor(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 / connections.length) + 1;
+    const query = vi.fn(async (request: PollTestSelection & Readonly<{ index: string; cursor?: string; limit: number }>) => {
+      if (request.prefix?.[0] === 'connection') return { rows: connections, changeCursor: revision };
+      if (request.index !== CHANNEL_STATE_INDEX_ID.byConnectionKindV1) return { rows: [], changeCursor: revision };
+      const bindings = connections.filter(row => matchesCollectionKey(request, [row.rowId, 'binding']))
+        .flatMap(({ rowId }) => Array.from({ length: bindingsPerConnection }, (_, index) => ({
+          rowId: `binding-${rowId}-${index}`, revision: rowId === changedId ? revision : 1,
+          value: { 'record-kind': 'binding', 'connection-id': rowId },
+        })));
+      const start = request.cursor === undefined ? 0 : Number(request.cursor);
+      const end = start + request.limit;
+      return {
+        rows: bindings.slice(start, end),
+        changeCursor: revision,
+        ...(end < bindings.length ? { nextCursor: String(end) } : {}),
+      };
+    });
+    const runPoll = vi.fn<NonNullable<IngressSupervisorOptions['runPoll']>>()
+      .mockResolvedValue({ kind: 'ineligible' });
+    const context = backgroundContext(generation.signal);
+    const supervisor = createIngressSupervisor({ runPoll, runDueWork: async () => 0 });
+    const running = supervisor.run({ ...context, services: { ...context.services,
+      storage: { account: { collection: () => ({
+        query,
+        watch: (_request: unknown, notify: CollectionListener) => {
+          listeners.push(notify);
+          return { dispose() {} };
+        },
+      }) } },
+    } as unknown as PluginServices });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runPoll).toHaveBeenCalledTimes(connections.length);
+      runPoll.mockClear();
+      query.mockClear();
+
+      revision += 1;
+      for (const notify of listeners) notify({ kind: 'reset', changeCursor: revision });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(runPoll.mock.calls.map(([input]) => input.connectionId)).toEqual([changedId]);
+      expect(query.mock.calls.filter(([request]) => request.index === CHANNEL_STATE_INDEX_ID.byConnectionKindV1)).toHaveLength(pageCount);
+    } finally {
+      generation.abort();
+      await running;
+      await supervisor.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('uses the GitHub fallback cadence without provider hints and delivers a new comment at the next poll (all headers missing: %s)', async allHeadersMissing => {
     vi.useFakeTimers();
     const startedAt = Date.parse('2026-08-10T12:00:00Z');
