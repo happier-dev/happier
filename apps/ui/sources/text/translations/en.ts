@@ -19285,6 +19285,8 @@ const enWelcome = {
     joiner: " ",
     agentLead: "Run",
     agentVary: ({ agent }: { agent: string }) => `${agent}.`,
+    openerLead: "Orchestrate",
+    openerVary: "teams of agents.",
     agentsLead: "Let",
     agentsVary: "agents team up.",
     botsLead: "Put",

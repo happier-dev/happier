@@ -4,15 +4,13 @@ import { formatAgentLikeIdForDisplay } from '@happier-dev/agents/presentation';
 import { t, type TranslationKey } from '@/text';
 
 /**
- * The first Welcome's headline (owner 2026-11-26, from the website lab's hero, `website-lab/r10/headline.js`): its
- * first line runs through every supported Agent ("Run Codex.") and one phrase per feature, in a fresh order each
- * visit, and its second line ("Everywhere you go.") stays. Each phrase is a lead and the words it continues, so the
- * lead can stay put while only the words change. Verb first, at most four words, true of the product.
+ * Welcome opens with a fixed phrase, then its first line rotates through supported Agents and features in a
+ * fresh order each visit. Each phrase splits into a lead and continuation so a repeated lead can stay put.
  */
 export type WelcomeHeadlinePhrase = Readonly<{ lead: string; vary: string }>;
 
 export type WelcomeHeadline = Readonly<{
-  /** This visit's phrases in order; the first is the one every still presentation shows (the opening's replica too). */
+  /** The opener followed by this visit's rotation. Still presentations show the opener. */
   phrases: readonly WelcomeHeadlinePhrase[];
   /** What stands between a lead and its words in this language (a space, or nothing). */
   joiner: string;
@@ -94,9 +92,8 @@ function shuffled<T>(items: readonly T[], random: () => number): T[] {
 
 /**
  * A visit's order: each list shuffled, then spread evenly through the other from a random phase, so Agents and
- * features alternate (never more than two Agents in a row) and the cycle wraps without repeating a phrase. The cycle
- * starts on a feature: the first phrase is the one every still presentation shows (reduced motion, native, the
- * opening's replica), and one Agent's name standing alone reads as a single-Agent app (owner, 2026-11-27).
+ * features alternate (never more than two Agents in a row) and the cycle wraps without repeating a phrase. The shuffled
+ * rotation starts on a feature after the fixed opener.
  */
 export function composeWelcomeHeadlineOrder(
   input: Readonly<{
@@ -160,18 +157,22 @@ export function translateWelcomeHeadline(
   order: readonly WelcomeHeadlineEntry[],
 ): WelcomeHeadline {
   const agentLead = t('welcome.headline.agentLead');
+  const rotation = order.map((entry) => {
+    if (entry.kind === 'agent')
+      return {
+        lead: agentLead,
+        vary: t('welcome.headline.agentVary', {
+          agent: formatAgentLikeIdForDisplay(entry.agentId),
+        }),
+      };
+    const [lead, vary] = FEATURE_PHRASES[entry.featureId];
+    return { lead: t(lead), vary: t(vary) };
+  });
   return {
-    phrases: order.map((entry) => {
-      if (entry.kind === 'agent')
-        return {
-          lead: agentLead,
-          vary: t('welcome.headline.agentVary', {
-            agent: formatAgentLikeIdForDisplay(entry.agentId),
-          }),
-        };
-      const [lead, vary] = FEATURE_PHRASES[entry.featureId];
-      return { lead: t(lead), vary: t(vary) };
-    }),
+    phrases: [
+      { lead: t('welcome.headline.openerLead'), vary: t('welcome.headline.openerVary') },
+      ...rotation,
+    ],
     joiner: t('welcome.headline.joiner'),
     line2: t('welcome.headline.everywhere'),
   };

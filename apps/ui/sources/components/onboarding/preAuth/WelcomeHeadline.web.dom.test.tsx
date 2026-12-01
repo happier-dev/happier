@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Real RNW hosts and the real headline leaf; only native styling and translations cross the test boundary. Text layout
+// Real RNW hosts and the real headline leaf; native styling crosses the test boundary. Text layout
 // is a browser boundary jsdom does not have: the column's width and the canvas's text metrics are supplied below.
 vi.mock('react-native', async () =>
   vi.importActual<typeof import('react-native-web')>('react-native-web'),
@@ -13,27 +13,19 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
-vi.mock('@/text', async () => {
-  const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock({ translate: (key: string) => key });
-});
 
 import { FirstOpenWelcomeEpoch } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 
 import { WelcomeHeadline } from './WelcomeHeadline.web';
 import { WELCOME_HEADLINE_SWAP_INTERVAL_MS } from './welcomeHeadlineMotion';
-import type { WelcomeHeadline as WelcomeHeadlineModel } from './welcomeHeadlineModel';
+import { translateWelcomeHeadline } from './welcomeHeadlineModel';
 
-const HEADLINE: WelcomeHeadlineModel = {
-  phrases: [
-    { lead: 'Run', vary: 'Codex.' },
-    { lead: 'Review', vary: 'every diff.' },
-    { lead: 'Run', vary: 'Claude.' },
-  ],
-  joiner: ' ',
-  line2: 'Everywhere you go.',
-};
+const HEADLINE = translateWelcomeHeadline([
+  { kind: 'agent', agentId: 'codex' },
+  { kind: 'feature', featureId: 'reviews' },
+  { kind: 'agent', agentId: 'claude' },
+]);
 const SETTLED_MS = WELCOME_HEADLINE_SWAP_INTERVAL_MS + 1_000;
 
 let root: Root | null = null;
@@ -126,11 +118,11 @@ describe('the first Welcome headline', () => {
         line2Style={null}
       />,
     );
-    expect(shownPhrase()).toBe('Run Codex.');
+    expect(shownPhrase()).toBe('Orchestrate teams of agents.');
     await wait(SETTLED_MS);
-    expect(shownPhrase()).toBe('Review every diff.');
+    expect(shownPhrase()).toBe('Run Codex.');
     await wait(WELCOME_HEADLINE_SWAP_INTERVAL_MS);
-    expect(shownPhrase()).toBe('Run Claude.');
+    expect(shownPhrase()).toBe('Review every diff.');
     // The second line never changes.
     expect(
       host!.querySelector('[data-testid="welcome-headline-line2"]')
@@ -148,7 +140,7 @@ describe('the first Welcome headline', () => {
       />,
     );
     await wait(SETTLED_MS * 2);
-    expect(shownPhrase()).toBe('Run Codex.');
+    expect(shownPhrase()).toBe('Orchestrate teams of agents.');
   });
 
   it('starts rotating only once the opening has handed the window to the Welcome', async () => {
@@ -165,12 +157,12 @@ describe('the first Welcome headline', () => {
     await mount(live(1234));
     await wait(SETTLED_MS * 2);
     // At the hand-off the live Welcome still shows what the replica shows.
-    expect(shownPhrase()).toBe('Run Codex.');
+    expect(shownPhrase()).toBe('Orchestrate teams of agents.');
     await act(async () => {
       root!.render(live(null));
     });
     await wait(SETTLED_MS);
-    expect(shownPhrase()).toBe('Review every diff.');
+    expect(shownPhrase()).toBe('Run Codex.');
   });
 
   it('shows the first phrase, still, under reduced motion', async () => {
@@ -184,7 +176,7 @@ describe('the first Welcome headline', () => {
       />,
     );
     await wait(SETTLED_MS * 2);
-    expect(shownPhrase()).toBe('Run Codex.');
+    expect(shownPhrase()).toBe('Orchestrate teams of agents.');
   });
 
   it('pauses while the page is hidden and goes on when it is shown again', async () => {
@@ -208,7 +200,7 @@ describe('the first Welcome headline', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await wait(SETTLED_MS * 2);
-    expect(shownPhrase()).toBe('Run Codex.');
+    expect(shownPhrase()).toBe('Orchestrate teams of agents.');
     if (visibility)
       Object.defineProperty(document, 'visibilityState', visibility);
     Reflect.deleteProperty(document, 'visibilityState');
@@ -216,6 +208,6 @@ describe('the first Welcome headline', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await wait(SETTLED_MS);
-    expect(shownPhrase()).toBe('Review every diff.');
+    expect(shownPhrase()).toBe('Run Codex.');
   });
 });

@@ -16436,6 +16436,8 @@ settingsSession: {
         joiner: " ",
         agentLead: "Avvia",
         agentVary: ({ agent }: { agent: string }) => `${agent}.`,
+        openerLead: "Orchestra",
+        openerVary: "team di agenti.",
         agentsLead: "Fai",
         agentsVary: "collaborare gli agenti.",
         botsLead: "Metti",

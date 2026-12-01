@@ -13300,6 +13300,8 @@ settingsSession: {
             joiner: "",
             agentLead: "執行",
             agentVary: ({ agent }: { agent: string }) => ` ${agent}。`,
+            openerLead: "統籌",
+            openerVary: "代理程式團隊。",
             agentsLead: "讓",
             agentsVary: "智慧代理協作。",
             botsLead: "讓",

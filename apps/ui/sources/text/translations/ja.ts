@@ -16500,6 +16500,8 @@ settingsSession: {
         joiner: "",
         agentLead: "動かそう、",
         agentVary: ({ agent }: { agent: string }) => `${agent}を。`,
+        openerLead: "指揮しよう、",
+        openerVary: "エージェントのチームを。",
         agentsLead: "組ませよう、",
         agentsVary: "エージェントを。",
         botsLead: "働かせよう、",

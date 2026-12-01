@@ -98,6 +98,10 @@ describe('the first Welcome headline order', () => {
     ]);
     expect(headline.phrases).toEqual([
       {
+        lead: 'welcome.headline.openerLead',
+        vary: 'welcome.headline.openerVary',
+      },
+      {
         lead: 'welcome.headline.agentLead',
         vary: 'welcome.headline.agentVary:Codex',
       },

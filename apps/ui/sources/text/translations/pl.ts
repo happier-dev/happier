@@ -16047,6 +16047,8 @@ settingsSession: {
         joiner: " ",
         agentLead: "Uruchom",
         agentVary: ({ agent }: { agent: string }) => `${agent}.`,
+        openerLead: "Koordynuj",
+        openerVary: "zespoły agentów.",
         agentsLead: "Połącz",
         agentsVary: "siły agentów.",
         botsLead: "Zaprzęgnij",

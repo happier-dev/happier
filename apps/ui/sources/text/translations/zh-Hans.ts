@@ -15720,6 +15720,8 @@ settingsSession: {
         joiner: "",
         agentLead: "运行",
         agentVary: ({ agent }: { agent: string }) => ` ${agent}。`,
+        openerLead: "统筹",
+        openerVary: "智能体团队。",
         agentsLead: "让",
         agentsVary: "智能体协作。",
         botsLead: "让",
