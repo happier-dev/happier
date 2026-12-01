@@ -7334,6 +7334,81 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toBeNull();
     });
 
+    it('follows repeated replacements and their appends after importing older transcript history', async () => {
+        const sessionId = 'external_follow_after_historical_import';
+        const { sync } = await import('./sync');
+        const engine = sync as unknown as {
+            handleExternalSessionTranscriptEphemeralUpdate(update: ReturnType<typeof createTranscriptInvalidation>): Promise<void>;
+        };
+        const accountId = 'external-follow-account';
+        installAppliedAccountScope(sync, accountId);
+        installActiveHomeCredentials(sync, accountId);
+        installPlainRetirementEncryption(sync);
+        installUnlistedSessionState(sync);
+
+        const session = createExternalSession(sessionId);
+        let detail = { ...session, seq: 0, metadataVersion: 1 };
+        let observationCursor = 10;
+        requestMock.mockImplementation(async (path: string) => {
+            if (path === `/v2/sessions/${sessionId}/turns`) return emptySessionTurnsResponse(sessionId);
+            if (path !== `/v2/sessions/${sessionId}`) return Response.json({});
+            return Response.json({ observationCursor, session: {
+                ...detail,
+                metadata: JSON.stringify(detail.metadata),
+                metadataLayoutVersion: 0,
+                dataEncryptionKey: null,
+                share: null,
+            } });
+        });
+        const cursor = (index: number) => `happier_external_cursor_v1:${encodeBase64(encodeUTF8(`cursor-${index}`), 'base64url')}`;
+        const item = (index: number, text: string) => ({
+            id: `follow-${index}`, createdAtMs: index,
+            raw: { role: 'user' as const, content: { type: 'text' as const, text } },
+        });
+        const page = (index: number, text: string) => ({
+            ok: true, items: [item(index, text)], tailCursor: cursor(index), hasMore: false,
+        });
+
+        machineExternalSessionTranscriptPageMock.mockResolvedValueOnce(page(1, 'mounted before import'));
+        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { hydrateMessages: false }))
+            .resolves.toMatchObject({ kind: 'available' });
+        await sync.refreshSessionMessages(sessionId);
+        expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(cursor(1));
+
+        // A completed import exposes the source observation time. Imported rows may
+        // predate the Session record even though this is a newer Home observation.
+        detail = { ...detail, currentStorageState: 'snapshot_complete', seq: 2,
+            updatedAt: session.createdAt - 100, materializedThroughSourceAt: session.createdAt - 100,
+            acceptedThroughServerSeq: 2, publishedThroughServerSeq: 2, transcriptShareable: true };
+        for (const index of [2, 4, 6]) {
+            observationCursor += 1;
+            detail = { ...detail, metadataVersion: detail.metadataVersion + 1 };
+            const replace = createTranscriptInvalidation(sessionId, cursor(index - 1));
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1, binding: replace.binding, result: { outcome: 'source_replaced' },
+            });
+            machineExternalSessionTranscriptPageMock.mockResolvedValueOnce(page(index, `replacement ${index}`));
+            await engine.handleExternalSessionTranscriptEphemeralUpdate(replace);
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(cursor(index));
+
+            const successor = createTranscriptInvalidation(sessionId, cursor(index));
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1, binding: successor.binding, result: { outcome: 'advanced',
+                    items: [item(index + 1, `successor ${index}`)], nextCursor: cursor(index + 1),
+                    hasMore: false, boundary: `${index + 1}:follow-${index + 1}` },
+            });
+            await engine.handleExternalSessionTranscriptEphemeralUpdate(successor);
+            const messages = storage.getState().sessionMessages[sessionId];
+            const texts = messages?.messageIdsOldestFirst.map(id => messages.messagesById[id])
+                .filter(message => message?.kind === 'user-text').map(message => message.text);
+            expect(texts).toEqual([`replacement ${index}`, `successor ${index}`]);
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(cursor(index + 1));
+            expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toBeNull();
+        }
+        expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(4);
+        expect(machineExternalSessionTranscriptRefreshReadAfterMock).toHaveBeenCalledTimes(6);
+    });
+
     it.each([
         ['source_unavailable', { kind: 'read_failed', errorCode: 'agent_unavailable' }],
         ['read_failed', { kind: 'read_failed', errorCode: 'internal_error' }],

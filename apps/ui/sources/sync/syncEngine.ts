@@ -4549,8 +4549,10 @@ class Sync {
                     })) {
                         return createRetryableSessionRouteResult(normalized, hydratedServerId || preferredServerId, 'decrypting');
                     }
+                    const observationCursor = snapshotRead.read()?.observationCursor;
                     if (hydratedSession && currentListRow
-                        && !isHydratedSessionCurrentForListState(hydratedSession, () => currentListRow, result.sessionPublicationUpdatedAt)) {
+                        && !isHydratedSessionCurrentForListState(hydratedSession, () => currentListRow,
+                            result.sessionPublicationUpdatedAt, { accountId: reader.accountId, cursor: observationCursor })) {
                         return createAwaitingPushSessionRouteResult(normalized, hydratedServerId || preferredServerId);
                     }
                     // The by-ID owner has installed keys in its captured Account reader.
@@ -4560,7 +4562,6 @@ class Sync {
                     if (!hydratedServerId || areServerProfileIdentifiersEquivalent(hydratedServerId, activeServerId)) {
                         this.activeServerSessionIds.add(normalized);
                     }
-                    const observationCursor = snapshotRead.read()?.observationCursor;
                     const observationAddress = normalizeSessionAddress(hydratedServerId || preferredServerId, normalized);
                     const publishedSession = readHydrationSession(normalized);
                     if (observationAddress && observationCursor !== undefined && publishedSession) {
