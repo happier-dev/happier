@@ -101,7 +101,7 @@ const DEFAULT_COMMAND_POLICY = Object.freeze({
   preparationBuildMode: 'strict', preparationScope: '',
   workspaceSync: '1',
   compilerSuite: '0',
-  testRunner: '0', sourceUpdate: '0',
+  testRunner: '0', browserRunner: '0', sourceUpdate: '0',
 });
 const validation = { validation: '1', bootstrap: '1', heavyClass: 'validation' };
 // Available-memory envelopes, not process limits or fixed concurrency slots.
@@ -421,9 +421,11 @@ const FINAL_COMMAND_RULES = [
   // and local fallback: agents' suites run routed (owner 2026-11-18).
   { when: { workerTool: ['vitest'] }, set: { testRunner: '1' } },
   { when: { command: ['node', 'nodejs'], nativeTest: ['1'] }, set: { testRunner: '1' } },
-  { when: { command: ['node', 'nodejs'], entry: ['run-playwright-with-heartbeat.mjs'] }, set: { testRunner: '1' } },
-  { when: { managerNode: ['1'], entry: ['run-playwright-with-heartbeat.mjs'] }, set: { testRunner: '1' } },
-  { when: { command: ['playwright'], entry: ['test'] }, set: { testRunner: '1' } },
+  { when: { command: ['node', 'nodejs'], entry: ['run-playwright-with-heartbeat.mjs'] }, set: { testRunner: '1', browserRunner: '1' } },
+  { when: { managerNode: ['1'], entry: ['run-playwright-with-heartbeat.mjs'] }, set: { testRunner: '1', browserRunner: '1' } },
+  { when: { command: ['playwright'], entry: ['test', 'open', 'codegen', 'show-trace'] }, set: { testRunner: '1', browserRunner: '1' } },
+  { when: { command: ['agent-browser', 'chrome', 'chromium', 'chromium-browser', 'google-chrome', 'firefox'] },
+    set: { testRunner: '1', browserRunner: '1' } },
   { when: { command: ['jest'] }, set: { testRunner: '1' } },
 ];
 function commandBasename(value) {
@@ -915,7 +917,11 @@ export async function resolveLocalTestSelection(commandArgs, { repoRoot = COMMAN
     if (!stat?.isFile()) return { refusal: `not an existing test file: ${value}` };
     const fromRoot = relative(root, path);
     if (!fromRoot || fromRoot.startsWith('..') || isAbsolute(fromRoot)) return { refusal: `outside the repository: ${value}` };
-    files.push(fromRoot.split(sep).join('/'));
+    const relativePath = fromRoot.split(sep).join('/');
+    if (!/^(?:apps\/stack\/scripts|scripts)\/.+\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(relativePath)) {
+      return { refusal: 'the local test exception is for tooling self-tests' };
+    }
+    files.push(relativePath);
   }
   return { files };
 }

@@ -106,6 +106,7 @@ native_command_policy_base() {
   policy_workspaceSync='1'
   policy_compilerSuite='0'
   policy_testRunner='0'
+  policy_browserRunner='0'
   policy_sourceUpdate='0'
   if { [ "$policy_command" = 'bun' ]; } && { [ "$policy_entry" = 'build' ]; } && { [ "$policy_compile" = '1' ]; }; then
     policy_requiredTools='bun'
@@ -717,12 +718,19 @@ native_command_policy_finish() {
   fi
   if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ]; } && { [ "$policy_entry" = 'run-playwright-with-heartbeat.mjs' ]; }; then
     policy_testRunner='1'
+    policy_browserRunner='1'
   fi
   if { [ "$policy_managerNode" = '1' ]; } && { [ "$policy_entry" = 'run-playwright-with-heartbeat.mjs' ]; }; then
     policy_testRunner='1'
+    policy_browserRunner='1'
   fi
-  if { [ "$policy_command" = 'playwright' ]; } && { [ "$policy_entry" = 'test' ]; }; then
+  if { [ "$policy_command" = 'playwright' ]; } && { [ "$policy_entry" = 'test' ] || [ "$policy_entry" = 'open' ] || [ "$policy_entry" = 'codegen' ] || [ "$policy_entry" = 'show-trace' ]; }; then
     policy_testRunner='1'
+    policy_browserRunner='1'
+  fi
+  if { [ "$policy_command" = 'agent-browser' ] || [ "$policy_command" = 'chrome' ] || [ "$policy_command" = 'chromium' ] || [ "$policy_command" = 'chromium-browser' ] || [ "$policy_command" = 'google-chrome' ] || [ "$policy_command" = 'firefox' ]; }; then
+    policy_testRunner='1'
+    policy_browserRunner='1'
   fi
   if { [ "$policy_command" = 'jest' ]; }; then
     policy_testRunner='1'

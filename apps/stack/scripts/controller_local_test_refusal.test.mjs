@@ -15,7 +15,7 @@ const placementEnvironment = ['CI', 'HAPPIER_DEV_TARGET_EXECUTION', 'HAPPIER_HST
   'HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN', 'HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT', 'HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE',
   'HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED', 'npm_node_execpath', 'npm_execpath'];
 
-async function fixture(t) {
+async function fixture(t, { includeLocal = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'hstack-local-tests-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
@@ -24,15 +24,15 @@ async function fixture(t) {
   // The controller routes: its Stack execution projection places commands on a target.
   await mkdir(join(root, 'stacks', 'repo-controller'), { recursive: true });
   await writeFile(join(root, 'stacks', 'repo-controller', 'dev-target-exec-v1.sh'),
-    "HSTACK_EXEC_PROJECTION_VERSION='2'\ncommand_mode='auto'\ntarget_count='1'\ntarget_1_name='worker'\n");
+    `HSTACK_EXEC_PROJECTION_VERSION='2'\ncommand_mode='auto'\ninclude_local='${includeLocal ? 1 : 0}'\ntarget_count='1'\ntarget_1_name='worker'\n`);
   // The controller is the Linux development host; runners are external tools.
   for (const [name, body] of [['uname', 'printf "Linux\\n"'],
-    ['vitest', `: > ${JSON.stringify(marker)}`], ['jest', `: > ${JSON.stringify(marker)}`]]) {
+    ['vitest', `: > ${JSON.stringify(marker)}`], ['jest', `: > ${JSON.stringify(marker)}`], ['agent-browser', `: > ${JSON.stringify(marker)}`]]) {
     await writeFile(join(bin, name), `#!/bin/sh\n${body}\n`);
     await chmod(join(bin, name), 0o755);
   }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !placementEnvironment.includes(key)));
-  const run = (args, extraEnv = {}) => spawnSync('/bin/sh', [launcher, '--local', ...args], {
+  const run = (args, extraEnv = {}, executorOptions = ['--local']) => spawnSync('/bin/sh', [launcher, ...executorOptions, ...args], {
     // No per-call ceiling: on a busy worker the local admission census alone
     // exceeded 60 s (nl1, 99 active reservations); the test runner owns timeouts.
     cwd: repoRoot, encoding: 'utf8',
@@ -71,7 +71,7 @@ test('controller --local keeps other commands local', { skip: process.platform =
 });
 
 test('controller --local keeps a tracked-file regeneration run local and says why', { skip: process.platform === 'win32' }, async t => {
-  const { run } = await fixture(t);
+  const { run } = await fixture(t, { includeLocal: true });
   // The decision is the contract; the payload then enters ordinary local
   // validation preparation, which this fixture does not exercise.
   const result = run(['--', 'env', 'UPDATE_AUTOMATION_VERB_MATRIX=1', 'vitest', 'run', 'a.test.ts'],
@@ -107,5 +107,22 @@ test('--allow-local-test still refuses suites, globs, directories and a third fi
   }
   const empty = run(['--allow-local-test=', '--', 'vitest', 'run', file]);
   assert.equal(empty.status, 64, empty.stderr);
+  assert.equal(await started(), false);
+});
+
+test('includeLocal:false refuses browser work and the test exception covers only tooling self-tests', { skip: process.platform === 'win32' }, async t => {
+  const { run, started } = await fixture(t);
+  const browser = run(['--', 'agent-browser', 'open', 'about:blank']);
+  assert.match(browser.stderr, /HSTACK_LOCAL_TEST_REFUSED/);
+  const appFile = 'apps/ui/sources/components/projects/deployments/DeploymentEnvironmentCollection.test.tsx';
+  assert.equal(await access(join(repoRoot, appFile)).then(() => true, () => false), true, 'the product test must exist');
+  const appTest = run(['--allow-local-test=debug', '--', 'vitest', 'run', appFile]);
+  assert.match(appTest.stderr, /HSTACK_LOCAL_TEST_REFUSED/);
+  const generatorTest = run(['--', 'env', 'UPDATE_AUTOMATION_VERB_MATRIX=1', 'vitest', 'run', appFile]);
+  assert.match(generatorTest.stderr, /HSTACK_LOCAL_TEST_REFUSED/);
+  const nested = run(['--', 'vitest', 'run', appFile], { HAPPIER_HSTACK_EXECUTION: '1' }, []);
+  assert.match(nested.stderr, /HSTACK_LOCAL_TEST_REFUSED/);
+  const localAdmission = run(['--heavyweight-admission', '--class=focused-validation', '--', 'vitest', 'run', appFile], {}, []);
+  assert.match(localAdmission.stderr, /HSTACK_LOCAL_TEST_REFUSED/);
   assert.equal(await started(), false);
 });

@@ -287,6 +287,103 @@ is_heavyweight_dispatch_class() {
   esac
 }
 
+# Stack execution configs live under this root; an unset HOME has none.
+resolve_execution_storage_root() {
+  storage_root=${HAPPIER_STACK_STORAGE_DIR-}
+  case "$storage_root" in
+    '') [ -n "${HOME-}" ] || return 1; storage_root="$HOME/.happier/stacks" ;;
+    '~') [ -n "${HOME-}" ] || return 1; storage_root=$HOME ;;
+    '~/'*) [ -n "${HOME-}" ] || return 1; storage_root="$HOME/${storage_root#'~/'}" ;;
+  esac
+}
+
+# The controller is the host that routes: one of its Stack execution
+# projections places commands on remote targets. Read without sourcing it.
+projection_routes_commands() {
+  [ -r "$1" ] || return 1
+  routing_include_local=$(awk -F= '
+    $1 == "command_mode" { mode = $2 } $1 == "target_count" { count = $2 } $1 == "include_local" { include = $2 }
+    END {
+      gsub(/\047/, "", mode); gsub(/\047/, "", count); gsub(/\047/, "", include)
+      if (mode == "" || mode == "local" || (count + 0 == 0 && include != 0)) exit 1
+      print include
+    }' "$1")
+}
+host_routes_commands() {
+  if [ -n "${projection_path-}" ]; then
+    routing_stack_dir=${projection_path%/*}
+    if projection_routes_commands "$projection_path"; then return 0; fi
+  fi
+  if [ -n "${HAPPIER_EXEC_CONFIG_PATH-}" ]; then
+    routing_stack_dir=$(dirname -- "$HAPPIER_EXEC_CONFIG_PATH")
+    projection_routes_commands "$routing_stack_dir/dev-target-exec-v1.sh"
+    return
+  fi
+  resolve_execution_storage_root || return 1
+  for routing_projection in "$storage_root"/repo-*/dev-target-exec-v1.sh; do
+    projection_routes_commands "$routing_projection" && { routing_stack_dir=${routing_projection%/*}; return 0; }
+  done
+  return 1
+}
+
+# Owner 2026-11-18 (P03-LOCAL-GUARD): the controller does not run agents' test
+# suites; they run routed. Worker payloads execute on their admitted machine.
+# Call with the command policy resolved for "$@".
+refuse_controller_local_tests() {
+  controller_local_test_context=$1
+  shift
+  if [ "${1-}" = -- ]; then shift; fi
+  [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] \
+    && [ "$(uname -s 2>/dev/null || true)" = Linux ] && host_routes_commands || return 0
+  if [ "$routing_include_local" != 0 ] \
+    && { [ "${HAPPIER_HSTACK_EXECUTION-}" = 1 ] || [ -n "${CI-}" ]; }; then return 0; fi
+  if [ "${policy_testRunner-0}" != 1 ]; then
+    # Only the package-policy owner reads a shell batch's phases.
+    case "$policy_command:${policy_hasScript-0}" in sh:*|bash:*|*:1) resolve_self_publisher_policy "$@" ;; *) return 0 ;; esac
+    [ "${policy_testRunner-0}" = 1 ] || return 0
+  fi
+  if [ "${policy_sourceUpdate-0}" = 1 ] && [ "$routing_include_local" != 0 ]; then
+    printf '[preferred-execution] %s test run allowed on the controller: it regenerates tracked files, which only this checkout keeps\n' \
+      "$controller_local_test_context" >&2
+    return 0
+  fi
+  if [ -n "${allow_local_test_reason-}" ] && [ "$controller_local_test_context" = --local ] \
+    && [ "${policy_browserRunner-0}" != 1 ]; then
+    # The escape hatch names at most two existing tooling self-tests.
+    local_test_selection=$(run_dependency_free_node "$projection_command_policy" --output-fd=3 --local-test-selection \
+      "${command_repo_root:-$repo_root}" "$invoked_cwd" "$@" 3>&1 1>&2)
+    local_test_selection_status=$?
+    if [ "$local_test_selection_status" -eq 0 ]; then
+      local_test_files=$(printf '%s' "$local_test_selection" | tr '\n' ' ')
+      printf '[preferred-execution] controller-local test run allowed by --allow-local-test: %s; files: %s\n' \
+        "$allow_local_test_reason" "${local_test_files% }" >&2
+      # The audit row is the condition of the override: no record, no local run.
+      # One repository-relative file per line; split on newlines only.
+      local_test_ifs=$IFS
+      IFS='
+'
+      set -f
+      # shellcheck disable=SC2086
+      run_dependency_free_node "$script_dir/../scripts/utils/dev_targets/execution_provenance.mjs" --record-local-test-override \
+        "$routing_stack_dir" "${policy_commandClass:-unclassified}" "$allow_local_test_reason" $local_test_selection
+      local_test_record_status=$?
+      set +f
+      IFS=$local_test_ifs
+      if [ "$local_test_record_status" -ne 0 ]; then
+        printf '%s\n' '[preferred-execution] --allow-local-test could not record its execution provenance; refusing the local run' >&2
+        exit 1
+      fi
+      return 0
+    fi
+    printf '[preferred-execution] HSTACK_LOCAL_TEST_REFUSED: --allow-local-test admits only 1-2 named tooling self-tests (%s); run the rest routed: ./apps/stack/bin/hstack-exec -- <same command>\n' \
+      "$local_test_selection" >&2
+    exit 1
+  fi
+  printf '[preferred-execution] HSTACK_LOCAL_TEST_REFUSED: %s test runs are refused on the controller; run them routed: ./apps/stack/bin/hstack-exec -- <same command> (AUTO), or an explicit worker; for 1-2 tooling self-tests: --local --allow-local-test=<reason> -- <command> <files>\n' \
+    "$controller_local_test_context" >&2
+  exit 1
+}
+
 . "$script_dir/../scripts/utils/proc/native_admission_client.sh" || exit 1
 
 if [ "${1-}" = --heavyweight-memory-sample ]; then
@@ -397,6 +494,10 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
     exit $?
   fi
   if [ "$heavyweight_require_inherited" != 1 ]; then try_run_self_dispatching_package_command "$@"; fi
+  if [ "${HAPPIER_HSTACK_EXECUTION-}" != 1 ]; then
+    resolve_command_policy "$@"
+    refuse_controller_local_tests 'local admission' "$@"
+  fi
   run_heavyweight_admission "$heavyweight_admission_root" "$heavyweight_admission_class" "$heavyweight_admission_machine" "$@"
 fi
 
@@ -426,6 +527,7 @@ run_local() {
     export HAPPIER_RUNTIME_BUILD_WORKER_NAME
   fi
   resolve_command_policy "$@"
+  refuse_controller_local_tests "${controller_local_test_context-local execution}" "$@"
   mark_public_typecheck_dispatch
   local_prepare_command=0
   if [ "${HAPPIER_HSTACK_EXECUTION-}" != 1 ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ]; then
@@ -866,90 +968,6 @@ validate_launcher_payload() {
   esac
 }
 
-# Stack execution configs live under this root; an unset HOME has none.
-resolve_execution_storage_root() {
-  storage_root=${HAPPIER_STACK_STORAGE_DIR-}
-  case "$storage_root" in
-    '') [ -n "${HOME-}" ] || return 1; storage_root="$HOME/.happier/stacks" ;;
-    '~') [ -n "${HOME-}" ] || return 1; storage_root=$HOME ;;
-    '~/'*) [ -n "${HOME-}" ] || return 1; storage_root="$HOME/${storage_root#'~/'}" ;;
-  esac
-}
-
-# The controller is the host that routes: one of its Stack execution
-# projections places commands on remote targets. Read without sourcing it.
-projection_routes_commands() {
-  [ -r "$1" ] && awk -F= '$1 == "command_mode" { mode = $2 } $1 == "target_count" { count = $2 }
-    END { gsub(/\047/, "", mode); gsub(/\047/, "", count); exit !(mode != "local" && count + 0 > 0) }' "$1"
-}
-host_routes_commands() {
-  if [ -n "${HAPPIER_EXEC_CONFIG_PATH-}" ]; then
-    routing_stack_dir=$(dirname -- "$HAPPIER_EXEC_CONFIG_PATH")
-    projection_routes_commands "$routing_stack_dir/dev-target-exec-v1.sh"
-    return
-  fi
-  resolve_execution_storage_root || return 1
-  for routing_projection in "$storage_root"/repo-*/dev-target-exec-v1.sh; do
-    projection_routes_commands "$routing_projection" && { routing_stack_dir=${routing_projection%/*}; return 0; }
-  done
-  return 1
-}
-
-# Owner 2026-11-18 (P03-LOCAL-GUARD): the controller does not run agents' test
-# suites; they run routed. Placed workers, nested payloads and CI keep their
-# local execution, as does a run that regenerates tracked files (its writes
-# would stay on a replica). Call with the command policy resolved for "$@".
-refuse_controller_local_tests() {
-  controller_local_test_context=$1
-  shift
-  [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] && [ "${HAPPIER_HSTACK_EXECUTION-}" != 1 ] && [ -z "${CI-}" ] \
-    && [ "$(uname -s 2>/dev/null || true)" = Linux ] && host_routes_commands || return 0
-  if [ "${policy_testRunner-0}" != 1 ]; then
-    # Only the package-policy owner reads a shell batch's phases.
-    case "$policy_command" in sh|bash) resolve_self_publisher_policy "$@" ;; *) return 0 ;; esac
-    [ "${policy_testRunner-0}" = 1 ] || return 0
-  fi
-  if [ "${policy_sourceUpdate-0}" = 1 ]; then
-    printf '[preferred-execution] %s test run allowed on the controller: it regenerates tracked files, which only this checkout keeps\n' \
-      "$controller_local_test_context" >&2
-    return 0
-  fi
-  if [ -n "${allow_local_test_reason-}" ] && [ "$controller_local_test_context" = --local ]; then
-    # The escape hatch names at most two existing test files; suites stay routed.
-    local_test_selection=$(run_dependency_free_node "$projection_command_policy" --output-fd=3 --local-test-selection \
-      "${command_repo_root:-$repo_root}" "$invoked_cwd" "$@" 3>&1 1>&2)
-    local_test_selection_status=$?
-    if [ "$local_test_selection_status" -eq 0 ]; then
-      local_test_files=$(printf '%s' "$local_test_selection" | tr '\n' ' ')
-      printf '[preferred-execution] controller-local test run allowed by --allow-local-test: %s; files: %s\n' \
-        "$allow_local_test_reason" "${local_test_files% }" >&2
-      # The audit row is the condition of the override: no record, no local run.
-      # One repository-relative file per line; split on newlines only.
-      local_test_ifs=$IFS
-      IFS='
-'
-      set -f
-      # shellcheck disable=SC2086
-      run_dependency_free_node "$script_dir/../scripts/utils/dev_targets/execution_provenance.mjs" --record-local-test-override \
-        "$routing_stack_dir" "${policy_commandClass:-unclassified}" "$allow_local_test_reason" $local_test_selection
-      local_test_record_status=$?
-      set +f
-      IFS=$local_test_ifs
-      if [ "$local_test_record_status" -ne 0 ]; then
-        printf '%s\n' '[preferred-execution] --allow-local-test could not record its execution provenance; refusing the local run' >&2
-        exit 1
-      fi
-      return 0
-    fi
-    printf '[preferred-execution] HSTACK_LOCAL_TEST_REFUSED: --allow-local-test admits only 1-2 named existing test files (%s); run the rest routed: ./apps/stack/bin/hstack-exec -- <same command>\n' \
-      "$local_test_selection" >&2
-    exit 1
-  fi
-  printf '[preferred-execution] HSTACK_LOCAL_TEST_REFUSED: %s test runs are refused on the controller; run them routed: ./apps/stack/bin/hstack-exec -- <same command> (AUTO), or --target=nl3; to debug 1-2 named files locally: --local --allow-local-test=<reason> -- <command> <files>\n' \
-    "$controller_local_test_context" >&2
-  exit 1
-}
-
 if [ "${1-}" = --local ]; then
   if [ -n "$explicit_target" ]; then
     printf '%s\n' '[preferred-execution] --target and --local cannot be combined' >&2
@@ -985,7 +1003,7 @@ if [ "${1-}" = --local ]; then
       exit 1
     fi
   fi
-  refuse_controller_local_tests --local "$@"
+  controller_local_test_context=--local
   if [ "${HAPPIER_HSTACK_DISPATCH_CONTROL-0}" != 1 ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ]; then
     printf '%s\n' \
       '[preferred-execution] explicit --local bypasses automatic load distribution; use it only when the command must run on the authoritative machine' >&2
@@ -2302,7 +2320,7 @@ if [ -z "$selected" ]; then
     printf '%s\n' '[preferred-execution] no remote execution target is reachable' >&2
     exit 1
   fi
-  refuse_controller_local_tests 'local fallback' "$@"
+  controller_local_test_context='local fallback'
   printf '%s\n' '[preferred-execution] no remote execution target is reachable; configured fallback=local, running locally' >&2
   run_local "$@"
 fi
@@ -2767,7 +2785,7 @@ handle_selected_command_connection_failure() {
     printf '%s\n' '[preferred-execution] no execution target accepted a command connection' >&2
     exit 1
   fi
-  refuse_controller_local_tests 'local fallback' "$@"
+  controller_local_test_context='local fallback'
   printf '%s\n' '[preferred-execution] no remote execution target is reachable: no target accepted a command connection; configured fallback=local, running locally' >&2
   run_local "$@"
 }
