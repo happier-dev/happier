@@ -7,12 +7,13 @@ import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agen
 import { isDeepStrictEqual } from "node:util";
 import type { UsageEventIngestRefusalCode, UsageEventIngestRequest, UsageNativeAccountingSubject, UsageNativeHistoryDeleteRequest, UsageObservationCost, UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageNativeAccountingSubjectSchema, readUsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { Prisma, type UsageEvent } from "@prisma/client";
+import type { Prisma, UsageEvent } from "@prisma/client";
 import { buildUsageEphemeral, eventRouter } from "@/app/events/eventRouter";
 import { publishTeamCredentialUsageChangedInTx } from "./teamCredentialUsageInvalidation";
 import { usageReportWritesCounter } from "@/app/monitoring/metrics/index";
 import { afterTx, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
+import { prismaRuntime } from "@/storage/prisma";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AsyncLock } from "@/utils/runtime/lock";
@@ -861,7 +862,7 @@ export async function recordUsageEvent(
                     if (!stale && Object.entries(next).some(([key, value]) => !isDeepStrictEqual(Reflect.get(existing, key), value))) {
                         const updated = await tx.usageEvent.updateMany({
                             where: { id: existing.id, observedAt: existing.observedAt,
-                                metadata: { equals: existing.metadata ?? Prisma.DbNull } },
+                                metadata: { equals: existing.metadata ?? prismaRuntime.DbNull } },
                             data: next,
                         });
                         if (updated.count === 0) throw new TransactionReplayRequiredError('usage-native-order-changed');
