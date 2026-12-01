@@ -178,69 +178,59 @@ export type ArtifactDataKeyCache = Map<string, ArtifactDataKeyCacheEntry>;
  * than an envelope and never reach the batch.
  */
 async function resolveArtifactDataKeys(params: {
-    artifacts: readonly Pick<Artifact, 'id' | 'dataEncryptionKey'>[];
+    artifacts: readonly Pick<Artifact, 'id' | 'dataEncryptionKey' | 'provenanceDataEncryptionKey'>[];
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
+    provenanceKeys?: Map<string, Uint8Array | null>;
     workClass?: CryptoWorkerWorkClass;
 }): Promise<Map<string, Uint8Array | null>> {
-    const { artifacts, encryption, artifactDataKeys } = params;
-
+    const { artifacts, encryption, artifactDataKeys, provenanceKeys } = params;
     const resolved = new Map<string, Uint8Array | null>();
-    const pendingArtifactIds: string[] = [];
     const pendingEnvelopes: string[] = [];
+    const publishKeys: Array<(key: Uint8Array | null) => void> = [];
 
     for (const artifact of artifacts) {
-        const envelope = artifact.dataEncryptionKey;
-        if (
-            typeof envelope !== 'string'
-            || envelope.length === 0
-            || isPlainArtifactDataKeyMarker(envelope)
-        ) {
-            artifactDataKeys.delete(artifact.id);
-            resolved.set(artifact.id, null);
+        const { id, dataEncryptionKey: envelope, provenanceDataEncryptionKey: provenanceEnvelope } = artifact;
+        if (typeof envelope !== 'string' || envelope.length === 0 || isPlainArtifactDataKeyMarker(envelope)) {
+            artifactDataKeys.delete(id);
+            resolved.set(id, null);
             continue;
         }
-        const cached = artifactDataKeys.get(artifact.id);
-        if (cached && cached.envelope === envelope) {
-            resolved.set(artifact.id, cached.dataKey);
-            continue;
+        const cached = artifactDataKeys.get(id);
+        const sameContentKey = cached?.envelope === envelope;
+        if (sameContentKey) {
+            resolved.set(id, cached.dataKey);
+        } else {
+            pendingEnvelopes.push(envelope);
+            publishKeys.push(dataKey => {
+                if (dataKey) artifactDataKeys.set(id, { envelope, dataKey });
+                else artifactDataKeys.delete(id);
+                resolved.set(id, dataKey);
+            });
         }
-        pendingArtifactIds.push(artifact.id);
-        pendingEnvelopes.push(envelope);
+        if (!provenanceKeys || !provenanceEnvelope) continue;
+        if (sameContentKey && cached.provenanceEnvelope === provenanceEnvelope && cached.provenanceDataKey) {
+            provenanceKeys.set(id, cached.provenanceDataKey);
+        } else {
+            pendingEnvelopes.push(provenanceEnvelope);
+            publishKeys.push(dataKey => {
+                const entry = artifactDataKeys.get(id);
+                if (entry?.envelope === envelope && entry.dataKey === resolved.get(id)) {
+                    artifactDataKeys.set(id, { ...entry, provenanceEnvelope, provenanceDataKey: dataKey ?? undefined });
+                }
+                provenanceKeys.set(id, dataKey);
+            });
+        }
     }
 
-    if (pendingEnvelopes.length === 0) {
-        return resolved;
-    }
-
-    let decryptedKeys: Array<Uint8Array | null>;
-    if (!encryption) {
-        decryptedKeys = pendingEnvelopes.map(() => null);
-    } else {
+    if (pendingEnvelopes.length > 0) {
         // Runtime/worker failures must reach InvalidateSync. Only a completed
-        // cryptographic refusal (null) establishes a locked row; a cancelled
-        // opening rejects, so this read publishes nothing and last-good rows stay.
-        // These openings are pure (envelope + Account key); only an Account/server scope change or
-        // material retirement stops them (a Session key change does not), and that read is stale.
-        decryptedKeys = await encryption.decryptEncryptionKeys(pendingEnvelopes, { workClass: params.workClass });
+        // cryptographic refusal establishes a locked row.
+        const decryptedKeys = encryption
+            ? await encryption.decryptEncryptionKeys(pendingEnvelopes, { workClass: params.workClass })
+            : [];
+        publishKeys.forEach((publish, index) => publish(decryptedKeys[index] ?? null));
     }
-
-    for (let index = 0; index < pendingArtifactIds.length; index += 1) {
-        const artifactId = pendingArtifactIds[index]!;
-        const dataKey = decryptedKeys[index] ?? null;
-        if (!dataKey) {
-            // A rotated envelope that fails to open must not leave the previous key
-            // cached: the next refresh would reuse a key this artifact no longer uses.
-            artifactDataKeys.delete(artifactId);
-            resolved.set(artifactId, null);
-            continue;
-        }
-        // A different content envelope replaces its custody; private metadata is
-        // recovered from the current authenticated row rather than a losing create.
-        artifactDataKeys.set(artifactId, { envelope: pendingEnvelopes[index]!, dataKey });
-        resolved.set(artifactId, dataKey);
-    }
-
     return resolved;
 }
 
@@ -451,20 +441,24 @@ export async function decryptArtifactListItems(params: {
     /** Captured by the scoped producer before its read; never a second inventory. */
     previousArtifacts?: Readonly<Record<string, DecryptedArtifact>>;
 }): Promise<Array<DecryptedArtifact | null>> {
-    const keys = await resolveArtifactDataKeys(params);
+    const provenanceKeys = params.includeProvenance === false && !params.includeBody
+        ? undefined : new Map<string, Uint8Array | null>();
+    const keys = await resolveArtifactDataKeys({ ...params, provenanceKeys });
     return await Promise.all(params.artifacts.map(async (artifact) => {
         const dataKey = keys.get(artifact.id) ?? null;
+        const resolvedProvenanceDataKey = provenanceKeys?.get(artifact.id) ?? null;
         if (params.includeBody) {
             const opened = await decryptArtifactWithBody({
                 artifact, encryption: params.encryption, artifactDataKeys: params.artifactDataKeys, resolvedDataKey: dataKey,
                 previousArtifacts: params.previousArtifacts,
+                resolvedProvenanceDataKey,
                 workClass: params.workClass ?? 'bulk',
             });
             if (opened?.isDecrypted) return opened;
         }
         // A bad body must not erase its readable identity or the other list rows.
         return await buildDecryptedArtifactListItem({ artifact, encryption: params.encryption, artifactDataKeys: params.artifactDataKeys,
-            dataKey, includeProvenance: params.includeProvenance, previousArtifacts: params.previousArtifacts, workClass: params.workClass });
+            dataKey, resolvedProvenanceDataKey, includeProvenance: params.includeProvenance, previousArtifacts: params.previousArtifacts });
     }));
 }
 
@@ -522,10 +516,10 @@ async function buildDecryptedArtifactListItem(params: {
     artifactDataKeys: ArtifactDataKeyCache;
     dataKey: Uint8Array | null;
     includeProvenance?: boolean;
-    workClass?: CryptoWorkerWorkClass;
+    resolvedProvenanceDataKey: Uint8Array | null;
     previousArtifacts?: Readonly<Record<string, DecryptedArtifact>>;
 }): Promise<DecryptedArtifact | null> {
-    const { artifact, encryption, dataKey } = params;
+    const { artifact, encryption, dataKey, resolvedProvenanceDataKey } = params;
     const previous = params.previousArtifacts?.[artifact.id];
 
     if (isPlainArtifactDataKeyMarker(artifact.dataEncryptionKey)) {
@@ -567,8 +561,6 @@ async function buildDecryptedArtifactListItem(params: {
         });
     }
 
-    const resolvedProvenanceDataKey = dataKey && params.includeProvenance !== false
-        ? await resolveArtifactProvenanceDataKey(params) : null;
     try {
         if (!dataKey) {
             return createLockedArtifactView({
@@ -623,6 +615,7 @@ export async function decryptArtifactWithBody(params: {
     workClass?: CryptoWorkerWorkClass;
     /** The list's batch result, including a failed unwrap; never retry it per record. */
     resolvedDataKey?: Uint8Array | null;
+    resolvedProvenanceDataKey?: Uint8Array | null;
     previousArtifacts?: Readonly<Record<string, DecryptedArtifact>>;
 }): Promise<DecryptedArtifact | null> {
     const { artifact, encryption, artifactDataKeys } = params;
@@ -674,7 +667,9 @@ export async function decryptArtifactWithBody(params: {
     const workClass = params.workClass ?? 'interactive';
     const decryptedKey = params.resolvedDataKey !== undefined ? params.resolvedDataKey
         : await resolveArtifactDataKey({ artifact, encryption, artifactDataKeys, workClass });
-    const resolvedProvenanceDataKey = decryptedKey ? await resolveArtifactProvenanceDataKey({ ...params, workClass }) : null;
+    const resolvedProvenanceDataKey = params.resolvedProvenanceDataKey !== undefined
+        ? params.resolvedProvenanceDataKey
+        : decryptedKey ? await resolveArtifactProvenanceDataKey({ ...params, workClass }) : null;
     try {
         if (!decryptedKey) {
             return createLockedArtifactView({

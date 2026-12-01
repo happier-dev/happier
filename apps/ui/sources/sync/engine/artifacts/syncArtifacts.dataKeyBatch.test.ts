@@ -20,9 +20,10 @@ vi.mock('@/log', () => ({
 function createEncryptionHarness(dataKeyByEnvelope: ReadonlyMap<string, Uint8Array>) {
     const decryptEncryptionKeys = vi.fn(async (values: readonly string[]) =>
         values.map((value) => dataKeyByEnvelope.get(value) ?? null));
+    const decryptEncryptionKey = vi.fn(async (value: string) => dataKeyByEnvelope.get(value) ?? null);
     return {
-        encryption: { decryptEncryptionKeys } as never,
-        decryptEncryptionKeys,
+        encryption: { decryptEncryptionKeys, decryptEncryptionKey } as never,
+        decryptEncryptionKeys, decryptEncryptionKey,
     };
 }
 
@@ -122,6 +123,26 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         // Equal updatedAt rows apply in the transport keyset order (updatedAt desc, id desc; 7c4980006c).
         expect(applyArtifacts.mock.calls[0]![0].map((artifact: { title: string }) => artifact.title))
             .toEqual(['title-c', 'title-b', 'title-a']);
+    });
+
+    it('opens cold content and private attribution envelopes in the same list batch', async () => {
+        const key = new Uint8Array(32).fill(1);
+        const artifacts = await Promise.all(['a', 'b'].map(async id => ({
+            ...await buildArtifact(id, `content-${id}`, key), provenanceDataEncryptionKey: `provenance-${id}`,
+        })));
+        const { encryption, decryptEncryptionKeys, decryptEncryptionKey } = createEncryptionHarness(new Map(
+            artifacts.flatMap(row => [[row.dataEncryptionKey, key], [row.provenanceDataEncryptionKey, key]] as const),
+        ));
+        const artifactDataKeys: ArtifactDataKeyCache = new Map();
+        const opened = await decryptArtifactListItems({ artifacts, encryption, artifactDataKeys });
+        expect(opened.map(row => row?.title)).toEqual(['title-a', 'title-b']);
+        expect(decryptEncryptionKey).not.toHaveBeenCalled();
+        expect(decryptEncryptionKeys).toHaveBeenCalledTimes(1);
+        expect(new Set(decryptEncryptionKeys.mock.calls[0]![0])).toEqual(new Set([
+            'content-a', 'content-b', 'provenance-a', 'provenance-b',
+        ]));
+        await decryptArtifactListItems({ artifacts, encryption, artifactDataKeys });
+        expect(decryptEncryptionKeys).toHaveBeenCalledTimes(1);
     });
 
     it('does not re-open an envelope whose unwrapped key is already cached', async () => {
