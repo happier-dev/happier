@@ -643,6 +643,57 @@ test('a failed app pass yields the next app turn even as HEAD keeps moving', asy
   assert.deepEqual(order, ['packages', 'apps/server', 'packages', 'apps/cli', 'packages', 'apps/ui']);
 });
 
+test('a temporary broad refusal retries after other pending scopes without moving HEAD', async () => {
+  const calls = [];
+  const stalled = [];
+  const checkpoints = new Map([['broad', 'base'], ['apps/server', 'base']]);
+  await runRollingVerdictRound({
+    scopes: ['broad', 'apps/server'], head: () => 'head', recorded: scope => checkpoints.get(scope),
+    log: () => {}, onStalled: event => stalled.push(event),
+    run: (scope, base, current) => {
+      calls.push([scope, base, current]);
+      if (calls.length === 2) return 75;
+      checkpoints.set(scope, current);
+      return 0;
+    },
+  });
+  assert.deepEqual(calls, [
+    ['apps/server', 'base', 'head'], ['broad', 'base', 'head'], ['broad', 'base', 'head'],
+  ]);
+  assert.deepEqual(stalled, []);
+});
+
+test('a persistent broad refusal preserves the last verdict and yields after recovery', async () => {
+  const calls = [];
+  const stalled = [];
+  const stoppedAt = await runRollingVerdictRound({
+    scopes: ['broad'], head: () => 'head', recorded: () => 'base', log: () => {},
+    onStalled: event => stalled.push(event),
+    run: (scope, base, head) => {
+      calls.push({ scope, base, head });
+      return calls.length < 3 ? 75 : 2;
+    },
+  });
+  assert.equal(stoppedAt, 'head');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(stalled, [{ scope: 'broad', head: 'head', status: 75 }]);
+});
+
+test('a range with no package compiler inputs advances the package verdict without compiling', async t => {
+  const { repo, commit } = await workspace(t);
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const head = await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  await writeFile(join(state, 'rolling-head'), base);
+  const result = await rollingHeadTypecheckPass({
+    repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, remote: null,
+    compile: () => assert.fail('an unaffected package was compiled'),
+  });
+  assert.deepEqual(result.packages, []);
+  assert.equal(readFileSync(join(state, 'rolling-head'), 'utf8').trim(), head);
+});
+
 test('a pending runtime attribution cannot hold the UI verdict for a newer HEAD', async t => {
   const { repo, commit } = await workspace(t);
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') };

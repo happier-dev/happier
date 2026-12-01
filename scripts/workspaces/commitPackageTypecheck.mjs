@@ -49,6 +49,7 @@ import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { readCommitTreeWorkspacePackages, selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
+import { COMMIT_GATE_EXIT } from './commitGate.mjs';
 import { collectPackageBuildOutputTargets } from '../../packages/cli-common/packageBuildOutputTargets.mjs';
 
 const EXACT_DECLARATION_DIRS = new Set(['packages/protocol', 'packages/plugin-sdk']);
@@ -1305,7 +1306,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
   const base = pending ? pending.base : rollingBase(repo, recorded, head);
   result.base = base;
   const record = verdict => {
-    if (!pending && verdict !== 'skipped' && !result.failures.some(failure => failure.side === 'head' || failure.dir.startsWith('packages/plugins/'))) {
+    if (!pending && !result.failures.some(failure => failure.side === 'head' || failure.dir.startsWith('packages/plugins/'))) {
       writeFileSync(`${recordedPath}.tmp`, head);
       renameSync(`${recordedPath}.tmp`, recordedPath);
     }
@@ -2084,19 +2085,30 @@ export function nextRollingScope({ pending, lastScope, lastApp }) {
 /** Run each pending scope against the current HEAD, refreshing it after every pass. */
 export async function runRollingVerdictRound({ scopes, head, recorded, run, log, drainExact, onStalled }) {
   const stalled = new Set();
+  const deferred = new Map();
   let lastApp, lastScope;
   for (;;) {
     if (drainExact) await drainExact();
     const current = head();
     const pending = scopes.filter(scope => recorded(scope) !== current && !stalled.has(`${scope}@${current}`));
-    const scope = nextRollingScope({ pending, lastScope, lastApp });
+    const fresh = pending.filter(scope => deferred.get(scope) !== current);
+    const scope = nextRollingScope({ pending: fresh.length ? fresh : pending, lastScope, lastApp });
     if (!scope) return scopes.some(scope => recorded(scope) !== current) ? current : undefined;
+    const recovery = deferred.get(scope) === current;
     lastScope = scope;
     const before = recorded(scope);
     const status = await run(scope, before, current);
     // A turn is consumed by an attempt, even if the compiler leaves the checkpoint in place.
     if (scope !== 'packages') lastApp = scope;
     if (recorded(scope) === before) {
+      // Recover a temporary refusal once after the other scopes have had their turn.
+      // A newer HEAD gets its own fresh pass. A persistent failure leaves the last
+      // judgment intact and relies on the next commit kick, without a retry loop.
+      if (status === COMMIT_GATE_EXIT.unavailable && !recovery) {
+        deferred.set(scope, current);
+        log(`[rolling-head-typecheck] ${scope} pass exit=${status} recorded nothing; deferring to a recovery pass`);
+        continue;
+      }
       log(`[rolling-head-typecheck] ${scope} pass exit=${status} recorded nothing; waiting for the next HEAD move`);
       stalled.add(`${scope}@${current}`);
       onStalled?.({ scope, head: current, status });
