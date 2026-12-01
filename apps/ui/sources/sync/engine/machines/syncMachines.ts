@@ -923,6 +923,7 @@ export async function fetchAndApplyMachines(params: {
         if (!completeCensus || params.daemonStateScope !== 'active'
             || machine.active || machine.daemonState !== null || machine.recipientWorkPending) return {};
         const daemonStateVersion = machine.daemonStateVersion ?? 0;
+        if (daemonStateVersion <= 0) return {};
         if (previous?.storageMode === storageMode && !previous.offlineDaemonStateOmitted
             && previous.daemonStateVersion === daemonStateVersion
             && canRetainOpenedMachineContent(machine, previous)) {

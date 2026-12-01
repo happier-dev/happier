@@ -25,6 +25,10 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('expo-router', async () =>
+    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+        params: { id: 'machine-without-daemon-state' },
+    }).module);
 installDisconnectedServerSocketBoundary();
 beforeAll(loadSyncSingletonForTests);
 let disposeHome: (() => Promise<void>) | undefined;
@@ -338,6 +342,10 @@ describe('Machine census membership through public Sync and real stores', () => 
         });
         const target = fleet[514]!;
         const machineId = target.id;
+        const neverPublishedId = 'machine-without-daemon-state';
+        fleet.push(createPlainMachineRowFixture({ id: neverPublishedId, accountId, machine: createMachineFixture({
+            id: neverPublishedId, active: false, daemonState: null, daemonStateVersion: 0,
+        }) }));
         const requested: string[] = [];
         const censusReads: Array<{ scope: string | null; offlineBytes: number }> = [];
         const selections: string[][] = [];
@@ -378,6 +386,23 @@ describe('Machine census membership through public Sync and real stores', () => 
         expect(censusReads.length).toBeGreaterThan(0);
         expect.soft(censusReads).toEqual(censusReads.map(() => ({ scope: 'active', offlineBytes: 0 })));
         expect.soft(storage.getState().machines[machineId]?.daemonState).toBeNull();
+        expect.soft(storage.getState().machines[neverPublishedId]).not.toHaveProperty('offlineDaemonStateOmitted');
+
+        const { useMachinePageTarget } = await import('@/components/machines/page/useMachinePageTarget');
+        selections.length = 0;
+        const page = await renderScreen(createElement(function MachinePageProbe() {
+            const pageTarget = useMachinePageTarget();
+            expect(pageTarget.machine?.id).toBe(neverPublishedId);
+            return null;
+        }));
+        try {
+            await flushHookEffects();
+            // The page still refreshes Last seen on open. The omitted-body path
+            // must not issue a second exact read to hydrate the same Machine.
+            expect.soft(selections).toEqual([[neverPublishedId]]);
+        } finally {
+            await page.unmount();
+        }
 
         const { LeavingFoot } = await import('@/components/sessions/keepOrLetGo/LeavingFoot');
         const idle = new Map<number, () => void>();

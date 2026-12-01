@@ -37,11 +37,14 @@ const rowReadiness = new WeakMap<MachineWithId, Readonly<{
     readiness: MachineInventoryRowReadiness;
 }>>();
 
+export function hasCurrentMachineMetadata(machine: MachineWithId): boolean {
+    return machine.metadata != null && (!machine.keyBasis || (machine.metadataVersion ?? 0) >= machine.keyBasis.metadataVersion);
+}
+
 /** A newer published hint must be opened before its content can authorize execution. */
 export function hasCurrentMachineContent(machine: MachineWithId): boolean {
-    return !machine.offlineDaemonStateOmitted && machine.metadata != null && (!machine.keyBasis
-        || ((machine.metadataVersion ?? 0) >= machine.keyBasis.metadataVersion
-            && (machine.daemonStateVersion ?? 0) >= machine.keyBasis.daemonStateVersion));
+    return !machine.offlineDaemonStateOmitted && hasCurrentMachineMetadata(machine)
+        && (!machine.keyBasis || (machine.daemonStateVersion ?? 0) >= machine.keyBasis.daemonStateVersion);
 }
 
 /**

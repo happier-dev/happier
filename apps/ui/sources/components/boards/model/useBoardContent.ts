@@ -35,7 +35,7 @@ import { useManagedMachineInventory } from '@/components/settings/machines/manag
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { machineWorkSummaryKey, useMachineWorkSummaries, type MachineWorkSummaryTarget } from '@/components/sharing/machines/machineWorkSummary';
-import { readMachineInventoryRowReadiness, resolveServerScopedMachineInventory, selectMachineInventoryRowsById } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { hasCurrentMachineMetadata, readMachineInventoryRowReadiness, resolveServerScopedMachineInventory, selectMachineInventoryRowsById } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { t } from '@/text';
 import { useProjectAccountRows, useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
@@ -201,7 +201,10 @@ function useMachineRefs(enabled: boolean, homes: BoardHomes, machineLists: Reado
                 machineListByServerId: machineLists, machineListStatusByServerId: statuses ?? undefined });
             const portable = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
             const ready = inventory.status === 'idle' && inventory.machines !== null
-                && inventory.machines.every(machine => readMachineInventoryRowReadiness(machine) !== 'pending');
+                && inventory.machines.every(machine => readMachineInventoryRowReadiness(machine) !== 'pending'
+                    // Offline board membership uses opened metadata and can settle without the daemon body.
+                    || (!machine.active && machine.offlineDaemonStateOmitted === true
+                        && machine.availability?.kind === 'available' && hasCurrentMachineMetadata(machine)));
             if (ready || !answers.has(serverId)) {
                 const refs = (inventory.machines ?? []).filter(machine =>
                     resolveMachineDestinationPurposeEligibility('boards', undefined, machine, null).eligible)

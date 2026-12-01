@@ -385,6 +385,30 @@ describe('Board shared Run filter membership', () => {
         expect(hook.getCurrent()[0]?.availability).toBe('ready');
     });
 
+    it('settles the Machine section with offline daemon state omitted after its metadata opens', async () => {
+        const serverId = homes.activeServerId!;
+        const inventoryRead = createDeferred<void>();
+        onTestFinished(() => inventoryRead.resolve());
+        harness.home.answer(serverId, '/v1/machines?includeRevoked=true', { body: [], respondAfter: inventoryRead.promise });
+        const offline = createMachineFixture({ id: 'compact-offline-machine', active: false, offlineDaemonStateOmitted: true });
+        const applyRoster = (machine: typeof offline) => storage.setState({
+            machineListByServerId: { [serverId]: [machine] },
+            machineListStatusByServerId: { [serverId]: 'idle' },
+        });
+        applyRoster({ ...offline, metadata: null, availability: undefined });
+        const board = { ...createWorkBoardV1({ id: 'compact-machines', name: 'Machines' }),
+            source: { picked: [], sections: ['my_machines'] as const } };
+        const hook = await renderHook(() => useBoardMembership(board, homes));
+        expect(hook.getCurrent()).toMatchObject({ complete: false, settled: false });
+
+        await act(async () => applyRoster({ ...offline, active: true }));
+        expect(hook.getCurrent()).toMatchObject({ complete: false, settled: false });
+
+        await act(async () => applyRoster(offline));
+        expect(hook.getCurrent()).toMatchObject({ complete: true, settled: true,
+            members: [{ ref: { qualifiedId: { id: offline.id } } }] });
+    });
+
     it.each([false, true])('keeps an answered Machine section settled through refresh and recovery (with items: %s)', async withItems => {
         const serverId = homes.activeServerId!;
         const inventoryRead = createDeferred<void>();
