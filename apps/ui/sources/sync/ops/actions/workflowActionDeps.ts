@@ -462,12 +462,14 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     });
     const triggers = createAccountWorkflowTriggerActions({
         listContributedActionDefinitions: async (selection, caller, placement) => {
-            if (!placement) return await params.listContributedActionDefinitions?.(selection) ?? [];
+            const machineId = placement?.machineId
+                ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined);
+            if (!machineId) return await params.listContributedActionDefinitions?.(selection) ?? [];
             const identity = parseQualifiedPluginActionId(selection.id);
             if (!identity) return [];
             account.assertCurrent();
             const inputs = await loadDaemonMergedProjectionInputs({
-                machineId: placement.machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
+                machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
                 signal: caller?.signal ?? account.invocationSignal, sections: pluginUiSections(identity.pluginId),
             });
             account.assertCurrent();

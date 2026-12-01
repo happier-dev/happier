@@ -699,6 +699,89 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
+    it('links a contributed Action with a canonical plugin subject via caller externalActionTarget without placement or current UI projection', async () => {
+        clearDaemonMergedProjectionCacheForTests();
+        const h = await createHarness('plain', { identity: true });
+        try {
+            const { buildDeferredDaemonProjectionSections } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+            const { projectPluginSubjectKindDeclarationV1 } = await import('@happier-dev/protocol/plugins/contributions/subjectKinds');
+            const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+            const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+            const pluginId = 'acme.tickets';
+            const localId = 'close-ticket';
+            const identity = { pluginId, localId };
+            const actionId = formatQualifiedPluginActionId(identity);
+            const actionKey = buildQualifiedPluginContributionKey(identity);
+            const subjectKind = projectPluginSubjectKindDeclarationV1({
+                pluginId, pluginVersion: '1.0.0',
+                definition: {
+                    id: 'ticket', label: 'Ticket', listAction: 'list-tickets',
+                    identitySchema: { type: 'object', additionalProperties: false, required: ['ticketId'],
+                        properties: { ticketId: { type: 'string' } } },
+                },
+            });
+            const snapshotA = buildDeferredDaemonProjectionSections({
+                protocolVersion: 1, projectionDigest: '3'.repeat(64),
+                projection: PluginProjectionV2Schema.parse({
+                    v: 2, generation: 1,
+                    actionsById: {
+                        [actionKey]: {
+                            id: localId, pluginId, occurrenceId: 'tickets-v1', title: 'Close ticket', description: null,
+                            dangerLevel: 'safe', readOnly: false,
+                            approvalScope: { kind: 'plugin', subjectKindId: 'ticket', identityField: 'ticket' },
+                            scopes: ['global'], surfaces: ['ui', 'mcp'], available: true, execution: { target: 'daemon' },
+                        },
+                    },
+                    familiesById: { subjectKinds: { family: 'subjectKinds', entriesById: { [subjectKind.id]: subjectKind } } },
+                }),
+            });
+            const emptySnapshot = buildDeferredDaemonProjectionSections({
+                protocolVersion: 1, projectionDigest: '4'.repeat(64),
+                projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1 }),
+            });
+            const observedMachines: string[] = [];
+            machineRpc.mockImplementation(async ({ machineId, payload }: {
+                machineId: string;
+                payload: { sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } };
+            }) => {
+                observedMachines.push(machineId);
+                const selected = machineId === 'machine-a' ? snapshotA : emptySnapshot;
+                const section = payload.sectionRead;
+                if (!section) return selected.manifest;
+                return selected.read(section.digest, section.offset, section.includeDigests);
+            });
+            const subject = {
+                kind: 'plugin' as const, serverId: h.account.serverId, pluginId, subjectKindId: 'ticket',
+                identity: { ticketId: 'ticket-1' },
+            };
+            const trigger = { kind: 'action' as const, phase: 'before' as const, mode: 'wait' as const,
+                onFailure: 'refuse' as const, enabled: true, actionIds: [actionId], subject };
+
+            // Without caller placement or ambient UI projection, target resolution must fail closed.
+            await expect(h.execute('workflow.trigger.add', {
+                workflow: 'builtin:review-and-converge', trigger,
+            }, h.context)).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+
+            // With caller externalActionTarget, the Machine projection serves both the Action and subjectKind without project placement.
+            const result = await h.execute('workflow.trigger.add', {
+                workflow: 'builtin:review-and-converge', trigger,
+            }, { ...h.context, externalActionTarget: { kind: 'machine', machineId: 'machine-a' } });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+            expect(observedMachines).toContain('machine-a');
+            expect(h.automationRows.size).toBe(1);
+
+            // A different Machine lacking the plugin fails closed rather than inheriting machine-a's cached slice.
+            await expect(h.execute('workflow.trigger.add', {
+                workflow: 'builtin:review-and-converge', trigger,
+            }, { ...h.context, externalActionTarget: { kind: 'machine', machineId: 'machine-b' } }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            expect(observedMachines).toContain('machine-b');
+        } finally {
+            clearDaemonMergedProjectionCacheForTests();
+            h.account.dispose();
+        }
+    });
+
     it.each(['full', 'opaque'] as const)('saves a controller trigger from a %s Managed read and refuses a different controller', async format => {
         const h = await createHarness('plain', { identity: true });
         try {

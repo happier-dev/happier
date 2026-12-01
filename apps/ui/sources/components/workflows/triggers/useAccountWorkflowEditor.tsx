@@ -64,9 +64,15 @@ export function useAccountWorkflowEditor(props: Readonly<{
         attachedPage: props.read.attachedPage,
     });
     const openTriggerAsWorkflow = useOpenTriggerAsWorkflow(props.accountLifetime);
-    const add = React.useCallback(async (request: Parameters<typeof addWorkflowTrigger>[0],
-        accountLifetime: ServerAccountScopeLifetime | null | undefined) => {
-        const write = await addWorkflowTrigger(request, { accountLifetime });
+    const add = React.useCallback(async (
+        request: Parameters<typeof addWorkflowTrigger>[0],
+        accountLifetime: ServerAccountScopeLifetime | null | undefined,
+        context?: NonNullable<Parameters<typeof addWorkflowTrigger>[1]>['context'],
+    ) => {
+        const write = await addWorkflowTrigger(request, {
+            accountLifetime,
+            ...(context === undefined ? {} : { context }),
+        });
         refresh();
         return write;
     }, [refresh]);

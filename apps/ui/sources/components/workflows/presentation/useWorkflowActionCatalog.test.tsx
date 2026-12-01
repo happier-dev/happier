@@ -488,6 +488,117 @@ describe('useWorkflowActionCatalog', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('forwards machineId externalActionTarget when linking a contributed Action on a canonical plugin subject without project', async () => {
+        await forgetDaemonProjectionSectionStore({ serverId, accountId: 'account-a' });
+        const { projectPluginSubjectKindDeclarationV1 } = await import('@happier-dev/protocol/plugins/contributions/subjectKinds');
+        const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { useResourceAutomationsSection } = await import('../triggers/useResourceAutomationsSection');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const pluginId = 'acme.tickets';
+        const localId = 'close-ticket';
+        const closeActionId = formatQualifiedPluginActionId({ pluginId, localId });
+        const subjectKind = projectPluginSubjectKindDeclarationV1({
+            pluginId, pluginVersion: '1.0.0',
+            definition: {
+                id: 'ticket', label: 'Ticket', listAction: 'list-tickets',
+                identitySchema: { type: 'object', additionalProperties: false, required: ['ticketId'],
+                    properties: { ticketId: { type: 'string' } } },
+            },
+        });
+        deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projectionDigest: 'd'.repeat(64), automationEligibleEvents: [],
+            projection: {
+                v: 2, generation: 1,
+                installedPackagesById: {
+                    [pluginId]: {
+                        id: pluginId, displayName: 'Tickets', version: '1.0.0', enabled: true,
+                        source: { kind: 'path', locator: `/plugins/${pluginId}` },
+                    },
+                },
+                actionsById: {
+                    [buildQualifiedPluginContributionKey({ pluginId, localId })]: {
+                        id: localId, pluginId, occurrenceId: 'tickets-v1', title: 'Close ticket', description: null,
+                        dangerLevel: 'safe', readOnly: false,
+                        approvalScope: { kind: 'plugin', subjectKindId: 'ticket', identityField: 'ticket' },
+                        scopes: ['global'], surfaces: ['ui', 'mcp'], available: true, execution: { target: 'daemon' },
+                    },
+                },
+                familiesById: { subjectKinds: { family: 'subjectKinds', entriesById: { [subjectKind.id]: subjectKind } } },
+            },
+        }));
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the admitted physical Account');
+        const subject = {
+            kind: 'plugin' as const, serverId, pluginId, subjectKindId: 'ticket', identity: { ticketId: 'ticket-1' },
+        };
+        storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settingsParse({}), 2);
+        const createdRequests: unknown[] = [];
+        network.setHttpResponder(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v3/automations/query') return Response.json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 });
+            if (path === '/v3/automations' && (!init?.method || init.method === 'GET')) return Response.json({ automations: [], nextCursor: null });
+            if (path === '/v3/automations' && init?.method === 'POST') {
+                const parsed = AutomationDefinitionCreateRequestSchema.parse(JSON.parse(String(init.body)));
+                createdRequests.push(parsed);
+                return Response.json(AutomationDefinitionDetailSchema.parse({
+                    id: parsed.automationId, name: parsed.name, description: parsed.description ?? null,
+                    enabled: parsed.enabled, templateVersion: 1,
+                    workflowDefinitionId: parsed.workflowDefinitionId ?? null, scopeSessionId: parsed.scopeSessionId ?? null,
+                    targetType: null, existingSessionId: null, lastRunAt: null, createdAt: 1, updatedAt: 1,
+                    executionRecipe: parsed.executionRecipe, assignments: [],
+                    triggers: parsed.triggers.map(value => ({
+                        ...value.trigger, id: value.triggerId, revision: 0, createdAt: 1, updatedAt: 1,
+                        reachesOthers: false,
+                        triggerDefinitionEnvelope: 'triggerDefinitionEnvelope' in value.trigger
+                            ? JSON.stringify(value.trigger.triggerDefinitionEnvelope) : null,
+                    })),
+                }));
+            }
+            return null;
+        });
+        resetServerFeaturesClientForTests();
+        const hook = await renderHook(() => useResourceAutomationsSection({ subject, machineId: 'machine-1', accountLifetime }),
+            { wrapper: ({ children }) => <PluginSurfaceFocusEligibilityProvider active>{children}</PluginSurfaceFocusEligibilityProvider> });
+        try {
+            const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+            await waitForHomeGovernance(() => expect(hook.getCurrent().read.status).not.toBe('loading'));
+            await act(async () => hook.getCurrent().link.setOpen(true));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().link.whenStatus).toBe('ready'));
+            const beforeOption = hook.getCurrent().link.whenOptions.find(option => option.id === `action:before:${closeActionId}`);
+            expect(beforeOption).toBeDefined();
+            expect(beforeOption?.trigger).not.toBeNull();
+            await act(async () => hook.getCurrent().link.setDraft({
+                workflow: 'builtin:review-and-converge',
+                trigger: beforeOption!.trigger!,
+            }));
+            expect(hook.getCurrent().project).toBeUndefined();
+            let outcome: Awaited<ReturnType<ReturnType<typeof useResourceAutomationsSection>['link']['submit']>> | undefined;
+            await act(async () => { outcome = await hook.getCurrent().link.submit('accept'); });
+            if (!outcome?.ok) {
+                const err = outcome && 'error' in outcome ? outcome.error : undefined;
+                throw new Error(`Expected ok link outcome, got: ${JSON.stringify({
+                    phase: outcome && 'phase' in outcome ? outcome.phase : undefined,
+                    error: err instanceof Error
+                        ? { name: err.name, message: err.message, rawCode: (err as { rawCode?: unknown }).rawCode, failure: (err as { failure?: unknown }).failure, rawDetails: (err as { rawDetails?: unknown }).rawDetails }
+                        : err,
+                })}`);
+            }
+            expect(outcome).toMatchObject({ ok: true, shared: [], write: { set: { target: { kind: 'workflow', ref: 'builtin:review-and-converge' } } } });
+            expect(createdRequests).toHaveLength(1);
+        } finally {
+            await hook.unmount();
+            resetServerFeaturesClientForTests();
+        }
+    });
+
     it('reads one scoped Machine projection for the plugin Subject declaration', async () => {
         await forgetDaemonProjectionSectionStore({ serverId, accountId: 'account-a' });
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');

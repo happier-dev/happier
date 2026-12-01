@@ -260,7 +260,7 @@ export function useResourceWorkflowLinkState(input: ResourceDeferredLinkControll
     // A native Source host remains the reader even while its roster is unavailable.
     return useWorkflowLinkController({ subject, subjectName,
         ...(sourceAudience !== undefined ? { sourceAudience } : {}),
-        binding, demanded, catalogDemanded, editor, project, setOpen, whenOptions, whenStatus, retryWhen });
+        binding, demanded, catalogDemanded, editor, project, catalogMachineId: actionCatalog.machineId, setOpen, whenOptions, whenStatus, retryWhen });
 }
 
 export type ResourceAutomationsSectionDeferredRead = SelectedAutomationsSectionRead & Readonly<{
@@ -339,11 +339,12 @@ function useWorkflowLinkController(input: Readonly<{
     subject: AutomationSubjectV1 | null; subjectName?: string; sourceAudience?: readonly PrincipalRefV1[];
     binding: ServerAccountScopeLifetime | null | undefined; demanded: boolean; catalogDemanded?: boolean;
     editor: SelectedAutomationsSectionRead['editor']; project?: WorkflowProjectTargetV1;
+    catalogMachineId?: string | null;
     setOpen: ResourceAutomationsSectionRead['link']['setOpen'];
     whenOptions: readonly WorkflowLinkTriggerStartOption[]; whenStatus: ResourceAutomationsSectionRead['link']['whenStatus'];
     retryWhen(): void;
 }>) {
-    const { subject, subjectName, sourceAudience, binding, demanded, editor, project, whenOptions, whenStatus, retryWhen } = input;
+    const { subject, subjectName, sourceAudience, binding, demanded, editor, project, catalogMachineId, whenOptions, whenStatus, retryWhen } = input;
     const [linkDraft, setLinkDraft] = React.useState<ResourceAutomationLinkDraft | null>(null);
     const current = React.useRef({ draft: linkDraft, binding, demanded });
     current.current = { draft: linkDraft, binding, demanded };
@@ -445,12 +446,17 @@ function useWorkflowLinkController(input: Readonly<{
         if (!isCurrent()) return { ...scopeChanged(), shared: sharing.shared };
         try {
             if (!linkDraft) throw new WorkflowActionError({ message: 'source_unavailable', rawCode: 'source_unavailable' });
-            const write = await editor.add({ ...linkDraft, ...(project ? { project } : {}) }, binding);
+            const targetMachineId = project?.machineId ?? catalogMachineId ?? null;
+            const write = await editor.add(
+                { ...linkDraft, ...(project ? { project } : {}) },
+                binding,
+                targetMachineId ? { externalActionTarget: { kind: 'machine', machineId: targetMachineId } } : undefined,
+            );
             return { ok: true, shared: sharing.shared, write };
         } catch (error) {
             return { ok: false, phase: 'link', shared: sharing.shared, error };
         }
-    }, [linkDraft, needsAudience, audience, reviewIssue, review.shareMissingAudience, editor.add, project, binding]);
+    }, [linkDraft, needsAudience, audience, reviewIssue, review.shareMissingAudience, editor.add, project, catalogMachineId, binding]);
     const missingAudience = workflow && (!needsAudience || audience?.length === 0) ? NO_SHARED_AUDIENCE : review.missingAudience;
     const audienceNames = machineSubject ? machineSharing.audienceNames : undefined;
     const link = React.useMemo<ResourceAutomationsSectionRead['link']>(() => ({ setOpen: input.setOpen, whenOptions, whenStatus, draft: linkDraft, setDraft,
