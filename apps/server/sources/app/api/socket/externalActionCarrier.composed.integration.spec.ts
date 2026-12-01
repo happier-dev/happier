@@ -66,6 +66,7 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { auth } from '@/app/auth/auth';
 import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
@@ -285,7 +286,8 @@ describe("external Action server-to-daemon request carrier", () => {
                 if (frame.requestId === packet.requestId && frame.notification) mountedRequests = frame.params.count;
             });
             retainedRequests += 1;
-            const acknowledgement = await sockets[0]!.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, packet);
+            const { result: acknowledgement, readSnapshots, writeTransactions } = await captureSqliteTransactionModes('Machine',
+                () => sockets[0]!.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, packet));
             if (ownerUseWatch) expect({ mountedRequests, retainedRequests }, JSON.stringify(acknowledgement))
                 .toEqual({ mountedRequests: 6, retainedRequests: 6 });
             expect(acknowledgement).toMatchObject({ ok: true });
@@ -295,6 +297,7 @@ describe("external Action server-to-daemon request carrier", () => {
             await expect(sockets[0]!.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, packet)).resolves
                 .toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
             expect(forwardRpc).toHaveBeenCalledTimes(1);
+            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
         } finally {
             sockets.forEach(socket => socket.disconnect());
             await io.close();

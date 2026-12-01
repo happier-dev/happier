@@ -12,7 +12,7 @@ import { auth } from '@/app/auth/auth';
 import { projectExternalActionBoundPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
 import { readActiveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { readCurrentSocketCredential } from './socketCredentialCurrentness';
 import type { ExternalActionDaemonDispatcher } from './externalActionDispatcher';
 
@@ -51,7 +51,7 @@ export async function forwardHostResourceWatch(input: Readonly<{
         accountId: input.actorAccountId, authority: credential.authority, authentication: root.authentication,
     }, credential.authority);
     if (!principal) return refused(RPC_ERROR_CODES.FORBIDDEN);
-    const admittedMachine = await inTx(async tx => {
+    const admittedMachine = await inReadSnapshot(async tx => {
         if (!await auth.isSignedCredentialCurrent(tx, { accountId: root.accountId, tokenEpoch: credential.tokenEpoch, signInId: credential.signIn?.id, legacySignIn: credential.legacySignIn })) return null;
         return readActiveMachineAdmissionInTx(tx, { actorAccountId: root.accountId, machineId });
     });
