@@ -33,12 +33,22 @@ vi.mock('@/processes/census/processCensus', async importOriginal => ({
     ...await importOriginal<typeof import('@/processes/census/processCensus')>(), readProcessCensus: boundary.read,
 }));
 afterEach(() => { vi.useRealTimers(); boundary.read.mockReset(); });
+
+const historyStore = {
+    read: async () => [],
+    append: async () => true,
+    prune: async () => undefined,
+    appendAlert: async () => undefined,
+    minutes: () => [],
+    alerts: () => [],
+    alertTransitions: () => [],
+} satisfies Parameters<typeof createMachineVitalsSampler>[0]['historyStore'];
+
 it('checks left-behind display facts from the authorized row without disclosing foreign or reused identities', async () => {
     const native = createGuardLeftBehindFixture();
     const pass = createLeftBehindPass({ processOwnershipRuntime: native.ownership });
     const sampler = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No vitals demand'); } },
-        historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-            appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+        historyStore });
     const view = createMachineProcessesView({ processOwnershipRuntime: native.ownership, leftBehind: pass,
         machineVitals: sampler, platform: 'darwin', selfPid: process.pid,
         allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'owner' }) });
@@ -85,8 +95,7 @@ it('does not let an older metrics read erase newly discovered ownership', async 
         sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu: { reported: false, reason: 'unavailable' },
             memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
         minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
-    }) }, historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-        appendAlert: async () => undefined, minutes: () => [], alerts: () => [] }, monotonicMs: () => Date.now() });
+    }) }, historyStore, monotonicMs: () => Date.now() });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const requester = { accountId: 'a', custodianAccountId: 'a' };
@@ -129,8 +138,7 @@ it('shares one demanded Overview process stream across viewers without enumerati
             memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
             network: { reported: false, reason: 'unavailable' } },
         minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
-    }) }, historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-        appendAlert: async () => undefined, minutes: () => [], alerts: () => [] }, monotonicMs: () => Date.now() });
+    }) }, historyStore, monotonicMs: () => Date.now() });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const requester = { accountId: 'a', custodianAccountId: 'a' };
@@ -179,8 +187,7 @@ it('projects no process rows while an unchanged watch parks and projects each ch
             memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
             network: { reported: false, reason: 'unavailable' } },
         minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
-    }) }, historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-        appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+    }) }, historyStore });
     // This fixture has one owner. A projected answer resolves that owner once
     // and a parked watch has no attribution work until it has an answer.
     let requesterReads = 0;
@@ -253,8 +260,7 @@ it.each(['reused', 'exited', 'unreadable', 'resources_unreadable', 'principal_un
             memory: { reported: true, totalBytes: 2000, availableBytes: 900, usedBytes: 1100, pressure: { level: 'calm', source: 'events' } },
             disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
         minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
-    }) }, historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-        appendAlert: async () => undefined, minutes: () => [], alerts: () => [] }, monotonicMs: () => Date.now() });
+    }) }, historyStore, monotonicMs: () => Date.now() });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => external,
         requesterForOwner: owner => ({ accountId: owner.kind === 'session' ? 'guest' : 'custodian', displayName: 'Fixture identity' }) });
@@ -328,8 +334,7 @@ it.each(['plugin supervisor', 'managed child'])('discovers a real %s launch befo
     ] });
     const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
     const sampler = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No sampler tick expected'); } },
-        historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-            appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+        historyStore });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const app = createDaemonControlApp({ getChildren: () => [], machineId: 'm',
@@ -418,8 +423,7 @@ it('drains roots registered during a census and discovers idle registrations on 
         listRoots: snapshot => listHappierProcessRoots({ snapshot, selfPid: 100, platform: 'darwin', happierHomeDir: home, terminalRegistry }) });
     const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
     const sampler = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No sampler tick expected'); } },
-        historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-            appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+        historyStore });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const requester = { accountId: 'a', custodianAccountId: 'a' };
@@ -471,8 +475,7 @@ it('shares discovery across concurrent watch opens so a stale capture cannot ove
         listRoots: snapshot => listHappierProcessRoots({ snapshot, selfPid: 100, platform: 'darwin', happierHomeDir: home, terminalRegistry }) });
     const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
     const sampler = createMachineVitalsSampler({ readers: { read: async () => { throw new Error('No sampler tick expected'); } },
-        historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
-            appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
+        historyStore });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'a' }) });
     const requester = { accountId: 'a', custodianAccountId: 'a' };
