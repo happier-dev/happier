@@ -4,14 +4,17 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { PluginUiExecutionOriginCandidateFacts } from '@/sync/domains/plugins/ui/projectionUnion';
 
 import type { PluginUiClientActionAdmissionSource } from '@/components/plugins/reactNative/clientActionAdmission';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
 export type AppShellPluginUiProjectionRead = Readonly<{ scope: ServerAccountScope; declarationsOnly: true }>;
+export type AppShellWidgetDeclarationRequest = Readonly<{ scope: ServerAccountScope; pluginId?: string; signal?: AbortSignal }>;
 
 // The app shell's committed plugin UI projection, readable outside React (Actions, settings normalization).
-// AppShellPluginUiProjectionValueProvider publishes it. This module imports nothing at runtime, so declaration
-// and Action modules can read the projection without importing the app shell.
+// AppShellPluginUiProjectionValueProvider publishes it. Declaration and Action modules can
+// read the projection without importing the app shell.
 type CommittedProjectionBinding = Readonly<{
     read(input?: AppShellPluginUiProjectionRead): PluginUiProjectionModel | null;
+    prepareWidgetDeclarations?: (input: AppShellWidgetDeclarationRequest) => Promise<boolean>;
     readCandidates?: (pluginId: string, input?: AppShellPluginUiProjectionRead) => PluginUiExecutionOriginCandidateFacts | null;
     acquireCandidates?: (pluginId: string) => () => void;
     translationRuntime?: PluginUiTranslationRuntime;
@@ -66,6 +69,11 @@ export function readCurrentAppShellPluginUiProjection(input?: AppShellPluginUiPr
     return committed?.read(input) ?? null;
 }
 
+/** Actual Add, placement and catalog consumers can ask the AppShell to establish missing declarations. */
+export function prepareCurrentAppShellWidgetDeclarations(input: AppShellWidgetDeclarationRequest): Promise<boolean> | undefined {
+    return committed?.prepareWidgetDeclarations?.(input);
+}
+
 /** Administration owns whether this plugin's selected source is still being discovered. */
 export function readCurrentAppShellPluginUiExecutionOriginSelectionPending(pluginId: string, input: AppShellPluginUiProjectionRead): boolean {
     return committed?.readExecutionOriginSelectionPending?.(pluginId, input) ?? false;
@@ -109,10 +117,20 @@ export function publishCommittedAppShellPluginUiProjection(
     readExecutionOriginSelectionPending?: (pluginId: string, input: AppShellPluginUiProjectionRead) => boolean,
     readDeclarationsPending?: CommittedProjectionBinding['readDeclarationsPending'],
     clientActionAdmission?: PluginUiClientActionAdmissionSource,
+    prepareWidgetDeclarations?: (input: AppShellWidgetDeclarationRequest, bindingSignal: AbortSignal) => Promise<boolean>,
 ): () => void {
     let unsubscribe: (() => void) | undefined;
+    const lifetime = prepareWidgetDeclarations ? new AbortController() : null;
     const binding: CommittedProjectionBinding = {
         read,
+        prepareWidgetDeclarations: prepareWidgetDeclarations && lifetime ? async input => {
+            const cancellation = mergeAbortSignals([lifetime.signal, input.signal]);
+            try {
+                return await prepareWidgetDeclarations(input, cancellation.signal);
+            } finally {
+                cancellation.dispose();
+            }
+        } : undefined,
         readCandidates,
         acquireCandidates,
         translationRuntime,
@@ -121,7 +139,7 @@ export function publishCommittedAppShellPluginUiProjection(
         readRegistrySourcesPending,
         readExecutionOriginSelectionPending,
         clientActionAdmission,
-        disposeSource() { unsubscribe?.(); unsubscribe = undefined; },
+        disposeSource() { unsubscribe?.(); unsubscribe = undefined; lifetime?.abort(); },
     };
     committed?.disposeSource();
     committed = binding;

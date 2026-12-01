@@ -600,7 +600,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
 /** The measured 20-Machine cold fleet; only the Socket and HTTP transports are substituted. */
 async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; machineOnly?: boolean;
     channels?: boolean; writeAction?: boolean; reviewTask?: boolean; inventoryGate?: Promise<void>; projectionGate?: Promise<void>;
-    unrelatedStoreCatalog?: boolean }> = {}) {
+    unrelatedStoreCatalog?: boolean; widgetPlacement?: boolean }> = {}) {
     const { PluginMachineExecutionOriginV1Schema } = await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
     const accountId = 'source-fleet-account';
     const reviewRoot = buildReviewCommentFixture({ id: 'cold-task-root', threadId: 'cold-task-root',
@@ -611,7 +611,7 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
     const pluginVersion = options.channels ? CHANNELS_MANIFEST.version : '1.0.0';
     const channelUiEntries = options.channels
         ? projectPluginPortableUiDeclarationsV1(PluginManifestV2Schema.parse(CHANNELS_MANIFEST)) : {};
-    const machines = Array.from({ length: 20 }, (_, index) => createMachineFixture({ id: `fleet-${String(index).padStart(2, '0')}`,
+    const machines = Array.from({ length: options.widgetPlacement ? 1 : 20 }, (_, index) => createMachineFixture({ id: `fleet-${String(index).padStart(2, '0')}`,
         activeAt: options.channels ? Date.now() : 0, storageMode: 'plain' }));
     const rows = machines.map(machine => createPlainMachineRowFixture({ id: machine.id, accountId, machine }));
     // The Channels keeper consumes the shipped declaration, through the same
@@ -724,7 +724,9 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
     artifacts.replaceStoredRow(createPlainArtifactHttpFixture(reviewArtifact, accountId));
     const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://source-fleet.test',
         serverIdentityId, accountId, accountMode: 'plain' }], route: async request => {
-        const artifactResponse = options.reviewTask ? artifacts.handle(request.url.pathname + request.url.search, { method: request.method }) : null;
+        const artifactResponse = options.reviewTask || options.widgetPlacement ? artifacts.handle(request.url.pathname + request.url.search, {
+            method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+        }) : null;
         if (artifactResponse) return artifactResponse;
         if (options.reviewTask && request.path === '/v1/reviews/comments')
             return Response.json({ items: [storePlainReviewCommentFixture(reviewRoot)], cursor: null });
@@ -746,6 +748,67 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
     return { accountId, pluginId, machines, home, sectionReadsByMachineId, requestsByMachineId, manifestReadsByMachineId,
         projectionsByMachineId, deferredByMachineId, widget, reviewRoot, getUnrelatedStoreReadCount: () => unrelatedStoreReadCount };
 }
+
+it.each(['home', 'usage', 'gallery'] as const)('places an installed outside-author widget on %s from a cold declaration', async target => {
+    const { accountId, pluginId, machines, home, requestsByMachineId, manifestReadsByMachineId } =
+        await serveSourceFleet({ widgetPlacement: true });
+    let tree: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
+    try {
+        await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+        const serverId = home.homes.home!.id;
+        storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
+        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshPluginAccountAvailability();
+        const scope = { serverId, accountId };
+        const surface = { ...scope, owner: target === 'home' ? { kind: 'home' as const }
+            : { kind: 'corePage' as const, pageId: 'usage', area: 'main', layoutId: 'overview' } };
+        const { useAccountWidgetAddSections } = await import('@/components/widgets/add/accountWidgetAddSections');
+        let openGallery: (() => void) | undefined;
+        let galleryOffersWidget = false;
+        function Gallery() {
+            const { sections } = useAccountWidgetAddSections({ scope: surface, instances: [], addInstance: async () => {},
+                labels: { count: String, submit: 'Add' }, testID: 'outside-author-gallery' });
+            galleryOffersWidget = sections.some(section => section.pluginId === pluginId && section.entries.length === 1);
+            return null;
+        }
+        function OpenGallery() {
+            const [opened, setOpened] = React.useState(false);
+            openGallery = () => setOpened(true);
+            return opened ? <Gallery /> : null;
+        }
+        tree = await renderWithAppProviders(
+            <AppShellPluginUiProjectionProvider><OpenGallery /></AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 3 });
+        expect(requestsByMachineId.size).toBe(0);
+        expect(readPluginAccountAvailability(scope).readInstalledPlugins()).toMatchObject({ kind: 'available', plugins: [{ pluginId }] });
+        const definition = { kind: 'installed' as const, surface: { pluginId, localId: 'inbox' } };
+        expect(readWidgetDescriptor(readCurrentAppShellPluginUiProjection(), definition)).toBeNull();
+        const instance = { v: 1, id: 'outside-author-widget', definition, bindings: {} };
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const execute = createFrontDoorActionExecute();
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId, expectedAccountId: accountId, bypassApprovals: true };
+        // Exercise both discovery and exact placement as the first demand.
+        const list = () => execute('widgets.catalog.list', { surface }, context);
+        const add = () => execute('widgets.item.add', { surface, instance, size: 'medium' }, context);
+        const assertListed = (result: Awaited<ReturnType<typeof list>>) => expect(result).toMatchObject({ ok: true,
+            result: { entries: expect.arrayContaining([expect.objectContaining({ definition, availability: 'available' })]) } });
+        if (target === 'gallery') {
+            await act(async () => openGallery!());
+            await waitForHomeGovernance(() => expect(galleryOffersWidget).toBe(true));
+        }
+        if (target === 'usage') assertListed(await list());
+        const added = await add();
+        expect(added).toMatchObject({ ok: true });
+        if (target === 'home') assertListed(await list());
+        expect(await execute('widgets.item.list', { surface }, context)).toMatchObject({ ok: true,
+            result: { instances: expect.arrayContaining([expect.objectContaining({ instance })]) } });
+        expect(manifestReadsByMachineId.get(machines[0]!.id)).toBe(1);
+    } finally {
+        if (tree) await act(async () => tree?.unmount());
+        await home.dispose();
+    }
+});
 
 it('discovers a Machine-only source from the presented Connect target with no Account installation census', async () => {
     const { accountId, pluginId, machines, home, requestsByMachineId, manifestReadsByMachineId } = await serveSourceFleet({ machineOnly: true });

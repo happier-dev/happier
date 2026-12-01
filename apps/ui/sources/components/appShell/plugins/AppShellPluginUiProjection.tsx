@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiExecutionOriginCandidates } from './committedPluginUiProjection';
 import type { AppShellPluginUiProjectionRead } from './committedPluginUiProjection';
+import { prepareAppShellWidgetDeclarations } from './appShellWidgetDeclarations';
 import {
     createAppShellPluginUiProjectionPublication,
     EMPTY_APP_SHELL_PLUGIN_UI_PROJECTION_SNAPSHOT,
@@ -444,7 +445,8 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
             publication ? listener => publication.subscribe(listener, 'committed') : undefined, translationRuntime,
             providerId => valueRef.current.getVoiceProviderActivation?.(providerId) ?? null, readRegistrySourcesPending,
             publication?.acquireExecutionOriginDemand, readExecutionOriginSelectionPending, readDeclarationsPending,
-            createAppShellClientActionAdmissionSource(valueSubscription));
+            createAppShellClientActionAdmissionSource(valueSubscription),
+            publication && lifetime ? (request, signal) => prepareAppShellWidgetDeclarations(publication, lifetime, request, signal) : undefined);
     }, [lifetime, props.publication, standaloneProjection, standalonePhase, standaloneDeclarationReady, standaloneCandidates, standaloneSkills, translationRuntime, valueSubscription]);
     React.useLayoutEffect(() => () => {
         committedProjectionCleanup.current?.();

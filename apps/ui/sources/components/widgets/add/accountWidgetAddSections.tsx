@@ -3,7 +3,10 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, WidgetAreaReadFailureDetailsV1Schema, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { prepareCurrentAppShellWidgetDeclarations } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useHomeWidgetCandidates } from '@/components/hub/layout/useHomeWidgetCandidates';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { useYourWidgetCandidatesState, type AccountInventoryStatus } from '@/components/widgets/definitions/useYourWidgetCandidates';
 import { useYourWidgetLayoutFragments } from '@/components/widgets/definitions/useYourWidgetLayoutFragments';
 import { reviewAddWidgetLayoutFragmentCommandV1, runAddWidgetLayoutFragmentCommandV1 } from '@/components/widgets/definitions/widgetLayoutFragmentCommands';
@@ -28,6 +31,7 @@ import {
 import { WidgetSetupPreview } from '@/components/widgets/surface/WidgetSetupPreview';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { randomUUID } from '@/platform/randomUUID';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 import type { WidgetAddEntry, WidgetAddSection } from './widgetAddModel';
@@ -201,6 +205,20 @@ export function useAccountWidgetAddSections(input: Readonly<{
     const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection });
     const installed = useHomeWidgetCandidates(localize, input.context?.projectContext?.policyContext);
     const { scope, instances, addInstance, labels, context, testID } = input;
+    const presented = useLayoutPresentationActive();
+    const serverId = scope?.serverId;
+    const accountId = scope?.accountId;
+    const accountScope = React.useMemo(() => serverId && accountId ? { serverId, accountId } : null, [accountId, serverId]);
+    const availability = usePluginAccountAvailabilityReader(accountScope, undefined, { enabled: presented });
+    const installationInventory = presented ? availability?.readInstalledPlugins() : undefined;
+    const installations = installationInventory?.kind === 'available' ? installationInventory.plugins : null;
+    React.useEffect(() => {
+        if (!accountScope || !installations?.length) return;
+        const request = new AbortController();
+        fireAndForget(prepareCurrentAppShellWidgetDeclarations({ scope: accountScope, signal: request.signal }),
+            { tag: 'WidgetAdd.declarations' });
+        return () => request.abort();
+    }, [accountScope, installations]);
     const { candidates: yours, status: yoursStatus, retry: retryYours } = useYourWidgetCandidatesState(scope ? { serverId: scope.serverId, accountId: scope.accountId } : null, pluginUiProjection);
     const candidates = React.useMemo(() => (yours.length > 0 ? [...installed, ...yours] : installed), [installed, yours]);
     const phone = useDeviceType() === 'phone';

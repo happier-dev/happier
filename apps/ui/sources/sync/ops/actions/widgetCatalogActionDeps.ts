@@ -3,7 +3,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { readWidgetActionSurfacePortV1, widgetCandidateDefinitionV1, isSameWidgetDefinitionV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { readWidgetActionSessionTargetV1 } from '@happier-dev/protocol/widgets/actionsV1';
 import { describeWidgetAreaApprovalSurfaceV1 } from '@happier-dev/protocol/widgets';
-import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { prepareCurrentAppShellWidgetDeclarations, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { selectWidgetCandidates, selectBuiltinWidgetCandidates, readWidgetDescriptor, describeWidgetDefinitionSummaryV1, describeAuthoredWidgetDefinitionV1, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { createSessionPluginPolicyEvaluationContext } from '@/components/sessions/model/usePluginUiSessionPolicyEvaluationContext';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -47,6 +47,7 @@ export function canReadActiveWidgetCatalogV1(account: Pick<LazyActionAccountCont
 export async function readWidgetActionRuntimeV1(
     surface: WidgetSurfaceRefV1, account: LazyActionAccountContext, signal?: AbortSignal,
     sessionTarget?: Readonly<{ serverId: string; sessionId: string }>, deps?: ActionExecutorDeps,
+    declarationDemand?: Readonly<{ pluginId?: string }>,
 ): Promise<WidgetActionRuntimeV1 | ActionExecuteFailure> {
     account.assertCurrent();
     signal?.throwIfAborted();
@@ -54,23 +55,29 @@ export async function readWidgetActionRuntimeV1(
         const refusal = await admitWidgetActionSurfaceV1(deps, surface, { surface: 'ui', ...(signal ? { signal } : {}) });
         if (refusal) return refusal;
     } else if (!areServerProfileIdentifiersEquivalent(surface.serverId, account.serverId) || surface.accountId !== account.accountId) return unavailable('widget_scope_mismatch');
-    return readWidgetActionProjectionV1(surface, account, signal, sessionTarget);
+    return readWidgetActionProjectionV1(surface, account, signal, sessionTarget, declarationDemand);
 }
 
 /** One projection/context owner for execution candidates and retained declaration metadata. */
 async function readWidgetActionProjectionV1(
     surface: WidgetSurfaceRefV1, account: LazyActionAccountContext, signal?: AbortSignal,
     sessionTarget?: Readonly<{ serverId: string; sessionId: string }>,
+    declarationDemand?: Readonly<{ pluginId?: string }>,
 ): Promise<(WidgetActionRuntimeV1 & Readonly<{ declarations: PluginUiProjectionModel | null }>) | ActionExecuteFailure> {
     const selectedSession = readWidgetActionSessionTargetV1(surface, sessionTarget);
     const physicalSession = readWidgetActionSessionTargetV1(surface);
     const accountIsCurrent = () => account.accountLifetime?.isCurrent() === true && canReadActiveWidgetCatalogV1(account);
     if (!selectedSession) {
         if (!canReadActiveWidgetCatalogV1(account)) return unavailable('widget_catalog_unavailable');
-        const projection = readCurrentAppShellPluginUiProjection();
-        const declarations = readCurrentAppShellPluginUiProjection({
-            scope: { serverId: account.serverId, accountId: account.accountId }, declarationsOnly: true,
-        });
+        const scope = { serverId: account.serverId, accountId: account.accountId };
+        const hasDemandedCoverage = declarationDemand
+            && await prepareCurrentAppShellWidgetDeclarations({ scope, ...declarationDemand, signal });
+        account.assertCurrent();
+        signal?.throwIfAborted();
+        const declarationRead = { scope, declarationsOnly: true } as const;
+        const readProjection = () => readCurrentAppShellPluginUiProjection(hasDemandedCoverage ? declarationRead : undefined);
+        const projection = readProjection();
+        const declarations = readCurrentAppShellPluginUiProjection(declarationRead);
         const hasProjectWidgets = surface.owner.kind === 'project' && Object.values(projection?.surfacePlacementsById ?? {}).some(placement =>
             placement.binding.kind === 'inline' && placement.binding.role === 'widget' && placement.binding.targetKind === 'project');
         const project = hasProjectWidgets && surface.owner.kind === 'project'
@@ -79,7 +86,7 @@ async function readWidgetActionProjectionV1(
         account.assertCurrent();
         signal?.throwIfAborted();
         return { candidates: selectWidgetCandidates(projection, project?.ok ? project.projectContext.policyContext : undefined), projection, declarations, machineId: null,
-            isCurrent: () => accountIsCurrent() && readCurrentAppShellPluginUiProjection() === projection };
+            isCurrent: () => accountIsCurrent() && readProjection() === projection };
     }
     if (!areServerProfileIdentifiersEquivalent(selectedSession.serverId, account.serverId)) return unavailable('widget_scope_mismatch');
     if (physicalSession && physicalSession.sessionId !== selectedSession.sessionId) {
@@ -138,8 +145,9 @@ async function readWidgetActionProjectionV1(
 export async function readWidgetActionCandidatesV1(
     surface: WidgetSurfaceRefV1, account: LazyActionAccountContext, signal?: AbortSignal,
     sessionTarget?: Readonly<{ serverId: string; sessionId: string }>, deps?: ActionExecutorDeps,
+    declarationDemand?: Readonly<{ pluginId?: string }>,
 ): Promise<readonly WidgetCandidate[] | ActionExecuteFailure> {
-    const runtime = await readWidgetActionRuntimeV1(surface, account, signal, sessionTarget, deps);
+    const runtime = await readWidgetActionRuntimeV1(surface, account, signal, sessionTarget, deps, declarationDemand);
     return 'ok' in runtime ? runtime : runtime.candidates;
 }
 
@@ -175,7 +183,7 @@ export function createWidgetCatalogActionDepsV1(account: LazyActionAccountContex
             if (!port) return unavailable('unsupported_widget_surface');
             const read = await port.read(surface, context, signal);
             if ('ok' in read) return read;
-            const candidates = await readWidgetActionCandidatesV1(surface, account, signal, boundSession, catalogDeps);
+            const candidates = await readWidgetActionCandidatesV1(surface, account, signal, boundSession, catalogDeps, {});
             if ('ok' in candidates) return candidates;
             const definitions = catalogDeps.widgetDefinitionArtifacts ? await catalogDeps.widgetDefinitionArtifacts.list(signal) : [];
             const authored = definitions.map(summary => describeWidgetDefinitionSummaryV1(summary,

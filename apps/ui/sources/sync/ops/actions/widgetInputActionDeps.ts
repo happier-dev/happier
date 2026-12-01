@@ -203,9 +203,10 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
                 descriptors.set(request, hydrated);
                 return hydrated;
             }
-            const candidates = await readWidgetActionCandidatesV1(request.ref.surface, account, request.signal, undefined, deps);
-            if ('ok' in candidates) return null;
             const definition = authored?.body.kind === 'installed' ? authored.body : reference;
+            const candidates = await readWidgetActionCandidatesV1(request.ref.surface, account, request.signal, undefined, deps,
+                definition.kind === 'installed' ? { pluginId: definition.surface.pluginId } : undefined);
+            if ('ok' in candidates) return null;
             const matches = (candidate: typeof candidates[number]) => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition);
             let candidate = candidates.find(matches);
             if (!candidate) {
