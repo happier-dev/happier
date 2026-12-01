@@ -17,13 +17,14 @@ import { createPluginAvailabilityOperations } from "../availability/operations";
 import { createPluginPermissionGrantOperations } from "../permissions/operations";
 import { registerPluginPermissionGrantRoutes } from "../permissions/routes";
 
-import { claimPluginWebhookDeliveryV1 } from "./claimStore";
+import { claimPluginWebhookDeliveryV1, PLUGIN_WEBHOOK_MAX_ATTEMPTS_V1 } from "./claimStore";
 import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
 import { resolveCurrentPluginWebhookTargetTxV1 } from "./currentTarget";
 import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
 import { ingestPluginWebhookV1 } from "./ingest";
 import { PLUGIN_WEBHOOK_ENDPOINT_PAYLOAD_BYTES_V1 } from "./policy";
 import { purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
+import { resolvePluginWebhookRetryDelayMsV1 } from "./retryPolicy";
 import { readPluginWebhookAccountStatusV1 } from "./statusStore";
 import { createPluginWebhookStoredEnvelopeV1 } from "./storedEnvelope";
 
@@ -368,7 +369,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         } finally {
             await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
         }
-        expect({ issueCount, serveCount }).toEqual({ issueCount: 4, serveCount: 4 });
+        // Cold issue: 1 metadata-only snapshot JOIN + 1 Artifact BLOB fetch. Warm serve: 1 metadata-only snapshot JOIN.
+        expect({ issueCount, serveCount }).toEqual({ issueCount: 2, serveCount: 1 });
     });
 
     it("admits through one quota census and still enforces the endpoint byte limit", async () => {
@@ -503,12 +505,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         expect(statements.filter(sql => /^\s*SELECT\b/i.test(sql) && /\bFROM\s+"(?:public"\.)?"?(?:Machine|PluginMachineMaterialization|AccountPluginRelease)"/i.test(sql))).toHaveLength(3);
     });
 
-    it("keeps the Account status maintenance statement budget constant across equal transitions", async () => {
+    it("keeps the Account status maintenance statement budget constant across different retry times", async () => {
         const endpoint = await createEndpoint();
         const earlier = new Date(NOW.getTime() - 1_000);
         const later = new Date(NOW.getTime() + 60_000);
         const stored = createStoredDeliveryFixture(earlier);
-        const readWithDueRows = async (rowsPerTransition: number) => {
+        const readWithDueRows = async (rowsPerTransition: number, lease: "unstarted" | "retrying" | "exhausted" = "unstarted") => {
             await db.pluginWebhookDelivery.createMany({ data: Array.from({ length: 2 * rowsPerTransition }, (_, index) => {
                 const claimed = index < rowsPerTransition;
                 return {
@@ -525,6 +527,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
                         leaseId: randomUUID(), claimedByMachineId: machineId,
                         claimedByMachineInstallationId: INSTALLATION_ID, firstClaimAt: earlier,
                         leaseExpiresAt: earlier,
+                        ...(lease === "unstarted" ? {} : { executionStartedAt: earlier,
+                            attemptCount: lease === "exhausted" ? PLUGIN_WEBHOOK_MAX_ATTEMPTS_V1 : 1 + (index % 6) * 2 }),
                     } : {}),
                     nextAttemptAt: later,
                     metadataDeleteAt: claimed ? later : earlier, receivedAt: earlier,
@@ -535,20 +539,41 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
                 const result = await readPluginWebhookAccountStatusV1({
                     accountId, input: { pageSize: 100, deadLetterPageSize: 0 }, now: NOW,
                 });
-                const cost = statements.length;
+                const cost = statements.filter(sql => /^\s*(?:SELECT|INSERT|UPDATE|DELETE)\b/i.test(sql)).length;
+                const recoveryUpdates = statements.filter(sql => /^\s*UPDATE\b/i.test(sql)
+                    && /\bUPDATE\s+"(?:public"\.)?"?PluginWebhookDelivery"/i.test(sql)
+                    && sql.slice(sql.indexOf("WHERE")).includes('"leaseExpiresAt"'));
                 expect.soft(statements.filter(sql => /^SET TRANSACTION READ ONLY\b/i.test(sql))).toHaveLength(1);
                 expect(result.endpoints.find(row => row.webhookEndpointId === endpoint.id)?.queue).toMatchObject({
-                    queued: rowsPerTransition, claimed: 0, deadLetter: rowsPerTransition,
+                    queued: lease === "unstarted" ? rowsPerTransition : 0,
+                    retrying: lease === "retrying" ? rowsPerTransition : 0,
+                    claimed: 0,
+                    deadLetter: lease === "exhausted" ? 2 * rowsPerTransition : rowsPerTransition,
                 });
-                return cost;
+                if (lease === "retrying") {
+                    const rows = await db.pluginWebhookDelivery.findMany({ where: { endpointId: endpoint.id, state: "queued" },
+                        select: { attemptCount: true, nextAttemptAt: true, leaseId: true, lastErrorCode: true } });
+                    expect(rows).toHaveLength(rowsPerTransition);
+                    for (const row of rows) {
+                        const delayMs = row.nextAttemptAt.getTime() - NOW.getTime();
+                        expect(row).toMatchObject({ leaseId: null, lastErrorCode: "lease_expired" });
+                        expect(delayMs).toBeGreaterThanOrEqual(resolvePluginWebhookRetryDelayMsV1({ attempt: row.attemptCount, random: () => 0 }));
+                        expect(delayMs).toBeLessThanOrEqual(resolvePluginWebhookRetryDelayMsV1({ attempt: row.attemptCount, random: () => 1 - Number.EPSILON }));
+                    }
+                }
+                return { cost, recoveryUpdates: recoveryUpdates.length };
             } finally {
                 await db.pluginWebhookDelivery.deleteMany({ where: { endpointId: endpoint.id } });
             }
         };
         const twoRows = await readWithDueRows(1);
         const twentyFourRows = await readWithDueRows(12);
-        expect(twoRows, "statements for two webhook delivery transitions").toBe(28);
-        expect(twentyFourRows, "statements for 24 vs 2 webhook delivery transitions").toBe(twoRows);
+        const twentyFourJitteredRows = await readWithDueRows(12, "retrying");
+        const twentyFourExhaustedRows = await readWithDueRows(12, "exhausted");
+        expect(twoRows.recoveryUpdates).toBe(1);
+        expect(twentyFourRows.recoveryUpdates).toBe(twoRows.recoveryUpdates);
+        expect(twentyFourJitteredRows, "data statements for 12 independently jittered retries and 12 terminal transitions").toEqual(twentyFourRows);
+        expect(twentyFourExhaustedRows.recoveryUpdates).toBe(1);
     });
 
     it("deletes the ordered retention batch in one set while publishing each affected plugin", async () => {
