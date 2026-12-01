@@ -414,12 +414,17 @@ export const SessionDraftAddressKindV2Schema = z.enum([
 ]);
 export type SessionDraftAddressKindV2 = z.infer<typeof SessionDraftAddressKindV2Schema>;
 
+export const SESSION_DRAFT_LIST_MAX_COUNT_V2 = 100;
 export const SessionDraftListRequestV2Schema = z.strictObject({
   after: z.optional(CanonicalSessionDraftAddressV2Schema),
-  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(100))),
+  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(SESSION_DRAFT_LIST_MAX_COUNT_V2))),
   /** Query selector only; it is never the V1/V2 compatibility barrier. */
   addressKinds: z.optional(z.array(SessionDraftAddressKindV2Schema).check(z.minLength(1))),
-});
+  /** Exact Session draft addresses, including tombstones, in request order. */
+  sessionIds: z.optional(z.array(asProtocolZod(SessionIdSchema)).check(z.minLength(1), z.maxLength(SESSION_DRAFT_LIST_MAX_COUNT_V2))),
+}).check(z.refine(request => !request.sessionIds ||
+  (request.after === undefined && request.limit === undefined && request.addressKinds === undefined),
+'Exact Session draft selection cannot be combined with pagination or address kinds'));
 export type SessionDraftListRequestV2 = z.infer<typeof SessionDraftListRequestV2Schema>;
 export const SessionDraftListResponseV2Schema = z.strictObject({
   items: z.array(SessionDraftRecordV2Schema),

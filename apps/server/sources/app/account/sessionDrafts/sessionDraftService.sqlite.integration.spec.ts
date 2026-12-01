@@ -202,6 +202,54 @@ describe('sessionDraftService (SQLite integration)', () => {
         expect(draftReads, JSON.stringify(draftSql.queries)).toHaveLength(2);
     });
 
+    it('reads the requested Session drafts with one exact KV query and the existing Session access check', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const owners = [account, account, account, other, account];
+        const sessionRows = owners.map(owner => ({
+            id: randomUUID(), accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        }));
+        await db.session.createMany({ data: sessionRows });
+        const [present, deleted, offscreen, inaccessible, absent] = sessionRows.map(({ id }) =>
+            ({ kind: 'session' as const, sessionId: id }));
+        await db.userKVStore.createMany({
+            data: [present!, deleted!, offscreen!, inaccessible!].map(address => ({
+                accountId: account.id, key: sessionDraftPhysicalKey(address)!, version: 3,
+                value: address === deleted ? null : encodeSessionDraftContentForKv(plainContent(address)),
+            })),
+        });
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as Parameters<typeof registerSessionDraftRoutes>[0];
+        typed.decorate('authenticate', async (request: { userId: string; authAuthority: 'present_user' }) => {
+            request.userId = account.id;
+            request.authAuthority = 'present_user';
+        });
+        registerSessionDraftRoutes(typed);
+        try {
+            draftSql.queries.length = 0;
+            const response = await app.inject({
+                method: 'POST',
+                url: '/v2/account/session-drafts/list',
+                payload: { sessionIds: [present!.sessionId, deleted!.sessionId, inaccessible!.sessionId, absent!.sessionId, present!.sessionId] },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({
+                items: [
+                    { address: present, revision: 3, content: { t: 'plain' } },
+                    { address: deleted, revision: 3, content: null },
+                ],
+            });
+            expect(response.json().items).toHaveLength(2);
+            const reads = draftSql.queries.filter(query => /^SELECT\s/i.test(query) && /\bUserKVStore\b/i.test(query));
+            expect(reads).toHaveLength(1);
+            expect(reads[0]).toMatch(/\bIN\s*\(/i);
+        } finally {
+            await app.close();
+        }
+    });
+
     it('converts both Discussion draft families with complete coverage and exact replay in both directions', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const addresses = [{ kind: 'discussion' as const, discussionId: randomUUID() }, { kind: 'newDiscussion' as const },

@@ -101,6 +101,10 @@ function mapRow(row: SessionDraftKvRow, address?: SessionDraftAddressV2): Sessio
     };
 }
 
+function buildSessionDraftReadAccessWhere(tx: Tx, accountId: string, authentication: SessionAccessAuthentication) {
+    return buildSessionAccessWhere({ tx, accountId, capability: "readTranscript", mode: "effective_access_v1", authentication });
+}
+
 /**
  * Account-owned drafts follow Account mode. Session-bound drafts consume the
  * canonical readable-Session decision and retain Account-private visibility.
@@ -124,13 +128,7 @@ async function resolveAddressMode(
         where: {
             AND: [
                 { id: address.sessionId },
-                await buildSessionAccessWhere({
-                    tx,
-                    accountId,
-                    capability: "readTranscript",
-                    mode: "effective_access_v1",
-                    authentication,
-                }),
+                await buildSessionDraftReadAccessWhere(tx, accountId, authentication),
             ],
         },
         select: { encryptionMode: true },
@@ -494,6 +492,19 @@ export async function readSessionDraft(params: Readonly<{
     });
 }
 
+async function readReachableDraftSessions(tx: Tx, params: Readonly<{
+    accountId: string;
+    authentication: SessionAccessAuthentication;
+}>, sessionIds: readonly string[]): Promise<ReadonlySet<string>> {
+    if (sessionIds.length === 0) return new Set();
+    const accessWhere = await buildSessionDraftReadAccessWhere(tx, params.accountId, params.authentication);
+    const sessions = await tx.session.findMany({
+        where: { AND: [{ id: { in: [...sessionIds] } }, accessWhere] },
+        select: { id: true },
+    });
+    return new Set(sessions.map(session => session.id));
+}
+
 /**
  * One paged reader over the shared reserved KV prefix. The V1 epoch filters
  * V2-only rows out before pagination, so its page size, `nextAfter` cursor and
@@ -506,10 +517,35 @@ export async function listSessionDrafts(params: Readonly<{
     limit?: number;
     epoch?: SessionDraftAddressEpoch;
     addressKinds?: readonly SessionDraftAddressKindV2[];
+    sessionIds?: readonly string[];
     authentication: SessionAccessAuthentication;
 }>): Promise<SessionDraftListResponseV2> {
     return await inReadSnapshot(async (tx) => {
         const epoch = params.epoch ?? "v1";
+        if (epoch === "v2" && params.sessionIds) {
+            const sessionIds = [...new Set(params.sessionIds)];
+            const reachable = await readReachableDraftSessions(tx, params, sessionIds);
+            const addressesByKey = new Map<string, SessionDraftAddressV2>();
+            for (const sessionId of sessionIds) {
+                if (!reachable.has(sessionId)) continue;
+                const address = { kind: "session" as const, sessionId };
+                const key = sessionDraftPhysicalKey(address);
+                if (key) addressesByKey.set(key, address);
+            }
+            if (addressesByKey.size === 0) return { items: [] };
+            const rows = await tx.userKVStore.findMany({
+                where: { accountId: params.accountId, key: { in: [...addressesByKey.keys()] } },
+                select: SESSION_DRAFT_ROW_SELECT,
+            });
+            const rowsByKey = new Map(rows.map(row => [row.key, row]));
+            const items: SessionDraftRecordV2[] = [];
+            for (const [key, address] of addressesByKey) {
+                const row = rowsByKey.get(key);
+                if (row) items.push(mapRow(row, address));
+            }
+            return { items };
+        }
+
         const selectedKinds = epoch === "v2" && params.addressKinds
             ? new Set<SessionDraftAddressKindV2>(params.addressKinds)
             : null;
@@ -551,21 +587,7 @@ export async function listSessionDrafts(params: Readonly<{
             const sessionIds = candidates.flatMap(({ address }) => (
                 isAccountOwnedDraftAddressV2(address) ? [] : [address.sessionId]
             ));
-            let reachableSessions = new Set<string>();
-            if (sessionIds.length > 0) {
-                const accessWhere = await buildSessionAccessWhere({
-                    tx,
-                    accountId: params.accountId,
-                    capability: "readTranscript",
-                    mode: "effective_access_v1",
-                    authentication: params.authentication,
-                });
-                const sessions = await tx.session.findMany({
-                    where: { AND: [{ id: { in: sessionIds } }, accessWhere] },
-                    select: { id: true },
-                });
-                reachableSessions = new Set(sessions.map((session) => session.id));
-            }
+            const reachableSessions = await readReachableDraftSessions(tx, params, [...new Set(sessionIds)]);
             for (const { row, address } of candidates) {
                 if (!isAccountOwnedDraftAddressV2(address) && !reachableSessions.has(address.sessionId)) continue;
                 const record = mapRow(row, address);
