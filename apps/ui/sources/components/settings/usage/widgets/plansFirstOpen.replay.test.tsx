@@ -183,6 +183,20 @@ it.each([
     await getServerFeaturesSnapshot({ serverId: server.id, force: true });
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const credentials = await TokenStorage.getCredentialsForServerUrl(server.serverUrl);
+    const publishDescriptor = (capabilities: [] | ['usage']) => {
+      const service = records.at(-1)!.source.ref.service;
+      const descriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({
+        id: service.localId, serviceId: service.localId, pluginId: service.pluginId, title: service.localId,
+        provenance: 'external', sourceKind: 'installed', diagnostics: [],
+        authentication: { defaultModeId: 'api-key', modes: [{ id: 'api-key', kind: 'manual', outcomeReconciliation: 'none', fields: [] }] },
+        capabilities, availability: { state: 'available', reason: 'resolved' },
+      });
+      installConnectedAccountDescriptorProjection({ scopeKey: server.id, status: 'ready',
+        conflicts: [], errorReason: null, descriptors: [descriptor] }, captureActiveServerAccountScopeLifetime());
+    };
+    // Missing declarations are admitted for Home to resolve. Explicitly
+    // declare this service without quota before exercising late qualification.
+    if (usesDescriptors) publishDescriptor([]);
     const initial = resolveUsageWidgetPageInitialQuery({ initialFilters: { period: 'today', focus: null, costMode: 'auto', layoutId: 'plans' },
       nowMs, timeZoneOffsetMinutes: 0 });
     const pageScope = readUsageWidgetPageScope(initial);
@@ -224,17 +238,7 @@ it.each([
       // App shell qualification can publish after the first wave while the
       // page's long accounting response still owns the active Resource read.
       if (usesDescriptors) {
-        const service = records.at(-1)!.source.ref.service;
-        const descriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({
-          id: service.localId, serviceId: service.localId, pluginId: service.pluginId, title: service.localId,
-          provenance: 'external', sourceKind: 'installed', diagnostics: [],
-          authentication: { defaultModeId: 'api-key', modes: [{ id: 'api-key', kind: 'manual', outcomeReconciliation: 'none', fields: [] }] },
-          capabilities: ['usage'], availability: { state: 'available', reason: 'resolved' },
-        });
-        await act(async () => {
-          installConnectedAccountDescriptorProjection({ scopeKey: server.id, status: 'ready',
-            conflicts: [], errorReason: null, descriptors: [descriptor] }, captureActiveServerAccountScopeLifetime());
-        });
+        await act(async () => { publishDescriptor(['usage']); });
       } else {
         await act(async () => refreshProfile());
       }

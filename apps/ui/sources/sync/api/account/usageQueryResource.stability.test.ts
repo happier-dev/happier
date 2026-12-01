@@ -19,6 +19,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import * as usageCost from '@happier-dev/protocol/usage/usageCost';
+import * as usageCostProjection from '@happier-dev/protocol/usage/usageCostProjection';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { USAGE_COACH_DETECTOR_IDS } from '@happier-dev/protocol/usage/coach/coachFinding';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -434,7 +435,7 @@ it('reprices shared accounting once per tariff across sibling evidence queries a
     const { sync } = await import('@/sync/sync');
     await sync.awaitBootstrapForegroundAcquisition();
     await flushHookEffects({ cycles: 20 });
-    const reprice = vi.spyOn(usageCost, 'repriceUsageAnalyticsResponse');
+    const reprice = vi.spyOn(usageCostProjection, 'repriceUsageAnalyticsResponse');
     for (const change of ['initial', 'contribution', 'price', 'override'] as const) {
         if (change === 'contribution') count++;
         if (change === 'price') rate++;
@@ -522,12 +523,17 @@ it.each(['all_personal_history', 'public_eligible_personal'] as const)('retains 
     const query = normalizeUsageQuery({ population, period: { startMs: 1000, endMs: 2000 }, includeComparison: false,
         includeSessionEvidence: false, includeWorkEvidence: false, includeActivity: true, includeSeries: false });
     const sibling = normalizeUsageQuery({ ...query, includeTranscriptEvidence: !query.includeTranscriptEvidence });
-    const summary = vi.spyOn(usageCost, 'projectUsageAnalyticsSummary');
+    // Personal accounting prices the rich input with the Account's default
+    // empty override map. Public accounting bypasses local pricing.
+    const prepare = population === 'all_personal_history'
+        ? vi.spyOn(usageCostProjection, 'repriceUsageAnalyticsResponse')
+        : vi.spyOn(usageCost, 'projectUsageAnalyticsSummary');
     const initial = await readUiUsageQueryBatch(captured, { queries: [query, sibling] });
     expect(initial.results[0]?.accounting?.coverage?.sources[0]?.displayLocation).toBe('Workstation');
-    const raw = summary.mock.calls.find(([value]) => value.contributions?.length === 100)![0];
+    const raw = prepare.mock.calls.find(([value]) => value.contributions?.length === 100)?.[0];
+    if (!raw?.contributions) throw new Error('Expected the rich HTTP accounting rows at delivery preparation');
     let rowReads = 0;
-    for (const row of raw.contributions!) for (const key of ['tokens', 'tokenCategories', 'observedAtMs'] as const) {
+    for (const row of raw.contributions) for (const key of ['tokens', 'tokenCategories', 'observedAtMs'] as const) {
         const value = row[key];
         Object.defineProperty(row, key, { configurable: true, enumerable: true, get() { rowReads++; return value; } });
     }
