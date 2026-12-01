@@ -22,7 +22,7 @@ const pluginControlActions = [
   'plugins.reload', 'plugins.change.status', 'plugins.list',
 ] as const;
 
-function abortReason(signal: AbortSignal | null | undefined): unknown {
+function abortReason(signal: RequestInit['signal']): unknown {
   try { signal?.throwIfAborted(); }
   catch (reason) { return reason; }
   return new DOMException('Request cancelled', 'AbortError');

@@ -18,7 +18,7 @@ const calls = [
   (options: DaemonControlRequestOptions) => requestDaemonPluginActionExecution({ actionId: 'acme.plugin/run', input: {}, surface: 'cli' }, options),
 ];
 
-function abortReason(signal: AbortSignal | null | undefined): unknown {
+function abortReason(signal: RequestInit['signal']): unknown {
   try { signal?.throwIfAborted(); }
   catch (reason) { return reason; }
   return new DOMException('Request cancelled', 'AbortError');
