@@ -39,8 +39,8 @@ describe('visible Session list index cost per row write at a thousand Sessions',
         const serverId = getActiveServerSnapshot().serverId;
         storage.getState().applySettingsLocal({ sessionListLayoutV1: 'projects' });
         storage.getState().applySessions([
-            createSessionFixture({ id: 'persisted-source', serverId, metadata: { path: '/persisted' } }),
-            createSessionFixture({ id: 'direct-source', serverId, metadata: { path: '/direct', externalSessionV1: {
+            createSessionFixture({ id: 'persisted-source', serverId, metadata: { path: '/persisted', host: 'tester.local' } }),
+            createSessionFixture({ id: 'direct-source', serverId, metadata: { path: '/direct', host: 'tester.local', externalSessionV1: {
                 v: 1, agentId: 'codex', machineId: 'm', remoteSessionId: 'remote-1', source: { kind: 'codexHome', home: 'user' },
             } } }),
         ]);

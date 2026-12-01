@@ -665,7 +665,7 @@ describe('saved Session spaces through the mounted query transport', () => {
             storage.setState({ settings, settingsScope: { serverId: home, accountId: boundary.accountId(home) } });
             const persisted = createSessionFixture({ id: 'legacy-persisted', serverId: home, ownerAccountId: boundary.accountId(home) });
             const direct = createSessionFixture({ id: 'legacy-direct', serverId: home, ownerAccountId: boundary.accountId(home),
-                metadata: { path: '/direct', externalSessionV1: {
+                metadata: { path: '/direct', host: 'tester.local', externalSessionV1: {
                     v: 1, agentId: 'codex', machineId: 'm', remoteSessionId: 'remote-1', source: { kind: 'codexHome', home: 'user' },
                 } } });
             storage.getState().applySessions([persisted, direct]);

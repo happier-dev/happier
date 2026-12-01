@@ -8,11 +8,14 @@ import { computeVisibleSessionListProjection } from './computeVisibleSessionList
 
 describe('visible Session membership projection', () => {
     it('projects Source from one row lookup per Session and keeps converted history with Happier Runs', () => {
+        const convertedMetadata = {
+            path: '/happier',
+            externalHistoryImportV1: { v: 1, agentId: 'codex', remoteSessionId: 'converted-remote',
+                importedAtMs: 1_000, source: { kind: 'codexHome', home: 'user' } },
+        };
         const rows = new Map([
             createSessionListRenderableSessionFixture({ id: 'indexed-direct', active: true, metadata: { path: '/external' } }),
-            createSessionListRenderableSessionFixture({ id: 'converted', active: true, metadata: {
-                path: '/happier', externalHistoryImportV1: { v: 1, importedAt: 1_000 },
-            } }),
+            createSessionListRenderableSessionFixture({ id: 'converted', active: true, metadata: convertedMetadata }),
         ].map(row => [row.id, row]));
         const source: SessionListIndexItem[] = [
             { type: 'session', serverId: 'home', sessionId: 'indexed-direct', storageKind: 'direct' },

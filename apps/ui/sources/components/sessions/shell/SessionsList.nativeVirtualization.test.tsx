@@ -795,7 +795,7 @@ describe('SessionsList (native virtualization)', () => {
                 await act(async () => list.onScrollBeginDrag());
                 expect(findSessionItem(screen, ids[0]!)?.props.rowViewModel.latestMessage).toContain('Assistant completed the check');
                 await act(async () => list.onScrollEndDrag());
-                await act(async () => vi.advanceTimersByTimeAsync(1_000));
+                await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
                 expect(batches).toHaveLength(1);
             } finally { vi.useRealTimers(); }
             const decryptWallMs = Math.max(...times.map(time => time.end)) - Math.min(...times.map(time => time.start));
@@ -2106,7 +2106,7 @@ describe('SessionsList (native virtualization)', () => {
                 list.onMomentumScrollBegin();
                 list.onMomentumScrollEnd();
             });
-            await act(async () => vi.advanceTimersByTimeAsync(1_000));
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
             expect(hydrateSessionListRowsMock.mock.calls.map(([addresses]) => addresses.map(({ sessionId }) => sessionId)))
                 .toEqual([['sess_a', 'sess_b']]);
             expect(hydrateSessionListRowsMock.mock.calls[0]?.[1]).toEqual({ contentDemand: 'list-display' });
@@ -2120,7 +2120,7 @@ describe('SessionsList (native virtualization)', () => {
             await publish(['sess_b']);
             await publish(['sess_a']);
             await screen.update(<SessionsList surfaceOwnership={{ visible: false }} />);
-            await act(async () => vi.advanceTimersByTimeAsync(1_000));
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
             expect(hydrateSessionListRowsMock).toHaveBeenCalledTimes(1);
             expect(readBatches()).toHaveLength(1);
         } finally {
