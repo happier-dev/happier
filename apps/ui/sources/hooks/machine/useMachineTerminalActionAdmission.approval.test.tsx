@@ -3,7 +3,7 @@ import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyProjectAccountRowsFixture, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
+import { applyProjectAccountRowsFixture, createDeferred, createRootLayoutFeaturesResponse, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary, replayApprovedAsDaemon } from '@/dev/testkit/harness/approvalInbox';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -48,6 +48,12 @@ let restoredAccount: Awaited<ReturnType<typeof restoreServerAccountForTest>> | u
 async function setup() {
     const serverId = await harness.addHome({ name: 'Project Home', serverUrl: 'https://project-approval-continuity.test',
         serverIdentityId: 'srv_project-approval-continuity', accountId: 'bob', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse({
+        features: { terminal: { embeddedPty: { enabled: true }, transport: { byteStream: { enabled: true } } } },
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_project-approval-continuity' } },
+    });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
     await installOwnMachineApprovalReplayBoundary({ harness, serverId, accountId: 'bob', machineId: 'machine' });
     await harness.requireUiApproval(serverId, 'machines.terminal.open');
     const serverUrl = 'https://project-approval-continuity.test';

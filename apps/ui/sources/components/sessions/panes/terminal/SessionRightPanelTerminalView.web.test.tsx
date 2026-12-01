@@ -310,10 +310,13 @@ describe('SessionRightPanelTerminalView.web', () => {
         storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: runtime.serverId,
             metadata: { machineId: 'm-stale', path: '/workspace/repo', host: 'mbp.local' },
         })]);
+        const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
         storage.getState().applyMachines([
-            createMachineFixture({ id: 'm-stale', storageMode: 'plain', active: false, activeAt: 1,
+            createMachineFixture({ id: 'm-stale', installationId: 'test-installation', installationPublicKey,
+                storageMode: 'plain', active: false, activeAt: 1,
                 replacedByMachineId: 'm-project', metadata: { ...createMachineFixture().metadata!, host: 'mbp.local' } }),
-            createMachineFixture({ id: 'm-project', storageMode: 'plain', activeAt: Date.now(),
+            createMachineFixture({ id: 'm-project', installationId: 'test-installation', installationPublicKey,
+                storageMode: 'plain', activeAt: Date.now(),
                 metadata: { ...createMachineFixture().metadata!, host: 'mbp.local' } }),
         ], true, { sourceServerId: runtime.serverId });
 
@@ -379,8 +382,8 @@ describe('SessionRightPanelTerminalView.web', () => {
             })
             .mockResolvedValueOnce({
                 ok: false,
-                code: 'terminal_not_found',
-                message: 'terminal_not_found',
+                code: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE,
+                message: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE,
             })
             .mockResolvedValueOnce({
                 ok: true,
@@ -394,13 +397,9 @@ describe('SessionRightPanelTerminalView.web', () => {
 
         const screen = await renderAndFlush(<SessionRightPanelTerminalViewWeb sessionId="s1" scopeId={scopeId} />);
 
-        await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 350));
+        await waitForHomeGovernance(() => {
+            expect(machineTerminalStreamReadSpy.mock.calls[2]?.[1]?.byteOffset).toBe(5);
         });
-        await flushHookEffects();
-
-        const thirdReadArgs = machineTerminalStreamReadSpy.mock.calls[2]?.[1];
-        expect(thirdReadArgs?.byteOffset).toBe(5);
         expect(screen.findByTestId('session-rightpanel-terminal-retry')).toBeNull();
     });
 
@@ -614,7 +613,7 @@ describe('SessionRightPanelTerminalView.web', () => {
             .mockResolvedValueOnce({
                 ok: true,
                 terminalId: 't1',
-                frames: [],
+                frames: [terminalBytes('fresh', 0)],
                 nextByteOffset: 5, availableByteOffset: 5, droppedBeforeByteOffset: 0,
                 done: true,
             });
@@ -642,8 +641,11 @@ describe('SessionRightPanelTerminalView.web', () => {
         });
         await flushHookEffects();
 
+        await waitForHomeGovernance(() => {
+            expect(terminalHandleInstances[0]?.write.mock.calls.map(([text]) => text)).toContain('fresh');
+        });
         expect(terminalHandleInstances[0]?.clear).toHaveBeenCalled();
-        expect(terminalHandleInstances[0]?.write).not.toHaveBeenCalledWith('stale-output');
-        expect(machineTerminalStreamReadSpy.mock.calls[1]?.[1]?.byteOffset).toBe(5);
+        expect(terminalHandleInstances[0]?.write.mock.calls.map(([text]) => text)).not.toContain('stale-output');
+        expect(machineTerminalStreamReadSpy.mock.calls[1]?.[1]?.byteOffset).toBe(0);
     });
 });

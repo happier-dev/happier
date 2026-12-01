@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { machineTerminalList } from './machineTerminal';
 
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
@@ -122,12 +123,7 @@ describe('machine terminal ops (server-scoped routing)', () => {
             droppedBeforeByteOffset: 0,
             done: false,
         });
-        const {
-            decodeMachineTerminalBytesFrame,
-            machineTerminalStreamReadBytes,
-        } = await import('./machineTerminal');
-
-        expect(typeof machineTerminalStreamReadBytes).toBe('function');
+        const { machineTerminalStreamReadBytes } = await import('./machineTerminal');
 
         const res = await machineTerminalStreamReadBytes(
             'machine-1',
@@ -145,7 +141,7 @@ describe('machine terminal ops (server-scoped routing)', () => {
         if (!firstFrame || firstFrame.t !== 'bytes') {
             throw new Error('expected first terminal stream frame to be a bytes frame');
         }
-        expect(Array.from(decodeMachineTerminalBytesFrame(firstFrame))).toEqual(Array.from(bytes));
+        expect(Array.from(decodeTerminalStreamBytesFrame(firstFrame))).toEqual(Array.from(bytes));
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine-1',
             serverId: 'server-a',
