@@ -34,7 +34,7 @@ import type { PrivateProjectNativeSync, PrivateProjectSyncEffectConfiguration, P
 import type { WorkspaceSyncTargetPhaseDescriptor } from './workspaceSyncTargetAuthority';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { resolveWorkspaceSyncExecutionMachineIdV1, type WorkspaceSyncChildMachineFacts } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { ManagedWorkspaceSyncTarget } from '@/machines/managed/acquire';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
@@ -134,7 +134,6 @@ export type WorkspaceSyncManagedCopySource = Readonly<{
 type WorkspaceSyncHandoffExecutionBasis = Readonly<{
   input: PrepareWorkspaceSyncHandoffInput;
   snapshot: ActiveProjectAccountRowsSnapshot;
-  childMachines: readonly WorkspaceSyncChildMachineFacts[];
   targetPreflight?: HandoffTargetReplacementPreflightResultV1;
   sourcePhysicalEndpoint?: MachineInstallationPublicIdentityV1;
 }>;

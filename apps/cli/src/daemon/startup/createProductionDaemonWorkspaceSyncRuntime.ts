@@ -1993,7 +1993,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     const sourcePhysicalEndpoint = sourceChild && sourceControllerAccess && executionInput.sourceMachineId !== request.sourceMachineId
       ? { machineId: sourceChild.controller.machineId, installationId: sourceChild.controller.installationId,
         installationPublicKey: sourceControllerAccess.installationPublicKey } : undefined;
-    return { input: executionInput, snapshot: accepted.snapshot, childMachines: accepted.childMachines, ...(sourcePhysicalEndpoint ? { sourcePhysicalEndpoint } : {}),
+    return { input: executionInput, snapshot: accepted.snapshot, ...(sourcePhysicalEndpoint ? { sourcePhysicalEndpoint } : {}),
       ...(targetPreflight ? { targetPreflight } : {}) };
   };
 
