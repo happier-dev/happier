@@ -1,7 +1,7 @@
 import { createHook } from 'node:async_hooks';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Worker } from 'node:worker_threads';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
@@ -240,6 +240,24 @@ describe('SQLite selected-file operations', () => {
         expect(existsSync(escaped)).toBe(false);
         const cancelled = new AbortController(); cancelled.abort();
         const { connection } = await fixture(); expect(await connection.execute({ operation: 'schemas.list', target, page: { rows: 3 } }, cancelled.signal)).toMatchObject({ status: 'cancelled' });
+    });
+    it('leaves a read-only selected file and its folder unchanged under ATTACH, PRAGMA, extension and temp-store statements', async () => {
+        const { execute, path, dir } = await fixture(true); const before = readFileSync(path);
+        const side = join(dir, 'attached.sqlite'); const text = (value: string) => ({ type: 'text' as const, value });
+        const read = (sql: string, parameters: Array<ReturnType<typeof text>> = []) =>
+            execute({ operation: 'statement.run', target, mode: 'read', statement: { sql, parameters } });
+        expect(await read('ATTACH ? AS side', [text(side)])).toMatchObject({ ok: false, code: 'unsupported_action' });
+        expect(await read('/* lead */ attach database ? as side', [text(side)])).toMatchObject({ ok: false, code: 'unsupported_action' });
+        expect(await read('DETACH main')).toMatchObject({ ok: false, code: 'unsupported_action' });
+        // A raw read-only handle still writes VACUUM INTO copies (bun:sqlite probe); the statement owner refuses it.
+        expect(await read('vacuum/**/"main"/**/into ?', [text(join(dir, 'copy.sqlite'))])).toMatchObject({ ok: false, code: 'unsupported_action' });
+        expect(await read('PRAGMA user_version=7')).toMatchObject({ ok: false, status: 'failed' });
+        expect(await read("PRAGMA main.journal_mode='wal'")).toMatchObject({ ok: false, status: 'failed' });
+        expect(await read('SELECT load_extension(?)', [text(join(dir, 'missing-extension'))])).toMatchObject({ ok: false, cause: { source: 'engine' } });
+        await read('CREATE TEMP TABLE scratch (x)');
+        expect(await read('SELECT count(*) FROM keyless')).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: '0' }] }] }] });
+        expect(readFileSync(path).equals(before)).toBe(true);
+        expect(readdirSync(dir).sort()).toEqual(['fixture.sqlite']);
     });
     it('keeps expression/partial indexes, keyless offset paging and UTF-8 byte boundaries explicit', async () => {
         const { execute, path } = await fixture();

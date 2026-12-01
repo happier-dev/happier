@@ -286,6 +286,27 @@ it('opens only the addressed existing SQLite file through Worktree acquisition',
     } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+it('refuses a read-only SQLite file on another Machine, installation or Account before asking the daemon for the file', async () => {
+    const targets = createWorktreeDatabaseTargets();
+    const asked: unknown[] = [];
+    const request = { identity, storage: emptyStorage, requester: 'agent' as const, access: 'read' as const,
+        worktreeEnvironment: {
+            async listDotenv() { return undefined; },
+            async readDotenv() { return undefined; },
+            async resolveExistingFile(selected) { asked.push(selected); return '/never-opened.sqlite'; },
+        } satisfies WorktreeEnvironmentServiceV1,
+    };
+    const source = { kind: 'sqlite_file' as const, path: 'app.db', readOnly: true as const };
+    const read = (target: typeof scope & Readonly<{ source: typeof source }> | Record<string, unknown>) => targets.resolve({ ...request,
+        input: { operation: 'statement.run', mode: 'read', statement: { sql: 'SELECT 1', parameters: [] }, target } as never });
+    for (const target of [
+        { ...scope, workspace: { ...workspace, machineId: 'other-machine' }, source },
+        { ...scope, installationId: 'other-installation', source },
+        { ...scope, accountId: 'mallory', source },
+    ]) await expect(read(target)).rejects.toMatchObject({ code: 'database_target_unavailable' });
+    expect(asked).toEqual([]);
+});
+
 it('stores the worktree database agent level on this Machine: Read & write (asks first) by default, set by its owner', async () => {
     // The daemon KV is the persistent boundary; a Map keeps its get/set contract.
     const values = new Map<string, unknown>();
