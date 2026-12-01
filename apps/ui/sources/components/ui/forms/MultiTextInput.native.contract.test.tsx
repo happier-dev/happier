@@ -27,6 +27,31 @@ afterEach(async () => {
 });
 
 describe('MultiTextInput native composer boundary', () => {
+    it('commits typed text without publishing new style, menu labels, or event handlers', async () => {
+        const { MultiTextInput } = await import('./MultiTextInput');
+        const onChangeText = vi.fn();
+        const onSubmitEditing = vi.fn();
+        const value = (text: string) => <MultiTextInput value={text} onChangeText={onChangeText} onSubmitEditing={onSubmitEditing} />;
+        const screen = await renderScreen(value(''));
+        const native = () => screen.tree.findByType('HappierComposerInput').props;
+        const initial = native();
+        const unrelatedKeys = ['style', 'referenceMenuLabels', 'onComposerAttachmentDrop', 'onComposerKeyPress',
+            'onComposerScroll', 'onComposerFocus', 'onComposerSubmitEditing', 'onComposerReferencePress', 'onComposerDecorationPress'];
+        let unrelatedPropCommits = 0;
+        for (const [index, text] of ['a', 'ab', 'abc', 'abcd'].entries()) {
+            act(() => native().onComposerChange({ nativeEvent: {
+                text, selection: { start: text.length, end: text.length }, references: [], eventCount: index + 1,
+            } }));
+            await screen.update(value(text));
+            expect(native().value).toBe(text);
+            if (unrelatedKeys.some(key => initial[key] !== native()[key])) unrelatedPropCommits++;
+        }
+        expect(onChangeText.mock.calls).toEqual([['a'], ['ab'], ['abc'], ['abcd']]);
+        expect(unrelatedPropCommits).toBe(0);
+        act(() => native().onComposerSubmitEditing());
+        expect(onSubmitEditing).toHaveBeenCalledOnce();
+    });
+
     it('supplies independent decoration text and marker inks to native', async () => {
         const { MultiTextInput } = await import('./MultiTextInput');
         const { lightTheme } = await import('@/theme');

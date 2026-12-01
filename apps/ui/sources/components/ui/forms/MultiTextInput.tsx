@@ -10,7 +10,7 @@ import { useNativeBackLayerInputBackEnabled } from '@/components/ui/overlays/Nat
 import { scaleTextStyle } from '@/components/ui/text/uiFontScale';
 import { normalizeKeyboardKeyPressEvent, type KeyPressEvent as KeyboardKeyPressEvent } from '@/keyboard/events';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { recordLargeTextInputDiagnostic } from '@/utils/system/userInteractionDiagnostics';
 import type { CaretRect } from '@/hooks/ui/textInputCaretRect/useTextInputCaretRect.types';
@@ -110,6 +110,11 @@ const NativeComposerInput = requireNativeViewManager<NativeComposerInputProps>('
 
 const NO_REFERENCES: readonly ComposerEditorReference[] = [];
 const NO_DECORATIONS: readonly ComposerInputDecoration[] = [];
+const INPUT_CONTAINER_STYLE = { width: '100%' } as const;
+
+const onDecorationPress: NonNullable<NativeComposerInputProps['onComposerDecorationPress']> = event => {
+    void openExternalUrl(event.nativeEvent.url);
+};
 
 function clampSelection(selection: TextInputState['selection'], length: number, references: readonly Pick<ComposerEditorReference, 'start' | 'end'>[] = []): TextInputState['selection'] {
     const clamp = (offset: number) => Number.isFinite(offset) ? Math.min(length, Math.max(0, Math.trunc(offset))) : length;
@@ -345,11 +350,46 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         },
     }), [props.value, props.onChangeText, props.onReferencesChange, publishSelection, boundReferences, sendCommand]);
 
-    return <View style={{ width: '100%' }} onLayout={props.onLayout}>
+    const inputHeight = Math.min(maxHeight, Math.max(minHeight, contentHeight ?? minHeight));
+    const inputStyle = React.useMemo(() => ({ width: '100%' as const, height: inputHeight }), [inputHeight]);
+    const language = usePreferredLanguage();
+    const referenceMenuLabels = React.useMemo(() => ({
+        open: t('common.open'), remove: t('common.remove'),
+    }), [language]);
+
+    const onAttachmentDrop = React.useCallback<NativeComposerInputProps['onComposerAttachmentDrop']>(event => {
+        const { scope, ...drop } = event.nativeEvent;
+        if (props.editable !== false && (scope ?? '') === (props.attachmentDropScope ?? '')) props.onAttachmentsDropped?.(drop);
+    }, [props.attachmentDropScope, props.editable, props.onAttachmentsDropped]);
+    const onKeyPress = React.useCallback<NativeComposerInputProps['onComposerKeyPress']>(event => {
+        // Submit-producing Enter is handled once, from the corresponding native submit event.
+        if (event.nativeEvent.submitting) return;
+        const key = normalizeKeyboardKeyPressEvent(event.nativeEvent);
+        if (key) props.onKeyPress?.({ ...key, inputState: { text: textRef.current, selection: selectionRef.current } });
+    }, [props.onKeyPress]);
+    const onScroll = React.useCallback<NativeComposerInputProps['onComposerScroll']>(event => {
+        recordGeometry(event.nativeEvent);
+        props.onScrollYChange?.(event.nativeEvent.y);
+    }, [props.onScrollYChange, recordGeometry]);
+    const onFocus = React.useCallback<NativeComposerInputProps['onComposerFocus']>(event => {
+        if (event) recordGeometry(event.nativeEvent);
+        props.onFocus?.();
+    }, [props.onFocus, recordGeometry]);
+    const onSubmitEditing = React.useCallback<NonNullable<NativeComposerInputProps['onComposerSubmitEditing']>>(event => {
+        const key = normalizeKeyboardKeyPressEvent(event?.nativeEvent ?? { key: 'Enter' });
+        if (key && props.onKeyPress?.({ ...key, inputState: { text: textRef.current, selection: selectionRef.current } })) return;
+        props.onSubmitEditing?.();
+    }, [props.onKeyPress, props.onSubmitEditing]);
+    const onReferencePress = React.useCallback<NonNullable<NativeComposerInputProps['onComposerReferencePress']>>(event => {
+        if (props.onReferencePress) props.onReferencePress(event.nativeEvent.ref);
+        else boundReferences.find(reference => reference.ref === event.nativeEvent.ref)?.onOpen?.();
+    }, [boundReferences, props.onReferencePress]);
+
+    return <View style={INPUT_CONTAINER_STYLE} onLayout={props.onLayout}>
         <NativeComposerInput
             ref={inputRef}
             testID={props.testID}
-            style={{ width: '100%', height: Math.min(maxHeight, Math.max(minHeight, contentHeight ?? minHeight)) }}
+            style={inputStyle}
             value={props.value}
             mostRecentEventCount={eventCountRef.current}
             references={nativeReferences}
@@ -369,13 +409,10 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             autoCapitalize="sentences"
             initialScrollY={props.initialScrollY}
             scrollRestoreToken={props.scrollRestoreToken}
-            referenceMenuLabels={{ open: t('common.open'), remove: t('common.remove') }}
+            referenceMenuLabels={referenceMenuLabels}
             acceptsAttachmentDrops={props.editable !== false && Boolean(props.onAttachmentsDropped)}
             attachmentDropScope={props.attachmentDropScope ?? ''}
-            onComposerAttachmentDrop={event => {
-                const { scope, ...drop } = event.nativeEvent;
-                if (props.editable !== false && (scope ?? '') === (props.attachmentDropScope ?? '')) props.onAttachmentsDropped?.(drop);
-            }}
+            onComposerAttachmentDrop={onAttachmentDrop}
             accessibilityLabel={props.accessibilityLabel}
             accessibilityHint={props.accessibilityHint}
             accessibilityRole={props.accessibilityRole}
@@ -383,25 +420,13 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             onComposerChange={onChange}
             onComposerSelection={onSelection}
             onComposerContentHeightChange={onContentHeightChange}
-            onComposerKeyPress={event => {
-                // Submit-producing Enter is handled once, from the corresponding native submit event.
-                if (event.nativeEvent.submitting) return;
-                const key = normalizeKeyboardKeyPressEvent(event.nativeEvent);
-                if (key) props.onKeyPress?.({ ...key, inputState: { text: textRef.current, selection: selectionRef.current } });
-            }}
-            onComposerScroll={event => { recordGeometry(event.nativeEvent); props.onScrollYChange?.(event.nativeEvent.y); }}
-            onComposerFocus={event => { if (event) recordGeometry(event.nativeEvent); props.onFocus?.(); }}
+            onComposerKeyPress={onKeyPress}
+            onComposerScroll={onScroll}
+            onComposerFocus={onFocus}
             onComposerBlur={props.onBlur}
-            onComposerSubmitEditing={event => {
-                const key = normalizeKeyboardKeyPressEvent(event?.nativeEvent ?? { key: 'Enter' });
-                if (key && props.onKeyPress?.({ ...key, inputState: { text: textRef.current, selection: selectionRef.current } })) return;
-                props.onSubmitEditing?.();
-            }}
-            onComposerReferencePress={event => {
-                if (props.onReferencePress) props.onReferencePress(event.nativeEvent.ref);
-                else boundReferences.find(reference => reference.ref === event.nativeEvent.ref)?.onOpen?.();
-            }}
-            onComposerDecorationPress={event => { void openExternalUrl(event.nativeEvent.url); }}
+            onComposerSubmitEditing={onSubmitEditing}
+            onComposerReferencePress={onReferencePress}
+            onComposerDecorationPress={onDecorationPress}
         />
     </View>;
 });

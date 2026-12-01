@@ -163,12 +163,8 @@ export function useStreamingTextSmoothing(params: Readonly<{
             clearSettleTimer();
             pacerRef.current = null;
             lastChangeAtMsRef.current = null;
-            if (displayText !== targetText) {
-                setDisplayText(targetText);
-            }
-            if (streamingState) {
-                setStreamingState(false);
-            }
+            setDisplayText(targetText);
+            setStreamingState(false);
             return;
         }
 
@@ -177,18 +173,14 @@ export function useStreamingTextSmoothing(params: Readonly<{
             // First enabled render: seed the current text without animating it.
             pacer = createStreamingTextPacer({ initialText: targetText, nowMs: Date.now() });
             pacerRef.current = pacer;
-            if (displayText !== targetText) {
-                setDisplayText(targetText);
-            }
+            setDisplayText(targetText);
             return;
         }
 
         if (pacer.getTargetText() !== targetText) {
             lastChangeAtMsRef.current = Date.now();
             pacer.setTarget(targetText, Date.now());
-            if (!streamingState) {
-                setStreamingState(true);
-            }
+            setStreamingState(true);
             if (pacer.isDrained()) {
                 // Non-append or oversized delta jumped straight to the target.
                 setDisplayText(pacer.getDisplayText());
@@ -203,10 +195,8 @@ export function useStreamingTextSmoothing(params: Readonly<{
         armSettleTimer,
         cancelFrame,
         clearSettleTimer,
-        displayText,
         enabled,
         scheduleFrame,
-        streamingState,
         targetText,
     ]);
 
