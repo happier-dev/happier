@@ -18,6 +18,25 @@ const ENTRY = 'packages/protocol/src/actions/specs/projectServicePlacement.ts';
 const PRODUCER = 'packages/protocol/src/actions/specs/projectWorkersActionIdsV1.ts';
 const BROKEN = 'packages/protocol/src/machines/managed/credentialDeliveryV1.ts';
 
+test('commit gate catches a missing Prisma runtime binding inside an uncalled request handler', async t => {
+  const c = await sharedCheckout(t);
+  const path = 'apps/server/sources/flavors/light/main.ts';
+  const broken = c.packet({ [path]: c.read(path) + '\nexport function gateQuery() { return prismaRuntime.empty; }\n' });
+  const result = await runCommitGate({ repo: c.dir, base: c.head, tree: broken });
+  assert.equal(result.verdict, 'refused');
+  assert.match(result.findings.join('\n'), /prismaRuntime.*storage\/prisma/u);
+
+  const external = c.packet({ [path]: c.git(['show', `${c.head}:${path}`])
+    + '\nimport { Prisma as ClientPrisma } from "@prisma/client";\nexport function gateWrongOwner() { return ClientPrisma.empty; }\n' });
+  const wrongOwner = await runCommitGate({ repo: c.dir, base: c.head, tree: external });
+  assert.equal(wrongOwner.verdict, 'refused');
+  assert.match(wrongOwner.findings.join('\n'), /ClientPrisma.*storage\/prisma/u);
+
+  const canonical = c.packet({ [path]: c.git(['show', `${c.head}:${path}`])
+    + '\nimport { getActivePrismaRuntime } from "@/storage/db";\nexport function gateGoodOwner() { return getActivePrismaRuntime().empty; }\n' });
+  assert.equal((await runCommitGate({ repo: c.dir, base: c.head, tree: canonical })).verdict, 'pass');
+});
+
 async function sharedCheckout(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commit-tree-checkout-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

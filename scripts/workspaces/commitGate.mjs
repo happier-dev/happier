@@ -7,7 +7,8 @@ import { clearsWorkingDependencyInputDrift, RELOAD_DEPENDENCY_INPUTS } from '../
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitPluginManifests } from './commitPluginManifests.mjs';
 import { commitLockfile } from './commitLockfile.mjs';
-import { commitLocalImportClosure, commitProducerClosure, createRevisionViewReader, gitIn, restoresHeadImports as verifyHeadImportRepair } from './commitProducerClosure.mjs';
+import { commitChangedPaths, commitLocalImportClosure, commitProducerClosure, createRevisionViewReader, gitIn, restoresHeadImports as verifyHeadImportRepair } from './commitProducerClosure.mjs';
+import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles } from './commitImportCycles.mjs';
 import { defaultCommitTreeLedger } from './commitTreeEntryLoads.mjs';
@@ -79,6 +80,12 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase }) {
   const lockfile = await judge('lockfile', () => commitLockfile({ repo, base, tree }));
   notes.push(`lockfile: ${lockfile.note}`);
   if (lockfile.findings.length) return refused('lockfile', lockfile.findings);
+
+  if (phase === 'commit') {
+    const paths = commitChangedPaths({ repo, base, tree });
+    const prisma = await judge('Prisma runtime imports', () => commitPrismaRuntimeImports({ tree, paths, readView }));
+    if (prisma.findings.length) return refused('Prisma runtime imports', prisma.findings);
+  }
 
   return { verdict: 'pass', check: null, findings: [], notes };
 }
