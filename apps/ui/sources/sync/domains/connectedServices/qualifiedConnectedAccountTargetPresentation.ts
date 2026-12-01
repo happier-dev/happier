@@ -321,10 +321,11 @@ export function presentQualifiedConnectedAccountTarget(input: Readonly<{
       primaryLabel: name.primaryLabel,
       primaryLabelKind: name.primaryLabelKind,
       identityLabel: name.identityLabel,
+      // The second line is what a person recognises (the email); a masked provider id is never shown there. It stays
+      // the identity hint where a list must tell same-named accounts apart (`identityLabel`).
       secondaryParts: [
         name.serviceFallback ? null : serviceTitle,
         name.email,
-        name.identityLabel,
       ],
     });
   }

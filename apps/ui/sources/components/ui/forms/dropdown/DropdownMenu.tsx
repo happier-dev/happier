@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { Platform, View, ViewStyle, StyleProp, TextStyle, type AccessibilityState, type LayoutChangeEvent } from 'react-native';
 import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 import { useUnistyles } from 'react-native-unistyles';
@@ -44,6 +45,8 @@ const DROPDOWN_MENU_TRIGGER_GAP_PX = 6;
  * field hangs it at least this wide, from the edge facing the room (lab machine-sandboxes-1115 F1, 440).
  */
 export const DESCRIBED_FIELD_MENU_MIN_WIDTH_PX = 440;
+/** A subtitle this short is a fact, not an explanation: it fits a field-width menu row on one line. */
+const SHORT_FIELD_MENU_SUBTITLE_CHARS = 36;
 
 export type DropdownMenuItem = Readonly<{
     id: string;
@@ -415,7 +418,10 @@ export function DropdownMenu(props: DropdownMenuProps) {
     const pageTrigger = isPagePresentation ? 'field' : null;
     // A page field's choices hang from the drawn field box at its width, not from the whole row around it.
     const fieldBoxRef = React.useRef<View>(null);
-    const fieldAnchored = Boolean(props.itemTrigger) && pageTrigger === 'field' && !props.popoverAnchor;
+    // On a phone the menu is the panel above or below its trigger: it hangs from the whole row, so opening upward it
+    // ends above the field's own label instead of covering it (DESIGN-ACCEPT-WIZARD-1201 #12).
+    const phonePanel = useDeviceType() === 'phone' && (props.popoverPhonePresentation ?? 'panel') === 'panel';
+    const fieldAnchored = Boolean(props.itemTrigger) && pageTrigger === 'field' && !props.popoverAnchor && !phonePanel;
     const resolvedAnchorRef = props.popoverAnchorRef ?? (fieldAnchored ? fieldBoxRef : anchorRef);
     const selection = React.useMemo<DropdownMenuSelection>(() => ({ anchor: props.popoverAnchor ?? { kind: 'view', ref: resolvedAnchorRef } }),
         [props.popoverAnchor, resolvedAnchorRef]);
@@ -442,7 +448,10 @@ export function DropdownMenu(props: DropdownMenuProps) {
     const createItemDisplay = props.createItemDisplay ?? null;
     const matchTriggerWidth = props.matchTriggerWidth ?? true;
     const maxWidthCap = props.maxWidthCap ?? (matchTriggerWidth ? 1024 : DROPDOWN_MENU_MAX_WIDTH_PX);
-    const describedFieldMenu = matchTriggerWidth && menuItems.some((item) => !item.prompt && Boolean(item.subtitle));
+    // Only rows that explain themselves need the wider menu; a short fact under a choice (an email, "Deployed Nov 29")
+    // reads at the field's own width, hanging flush from it (DESIGN-ACCEPT-WIZARD-1201 #10/#11).
+    const describedFieldMenu = matchTriggerWidth && menuItems.some((item) => !item.prompt
+        && typeof item.subtitle === 'string' && item.subtitle.length > SHORT_FIELD_MENU_SUBTITLE_CHARS);
     // A menu is as tall as its content and the window allow (the Popover clamps to the room on its
     // side); it never cuts a list off at a fixed height. A caller's explicit cap still wins.
     const { height: windowHeight } = usePresentationWindowDimensions();

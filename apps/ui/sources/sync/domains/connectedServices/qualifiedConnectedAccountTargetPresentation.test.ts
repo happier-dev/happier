@@ -234,7 +234,7 @@ describe('presentQualifiedConnectedAccountTarget', () => {
     });
   });
 
-  it('reads stored UUID display names tolerantly and keeps a short secondary hint when no human identity exists', () => {
+  it('reads stored UUID display names tolerantly and never shows a masked id on the second line (DESIGN-ACCEPT-WIZARD-1201 #10)', () => {
     const providerId = '00ae5eea-6286-48bc-b82a-30a5f8492864';
     const presentation = presentQualifiedConnectedAccountTarget({
       target: { kind: 'account', account: account.ref },
@@ -242,7 +242,7 @@ describe('presentQualifiedConnectedAccountTarget', () => {
       groups: [], labelsByKey: {}, serviceTitle: 'ChatGPT',
     });
     expect(presentation.primaryLabel).toBe('ChatGPT account');
-    expect(presentation.secondaryLabel).toContain('00ae5•••64');
+    expect(presentation.secondaryLabel ?? '').not.toContain('•••');
     expect(presentation.accessibilityLabel).not.toContain(providerId);
   });
   it('does not treat a service-title placeholder as an available human name', () => {

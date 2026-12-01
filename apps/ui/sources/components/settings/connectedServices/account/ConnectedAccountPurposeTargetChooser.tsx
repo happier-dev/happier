@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -335,7 +336,9 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
         icon: <Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
       });
     }
-    if (canReload) {
+    // Refresh is a repair, not a choice: it stands when the owner has a status to say beside it or nothing here can be
+    // chosen yet (a just-connected account not listed), never at rest under a working list (DESIGN-ACCEPT-WIZARD-1201 #10).
+    if (canReload && (props.reloadSubtitle || !choices.some(choice => choice.selectable))) {
       items.push({
         id: RELOAD_ITEM_ID,
         testID: `${props.testID}:reload`,
@@ -401,6 +404,7 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   const subtitleNeedsYou = Boolean(selected?.presentation.unavailableReason) && baseSubtitle === triggerStatus;
   // A page field's choices hang from the drawn field box at its width, as DropdownMenu's own field select does.
   const fieldBoxRef = React.useRef<View>(null);
+  const phone = useDeviceType() === 'phone';
   const targetsTitle = props.restriction?.sentence ?? serviceTitle;
   const categoryTitles = React.useMemo(() => ({ [TARGETS_CATEGORY]: targetsTitle }), [targetsTitle]);
   return (
@@ -414,7 +418,8 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
       showCategoryTitles
       categoryTitles={categoryTitles}
       separateCategories
-      popoverAnchorRef={fieldColors ? fieldBoxRef : undefined}
+      // A phone's menu panel hangs from the whole row (DropdownMenu), never over the field's own label.
+      popoverAnchorRef={fieldColors && !phone ? fieldBoxRef : undefined}
       popoverAccessibilityLabel={purposeTitle}
       trigger={({ open: menuOpen, toggle }) => (
         <Item

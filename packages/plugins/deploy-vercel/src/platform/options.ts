@@ -67,10 +67,9 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
     if (!page) return invalid();
     return { options: page.choices.map(project => {
       const latest = project.latestDeployment;
-      // What tells two projects apart at a glance: where it lives and when it last deployed, in words (never a raw
-      // timestamp or framework id; DESIGN-REVIEW-WIZARD-1130 D17).
-      const description = [latest?.domain,
-        latest ? `Deployed ${DEPLOYED_DAY.format(new Date(latest.createdAt))}` : undefined].filter(text).join(' · ');
+      // What tells two projects apart at a glance, in one short line: when it last deployed, in words (never a raw
+      // timestamp, framework id or full host; DESIGN-REVIEW-WIZARD-1130 D17, DESIGN-ACCEPT-WIZARD-1201 #11).
+      const description = latest ? `Deployed ${DEPLOYED_DAY.format(new Date(latest.createdAt))}` : undefined;
       return { value: project.id, label: project.name, icon: 'asset', ...(description ? { description } : {}) };
     }),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
