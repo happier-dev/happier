@@ -6,7 +6,7 @@ import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machin
 import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { withUnattendedPresetPreparationDeliveryV1, type UnattendedPresetPreparationEvidenceV1 } from '@happier-dev/protocol/actions/managedPresetPreparationApproval';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { MachinePresetActionOutputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -102,7 +102,7 @@ export async function rebuildManagedPresetAtFirstUse(params: FirstUsePreparation
 
 // Different acquisitions can construct different drivers on the same daemon.
 // The daemon signal identifies the owner and retires its complete attempt history.
-const backgroundPreparation = new WeakMap<AbortSignal, Map<string, Promise<void>>>();
+const backgroundPreparation = new WeakMap<AbortSignal, Set<string>>();
 
 export function scheduleManagedPresetPreparationAtFirstUse(params: FirstUsePreparation & Readonly<{
     content: Parameters<typeof createManagedMachinePresetPreparationBindingV1>[0]['content'] &
@@ -119,24 +119,32 @@ export function scheduleManagedPresetPreparationAtFirstUse(params: FirstUsePrepa
     if (!signal || signal.aborted || !context || !original || !requester || !machine.preset || !machine.controller) return;
 
     let attempts = backgroundPreparation.get(signal);
-    if (!attempts) backgroundPreparation.set(signal, attempts = new Map());
+    if (!attempts) backgroundPreparation.set(signal, attempts = new Set());
     const ownedAttempts = attempts;
     const presetId = machine.preset.id;
     const controller = machine.controller;
-    const report = (error: unknown) => {
+    const report = (error: unknown, phase: string) => {
         if (!signal.aborted) {
+            const { errorClass, errorCode: reasonCode } = readUnexpectedActionErrorDiagnosticV1(error);
             logger.warnLocalFile('[managed-preset.background-prepare] Failed', {
                 presetId, code: error instanceof ManagedMachineControllerError ? error.code : 'background_preparation_failed',
+                phase, errorClass, ...(reasonCode === null ? {} : { reasonCode }),
             });
         }
     };
     void (async () => {
-        const release = requester.retain();
+        // Borrow the installed snapshot before Acquire can retire it. The supplier and
+        // Prepare then run against the daemon lifetime while the cold Session continues.
+        const retained = requester.retainForOperation
+            ? await requester.retainForOperation(signal)
+            : { authorization: original, dispose: requester.retain() };
+        let phase = 'read_cli_identity';
         try {
-            const binding = createManagedMachinePresetPreparationBindingV1({ content: params.content,
-                credentialConfigurations: params.credentialConfigurations, machineId: controller.machineId,
-                cliIdentity: await params.readCliIdentity(signal) });
+            const cliIdentity = await params.readCliIdentity(signal);
             signal.throwIfAborted();
+            phase = 'bind_preparation';
+            const binding = createManagedMachinePresetPreparationBindingV1({ content: params.content,
+                credentialConfigurations: params.credentialConfigurations, machineId: controller.machineId, cliIdentity });
             const prior = params.content.prepared;
             if ((prior?.status === 'failed' || prior?.status === 'cancelled') && sameStrictJsonValue(prior.binding, binding)) return;
 
@@ -145,28 +153,21 @@ export function scheduleManagedPresetPreparationAtFirstUse(params: FirstUsePrepa
             }));
             const key = createHash('sha256').update(identity).digest('hex');
             if (ownedAttempts.has(key)) return;
-            const attempt = (async () => {
-                const retained = await requester.retainForOperation?.(signal);
-                try {
-                    const started = await rebuildManagedPresetAtFirstUse({ ...params, options: { ...options, signal,
-                        context: { ...context, ...(retained ? { externalActionExecutionAuthorization: retained.authorization } : {}) },
-                    } }, { ...params.providerFacts, accountId: original.binding.accountId,
-                        installationId: original.binding.installationId });
-                    if (!started) {
-                        // A Home refusal before effect does not consume this image's build.
-                        ownedAttempts.delete(key);
-                        report(new ManagedMachineControllerError('credential_scope_denied'));
-                    }
-                } catch (error) {
-                    report(error);
-                } finally {
-                    await retained?.dispose();
-                }
-            })().catch(report);
-            ownedAttempts.set(key, attempt);
-            await attempt;
+            ownedAttempts.add(key);
+
+            phase = 'execute_prepare';
+            const started = await rebuildManagedPresetAtFirstUse({ ...params, options: { ...options, signal,
+                context: { ...context, externalActionExecutionAuthorization: retained.authorization },
+            } }, { ...params.providerFacts, accountId: original.binding.accountId, installationId: original.binding.installationId });
+            if (!started) {
+                // A Home refusal before effect does not consume this image's build.
+                ownedAttempts.delete(key);
+                report(new ManagedMachineControllerError('credential_scope_denied'), phase);
+            }
+        } catch (error) {
+            report(error, phase);
         } finally {
-            await release();
+            await retained.dispose().catch(error => report(error, 'release_requester'));
         }
-    })().catch(report);
+    })().catch(error => report(error, 'retain_requester'));
 }

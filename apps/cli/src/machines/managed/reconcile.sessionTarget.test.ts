@@ -55,7 +55,7 @@ import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
-import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -179,6 +179,8 @@ describe('Session-target authority for managed provider channel roles', () => {
         await withConfiguredDaemonTestHome({ prefix: 'first-use-preparation-' }, async () => {
             const cloud = scenario.startsWith('cloud-');
             const lima = scenario.startsWith('lima-');
+            const detaches = scenario === 'lima-first-use';
+            const allowIdentityRead = createDeferred();
             const schedules = lima && scenario !== 'lima-ready' && scenario !== 'lima-off';
             const homeRefusesPrepare = scenario === 'lima-no-manage' || scenario === 'lima-revision-drift';
             const shutdown = new AbortController();
@@ -188,7 +190,7 @@ describe('Session-target authority for managed provider channel roles', () => {
             let observedPrepareAbort = false;
             const warn = lima ? vi.spyOn(logger, 'warnLocalFile') : undefined;
             if (warn) onTestFinished(() => { warn.mockRestore(); });
-            onTestFinished(() => { shutdown.abort(); releasePrepare.resolve(); });
+            onTestFinished(() => { shutdown.abort(); allowIdentityRead.resolve(); releasePrepare.resolve(); });
             const guest = { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } as const;
             const fixtureManifest = createMachineProvisionerSpecializedPreparationAuthorFixture().manifest;
             const manifest = normalizePluginManifestV2(cloud ? { ...fixtureManifest, contributes: {
@@ -316,6 +318,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                     id: row.preset.id, homeId, revision: presetRevision, controller: machine.controller, contentEncryptionMode: 'plain',
                     owner: scenario === 'member' ? { kind: 'team', teamId: 'team' } : { kind: 'account', accountId: 'owner' },
                     content: presetContent, recipients: [] } } }; }
+                if (path.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
                 if (path.endsWith('/execution-authorization')) {
                     const request = body as { envelope: { v: 1; requestId: string; target: { kind: 'machine'; machineId: string }; input: unknown } };
                     const { expectedRevision } = request.envelope.input as { expectedRevision: number };
@@ -455,16 +458,26 @@ describe('Session-target authority for managed provider channel roles', () => {
                 accountEncryptionMode: 'plain', serverIdentityId: homeId, ...machine.controller, actionId: 'machines.managed.acquire',
                 requestId: 'first-use', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
                 target: { kind: 'machine', machineId: machine.controller!.machineId } } });
-            const requester = await admitRequesterAccountActionContext({ authorization: source, credentials,
-                serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: h.input.serverUrl, isCurrent: async () => true });
+            const base = { authorization: source, serverId: configuration.activeServerId,
+                serverIdentityId: homeId, serverHttpBaseUrl: h.input.serverUrl, isCurrent: async () => true };
+            const requester = detaches ? await prepareRequesterAccountActionContext({ ...base,
+                purpose: { kind: 'external_action' }, ownCredentials: credentials, ...machine.controller!,
+                installationPrivateKey: nacl.sign.keyPair().secretKey, isRetainedCustodyCurrent: async () => true,
+                createExecutor: () => createActionExecutor({}),
+            }) : await admitRequesterAccountActionContext({ ...base, credentials });
             if (!requester) throw new Error('Expected admitted starter custody');
             onTestFinished(() => requester.dispose());
             const input = { ...h.input, token, credentials, preparationShutdownSignal: shutdown.signal, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
                 waitForActionOperationCompletion: operations.runner.waitForCompletion,
+                ...(detaches ? { guestCliFetch: (async (url, init) => {
+                    await allowIdentityRead.promise;
+                    return await fetch(url, init);
+                }) satisfies typeof fetch } : {}),
                 ...(scenario === 'deferred-approval' ? { observeRecordedApprovalExecution: createCliActionExecutorHarness({ token, credentials,
                     sessionId: '', mode: 'plain', ctx: null, serverId: configuration.activeServerId,
                     serverHttpBaseUrl: h.input.serverUrl }).observeRecordedApprovalExecution } : {}) };
             const hydrator = createManagedPresetHydrator(input);
+            const acquisitionCustody: { requester?: ReturnType<typeof readRequesterAccountActionContext> } = {};
             const executor = createActionExecutor({
                 // The Account automation index is a network boundary; retain real admission with an empty Home index.
                 actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
@@ -472,11 +485,14 @@ describe('Session-target authority for managed provider channel roles', () => {
                 managedMachineAction: async ({ context }) => ManagedMachineControllerError.withActionFailure('machines.managed.acquire', async () => {
                     const opened = await hydrator.open(row, { content: lima ? presetContent : content, recipients: [] });
                     const options = { requestId: 'first-use', acquisitionMode: 'resource-bound' as const, freshSession: lima, context, signal: context.signal };
+                    if (context.operationAcceptance) {
+                        acquisitionCustody.requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+                    }
                     await reconcileManagedMachine({ input, options, hydrator, machine: opened, action: 'machines.managed.acquire',
                         client: createManagedMachineControllerClient(input, options, 'machines.managed.acquire', hydrator) });
                     return lima ? { managedId: row.id } : {};
                 }) });
-            const acquire = async () => {
+            const acquire = async (runActionOperation?: ActionExecutorContext['runActionOperation']) => {
                 current = row;
                 submittedContent = undefined;
                 return executor.execute('machines.managed.acquire', acquisition, {
@@ -485,10 +501,22 @@ describe('Session-target authority for managed provider channel roles', () => {
                 signal: new AbortController().signal,
                 externalActionTarget: source.binding.target, originalActionEnvelope,
                 actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['cli'] } }),
-                operationOwnerUpdate: { update(value) { progress.push(value.progress); } } });
+                operationOwnerUpdate: { update(value) { progress.push(value.progress); } },
+                ...(runActionOperation ? { runActionOperation } : {}) });
             };
             const originalOpened = await hydrator.open(row, { content, recipients: [] });
-            const result = await acquire();
+            const acquisitionOperations = detaches ? createHostActionOperationRuntime({ machineId: machine.controller!.machineId,
+                resolveAccountId: async () => 'owner', generateOperationId: () => 'cold-acquisition' }) : undefined;
+            const result = await acquire(acquisitionOperations?.runActionOperation);
+            if (detaches) {
+                // A fresh Session's Acquire operation can settle while the CLI supplier is in flight.
+                expect(acquisitionCustody.requester?.savedSecretOperationContext.readSnapshot()).toBeNull();
+                await expect(acquisitionCustody.requester?.retainForOperation?.()).rejects.toMatchObject({
+                    name: 'Error', code: 'requester_account_context_unavailable',
+                });
+                expect(prepareAdmissions).toHaveLength(0);
+                allowIdentityRead.resolve();
+            }
             if (lima) {
                 expect(result.ok, JSON.stringify(result)).toBe(true);
                 const launchAttempts = scenario === 'lima-missing-base' ? ['old-image', 'local']
@@ -526,7 +554,8 @@ describe('Session-target authority for managed provider channel roles', () => {
                 if (scenario === 'lima-failed') {
                     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
                         '[managed-preset.background-prepare] Failed',
-                        expect.objectContaining({ code: 'lima_preparation_setup_failed' }),
+                        { presetId: row.preset.id, code: 'lima_preparation_setup_failed',
+                            phase: 'execute_prepare', errorClass: 'ManagedMachineControllerError' },
                     ));
                     expect((await acquire()).ok).toBe(true);
                     expect(acquired[2]).toMatchObject({ launch: { name: 'local' } });
