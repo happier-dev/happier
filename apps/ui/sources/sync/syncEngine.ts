@@ -496,7 +496,7 @@ import {
     type SafeCursorLagTripwireState,
 } from '@/sync/runtime/orchestration/safeCursorLagTripwire';
 import { runWithInFlightDedupe } from '@/sync/runtime/orchestration/runWithInFlightDedupe';
-import { runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
+import { createTaskLimiter, runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { decideMessageCatchUpPolicy } from '@/sync/runtime/orchestration/messageCatchUpPolicy';
 import { applyMessageCatchUpDecision } from '@/sync/runtime/orchestration/applyMessageCatchUpDecision';
 import { readExternalSessionLink, type ExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
@@ -4300,6 +4300,7 @@ class Sync {
                 serverId?: string;
                 includeTurnsProjection?: boolean;
                 hydrateMessages?: boolean;
+                scheduleSessionOpening?: Parameters<typeof fetchSessionByIdWithServerScope>[0]['scheduleSessionOpening'];
                 /** Keep a wake reconciliation open until its queued messages have applied. */
                 awaitMessageHydration?: boolean;
                 authority?: ServerAccountRequestAuthority;
@@ -4508,6 +4509,7 @@ class Sync {
                         includeTurnsProjection,
                         initialTranscript,
                         fresh: options?.fresh,
+                        scheduleSessionOpening: options?.scheduleSessionOpening,
                         authority: options?.authority,
                         onResolvedContext: reader.capture,
                         accountCurrentnessSource: options?.accountCurrentnessSource,
@@ -7610,29 +7612,36 @@ class Sync {
             }));
             return;
         }
-        await runTasksWithLimit([...unique.values()].map(address => async () => {
+        const scheduleSessionOpening = createTaskLimiter(this.syncTuning.sessionListHydrationConcurrencyLimit);
+        const scheduleResultPreview = createTaskLimiter(this.syncTuning.sessionListHydrationConcurrencyLimit);
+        // Enqueue the viewport together so the parts reader can group compatible Sessions.
+        // Bound opening and previews after physical delivery, outside the publication barrier.
+        await Promise.all([...unique.values()].map(async address => {
             if (!isSessionListRowVisible(address.sessionId, address.serverId)) return;
             const result = await this.ensureSessionVisibleForMessageRoute(address.sessionId, {
                 serverId: address.serverId,
                 hydrateMessages: false,
+                scheduleSessionOpening,
                 ...(options?.resultTurnId ? { includeTurnsProjection: true } : {}),
             });
             if (!options?.resultTurnId || result.kind !== 'available') return;
-            const session = storage.getState().sessions[address.sessionId];
-            const turn = session?.sessionTurns?.turns.find(turn => turn.turnId === options.resultTurnId) ?? null;
-            await this.withSessionTranscriptRead(address.sessionId, read => fetchAndApplySessionResultPreview({
-                sessionId: address.sessionId, turn,
-                messages: Object.values(storage.getState().sessionMessages[address.sessionId]?.messagesById ?? {}),
-                getSessionEncryption: id => read.encryption?.getSessionEncryption(id) ?? null,
-                isSessionKnown: read.isSessionKnown,
-                request: read.request,
-                sessionReceivedMessages: this.sessionReceivedMessages,
-                applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
-                ...read.pageOptions,
-                sessionEncryptionMode: session?.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-                log,
-            }));
-        }), this.syncTuning.sessionListHydrationConcurrencyLimit);
+            await scheduleResultPreview(async () => {
+                const session = storage.getState().sessions[address.sessionId];
+                const turn = session?.sessionTurns?.turns.find(turn => turn.turnId === options.resultTurnId) ?? null;
+                await this.withSessionTranscriptRead(address.sessionId, read => fetchAndApplySessionResultPreview({
+                    sessionId: address.sessionId, turn,
+                    messages: Object.values(storage.getState().sessionMessages[address.sessionId]?.messagesById ?? {}),
+                    getSessionEncryption: id => read.encryption?.getSessionEncryption(id) ?? null,
+                    isSessionKnown: read.isSessionKnown,
+                    request: read.request,
+                    sessionReceivedMessages: this.sessionReceivedMessages,
+                    applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
+                    ...read.pageOptions,
+                    sessionEncryptionMode: session?.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+                    log,
+                }));
+            });
+        }));
     };
 
     private fetchSessions = async (options?: FetchSessionsOptions) => {

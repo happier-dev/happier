@@ -468,6 +468,8 @@ export async function fetchAndApplySessionById(params: Readonly<{
   includeMetadataTupleMutationSnapshot?: boolean;
   /** Capturing a maintenance tuple must not bypass shared ordinary reads. */
   fresh?: boolean;
+  /** Limit bulk crypto opening without holding a slot while waiting for sibling publication. */
+  scheduleSessionOpening?: <T>(task: () => Promise<T>) => Promise<T>;
   onSessionObservation?: (observation: SessionReadObservation) => void;
   isCurrent?: () => boolean;
   accessProjectionVersion?: 1;
@@ -725,7 +727,8 @@ export async function fetchAndApplySessionById(params: Readonly<{
     && (!capturedEncryptionGeneration
       || params.encryption.isCurrentEncryptionGenerationScope?.(capturedEncryptionGeneration) !== false)
   );
-  const hydration = await hydrateSessionDataKeys({
+  const open = params.scheduleSessionOpening ?? (<T>(task: () => Promise<T>) => task());
+  const hydration = await open(() => hydrateSessionDataKeys({
     plan: hydrationPlan,
     // By-ID resolves exactly one Session, so the batch the shared owner expects is this one
     // envelope. Reusing the existing singular opener keeps one decision owner without
@@ -751,15 +754,15 @@ export async function fetchAndApplySessionById(params: Readonly<{
     ...(requestSessionDataKeyEnvelopes ? { sessionDataKeyEnvelopes: requestSessionDataKeyEnvelopes } : {}),
     scope: hydrationScope,
     shouldContinue: isHydrationCurrent,
-  });
+  }));
   if (hydration.stale || !isHydrationCurrent()) return staleResult();
 
   if (hydration.sessionKeys.size > 0) {
-    const initializedScope = await params.encryption.initializeSessions(hydration.sessionKeys, {
+    const initializedScope = await open(() => params.encryption.initializeSessions(hydration.sessionKeys, {
       ...hydrationScope,
       sessionId,
       shouldContinue: isHydrationCurrent,
-    });
+    }));
     if (initializedScope) capturedEncryptionGeneration = initializedScope;
     if (!isHydrationCurrent()) return staleResult();
   }
@@ -932,29 +935,31 @@ export async function fetchAndApplySessionById(params: Readonly<{
   }
   let metadataAuthenticationFailed = false;
   const metadataDecryptOptions = { onAuthenticationFailure: () => { metadataAuthenticationFailed = true; } };
-  const decryptedMetadataPromise = encryptionMode === 'plain'
-    ? Promise.resolve(parsePlainSessionMetadata(row.metadata, row.metadataLayoutVersion))
-    : metadataLayoutVersion === 1
-      ? (
-          sessionEncryption!.decryptMetadataPayload?.(row.metadataVersion, row.metadata, metadataDecryptOptions)
-          ?? Promise.resolve(null)
-        )
-      : sessionEncryption!.decryptMetadata(row.metadataVersion, row.metadata, metadataDecryptOptions);
-  const agentStatePromise: Promise<AgentStateOpenResult> = !isSessionAgentStateVisible({
-    metadataLayoutVersion, access,
-    ownerMetadataAvailable: ownerMetadataRead?.kind === 'owner', contentAvailability,
-  })
-      ? Promise.resolve({ status: 'available', value: null })
-      : encryptionMode === 'plain'
-        ? Promise.resolve(parsePlainSessionAgentStateResult(row.agentState))
-        : sessionEncryption!.decryptAgentStateResult?.(
-            agentStateVersion,
-            row.agentState,
-          ) ?? Promise.resolve({ status: 'unavailable' });
-  const [decryptedMetadata, agentStateOpenResult] = await Promise.all([
-    decryptedMetadataPromise,
-    agentStatePromise,
-  ]);
+  const opened = await open(async () => {
+    if (!isHydrationCurrent()) return null;
+    const decryptedMetadataPromise = encryptionMode === 'plain'
+      ? Promise.resolve(parsePlainSessionMetadata(row.metadata, row.metadataLayoutVersion))
+      : metadataLayoutVersion === 1
+        ? (
+            sessionEncryption!.decryptMetadataPayload?.(row.metadataVersion, row.metadata, metadataDecryptOptions)
+            ?? Promise.resolve(null)
+          )
+        : sessionEncryption!.decryptMetadata(row.metadataVersion, row.metadata, metadataDecryptOptions);
+    const agentStatePromise: Promise<AgentStateOpenResult> = !isSessionAgentStateVisible({
+      metadataLayoutVersion, access,
+      ownerMetadataAvailable: ownerMetadataRead?.kind === 'owner', contentAvailability,
+    })
+        ? Promise.resolve({ status: 'available', value: null })
+        : encryptionMode === 'plain'
+          ? Promise.resolve(parsePlainSessionAgentStateResult(row.agentState))
+          : sessionEncryption!.decryptAgentStateResult?.(
+              agentStateVersion,
+              row.agentState,
+            ) ?? Promise.resolve({ status: 'unavailable' });
+    return await Promise.all([decryptedMetadataPromise, agentStatePromise]);
+  });
+  if (!opened) return staleResult();
+  const [decryptedMetadata, agentStateOpenResult] = opened;
   await ensureAccountCurrentness();
   if (!isHydrationCurrent()) return staleResult();
   const metadata = encryptionMode === 'plain'

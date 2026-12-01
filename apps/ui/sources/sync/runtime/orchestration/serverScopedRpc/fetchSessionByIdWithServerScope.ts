@@ -540,6 +540,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     includeTurnsProjection?: boolean | 'required';
     initialTranscript?: 'main';
     fresh?: boolean;
+    scheduleSessionOpening?: Parameters<typeof fetchAndApplySessionById>[0]['scheduleSessionOpening'];
     /** Explicit list maintenance awaits its CAS inside the containing concurrency budget. */
     awaitDisplayProjectionMaintenance?: true;
     authority?: ServerAccountRequestAuthority;
@@ -649,6 +650,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
                 ?? ((params.contentDemand === undefined || params.contentDemand === 'session')
                     && readCredentialAuthorityKind(params.activeCredentials.token) === 'account'),
             fresh,
+            scheduleSessionOpening: params.scheduleSessionOpening,
             onSessionObservation: params.onSessionObservation,
             isCurrent: () => accountCurrentnessSource.isCurrent() && params.isCurrent?.() !== false,
             accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(params.serverId),
@@ -727,6 +729,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             ?? ((params.contentDemand === undefined || params.contentDemand === 'session')
                 && readCredentialAuthorityKind(context.credentials.token) === 'account'),
         fresh,
+        scheduleSessionOpening: params.scheduleSessionOpening,
         onSessionObservation: params.onSessionObservation,
         isCurrent: () => accountCurrentnessSource.isCurrent() && params.isCurrent?.() !== false,
         accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(context.targetServerId),
