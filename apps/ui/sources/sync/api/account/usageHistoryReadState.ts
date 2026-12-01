@@ -1,9 +1,18 @@
-import { isLastingCoverageReason } from '@happier-dev/protocol/usage/usageHistoryRead';
-import { readSessionReadBatchFailureCodeV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { isLastingCoverageReason, readUsageHistoryHttpFailure, type UsageHistoryHttpResponsePhase } from '@happier-dev/protocol/usage/usageHistoryRead';
 import type { UsageHistoryReadState } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { SessionPartsHttpError, SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { isBlockedSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+
+export class UsageHistoryResponseHttpError extends SessionPartsHttpError {
+    readonly failure: ReturnType<typeof readUsageHistoryHttpFailure>;
+
+    constructor(status: number, body: unknown, readonly phase: UsageHistoryHttpResponsePhase) {
+        const failure = readUsageHistoryHttpFailure(status, body, { phase });
+        super(status, body, failure.updateRequired);
+        this.failure = failure;
+    }
+}
 
 /** Preserve the Session reader's content-free cause; never expose its body or message. */
 export function readUsageHistoryFailure(error: unknown): Readonly<{
@@ -17,12 +26,15 @@ export function readUsageHistoryFailure(error: unknown): Readonly<{
         ? error.contentAvailability
         : error && typeof error === 'object' && 'errorCode' in error && typeof error.errorCode === 'string' ? error.errorCode
         : error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
-    const bodyCode = error instanceof SessionPartsHttpError ? readSessionReadBatchFailureCodeV1(error.body) : undefined;
-    const errorCode = error instanceof SessionPartsHttpError && error.updateRequired ? 'update_required'
-        : code ?? bodyCode ?? (httpStatus === 403 ? 'forbidden' : httpStatus === 404 ? 'not_found'
-            : httpStatus !== undefined ? 'http_error' : isTransientConnectivityError(error) ? 'network_error' : 'usage_session_evidence_read_failed');
-    return { errorCode, retryable: httpStatus !== 403 && httpStatus !== 404 && !isLastingCoverageReason(errorCode),
-        ...(bodyCode !== undefined ? { bodyErrorCode: bodyCode } : {}),
+    const httpFailure = error instanceof UsageHistoryResponseHttpError ? error.failure
+        : httpStatus === undefined ? undefined : readUsageHistoryHttpFailure(httpStatus,
+            error instanceof SessionPartsHttpError ? error.body : undefined,
+            { code: error instanceof SessionPartsHttpError && error.updateRequired ? 'update_required' : code });
+    const errorCode = httpFailure?.errorCode ?? code
+        ?? (isTransientConnectivityError(error) ? 'network_error' : 'usage_session_evidence_read_failed');
+    const retryable = httpFailure?.retryable ?? !isLastingCoverageReason(errorCode);
+    return { errorCode, retryable,
+        ...(httpFailure?.bodyErrorCode !== undefined ? { bodyErrorCode: httpFailure.bodyErrorCode } : {}),
         ...(error instanceof Error ? { errorName: error instanceof SessionPartsInvalidResponseError ? 'SessionPartsInvalidResponseError' : error.name } : {}),
         ...(httpStatus !== undefined ? { httpStatus } : {}) };
 }

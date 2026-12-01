@@ -1,10 +1,9 @@
-import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import type { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { MetadataSchema, AgentStateSchema } from '@happier-dev/session-core/state';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { readSessionReadBatchFailureCodeV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { parseUsageHistoryHttpErrorBody, readUsageHistoryHttpFailure } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { readStoredSessionMessageDeliveryResolutionV1, SessionMessageAcceptedDeliveryFactsV1StoredSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
@@ -31,14 +30,6 @@ import { readSessionAgentState } from '@/session/actions/cliActionDeps/sessionSt
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createHttpStatusError, HttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
-
-function classifySessionEvidencePartRead(status: number, body: object) {
-    const error = createHttpStatusError(status, 'Usage Session evidence unavailable');
-    const classification = classifyServerEndpointError(error);
-    const errorCode = readSessionReadBatchFailureCodeV1(body)
-        ?? (status === 404 ? 'not_found' : status === 403 ? 'forbidden' : classification.kind);
-    return { errorCode, retryable: ['network', 'timeout', 'server_error', 'dependency_unavailable', 'rate_limited'].includes(classification.kind) };
-}
 
 /** Protected transport adapter; deterministic membership, phases and SCM joins are shared. */
 export async function readCliUsageDetail(input: Readonly<{
@@ -120,20 +111,18 @@ export async function readCliUsageDetail(input: Readonly<{
             let value: UsageSessionEvidenceResponse;
             try {
                 input.signal?.throwIfAborted();
-                if (response.status === 404) {
-                    const details: OperationUpdateRequiredV1 = { kind: 'update_required', operation: USAGE_QUERY_ACTION_ID_V1,
-                        component: 'server', reason: 'usage_session_evidence_unsupported' };
-                    throw Object.assign(createHttpStatusError(response.status, 'Usage Session evidence requires a newer server', 'update_required'), { details });
-                }
                 if (response.status !== 200) {
-                    let errorCode: string | undefined;
-                    if (String(response.headers['content-type'] ?? '').toLowerCase().includes('application/json')) {
+                    let payload: unknown;
+                    const contentType = String(response.headers['content-type'] ?? '').toLowerCase();
+                    if (response.status === 404 || contentType.includes('application/json') || contentType.includes('+json')) {
                         let text = '';
                         for await (const chunk of response.data.setEncoding('utf8')) text += chunk;
-                        try { errorCode = readSessionReadBatchFailureCodeV1(JSON.parse(text)); }
-                        catch { /* A malformed error body has only its transport status. */ }
+                        payload = parseUsageHistoryHttpErrorBody(text);
                     }
-                    throw createHttpStatusError(response.status, 'Usage Session evidence unavailable', errorCode ?? undefined);
+                    input.signal?.throwIfAborted();
+                    const { errorCode, updateRequired } = readUsageHistoryHttpFailure(response.status, payload, { phase: 'request' });
+                    const error = createHttpStatusError(response.status, 'Usage Session evidence unavailable', errorCode);
+                    throw updateRequired ? Object.assign(error, { details: updateRequired }) : error;
                 }
                 const utf8 = new StringDecoder('utf8');
                 const ndjson = String(response.headers['content-type'] ?? '').toLowerCase().includes('application/x-ndjson');
@@ -183,13 +172,14 @@ export async function readCliUsageDetail(input: Readonly<{
             parts = value.results;
         } catch (error) {
             input.signal?.throwIfAborted();
-            const { kind } = classifyServerEndpointError(error, { featureAbsentStatusCodes: [404] });
             const requirement = OperationUpdateRequiredV1Schema.safeParse(
                 error !== null && typeof error === 'object' && 'details' in error ? error.details : undefined);
             const code = error instanceof HttpStatusError && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
             const httpStatus = readHttpStatus(error) ?? undefined;
             requestFailure = requirement.success
-                ? { errorCode: 'update_required', updateRequired: requirement.data } : { errorCode: code ?? kind, httpStatus };
+                ? { errorCode: 'update_required', updateRequired: requirement.data }
+                : { errorCode: code ?? (httpStatus === undefined ? classifyServerEndpointError(error).kind
+                    : readUsageHistoryHttpFailure(httpStatus).errorCode), httpStatus };
         }
     }
     const intervalSessionIds = new Set([...idsByQuery.values()].flat());
@@ -214,17 +204,17 @@ export async function readCliUsageDetail(input: Readonly<{
             // missing target or a failure opening Activity data does not answer an SCM read.
             const failedSnapshot = sessionParts.find(read => read && read.status !== 200 && read.status !== 404);
             if (failedSnapshot) {
-                const { kind } = classifyServerEndpointError(createHttpStatusError(failedSnapshot.status, 'Usage Session evidence unavailable'));
-                workTargetFailures.set(sessionId, { errorCode: readSessionReadBatchFailureCodeV1(failedSnapshot.body) ?? kind, httpStatus: failedSnapshot.status });
+                workTargetFailures.set(sessionId, { errorCode: readUsageHistoryHttpFailure(failedSnapshot.status, failedSnapshot.body).errorCode,
+                    httpStatus: failedSnapshot.status });
             }
             const detail = part.detail!; // Batch admission requires every requested detail.
             if (detail.status !== 200) {
-                activityFailures.set(sessionId, { errorCode: classifySessionEvidencePartRead(detail.status, detail.body).errorCode });
+                activityFailures.set(sessionId, { errorCode: readUsageHistoryHttpFailure(detail.status, detail.body).errorCode });
                 continue;
             }
             const turns = part.turns;
             if (includeTurns && turns?.status !== 200) {
-                const errorCode = turns ? classifySessionEvidencePartRead(turns.status, turns.body).errorCode : 'session_read_batch_invalid_response';
+                const errorCode = turns ? readUsageHistoryHttpFailure(turns.status, turns.body).errorCode : 'session_read_batch_invalid_response';
                 activityFailures.set(sessionId, { errorCode });
                 // A missing turns part supplies no interval facts. The detail
                 // previously admitted for this Session can still be used.
@@ -282,15 +272,17 @@ export async function readCliUsageDetail(input: Readonly<{
                 }
             } catch (error) {
                 input.signal?.throwIfAborted();
-                const failed = messagePart && messagePart.status !== 200 ? classifySessionEvidencePartRead(messagePart.status, messagePart.body)
-                    : { errorCode: error instanceof SessionStoredContentError ? error.code : 'session_read_batch_invalid_response', retryable: false };
                 const status = messagePart?.status;
-                if (status === 401 || status === 403 || status === 404 || readUsageAuthorityRefusalCode(failed.errorCode) !== null) {
-                    activityFailures.set(sessionId, { errorCode: failed.errorCode });
+                const failure = messagePart && messagePart.status !== 200
+                    ? readUsageHistoryHttpFailure(messagePart.status, messagePart.body) : undefined;
+                const errorCode = failure?.errorCode
+                    ?? (error instanceof SessionStoredContentError ? error.code : 'session_read_batch_invalid_response');
+                if (status === 401 || status === 403 || status === 404 || readUsageAuthorityRefusalCode(errorCode) !== null) {
+                    activityFailures.set(sessionId, { errorCode });
                     continue;
                 }
                 // The message format is independent of the already opened summary.
-                transcriptFailures.set(sessionId, { errorCode: failed.errorCode, blocksSessionEvidence: !failed.retryable });
+                transcriptFailures.set(sessionId, { errorCode, blocksSessionEvidence: !failure?.retryable });
             }
             const access = rawSession.effectiveAccess ?? (role === 'owner' ? { capabilities: { submitAgentInput: true } } : undefined);
             const session: OpenedUsageSession = { id: sessionId, seq: rawSession.seq, createdAt: rawSession.createdAt, origin: rawSession.origin,

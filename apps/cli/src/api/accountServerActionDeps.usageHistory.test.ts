@@ -34,7 +34,12 @@ describe('headless Usage History Account transport', () => {
         { placement: 'session-signed', accountMode: 'plain', sessionMode: 'plain', includeComparison: true },
         { placement: 'session-signed', accountMode: 'e2ee', sessionMode: 'plain', includeComparison: false },
         { placement: 'session-signed', accountMode: 'e2ee', sessionMode: 'e2ee', includeComparison: false },
-    ] as const)('uses $placement requester custody with a $accountMode Account and $sessionMode Session', async ({ placement, accountMode, sessionMode, includeComparison }) => {
+        { placement: 'direct', accountMode: 'plain', sessionMode: 'plain', includeComparison: false, interruption: 'bodyless 503' },
+        { placement: 'direct', accountMode: 'e2ee', sessionMode: 'e2ee', includeComparison: false, interruption: 'later-page 404' },
+    ] as const)('uses $placement requester custody with a $accountMode Account and $sessionMode Session ($interruption)', async testCase => {
+        const { placement, accountMode, sessionMode, includeComparison } = testCase;
+        const interruption = 'interruption' in testCase ? testCase.interruption : undefined;
+        let interrupted = interruption !== undefined;
         const app = fastify();
         const origin = 'http://usage-history-home.test';
         const fixture = createUsageHistoryConversionFixture();
@@ -112,13 +117,25 @@ describe('headless Usage History Account transport', () => {
             checkRequester(request);
             return fixture.accounting;
         });
-        app.post(USAGE_SESSION_EVIDENCE_PATH, async request => {
-            const response = fixture.evidence(UsageSessionEvidenceRequestSchema.parse(checkRequester(request)));
+        app.get('/v1/sessions/:sessionId/messages', async (request, reply) => {
+            checkRequester(request);
+            expect(request.query).toMatchObject({ beforeSeq: '1' });
+            return reply.code(404).send({ error: 'Session not found' });
+        });
+        app.post(USAGE_SESSION_EVIDENCE_PATH, async (request, reply) => {
+            const input = UsageSessionEvidenceRequestSchema.parse(checkRequester(request));
+            if (interrupted && interruption === 'bodyless 503') return reply.code(503).send();
+            const response = fixture.evidence(input);
             return { ...response, results: response.results.map(row => row.detail?.status === 200 ? {
                 ...row,
                 detail: { status: 200, body: { session } },
                 ...(sessionMode === 'e2ee' && row.messagesComplete === true ? {
-                    messages: { status: 200, body: { messages: [], hasMore: false } },
+                    messages: { status: 200, body: interrupted && interruption === 'later-page 404' && privateMaterial
+                        ? { messages: [{ id: 'opaque', seq: 1, localId: null, createdAt: 150,
+                            content: { t: 'encrypted', c: encodeBase64(encryptLegacy({
+                                role: 'user', content: { type: 'text', text: 'fixture' },
+                            }, privateMaterial.secret)) } }], hasMore: true, nextBeforeSeq: 1 }
+                        : { messages: [], hasMore: false } },
                 } : {}),
             } : row) };
         });
@@ -153,6 +170,14 @@ describe('headless Usage History Account transport', () => {
         }, { surface: 'agent', serverId: 'home', authority: 'account_automation', bypassApprovals: true,
             ...(signed ? { externalActionExecutionAuthorization: authority, externalActionTarget: target } : {}) });
         try {
+            if (interruption) {
+                expect(await execute(session.id)).toMatchObject({ ok: true, result: { status: 'partial',
+                    errorCode: interruption === 'bodyless 503' ? 'server_error' : 'usage_session_evidence_read_failed',
+                    progress: { completed: 0, failed: interruption === 'bodyless 503' ? 0 : 1 },
+                } });
+                expect(writes).toEqual([]);
+                interrupted = false;
+            }
             const result = await execute(session.id);
             expect(requestErrors).toEqual([]);
             expect(result).toEqual({ ok: true, result: fixture.complete });

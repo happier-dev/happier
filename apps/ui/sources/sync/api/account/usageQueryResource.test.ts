@@ -1132,6 +1132,10 @@ describe('usage query captured Resource adapter', () => {
   ] as const).map(row => ({ ...row, writeFailure: false, contextAdvance: false, active: false, includeTranscriptEvidence: true })),
     { transport: 'json', compact: false, range: 'all', writeFailure: false, contextAdvance: false, active: false, includeTranscriptEvidence: true, paginated: true },
     { transport: 'stream', compact: false, range: 'all', writeFailure: false, contextAdvance: false, active: false, includeTranscriptEvidence: true, paginated: true },
+    { transport: 'json', compact: false, range: 'all', writeFailure: false, contextAdvance: false,
+      active: false, includeTranscriptEvidence: true, partFailure: 409 },
+    ...([503, 404] as const).map(pageFailure => ({ transport: 'json', compact: false, range: 'all', writeFailure: false,
+      contextAdvance: false, active: false, includeTranscriptEvidence: true, paginated: true, pageFailure } as const)),
     { transport: 'stream', compact: false, range: 'explicit', writeFailure: false, contextAdvance: false, active: false, includeTranscriptEvidence: true, comparePagePartitions: true },
     { transport: 'json', compact: false, range: 'all', writeFailure: false, contextAdvance: false, active: false, includeTranscriptEvidence: true, paginated: true, unopenedFirstPage: true },
     { transport: 'json', compact: false, range: 'all', writeFailure: true, contextAdvance: false, active: false, includeTranscriptEvidence: true },
@@ -1140,7 +1144,7 @@ describe('usage query captured Resource adapter', () => {
     { transport: 'json', compact: false, range: '90days', writeFailure: false, contextAdvance: false, active: false, includeTranscriptEvidence: false },
     { transport: 'json', compact: false, range: '7days', writeFailure: false, contextAdvance: false, active: false, includeTranscriptEvidence: false },
     { transport: 'json', compact: true, range: '7days', writeFailure: false, contextAdvance: false, active: false, includeTranscriptEvidence: false },
-  ] as const)('opens E2EE evidence and reuses compact Session facts without transcript reads ($transport, compact=$compact, range=$range, writeFailure=$writeFailure, contextAdvance=$contextAdvance, active=$active, transcript=$includeTranscriptEvidence, paginated=$paginated, unopenedFirstPage=$unopenedFirstPage, comparePagePartitions=$comparePagePartitions)', async (testCase) => {
+  ] as const)('opens E2EE evidence and reuses compact Session facts without transcript reads ($transport, compact=$compact, range=$range, writeFailure=$writeFailure, contextAdvance=$contextAdvance, active=$active, transcript=$includeTranscriptEvidence, paginated=$paginated, unopenedFirstPage=$unopenedFirstPage, comparePagePartitions=$comparePagePartitions, pageFailure=$pageFailure, partFailure=$partFailure)', async (testCase) => {
     const { transport, compact, range, writeFailure, contextAdvance, active, includeTranscriptEvidence } = testCase;
     const paginated = 'paginated' in testCase && testCase.paginated;
     const unopenedFirstPage = 'unopenedFirstPage' in testCase && testCase.unopenedFirstPage;
@@ -1215,11 +1219,14 @@ describe('usage query captured Resource adapter', () => {
     const credentials = { token: createServedHomeAccountToken('account-a'), secret: encodeBase64(secret, 'base64url') };
     const factWrites: unknown[] = [];
     let transcriptAttempts = 0;
+    let pageFailure = 'pageFailure' in testCase ? testCase.pageFailure : undefined;
     const captureFixture = () => context(request => {
       if (request.path === '/v2/usage/query') return Response.json(value);
       if (request.path === `/v1/sessions/${id}/messages`) {
         if (comparedPaging) return Response.json(comparisonPage(Number(request.url.searchParams.get('beforeSeq')), comparedPaging));
         expect(request.url.searchParams.get('beforeSeq')).toBe('2');
+        if (pageFailure === 503) return new Response(null, { status: pageFailure });
+        if (pageFailure === 404) return Response.json({ error: 'Session not found' }, { status: pageFailure });
         return Response.json({ messages: [{ id: 'older-opaque', localId: 'accepted', seq: 1,
           createdAt: baseMs + 200, updatedAt: baseMs + 200, content: { t: 'encrypted', c: ciphertext },
           deliveryResolution: { v: 1, kind: 'provider_accepted', content: { t: 'encrypted', c: encodeBase64(delivery!, 'base64') } },
@@ -1234,7 +1241,16 @@ describe('usage query captured Resource adapter', () => {
       }
       if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
       const input = UsageSessionEvidenceRequestSchema.parse(request.body);
-      if (input.requests[0]!.query.includeTranscriptEvidence) transcriptAttempts++;
+      if (input.requests[0]!.query.includeTranscriptEvidence) {
+        transcriptAttempts++;
+        if ('partFailure' in testCase) {
+          return Response.json({
+            requests: input.requests.map(demand => ({ query: demand.query, sessionIds: [id] })),
+            results: [{ sessionId: id, detail: { status: testCase.partFailure,
+              body: { error: 'Session metadata privacy upgrade required', code: 'metadata_privacy_upgrade_required' } } }],
+          } satisfies UsageSessionEvidenceResponse);
+        }
+      }
       const response = { requests: input.requests.map(demand => ({ query: demand.query, sessionIds: [id] })), results: [{ sessionId: id,
         ...(input.readWorkFacts ? { workFacts: { session: { id, seq: record.seq, createdAt: baseMs, updatedAt: baseMs + 900,
           encryptionMode: 'e2ee' as const, dataEncryptionKey, viewerRole: 'owner' as const, active: record.active,
@@ -1391,6 +1407,21 @@ describe('usage query captured Resource adapter', () => {
       if (range === '90days') expect(await invokeHistory('status')).toMatchObject({ status: 'idle' });
       let read = range === '90days' ? await invokeHistory('read')
         : await readUiUsageHistory(captured, { query }, { onProgress: state => { progress.push(state.status); } });
+      if ('partFailure' in testCase) {
+        expect(read).toMatchObject({ status: 'partial', errorCode: 'metadata_privacy_upgrade_required',
+          progress: { selected: 1, completed: 0, failed: 0 } });
+        expect(factWrites).toHaveLength(0);
+        return;
+      }
+      const retryPage = pageFailure !== undefined;
+      if (pageFailure !== undefined) {
+        expect(read).toMatchObject({ status: 'partial',
+          errorCode: pageFailure === 503 ? 'server_error' : 'usage_session_evidence_read_failed',
+          progress: { failed: 1, notRead: 0, completed: 0 } });
+        expect(factWrites).toHaveLength(0);
+        pageFailure = undefined;
+        read = await readUiUsageHistory(captured, { query });
+      }
       if (unopenedFirstPage) {
         expect(read).toMatchObject({ status: 'partial', progress: { notRead: 1, completed: 0 } });
         expect(factWrites).toHaveLength(0);
@@ -1415,10 +1446,10 @@ describe('usage query captured Resource adapter', () => {
       expect(progress).toContain('reading');
       const allTranscriptReads = home!.httpRequests.slice(beforeHttp).filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH
         && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence));
-      expect(allTranscriptReads).toHaveLength(unopenedFirstPage ? 2 : 1);
+      expect(allTranscriptReads).toHaveLength(unopenedFirstPage || retryPage ? 2 : 1);
       expect(factWrites).toHaveLength(writeFailure ? 3 : 2);
       expect(home!.httpRequests.slice(beforeHttp).filter(request => request.path === `/v1/sessions/${id}/messages`))
-        .toHaveLength(paginated ? unopenedFirstPage ? 2 : 1 : 0);
+        .toHaveLength(paginated ? (unopenedFirstPage || retryPage ? 2 : 1) : 0);
       expect(factWrites[0]).toMatchObject({ address: { owner: 'host', namespace: 'usage', kind: 'work_facts.v1', localId: 'coach' },
         content: { t: 'encrypted' } });
       expect(JSON.stringify(factWrites)).not.toContain(body);
@@ -1442,7 +1473,7 @@ describe('usage query captured Resource adapter', () => {
         await invokeHistory('read');
       } else await readUiUsageHistory(captured, { query });
       expect(home!.httpRequests.slice(beforeHttp).filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH
-        && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence))).toHaveLength(unopenedFirstPage ? 2 : 1);
+        && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence))).toHaveLength(unopenedFirstPage || retryPage ? 2 : 1);
     }
   });
 
@@ -3128,7 +3159,7 @@ describe('usage query captured Resource adapter', () => {
       expect(slice().coach?.sessionCoverage).toEqual({ selected: 5, admitted: scenario === 'recovery' ? 3 : 5,
         notRead: scenario === 'recovery' ? 3 : 5 });
       if (scenario === 'recovery') {
-        expect(slice().sources).toContainEqual({ source: 'how_you_work:sessions', status: 'partial', errorCode: 'http_error' });
+        expect(slice().sources).toContainEqual({ source: 'how_you_work:sessions', status: 'partial', errorCode: 'server_error' });
         expect(slice().howYouWork).toMatchObject({ detailStatus: 'partial',
           intervals: { agentTimeMs: 600 }, runLengths: { coverage: 'partial', sampleCount: 2,
             byAgent: [{ agentId: 'codex', durationsMs: [300, 300] }] } });
@@ -4431,7 +4462,7 @@ describe('usage query captured Resource adapter', () => {
           const retry = exact.refresh({ failedOnly: true });
           await suppressionEntered.promise;
           await vi.waitFor(() => expect(current(exact).sources).toContainEqual(expect.objectContaining({
-            source: 'how_you_work', status: 'stale', errorCode: 'http_error',
+            source: 'how_you_work', status: 'stale', errorCode: 'server_error',
           })));
           expect(suppressionPhase(current(exact))).toEqual(pendingSuppressionFailure);
           const { readUsagePageFailure } = await import('@/components/settings/usage/widgets/usageBodyKit');
@@ -4485,7 +4516,7 @@ describe('usage query captured Resource adapter', () => {
         expect(retry.error).toBeUndefined();
         const retained = current(retriedEntry);
         expect(retained.howYouWork?.sessionCoverage).toMatchObject({ selected: 2, admitted: 2 });
-        expect(retained.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work', status: 'stale', errorCode: 'http_error' }));
+        expect(retained.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work', status: 'stale', errorCode: 'server_error' }));
         if (suppressionUnavailable) {
           expect(suppressionPhase(retained)).toEqual(suppressionFailure);
           expect(readUsagePageFailure([retained])).toMatchObject({ retryable: true, quiet: false });
@@ -4523,7 +4554,7 @@ describe('usage query captured Resource adapter', () => {
       }
       if (scenario === 'session failure') {
         expect(slice.howYouWork?.sessionCoverage).toMatchObject({ selected: 2, admitted: 2 });
-        expect(slice.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work', status: 'stale', errorCode: 'http_error' }));
+        expect(slice.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work', status: 'stale', errorCode: 'server_error' }));
       }
     } finally {
       finishSuppression.resolve();
@@ -8714,7 +8745,7 @@ describe('usage query captured Resource adapter', () => {
     }
   });
 
-  it.each(['refused', 'unreadable-session', 'unreadable-transcript', 'transcript-timeout'] as const)('settles partial reading with one readable and one %s Session', async outcome => {
+  it.each(['refused', 'unreadable-session', 'unreadable-transcript', 'transcript-timeout', 'transcript-server-error'] as const)('settles partial reading with one readable and one %s Session', async outcome => {
     const transcript = createDeferred<Response>();
     const captured = await context(request => {
       if (request.path === '/v2/usage/query') return Response.json(value);
@@ -8727,8 +8758,8 @@ describe('usage query captured Resource adapter', () => {
       if (turnsId) return Response.json({ v: 1, sessionId: turnsId, updatedAt: 900,
         turns: [{ turnId: 'turn', agentId: 'codex', status: 'completed', startedAt: 100, terminalAt: 400, updatedAt: 900 }] });
       if (request.path === '/v1/sessions/readable/messages') return transcript.promise;
-      if (request.path === '/v1/sessions/unreadable/messages' && outcome === 'transcript-timeout') {
-        return Response.json({ error: 'database_transaction_timeout' }, { status: 503 });
+      if (request.path === '/v1/sessions/unreadable/messages' && (outcome === 'transcript-timeout' || outcome === 'transcript-server-error')) {
+        return Response.json({ error: outcome === 'transcript-timeout' ? 'database_transaction_timeout' : 'unavailable' }, { status: 503 });
       }
       if (request.path === '/v1/sessions/unreadable/messages') return Response.json({ messages: [{
         id: 'unopened', seq: 1, createdAt: 200, content: { t: 'encrypted', c: 'unavailable' },
@@ -8754,14 +8785,15 @@ describe('usage query captured Resource adapter', () => {
       expect(entry.getSnapshot().pending).toBe('idle');
       expect(slice()?.pending).toBe(false);
       expect(slice()?.howYouWork?.detailStatus).toBe('partial');
-      const bothSummariesAdmitted = outcome === 'unreadable-transcript' || outcome === 'transcript-timeout';
+      const bothSummariesAdmitted = outcome !== 'refused' && outcome !== 'unreadable-session';
       expect(slice()?.howYouWork?.sessionCoverage).toEqual({ selected: 2, admitted: bothSummariesAdmitted ? 2 : 1,
         notRead: bothSummariesAdmitted ? 2 : 1 });
       expect(slice()?.howYouWork?.intervals?.agentTimeMs).toBe(bothSummariesAdmitted ? 600 : 300);
       expect(slice()?.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work', status: 'partial' }));
       expect(slice()?.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work:transcripts', status: 'partial',
         ...(outcome === 'refused' ? { errorCode: 'forbidden' }
-          : outcome === 'transcript-timeout' ? { errorCode: 'database_transaction_timeout' } : {}) }));
+          : outcome === 'transcript-timeout' ? { errorCode: 'database_transaction_timeout' }
+          : outcome === 'transcript-server-error' ? { errorCode: 'server_error' } : {}) }));
       expect(slice()?.sources.some(source => source.source.startsWith('how_you_work') && source.status === 'pending')).toBe(false);
     } finally { transcript.resolve(Response.json({ messages: [], hasMore: false })); await reading; release(); }
   });
@@ -9284,7 +9316,7 @@ describe('usage query captured Resource adapter', () => {
       const refusing = entryFor(30, [retiredId]);
       await refusing.refresh({ supersede: false });
       if (scenario === 'ordinary 503') {
-        expect(cause(refusing)).toBe('http_error');
+        expect(cause(refusing)).toBe('server_error');
         settled(first, 600);
         settled(second, 300);
         expect([reads.get(10), reads.get(20)]).toEqual(counts);
@@ -10509,12 +10541,14 @@ describe('usage query captured Resource adapter', () => {
   });
 
   it('reports that private detail needs a newer server only for a missing Usage evidence route and clears it on recovery', async () => {
-    let missingRoute = true;
+    const missingRouteBody = { error: 'Not Found' };
+    const refusalBody = { error: 'Missing Session', code: 'session_access_session_not_found' };
+    let request404: typeof missingRouteBody | typeof refusalBody | undefined = missingRouteBody;
     let missingSession = false;
     const captured = await context(request => {
       if (request.method === 'PUT' && /^\/v2\/sessions\/[^/]+\/system-records$/.test(request.path)) return successfulUsageFactWrite(request.body);
       if (request.path === '/v2/usage/query') return Response.json(value);
-      if (request.path === USAGE_SESSION_EVIDENCE_PATH && missingRoute) return Response.json({ error: 'not_found' }, { status: 404 });
+      if (request.path === USAGE_SESSION_EVIDENCE_PATH && request404) return Response.json(request404, { status: 404 });
       if (request.path === '/v2/sessions/upgrade-session') return missingSession
         ? Response.json({ error: 'not_found' }, { status: 404 })
         : Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 'upgrade-session' }) });
@@ -10535,9 +10569,14 @@ describe('usage query captured Resource adapter', () => {
         reason: 'usage_session_evidence_unsupported' } }));
     expect(home!.requests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)).toHaveLength(1);
     expect(home!.requests.some(request => request.path === '/v2/sessions/upgrade-session')).toBe(false);
-    missingRoute = false;
-    missingSession = true;
+    request404 = refusalBody;
     const retry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport(input) });
+    const refused = decodeUsageQueryResource((await retry.refresh()).value!);
+    expect(refused.results[0]?.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work',
+      errorCode: refusalBody.code }));
+    expect(refused.results[0]?.sources.every(source => source.updateRequired === undefined)).toBe(true);
+    request404 = undefined;
+    missingSession = true;
     const unavailable = decodeUsageQueryResource((await retry.refresh()).value!);
     expect(unavailable.results[0]?.sources.every(source => source.updateRequired === undefined)).toBe(true);
     missingSession = false;
@@ -10679,13 +10718,13 @@ describe('usage query captured Resource adapter', () => {
     if (batchFailure && !retainQuery) {
       expect(replacement.results[0]?.howYouWork).toMatchObject({ detailStatus: 'unknown', intervals: null });
       expect(replacement.results[0]?.sources).toContainEqual(expect.objectContaining({
-        source: 'how_you_work', status: 'error', errorCode: 'http_error',
+        source: 'how_you_work', status: 'error', errorCode: 'server_error',
       }));
     } else if (status === 503 && retainQuery) {
       expect(replacement.results[0]?.howYouWork?.intervals, 'retain the complete admitted population, never only the surviving Session')
         .toEqual(settled.results[0]?.howYouWork?.intervals);
       expect(replacement.results[0]?.sources).toEqual(expect.arrayContaining([
-        expect.objectContaining({ source: 'how_you_work', status: 'stale', errorCode: 'http_error' }),
+        expect.objectContaining({ source: 'how_you_work', status: 'stale', errorCode: 'server_error' }),
       ]));
     } else {
       expect(replacement.results[0]?.howYouWork).toMatchObject({ detailStatus: 'partial',
@@ -10693,7 +10732,7 @@ describe('usage query captured Resource adapter', () => {
           lanes: [{ workId: '["other","turn"]' }] },
         runLengths: { coverage: 'partial', sampleCount: 1, byAgent: [{ agentId: 'codex', durationsMs: [600] }] } });
       expect(replacement.results[0]?.sources).toContainEqual({ source: 'how_you_work:sessions', status: 'partial',
-        errorCode: status === 403 ? 'forbidden' : 'http_error' });
+        errorCode: status === 403 ? 'forbidden' : 'server_error' });
     }
     failing = false;
     if (status === 403) publishHomeAccountChange(captured.accountLifetime.scope.serverId, ['shared'], { changeKinds: ['session'], usageQueryAffects: true });
@@ -11123,7 +11162,7 @@ describe('usage query captured Resource adapter', () => {
         else {
           expect.soft(failed.results[0]!.pending, 'failed evidence has settled, rather than reading forever').toBe(false);
           expect.soft(failed.results[0]!.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work', status: 'stale',
-            errorCode: 'http_error' }));
+            errorCode: 'server_error' }));
         }
         expect(UsageQueryBatchResultSchema.safeParse(failed).success).toBe(true);
         if (failureSource !== 'accounting') {
@@ -13413,7 +13452,7 @@ describe('Usage projected batch settlement', () => {
       const lasting = failure !== 'transient-detail';
       const state = getUiUsageHistoryState(captured, query);
       expect.soft(state).toMatchObject({ status: 'partial', errorCode: failure === 'unavailable-detail' ? 'metadata_unavailable'
-        : lasting ? 'forbidden' : 'http_error', progress: { ...(lasting ? { selected: 1 } : {}), failed: lasting ? 0 : 1, notRead: 0 } });
+        : lasting ? 'forbidden' : 'server_error', progress: { ...(lasting ? { selected: 1 } : {}), failed: lasting ? 0 : 1, notRead: 0 } });
       expect.soft(describeUsageHistoryRead(state)?.failed ?? false).toBe(!lasting);
       const before = { detailReads, transcriptReads };
       await read();

@@ -97,7 +97,7 @@ import type { UsageHistoryReadState } from '@happier-dev/protocol/usage/usageSes
 import { canReadUnconvertedSessionHistory, createUsageHistoryEvidenceAdmission, discoverUsageHistorySelection,
     readsUnconvertedTranscriptsOnOpen,
     openUsageHistorySummaries, projectUsageHistoryTranscript, readUsageHistoryTranscript, UsageHistoryEntry } from '@happier-dev/protocol/usage/usageHistoryRead';
-import { readUsageHistoryFailure } from './usageHistoryReadState';
+import { readUsageHistoryFailure, UsageHistoryResponseHttpError } from './usageHistoryReadState';
 import { canRetryUsageCoverageFailure, usagePageReadFamily } from './usageReadFailure';
 import type { UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { openUsageCompactInput, persistUsageCompactInput } from './usageCompactInput';
@@ -751,9 +751,6 @@ function canReuseSessionContext(retained: SessionInputEvidence | undefined, admi
         && retained.session.metadataLayoutVersion === admitted.session.metadataLayoutVersion;
 }
 
-/** The Home refused this evidence request before any of its Session rows. */
-class SessionEvidenceRequestHttpError extends SessionPartsHttpError {}
-
 class SessionEvidenceBatchReadError extends RetryableServerResponseError {
     readonly errorCode: string;
 
@@ -807,10 +804,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             currentness.assertCurrent();
             if (!response.ok) {
                 const payload: unknown = await response.json().catch(() => null);
-                const requirement = OperationUpdateRequiredV1Schema.safeParse(payload);
-                throw new SessionEvidenceRequestHttpError(response.status, payload, requirement.success ? requirement.data
-                    : response.status === 404 ? { kind: 'update_required', operation: USAGE_QUERY_ACTION_ID_V1, component: 'server',
-                        reason: 'usage_session_evidence_unsupported' } : undefined);
+                requireCurrent(context, phaseSignal);
+                throw new UsageHistoryResponseHttpError(response.status, payload, 'request');
             }
             let body: UsageSessionEvidenceResponse = { requests: [], results: [] };
             const admission = createUsageHistoryEvidenceAdmission(input, () => new SessionPartsInvalidResponseError());
@@ -1113,12 +1108,12 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                                     requestJson: async (path, pageSignal) => {
                                         requireCurrent(context, pageSignal);
                                         const response = await authority.request(path, { signal: pageSignal });
-                                        const body: unknown = await response.json();
                                         if (!response.ok) {
-                                            const requirement = OperationUpdateRequiredV1Schema.safeParse(body);
-                                            throw new SessionPartsHttpError(response.status, body, requirement.success ? requirement.data : undefined);
+                                            const body: unknown = await response.json().catch(() => undefined);
+                                            requireCurrent(context, pageSignal);
+                                            throw new UsageHistoryResponseHttpError(response.status, body, 'later_page');
                                         }
-                                        return body;
+                                        return response.json();
                                     } }),
                             });
                         } });
@@ -1263,7 +1258,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     // Held private evidence never holds interval publication.
     if (readTranscript) await readSessionInputPhase(selectedIds.filter(id => needsTranscript(summaries.get(id))), true, readSession, (id, error) => {
         const { bodyErrorCode } = recordPhaseReadFailure(id, error);
-        if (error instanceof SessionEvidenceRequestHttpError && readUsageAuthorityRefusalCode(bodyErrorCode) !== null) {
+        if (error instanceof UsageHistoryResponseHttpError && error.phase === 'request'
+            && readUsageAuthorityRefusalCode(bodyErrorCode) !== null) {
             transcriptRefusal ??= bodyErrorCode;
             // This request could not read transcripts. The separate summary already opened this Session.
             return summaries.get(id) ?? null;

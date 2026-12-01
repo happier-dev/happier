@@ -357,11 +357,19 @@ describe('CLI Usage Session evidence demand', () => {
         expect(get).not.toHaveBeenCalled();
     });
 
-    it('settles an unsupported batch route without disclosing singleton Session detail', async () => {
+    it.each([
+        { reason: 'missing route', body: { error: 'Not Found' }, errorCode: 'update_required',
+            updateRequired: { kind: 'update_required', operation: 'usage.query', component: 'server', reason: 'usage_session_evidence_unsupported' } },
+        { reason: 'typed refusal', body: { error: 'Missing Session', code: 'session_access_session_not_found' },
+            errorCode: 'session_access_session_not_found' },
+        { reason: 'explicit upgrade', body: { kind: 'update_required', operation: 'session.messages', component: 'client',
+            reason: 'session_messages_unsupported' }, errorCode: 'update_required',
+            updateRequired: { kind: 'update_required', operation: 'session.messages', component: 'client', reason: 'session_messages_unsupported' } },
+    ])('settles evidence request 404 ($reason) without reading singleton Session detail', async ({ body, errorCode, updateRequired }) => {
         const session = createSessionRecordFixture({ id: 'old-home-session', encryptionMode: 'plain', share: null,
             metadata: JSON.stringify({ path: '/repo', machineId: 'machine', agent: 'claude' }) });
         const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session } });
-        const post = vi.spyOn(axios, 'post').mockImplementation(async () => batchResponse({ error: 'not_found' }, 404));
+        const post = vi.spyOn(axios, 'post').mockImplementation(async () => batchResponse(body, 404));
         const result = await readCliUsageDetail({ queries: [normalizeUsageQuery({ period: { startMs: 100, endMs: 200 },
             session: session.id, includeWorkEvidence: false })], accounting: [],
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
@@ -369,8 +377,8 @@ describe('CLI Usage Session evidence demand', () => {
             resolveHeaders: () => ({ Authorization: 'Bearer token' }),
         });
         expect(result.sessions).toEqual([]);
-        expect(result.howYouWork).toMatchObject([{ errorCode: 'update_required', detail: { status: 'unknown' },
-            updateRequired: { kind: 'update_required', operation: 'usage.query', component: 'server', reason: 'usage_session_evidence_unsupported' } }]);
+        expect(result.howYouWork).toMatchObject([{ errorCode, detail: { status: 'unknown' } }]);
+        expect(result.howYouWork[0]?.updateRequired).toEqual(updateRequired);
         expect(post).toHaveBeenCalledTimes(1);
         expect(get).not.toHaveBeenCalled();
     });
@@ -401,7 +409,7 @@ describe('CLI Usage Session evidence demand', () => {
 
     it.each([
         { part: 'detail', status: 404, retained: false, cause: 'not_found' },
-        { part: 'detail', status: 403, retained: false, cause: 'forbidden', workFailure: 'auth_failed' },
+        { part: 'detail', status: 403, retained: false, cause: 'forbidden', workFailure: 'forbidden' },
         { part: 'turns', status: 404, retained: true, cause: 'not_found' },
         { part: 'turns', status: 503, retained: false, cause: 'server_error', workFailure: 'server_error' },
         { part: 'messages', status: 503, retained: true, cause: 'server_error' },
@@ -449,7 +457,7 @@ describe('CLI Usage Session evidence demand', () => {
         expect.soft(projected?.accounting?.totals).toEqual(value.totals);
         expect.soft(projected?.sources.find(source => source.source === 'work')).toMatchObject('workFailure' in row
             ? { status: 'error', errorCode: row.workFailure, unreadSessions: { machine_unavailable: 1,
-                ...(['auth_failed', 'team_authentication_required'].includes(row.workFailure) ? { not_entitled: 1 } : { failed: 1 }) } }
+                ...(['forbidden', 'team_authentication_required'].includes(row.workFailure) ? { not_entitled: 1 } : { failed: 1 }) } }
             : { status: 'unknown', errorCode: 'machine_offline',
                 unreadSessions: retained ? { machine_unavailable: 2 } : { machine_unavailable: 1, failed: 1 } });
         expect.soft(projected?.workSummary?.mergedPrCount).toBeUndefined();

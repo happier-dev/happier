@@ -3,6 +3,7 @@ import * as strictJson from '@happier-dev/protocol/json/strictJsonValue';
 import { afterEach, expect, it, vi } from 'vitest';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { createUsageSessionEvidenceHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { standardCleanup } from '@/dev/testkit';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -225,6 +226,7 @@ it('keeps the accounting date and shows Activity reading after a failed private 
     let hold = false;
     home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-header-refresh.test', accountId: 'account-a' }],
         route: async request => {
+            if (request.path === USAGE_SESSION_EVIDENCE_PATH) return Response.json({ error: 'Route not found' }, { status: 404 });
             if (request.path !== '/v2/usage/query') return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
             if (hold) await held.promise;
             return Response.json({ v: 1, totals: { eventCount: 0,

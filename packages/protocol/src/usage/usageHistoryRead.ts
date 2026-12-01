@@ -1,5 +1,6 @@
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import type { SessionMessagesPageV1 } from '../sessions/messages/sessionMessagesPageV1.js';
+import { readSessionReadBatchFailureCodeV1 } from '../sessions/read/sessionReadBatchV1.js';
 import { SessionSystemRecordStoredUpsertRequestSchema,
     type SessionSystemRecordStoredUpsertRequest } from '../sessions/system/records/sessionSystemRecordRoutes.js';
 import type { SessionSystemRecordContent } from '../sessions/system/records/sessionSystemRecordContent.js';
@@ -14,6 +15,49 @@ import type { z } from '../zodRuntimePolicy.js';
 import type { UsageSessionEvidenceRequest, UsageSessionEvidenceResponse, UsageSessionEvidenceResponseSchema } from './usageSessionEvidence.js';
 import type { UsageAccountingSourceSnapshot } from './resolveUsagePageAggregation.js';
 import { readUsageAuthorityRefusalCode } from './resolveUsagePageAggregation.js';
+import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '../compat/operationUpdateRequiredV1.js';
+import { USAGE_QUERY_ACTION_ID_V1 } from './usageActionIdsV1.js';
+
+/** Error bodies are optional. Successful responses still use the strict readers. */
+export function parseUsageHistoryHttpErrorBody(text: string): unknown {
+    try { return JSON.parse(text); }
+    catch { return undefined; }
+}
+
+export type UsageHistoryHttpResponsePhase = 'request' | 'later_page';
+
+/** Give each Session evidence HTTP failure one content-free cause across hosts. */
+export function readUsageHistoryHttpFailure(status: number, body?: unknown,
+    options: Readonly<{ code?: string; phase?: UsageHistoryHttpResponsePhase }> = {}) {
+    const bodyErrorCode = readSessionReadBatchFailureCodeV1(body);
+    const statusCode = usageHistoryHttpStatusCode(status);
+    const { code, phase } = options;
+    const requirement = phase ? OperationUpdateRequiredV1Schema.safeParse(body) : undefined;
+    const untyped404 = status === 404 && bodyErrorCode === undefined && code === undefined && !requirement?.success;
+    const updateRequired: OperationUpdateRequiredV1 | undefined = requirement?.success ? requirement.data
+        : phase === 'request' && untyped404 ? { kind: 'update_required', operation: USAGE_QUERY_ACTION_ID_V1,
+            component: 'server', reason: 'usage_session_evidence_unsupported' } : undefined;
+    // The later transcript page can lose access after the first page was admitted.
+    const retryPage = phase === 'later_page' && untyped404;
+    const errorCode = updateRequired ? 'update_required' : retryPage ? 'usage_session_evidence_read_failed' : code ?? bodyErrorCode ?? statusCode;
+    const retryable = phase
+        ? retryPage || (status !== 403 && status !== 404 && !isLastingCoverageReason(errorCode))
+        : statusCode === 'server_error' || statusCode === 'rate_limited';
+    return { errorCode, bodyErrorCode, retryable, ...(updateRequired ? { updateRequired } : {}) };
+}
+
+function usageHistoryHttpStatusCode(status: number) {
+    switch (status) {
+        case 401: return 'auth_failed';
+        case 403: return 'forbidden';
+        case 404: return 'not_found';
+        case 409: return 'generation_conflict';
+        case 429: return 'rate_limited';
+        case 408:
+        case 425: return 'server_error';
+        default: return status >= 500 ? 'server_error' : status >= 400 ? 'client_error' : 'http_error';
+    }
+}
 
 /** These settled facts need an input or availability change before another attempt can help. */
 export function isLastingCoverageReason(code: string): boolean {
@@ -28,6 +72,7 @@ export function isLastingCoverageReason(code: string): boolean {
         case 'session_encryption_not_found':
         case 'scoped_session_encryption_unavailable':
         case 'metadata_unavailable':
+        case 'metadata_privacy_upgrade_required':
         case 'agent_state_unavailable':
         case 'encrypted_content_unavailable':
         case 'encrypted_access_pending':

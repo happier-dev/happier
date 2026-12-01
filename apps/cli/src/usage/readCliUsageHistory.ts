@@ -7,11 +7,10 @@ import type { UsageActionPorts } from '@happier-dev/protocol/actions/executor/us
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { getUsageQueryKey, resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { readSessionReadBatchFailureCodeV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { readStoredSessionMessageDeliveryResolutionV1, SessionMessageAcceptedDeliveryFactsV1StoredSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { createUsageHistoryEvidenceAdmission, openCurrentUsageHistoryRecords, openUsageHistorySummaries,
     persistUsageHistoryFacts, projectUsageHistoryTranscript, publishUsageHistoryOperationProgress, readUsageHistorySelection,
-    readUsageHistoryTranscript, UsageHistoryEntry } from '@happier-dev/protocol/usage/usageHistoryRead';
+    parseUsageHistoryHttpErrorBody, readUsageHistoryHttpFailure, readUsageHistoryTranscript, UsageHistoryEntry } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { getUsageSessionFactKinds } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { createUsageSessionEvidenceStreamDecoder, USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema,
@@ -43,8 +42,7 @@ function failureCode(error: unknown): string {
 function requirePart<T>(part: { status: 200; body: T } | { status: number; body: object } | undefined): T {
     if (!part) throw invalidEvidence();
     if (part.status === 200) return part.body as T;
-    throw createHttpStatusError(part.status, 'Usage Session evidence unavailable', readSessionReadBatchFailureCodeV1(part.body)
-        ?? (part.status === 403 ? 'forbidden' : part.status === 404 ? 'not_found' : 'usage_session_evidence_read_failed'));
+    throw createHttpStatusError(part.status, 'Usage Session evidence unavailable', readUsageHistoryHttpFailure(part.status, part.body).errorCode);
 }
 
 export function createCliUsageHistoryPort() {
@@ -182,14 +180,16 @@ async function readCliUsageHistory(
                 const chunks: string[] = [];
                 for await (const chunk of response.data) chunks.push(text.write(chunk));
                 chunks.push(text.end());
-                const raw: unknown = JSON.parse(chunks.join(''));
+                const body = chunks.join('');
                 if (response.status !== 200) {
+                    signal.throwIfAborted();
+                    const raw = parseUsageHistoryHttpErrorBody(body);
                     const refusal = readUsageHomeHttpFailure(response.status, raw);
                     if (refusal) throw createActionExecuteFailureError(refusal);
-                    throw createHttpStatusError(response.status, 'Usage Session evidence unavailable', readSessionReadBatchFailureCodeV1(raw)
-                        ?? (response.status === 403 ? 'forbidden' : response.status === 404 ? 'update_required' : 'usage_session_evidence_read_failed'));
+                    const { errorCode } = readUsageHistoryHttpFailure(response.status, raw, { phase: 'request' });
+                    throw createHttpStatusError(response.status, 'Usage Session evidence unavailable', errorCode);
                 }
-                const value = UsageSessionEvidenceResponseSchema.parse(raw);
+                const value = UsageSessionEvidenceResponseSchema.parse(JSON.parse(body));
                 acceptHeader(value.requests);
                 for (const row of value.results) await acceptRow(row);
             }
@@ -235,7 +235,7 @@ async function readCliUsageHistory(
                             requestJson: async path => {
                                 const page = await readJson('GET', path);
                                 if (page.status !== 200) throw createHttpStatusError(page.status, 'Usage Session page unavailable',
-                                    readSessionReadBatchFailureCodeV1(page.data) ?? (page.status === 403 ? 'forbidden' : 'usage_session_evidence_read_failed'));
+                                    readUsageHistoryHttpFailure(page.status, page.data, { phase: 'later_page' }).errorCode);
                                 return page.data;
                             } }),
                     });

@@ -3,7 +3,41 @@ import { USAGE_ACTION_SPECS } from '../actions/specs/usage.js';
 import { normalizeUsageQuery } from '../inputs/usageQuery.js';
 import { UiActionDispatchRequestV1Schema } from '../actions/clientDispatchV1.js';
 import { createUsageHistoryConversionFixture } from '../testing/usageHistoryConversionFixture.js';
-import { readUsageHistorySelection, UsageHistoryEntry } from './usageHistoryRead.js';
+import { readUsageHistoryHttpFailure, readUsageHistorySelection, UsageHistoryEntry } from './usageHistoryRead.js';
+
+it('classifies a Session evidence 503 and preserves a typed server cause', () => {
+    expect(readUsageHistoryHttpFailure(503)).toMatchObject({
+        errorCode: 'server_error', retryable: true,
+    });
+    expect(readUsageHistoryHttpFailure(503, { error: 'unavailable' })).toMatchObject({
+        errorCode: 'server_error', retryable: true,
+    });
+    expect(readUsageHistoryHttpFailure(503, { error: 'private server diagnostic', code: 'database_unavailable' })).toEqual({
+        errorCode: 'database_unavailable', bodyErrorCode: 'database_unavailable', retryable: true,
+    });
+});
+
+it('preserves a typed Session evidence request 404 and only synthesizes an upgrade for an untyped 404', () => {
+    const refusal = readUsageHistoryHttpFailure(404, { error: 'Missing Session', code: 'session_access_session_not_found' },
+        { phase: 'request' });
+    expect(refusal).toMatchObject({ errorCode: 'session_access_session_not_found', retryable: false });
+    expect(refusal).not.toHaveProperty('updateRequired');
+    const updateRequired = { kind: 'update_required', operation: 'session.messages', component: 'client', reason: 'session_messages_unsupported' };
+    expect(readUsageHistoryHttpFailure(404, updateRequired, { phase: 'request' }))
+        .toMatchObject({ errorCode: 'update_required', retryable: false, updateRequired });
+    expect(readUsageHistoryHttpFailure(404, { error: 'Not Found' }, { phase: 'request' }))
+        .toMatchObject({ errorCode: 'update_required', retryable: false,
+            updateRequired: { kind: 'update_required', component: 'server', reason: 'usage_session_evidence_unsupported' } });
+});
+
+it('keeps an untyped later-page 404 retryable without changing typed refusals or initial part coverage', () => {
+    const body = { error: 'Session not found' };
+    expect(readUsageHistoryHttpFailure(404, body, { phase: 'later_page' }))
+        .toMatchObject({ errorCode: 'usage_session_evidence_read_failed', retryable: true });
+    expect(readUsageHistoryHttpFailure(404, { ...body, code: 'session_access_session_not_found' }, { phase: 'later_page' }))
+        .toMatchObject({ errorCode: 'session_access_session_not_found', retryable: false });
+    expect(readUsageHistoryHttpFailure(404, body)).toMatchObject({ errorCode: 'not_found', retryable: false });
+});
 
 describe('explicit Usage history Action admission', () => {
   it('admits one Account write with read, status and cancellation, without caller-supplied authority', () => {

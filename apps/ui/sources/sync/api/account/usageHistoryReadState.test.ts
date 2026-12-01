@@ -10,13 +10,21 @@ it('keeps explicit HTTP refusal codes and unsupported-shape failures without car
     expect(readUsageHistoryFailure(new SessionPartsHttpError(503, { error: 'database_transaction_timeout' })))
         .toEqual({ errorCode: 'database_transaction_timeout', bodyErrorCode: 'database_transaction_timeout', retryable: true, errorName: 'Error', httpStatus: 503 });
     expect(readUsageHistoryFailure(new SessionPartsHttpError(503, { error: 'private server diagnostic' })))
-        .toEqual({ errorCode: 'http_error', retryable: true, errorName: 'Error', httpStatus: 503 });
+        .toEqual({ errorCode: 'server_error', retryable: true, errorName: 'Error', httpStatus: 503 });
     expect(readUsageHistoryFailure(new SessionPartsInvalidResponseError())).toMatchObject({ errorCode: 'usage_session_evidence_read_failed', retryable: true,
         errorName: 'SessionPartsInvalidResponseError' });
     expect(readUsageHistoryFailure({ errorCode: 'invalid_response' })).toMatchObject({ errorCode: 'invalid_response', retryable: false });
     expect(readUsageHistoryFailure(new SessionPartsHttpError(403, { error: 'forbidden', code: 'operation_scope_denied' })))
         .toMatchObject({ errorCode: 'operation_scope_denied', retryable: false, httpStatus: 403 });
     expect(readUsageHistoryFailure({ code: 'usage_work_facts_mode_mismatch' })).toEqual({ errorCode: 'usage_work_facts_mode_mismatch', retryable: false });
+});
+
+it.each([
+    { status: 409, body: { error: 'Session metadata privacy upgrade required', code: 'metadata_privacy_upgrade_required' },
+        errorCode: 'metadata_privacy_upgrade_required', retryable: false },
+    { status: 503, body: { error: 'Service unavailable' }, errorCode: 'server_error', retryable: true },
+])('classifies projected Session HTTP parts ($status)', ({ status, body, errorCode, retryable }) => {
+    expect(readUsageHistoryFailure(new SessionPartsHttpError(status, body))).toMatchObject({ errorCode, retryable });
 });
 
 it('keeps settled offline Work reusable and read failures retryable', () => {
