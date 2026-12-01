@@ -129,6 +129,7 @@ function Harness(props: Readonly<{
     onValue?: (value: DiscussionComposerValue) => void;
     roster?: ParticipantRoster | null;
     onRefreshParticipants?: () => Promise<ParticipantRoster | null>;
+    externalComment?: React.ComponentProps<typeof DiscussionComposer>['externalComment'];
 }>): React.ReactElement {
     const [value, setValue] = React.useState<DiscussionComposerValue>(props.initial ?? { text: '', mentions: [] });
     const [refreshed, setRefreshed] = React.useState<ParticipantRoster | null | undefined>();
@@ -151,6 +152,7 @@ function Harness(props: Readonly<{
             }}
             disabled={props.disabled === true}
             onSend={(content) => props.onSend?.(content)}
+            externalComment={props.externalComment}
         />
     );
 }
@@ -552,7 +554,7 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         });
     });
 
-    it('selects an invited Session through the ordinary picker and submits a typed executable mention', async () => {
+    it.each(['Internal', 'GitHub'] as const)('selects an invited Session through the ordinary picker in %s mode', async (mode) => {
         const store = getStorage();
         const previous = store.getState();
         store.getState().applySessions([createSessionFixture({ id: 'invited-review-agent', serverId: 'server-b',
@@ -565,7 +567,10 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
                 answerPolicy: 'when_addressed', createdAt: 1 }],
         });
         const onSend = vi.fn();
-        const screen = await render(<Harness onSend={onSend} />);
+        const publish = vi.fn(async () => true);
+        const screen = await render(<Harness onSend={onSend} externalComment={mode === 'GitHub'
+            ? { onSend: publish, disabled: false, pending: false, placeholder: 'Reply on GitHub…', sendLabel: 'Post to GitHub', fallback: null }
+            : undefined} />);
         try {
             await act(async () => {
                 composerInput(screen).props.onComposerFocus?.();
@@ -586,10 +591,15 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
                 kind: MENTION_KIND_V1.session, ref: 'session:invited-review-agent',
             })]);
             await screen.pressByTestIdAsync('new-session-composer-send');
-            expect(onSend).toHaveBeenCalledWith({ v: 1, parts: [
-                { t: 'mention', participant: { kind: 'session', sessionId: 'invited-review-agent' } },
-                { t: 'text', text: ' ' },
-            ] });
+            if (mode === 'GitHub') {
+                expect(publish).toHaveBeenCalledExactlyOnceWith('Review agent ');
+                expect(onSend).not.toHaveBeenCalled();
+            } else {
+                expect(onSend).toHaveBeenCalledWith({ v: 1, parts: [
+                    { t: 'mention', participant: { kind: 'session', sessionId: 'invited-review-agent' } },
+                    { t: 'text', text: ' ' },
+                ] });
+            }
         } finally {
             await screen.unmount();
             setScreenSharingPrivacyActive(false);

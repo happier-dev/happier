@@ -134,7 +134,6 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /** A document's card shares its section's left and right edges: no seat gutter, no conversation column cap. */
-const noExternalSuggestions = async () => [];
 
 const DOCUMENT_COLUMN = Object.freeze({ contentPaddingHorizontal: 0, maxWidthCap: null });
 
@@ -615,7 +614,7 @@ export function DiscussionComposer(props: Readonly<{
                 isSendDisabled={externalComment ? externalComment.disabled || externalDraftHasPrivateContent : props.isSendDisabled || entries === null}
                 isSending={externalComment?.pending ?? props.isSending}
                 autocompleteKinds={DISCUSSION_COMPOSER_SUGGESTION_KINDS}
-                autocompleteSuggestions={externalComment ? noExternalSuggestions : binding.autocompleteSuggestions ?? suggestParticipants}
+                autocompleteSuggestions={binding.autocompleteSuggestions ?? suggestParticipants}
                 engineControls="none"
                 voiceAffordance="dictation"
                 messageHistory="none"
