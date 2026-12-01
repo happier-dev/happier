@@ -38,7 +38,6 @@ import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/d
 import { createDatabaseStatsLastLook } from '@/sync/domains/databases/lastLook';
 import type { HostDatabaseWorkbench, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
 import { DeploymentWorkbenchAccessObserver, DeploymentWorkbenchAccessSettings, useDeploymentWorkbenchViewerAccess } from '@/components/projects/deployments/DeploymentWorkbenchAccess';
-import { DeploymentWorkbenchProductionBackup, DeploymentWorkbenchWriteSetup } from '@/components/projects/deployments/DeploymentWorkbenchReview';
 import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
 import { PluginUiMenuPresentation } from './pluginUiMenuPresentation';
 import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
@@ -167,6 +166,14 @@ const LazyItemDiscussionThread = retryableLazy(async () => ({
 }));
 const LazyRunReportCard = retryableLazy(async () => ({
     default: (await import('@/components/sessions/work/RunReportCard')).RunReportCard,
+}));
+
+// A database workbench's backup and write-setup reviews load where a Deployment page draws one.
+const LazyDeploymentWorkbenchProductionBackup = retryableLazy(async () => ({
+    default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchProductionBackup,
+}));
+const LazyDeploymentWorkbenchWriteSetup = retryableLazy(async () => ({
+    default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchWriteSetup,
 }));
 
 // The finding host mounts PluginSurfaceHost, which supplies this presentation host.
@@ -920,8 +927,12 @@ export function createPluginUiPrivatePresentationHost(
                     return useDeploymentWorkbenchViewerAccess(target, automations);
                 },
                 renderEnvironmentAccessSettings: input => <DeploymentWorkbenchAccessSettings {...input} scope={automations} />,
-                renderProductionBackup: target => <DeploymentWorkbenchProductionBackup target={target} scope={automations} />,
-                renderWriteSetup: input => <DeploymentWorkbenchWriteSetup {...input} scope={automations} />,
+                renderProductionBackup: target => <React.Suspense fallback={null}>
+                    <LazyDeploymentWorkbenchProductionBackup target={target} scope={automations} />
+                </React.Suspense>,
+                renderWriteSetup: input => <React.Suspense fallback={null}>
+                    <LazyDeploymentWorkbenchWriteSetup {...input} scope={automations} />
+                </React.Suspense>,
             } satisfies HostDatabaseWorkbench,
             renderAutomationsSection(input: import('@happier-dev/plugin-ui/components').AutomationsSectionProps) {
                 const target = automations.context?.externalActionTarget;

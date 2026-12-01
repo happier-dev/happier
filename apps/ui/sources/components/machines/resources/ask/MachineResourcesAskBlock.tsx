@@ -7,7 +7,7 @@ import {
   type HomeComposerSuggestionFill,
 } from '@/components/hub/composer/suggestions/HubComposerSuggestions';
 import { ComposerBannerCollapseProvider } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
-import { NewSessionScreen } from '@/components/sessions/new/NewSessionScreen';
+import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
 import { NewSessionEmbeddedHostProvider } from '@/components/sessions/new/navigation/newSessionHost';
 import { useNewSessionEmbeddedHostState } from '@/components/sessions/new/navigation/useNewSessionEmbeddedHostState';
 import { useNewSessionShellHost } from '@/components/sessions/new/navigation/newSessionEntry';
@@ -152,12 +152,15 @@ const AskComposer = React.memo(function AskComposer(
       >
         <NewSessionEmbeddedHostProvider host={host}>
           <ComposerBannerCollapseProvider key={draftId}>
-            <NewSessionScreen
-              presentation="embedded"
-              // The lab's minimal ask box: where it runs and which model answers; the page is the context.
-              composerControlPreset="compact"
-              inputPlaceholder={t('machineResources.ask.placeholder', { machine: props.machineName })}
-            />
+            {/* The editor is its own chunk, so the Machines page does not carry New Session. */}
+            <React.Suspense fallback={null}>
+              <NewSessionScreenEntry
+                presentation="embedded"
+                // The lab's minimal ask box: where it runs and which model answers; the page is the context.
+                composerControlPreset="compact"
+                inputPlaceholder={t('machineResources.ask.placeholder', { machine: props.machineName })}
+              />
+            </React.Suspense>
           </ComposerBannerCollapseProvider>
         </NewSessionEmbeddedHostProvider>
       </View>}

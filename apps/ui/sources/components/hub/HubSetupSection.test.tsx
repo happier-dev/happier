@@ -610,7 +610,11 @@ describe('HubSetupSection on Home (tiles)', () => {
             await flushHookEffects({ cycles: 2 });
             // Theme and the glass presets, then the rest of the flow: nothing is completed by opening it.
             expect(screen.findByTestId('hub-setup.personalize-panel')).toBeTruthy();
-            expect(screen.findByTestId('hub-setup.personalize-panel-theme:dark')).toBeTruthy();
+            // Step 1's choices are their own chunk, loaded by the press that opened the panel.
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId('hub-setup.personalize-panel-theme:dark')).toBeTruthy();
+            }, { timeout: 15_000 });
             expect(screen.findByTestId('hub-setup.personalize-panel-glass:everywhere')).toBeTruthy();
             expect(artifact.layout().hidden).toEqual([]);
 

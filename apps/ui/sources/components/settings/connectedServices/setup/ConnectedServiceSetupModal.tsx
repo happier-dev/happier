@@ -1,4 +1,8 @@
+import * as React from 'react';
+import { View } from 'react-native';
 import { Modal } from '@/modal';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -14,7 +18,6 @@ import type { ConnectSheetKeyBindingTarget } from './connectSheetKeyBindings';
 import type { DaemonNpmRegistryProfileSnapshotV1 } from '@happier-dev/protocol/rpc/npmRegistryProfiles';
 import type { PluginUiOpenConnectedAccountsResultV1 } from '@happier-dev/protocol/plugins/ui/client';
 
-import { ConnectSheetContent } from './ConnectSheetContent';
 import { createConnectSheetChrome } from './connectSheetChrome';
 import { resolveConnectSheetBodyScroll } from './connectSheetOpening';
 import type { ConnectedAccountSetupFacts } from '../account/useConnectedAccountSetupCompletion';
@@ -78,6 +81,16 @@ export type ConnectSheetContentProps = CustomModalInjectedProps & Readonly<{
  * "Sign in again", or Connect from a surface without room. Same panel, same controller; one presentation
  * for every caller ({@link createConnectSheetChrome}).
  */
+// The sheet's flows load when a sheet opens: every opener (Home, Settings, Voice, Deployments, plugins)
+// imports this presenter, and none of them should carry the flows in its own bundle.
+const LazyConnectSheetContent = retryableLazy(async () => ({ default: (await import('./ConnectSheetContent')).ConnectSheetContent }));
+
+function ConnectSheetDialog(props: ConnectSheetContentProps) {
+    return <React.Suspense fallback={<View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivitySpinner /></View>}>
+        <LazyConnectSheetContent {...props} />
+    </React.Suspense>;
+}
+
 export function presentConnectSheet(request: ConnectSheetKeyRequest): Promise<ConnectSheetKeyResult>;
 export function presentConnectSheet(request: ConnectSheetNpmRegistryRequest): Promise<ConnectSheetNpmRegistryResult>;
 export function presentConnectSheet(request: ConnectSheetAccountRequest): Promise<ConnectSheetAccountResult>;
@@ -96,7 +109,7 @@ export function presentConnectSheet(request: ConnectSheetRequest): Promise<Conne
             resolve(result);
         };
         modalId = Modal.show({
-            component: ConnectSheetContent,
+            component: ConnectSheetDialog,
             onRequestClose: () => finish({ kind: 'dismissed' }),
             onHostUnmount: () => finish({ kind: 'dismissed' }),
             props: { request: capturedRequest, onResult: finish },

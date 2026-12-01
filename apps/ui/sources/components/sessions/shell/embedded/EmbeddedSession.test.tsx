@@ -331,7 +331,8 @@ describe('EmbeddedSessionProvider', () => {
             serverId={draftScope.serverId} onCreated={() => {}}
         />);
         const screen = await renderScreen(renderNewChat(draftId));
-        await vi.waitFor(() => expect(screen.tree.findHostByTestId('new-session-composer-input')).not.toBeNull());
+        // The editor is its own chunk: its first load can outlast the default wait.
+        await vi.waitFor(() => expect(screen.tree.findHostByTestId('new-session-composer-input')).not.toBeNull(), { timeout: 15_000 });
         expect(screen.tree.findHostByTestId('new-session-draft-loading')).toBeNull();
         await act(async () => { screen.tree.changeTextByTestId('new-session-composer-input', 'Unsent embedded draft'); });
         expect(screen.tree.findHostByTestId('new-session-composer-input')?.props.value).toBe('Unsent embedded draft');

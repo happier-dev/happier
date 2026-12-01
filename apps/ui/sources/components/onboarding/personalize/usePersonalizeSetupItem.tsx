@@ -15,7 +15,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
-import { LookChoices } from './PersonalizeStepBody';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import {
     PERSONALIZE_SETUP_ENTRY_ID,
     PERSONALIZE_STEPS,
@@ -27,6 +27,9 @@ import { usePersonalizeFlow, usePersonalizeProgress } from './usePersonalizeFlow
 
 /** Below this width the in-place step list moves under the choices. */
 const SIDE_BY_SIDE_MIN_WIDTH_PX = 720;
+
+// Step 1's choices load with the panel that shows them, so Home's entry does not carry the Personalize flow.
+const LazyLookChoices = retryableLazy(async () => ({ default: (await import('./PersonalizeStepBody')).LookChoices }));
 
 /**
  * "Personalize Happier" as a Get set up block. On a computer the first press grows the block in place
@@ -60,7 +63,8 @@ export function usePersonalizeSetupItem(input: Readonly<{
                 action={{
                     label: card.started ? t('personalize.cardContinue') : t('personalize.cardAction'),
                     testID: 'hub-setup.personalize.action',
-                    onPress: growsInPlace ? open : () => openFlow(),
+                    // The press starts loading step 1's choices while the block grows.
+                    onPress: growsInPlace ? () => { void LazyLookChoices.preload(); open(); } : () => openFlow(),
                 }}
                 dismiss={{
                     label: t('homeSetup.dismiss', { title }),
@@ -104,7 +108,9 @@ function PersonalizeInPlacePanel(props: Readonly<{ close: () => void; onContinue
                 <Icon name="palette" size={20} color={theme.colors.text.secondary} />
                 <Text accessibilityRole="header" style={styles.title}>{t('personalize.inPlaceTitle')}</Text>
                 <Text style={styles.body}>{t('personalize.inPlaceBody')}</Text>
-                <LookChoices flow={flow} testID={testID} />
+                <React.Suspense fallback={null}>
+                    <LazyLookChoices flow={flow} testID={testID} />
+                </React.Suspense>
                 {flow.status === 'failed' ? <Text style={styles.body}>{t('personalize.saveFailed')}</Text> : null}
                 <View style={styles.actions}>
                     <RoundButton

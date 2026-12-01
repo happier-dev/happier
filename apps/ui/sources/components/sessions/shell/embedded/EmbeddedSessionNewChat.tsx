@@ -3,7 +3,7 @@ import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/p
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 
-import { NewSessionScreen } from '@/components/sessions/new/NewSessionScreen';
+import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
 import {
     mergeNewSessionHostParams,
     NewSessionEmbeddedHostProvider,
@@ -132,7 +132,10 @@ export function EmbeddedSessionNewChat(props: Readonly<{
 
     const composer = React.useMemo(() => (
         <NewSessionEmbeddedHostProvider host={host}>
-            <NewSessionScreen presentation="embedded" fixedDirectoryIntent={MANAGED_DIRECTORY} />
+            {/* The editor is its own chunk, so the embed entry does not carry New Session. */}
+            <React.Suspense fallback={null}>
+                <NewSessionScreenEntry presentation="embedded" fixedDirectoryIntent={MANAGED_DIRECTORY} />
+            </React.Suspense>
         </NewSessionEmbeddedHostProvider>
     ), [host]);
     const parts = React.useMemo<EmbeddedSessionPartsValue>(() => ({

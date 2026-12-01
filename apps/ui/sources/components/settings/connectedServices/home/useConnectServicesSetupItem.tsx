@@ -11,12 +11,17 @@ import { ConnectedServiceMark, formatAgentNames } from '../ConnectedServiceMark'
 import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
 import { buildConnectedServiceSetupCatalog } from '../setup/buildConnectedServiceSetupCatalog';
 import type { ConnectedServicesIndexConnectable } from '../model/buildConnectedServicesIndexModel';
-import {
-    ConnectedServiceSetupPanel,
-    type ConnectedServiceSetupCatalogEntry,
-    type ConnectedServiceSetupPanelProps,
-    type ConnectedServiceSetupTarget,
+import type {
+    ConnectedServiceSetupCatalogEntry,
+    ConnectedServiceSetupPanelProps,
+    ConnectedServiceSetupTarget,
 } from '../setup/ConnectedServiceSetupPanel';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+
+// The setup flow loads with the panel that shows it, so Home's entry does not carry it.
+const LazyConnectedServiceSetupPanel = retryableLazy(async () => ({
+    default: (await import('../setup/ConnectedServiceSetupPanel')).ConnectedServiceSetupPanel,
+}));
 import {
     HOME_CONNECT_INVITATION_STEP_ID,
     homeConnectServiceStepId,
@@ -90,6 +95,8 @@ export function buildConnectServicesSetupItem(input: Readonly<{
                     label: t('connectedServicesSettings.connect'),
                     testID: 'hub-setup.connectServices.action',
                     onPress: () => {
+                        // The press starts loading the setup flow while the block grows.
+                        void LazyConnectedServiceSetupPanel.preload();
                         setTarget(startTarget);
                         open();
                     },
@@ -107,7 +114,8 @@ export function buildConnectServicesSetupItem(input: Readonly<{
                 close();
             };
             return (
-                <ConnectedServiceSetupPanel
+                <React.Suspense fallback={null}>
+                <LazyConnectedServiceSetupPanel
                     testID="hub-setup.connectServices:setup"
                     scope="home"
                     target={target ?? startTarget}
@@ -118,6 +126,7 @@ export function buildConnectServicesSetupItem(input: Readonly<{
                     renderServiceFlow={input.renderServiceFlow}
                     targetSelection={input.targetSelection}
                 />
+                </React.Suspense>
             );
         },
     };

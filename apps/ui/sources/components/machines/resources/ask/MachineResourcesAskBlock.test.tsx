@@ -174,6 +174,8 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
         </RetainedPanelSurface>
     );
     const screen = await renderScreen(askSurface(true));
+    // The editor is its own chunk: the quiet counts below only mean something once its model is mounted.
+    await vi.waitFor(async () => { await act(async () => {}); expect(model).toHaveBeenCalled(); }, { timeout: 15_000 });
     const list = () => screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
     const suggestions = list().props.suggestions;
     const host = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
