@@ -3,7 +3,7 @@ import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurfa
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, HappierShellTitleRowContext, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -394,14 +394,6 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
         const wordsPx = Math.ceil(titleLinePx + belowPx);
         return wordsPx <= height ? null : { heightPx: wordsPx, topPx: 0, bottomPx: 0 };
     })();
-    // On the desktop shell the band's centre is the shell's one title row (`resolveHappierTitleRowInsetPx`): the title
-    // sits on it, level with the band's controls, the rail's first icon and every column title, and its live line hangs
-    // beneath it. The identity drops by one facts line to put it there; the mark still centres on title and line as one
-    // unit. A grown band (a larger text size) and a phone keep the unit centred.
-    const onShellTitleRow = React.useContext(HappierShellTitleRowContext);
-    const titleRowDropPx = onShellTitleRow && !large && bandGrowth === null && textGrowth <= 1 && hasTitle && hasLineView && !props.overline
-        ? HEADER_BAND_SUBTITLE_TEXT.lineHeight + HEADER_BAND_SUBTITLE_TEXT.marginTop
-        : 0;
     const lineView = hasLineView ? (
         <PaneHeaderLineView
             line={line}
@@ -436,7 +428,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             {lineView}
         </View>
     ) : (
-        <View style={[styles.identity, titleRowDropPx > 0 ? { paddingTop: titleRowDropPx } : null]}>
+        <View style={styles.identity}>
         {chipVisible ? <PaneMainRestoreChip /> : null}
         {props.leading ? <View style={styles.identityMarkCentered}>{props.leading}</View> : null}
         <View style={styles.titleBlock}>
@@ -616,7 +608,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The title row at its natural width, out of flow and unseen (`onTitleNaturalWidth`).
     titleMeasure: { position: 'absolute', left: 0, top: 0, opacity: 0 },
     identityMark: { flexShrink: 0, alignSelf: 'flex-start', marginTop: theme.space.s2 },
-    // In the band the mark centres on the whole identity text (title over its live line).
+    // In the band the identity is one element (owner, 2026-12-01): the mark centres on the whole identity text (title
+    // over its live line), and the element centres on the band, the shell's one title row.
     identityMarkCentered: { flexShrink: 0 },
     // Controls aligned with the band's one line of facts keep their own line: the facts give way (they drop
     // whole or ellipsize), since controls wrapped inside the fixed band would spill over the content beneath it.

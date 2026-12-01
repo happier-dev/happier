@@ -25,3 +25,9 @@ export const HEADER_BAND_SUBTITLE_TEXT = {
     ...Typography.variant('meta'),
     marginTop: 0,
 } as const;
+
+/**
+ * A band identity's mark (a Session's agent mark, bot face or avatar): small beside the tight title-over-facts block it
+ * leads, which is one element centred on the band (owner, 2026-12-01: the 32 px mark read heavy and low).
+ */
+export const HEADER_BAND_IDENTITY_MARK_PX = 20;

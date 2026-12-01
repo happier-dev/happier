@@ -143,27 +143,26 @@ describe('SessionPaneHeader', () => {
         expect(screen.findAllByTestId('session-header-avatar')).toHaveLength(0);
     });
 
-    it('gives the role chip its compact form when the whole chip and the title no longer fit', async () => {
-        // A role chip cut to "O…" beside a cut title reads broken: the chip is whole or it is its mark.
+    it('puts the role chip on the facts line, compact while the band runs short', async () => {
+        // The title row holds the mark and the title only; the role is a badge on the line beneath (owner, 2026-12-01).
+        // A role chip cut to "O…" reads broken: when the band compacts its controls, the chip is its mark.
         const { SessionHeaderTitleAccessoryCompactContext } = await import('./sessionHeaderTitleCompact');
         function Accessory() {
             const compact = React.useContext(SessionHeaderTitleAccessoryCompactContext);
             return React.createElement('Text', null, compact ? 'MARK' : 'Orchestrator');
         }
-        const screen = await renderScreen(<SessionPaneHeader title="Payments v2 rollout" titleAccessory={<Accessory />} />);
+        const screen = await renderScreen(<SessionPaneHeader title="Payments v2 rollout" subtitle="payments-api" titleAccessory={<Accessory />} rightElement={React.createElement('Text', null, 'Important')} />);
+        expect(screen.findHostByTestId('session-header-title-row')!.findAll((node) => node.props.children === 'Orchestrator')).toHaveLength(0);
+        expect(screen.findHostByTestId('session-header-metadata')!.findAll((node) => node.props.children === 'Orchestrator').length).toBeGreaterThan(0);
         const layout = async (testID: string, width: number) => {
             await act(async () => {
                 screen.findHostByTestId(testID)!.props.onLayout({ nativeEvent: { layout: { width, height: 20, x: 0, y: 0 } } });
             });
         };
-        await layout('session-header-title-accessory', 110);
-        await layout('session-header-title-measure', 150);
-        await layout('session-header-title-row', 400);
-        expect(screen.getTextContent()).toContain('Orchestrator');
-        await layout('session-header-title-row', 220);
+        await layout('session-header.actions', 180);
+        await layout('session-header.root', 320);
         expect(screen.getTextContent()).toContain('MARK');
-        expect(screen.getTextContent()).not.toContain('Orchestrator');
-        await layout('session-header-title-row', 400);
+        await layout('session-header.root', 900);
         expect(screen.getTextContent()).toContain('Orchestrator');
     });
 

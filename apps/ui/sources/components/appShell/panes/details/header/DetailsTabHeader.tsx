@@ -21,7 +21,8 @@ import { resolvePaneHeaderColumnMaxWidthPx } from '@/components/appShell/panes/p
 /**
  * True while an entity header's actions (`actionsFit="compact"`) would leave its title less room than
  * they take: actions with a compact form take it (the "need you" pill becomes its count, rare entries
- * fold into ⋯), so the name stays readable. The header's one fit decision; consumers only read it.
+ * fold into ⋯), so the name stays readable. The header's one fit decision; consumers only read it. The facts line
+ * reads it too (a Session's role chip takes its mark).
  */
 export const DetailsTabHeaderActionsCompactContext = React.createContext(false);
 
@@ -429,7 +430,7 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
                 line={segments.length > 0 || props.metaLeading ? {
                     segments,
                     leading: props.metaLeading ? <View style={styles.liveFacts} onLayout={phone ? undefined : measureLeading}>
-                        {props.metaLeading}
+                        <DetailsTabHeaderActionsCompactContext.Provider value={actionsCompact}>{props.metaLeading}</DetailsTabHeaderActionsCompactContext.Provider>
                     </View> : undefined,
                     leadingSeparated: leadingWords,
                 } : null}

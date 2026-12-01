@@ -89,6 +89,7 @@ import { Platform, Pressable, View, useWindowDimensions } from "react-native";
 import { SessionComposerNoticesContext } from "@/components/sessions/composer/SessionComposerColumn";
 import { SessionChatFooter } from "@/components/sessions/transcript/ChatFooter";
 import { dismissKeyboard } from '@/components/ui/keyboardAvoidance/dismissKeyboard';
+import { HEADER_BAND_IDENTITY_MARK_PX } from "@/components/ui/layout/headerBand";
 import { layout } from "@/components/ui/layout/layout";
 import { useChromeSafeAreaInsets } from "@/components/ui/layout/useChromeSafeAreaInsets";
 import { useUnistyles } from "react-native-unistyles";
@@ -1790,7 +1791,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                             machineId={headerMachineTarget?.machineId ?? null}
                             serverId={currentSessionRouteServerId}
                             color={theme.colors.chrome.header.foreground}
-                            size={26}
+                            size={HEADER_BAND_IDENTITY_MARK_PX}
                         />
                     </BotMarkerFeedback>
                 ) : null}

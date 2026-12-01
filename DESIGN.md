@@ -352,8 +352,9 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   same group pause as every other group. A group label reads as a title (Needs you as Scheduled and
   Drafts): its title on the content edge at its rows' size, then its count and chevron, with no kind glyph;
   only an identity mark (a Project's favicon, a section's chosen icon) leads one, on the rows' icon column
-  (owner, 2026-11-11). A pane band's title (a Session's) keeps the row, and its facts line
-  hangs beneath it. Each column's text edge (title, row glyphs) continues up to
+  (owner, 2026-11-11). A pane band's identity (a Session's) is that one element: a 20 px mark
+  (`HEADER_BAND_IDENTITY_MARK_PX`) centred on a tight title-over-facts block, the title truncating on its
+  line and the facts line (project, then the role chip and badges at its end) truncating on its own. Each column's text edge (title, row glyphs) continues up to
   the title strip, where the first control's glyph stands on it. Owners: `resolveHappierTitleRowInsetPx`,
   `resolveHappierTitleRowTitleLiftPx` and the rail and strip metrics; no screen adds its own offset
   (owner, 2026-11-10).
