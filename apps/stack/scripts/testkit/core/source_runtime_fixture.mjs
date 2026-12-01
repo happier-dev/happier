@@ -46,9 +46,9 @@ export async function installSourceAdmissionFixture(root) {
     /^((?:import|export) [^\n]*from )'(\.[^']+)'/gm, (_match, prefix, path) =>
       `${prefix}${JSON.stringify(path === '../../build/build_source_runtime.mjs'
         ? pathToFileURL(runtimePath).href : new URL(path, reloadSource).href)}`));
-  const prepareReload = async (options, boundaries = {}) => {
+  const prepareReload = async options => {
     const { prepareSourceRuntimeReload } = await import(pathToFileURL(reloadPath));
-    return await prepareSourceRuntimeReload(options, boundaries);
+    return await prepareSourceRuntimeReload(options);
   };
   const prepareTreeRuntime = async options => {
     const treeSource = new URL('./source_revision_tree.mjs', runtimeSource);

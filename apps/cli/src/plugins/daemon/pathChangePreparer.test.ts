@@ -3,9 +3,6 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
-import { readStackPathPluginRevisions } from '../../../scripts/readStackPathPluginRevisions';
-import { readPathPluginSourceRevision } from '@/plugins/store/install/readPathPluginSourceRevision';
 
 import { createDaemonPluginChangeService as createBaseDaemonPluginChangeService } from './changeService';
 import type {
@@ -2902,24 +2899,7 @@ await runPluginAuthorMaterializationChild();
   it('installs the daemon-owned non-development candidate reviewed before source bytes change', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-home-'));
     roots.push(happyHomeDir);
-    const repoRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-repo-'));
-    roots.push(repoRoot);
-    const pluginRoot = join(repoRoot, 'tracked-plugin');
-    await cp(await createDescriptorPlugin({ development: true }), pluginRoot, { recursive: true });
-    const git = (...args: string[]) => runScmExecutable(repoRoot, 'git', args);
-    const commit = (message: string) => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', message);
-    git('init', '-q');
-    git('add', '.');
-    commit('reviewed source');
-    const reviewedRevision = git('rev-parse', 'HEAD');
-    const frozenCopy = join(repoRoot, 'frozen-copy');
-    await cp(pluginRoot, frozenCopy, { recursive: true });
-    await expect(readPathPluginSourceRevision(frozenCopy)).resolves.toBeUndefined();
-    const untrackedSource = join(pluginRoot, 'extra.js');
-    await writeFile(untrackedSource, 'export const extra = true;');
-    await expect(readPathPluginSourceRevision(pluginRoot)).resolves.toBeUndefined();
-    await rm(untrackedSource);
-    await expect(readPathPluginSourceRevision(pluginRoot)).resolves.toBe(reviewedRevision);
+    const pluginRoot = await createDescriptorPlugin({ development: true });
     const service = createDaemonPluginChangeService({
       prepare: createDaemonPathPluginChangePreparer({
         happyHomeDir,
@@ -2935,11 +2915,8 @@ await runPluginAuthorMaterializationChild();
       locator: pluginRoot,
       development: false,
     });
-    expect(begun).toMatchObject({ kind: 'reviewRequired' });
     if (begun.kind !== 'reviewRequired') throw new Error('Expected review');
     await writeFile(join(pluginRoot, 'payload.txt'), 'substituted bytes');
-    git('add', 'tracked-plugin/payload.txt');
-    commit('newer source');
 
     await expect(service.decidePluginChange({
       pendingChangeId: begun.pendingChangeId,
@@ -2953,9 +2930,6 @@ await runPluginAuthorMaterializationChild();
     if (!generation) throw new Error('Expected the reviewed descriptor generation');
     await expect(readFile(join(generation.rootPath, 'payload.txt'), 'utf8'))
       .resolves.toBe('reviewed bytes');
-    await expect(readStackPathPluginRevisions([{ identity: 'fixture', path: happyHomeDir }])).resolves.toEqual([
-      { identity: 'fixture', pluginId: 'acme.descriptor', revision: reviewedRevision },
-    ]);
   });
 
   it('persists only the optional host resources selected in the human decision', async () => {

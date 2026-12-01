@@ -21,7 +21,7 @@ import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build
 import { coercePort } from '../server/port.mjs';
 import { parseSourcePreparationPhaseLine, SOURCE_START_SUPERSEDED_MARKER, supersededError } from '../../runtime/shared/pending_source_start.mjs';
 import { formatSourceReloadRefusal, parseSourceReloadRefusalLine, recordSourceReloadRefusal } from '../../runtime/shared/source_reload_refusal.mjs';
-import { parseSourceRuntimePathPluginsLine, parseSourceRuntimeSourceCapturesLine, parseSourceRuntimeSourceTimesLine } from '../../runtime/shared/source_bundle_record.mjs';
+import { parseSourceRuntimeSourceCapturesLine, parseSourceRuntimeSourceTimesLine } from '../../runtime/shared/source_bundle_record.mjs';
 
 import { appendBoundedTail, formatFailureDiagnostic, killProcessTree, redactFailureDiagnostic, run, spawnProc } from '../proc/proc.mjs';
 import { createForwardReadiness } from './forward_readiness.mjs';
@@ -121,7 +121,7 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
       }
       let prepared;
       const ready = new Promise(resolve => { prepared = resolve; });
-      const worker = { sourceCaptures: {}, pathPlugins: [], sourceTimes: {
+      const worker = { sourceCaptures: {}, sourceTimes: {
         ...(plan.services.server ? { server: null } : {}),
         ...(plan.services.daemon ? { daemon: null } : {}),
       } };
@@ -143,8 +143,6 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
           HAPPIER_STACK_REPO_DIR: plan.target.repoDir, HAPPIER_STACK_STACK: stackName,
           HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: env.HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK,
           HAPPIER_STACK_CLI_HOME_DIR: paths.cliHomeDir, HAPPIER_HOME_DIR: paths.cliHomeDir,
-          ...(plan.services.daemon && env.HAPPIER_STACK_PATH_PLUGIN_PINS
-            ? { HAPPIER_STACK_PATH_PLUGIN_PINS: env.HAPPIER_STACK_PATH_PLUGIN_PINS } : {}),
           HAPPIER_SERVER_URL: env.HAPPIER_SERVER_URL,
           ...(env.HAPPIER_WEBAPP_URL ? { HAPPIER_WEBAPP_URL: env.HAPPIER_WEBAPP_URL } : {}),
           HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES: '0', HAPPIER_STACK_SOURCE_MIRROR: '1',
@@ -157,7 +155,6 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
           if (failure) { refusal ??= failure; return; }
           const sourceTimes = stream === 'stdout' ? parseSourceRuntimeSourceTimesLine(line) : null;
           if (sourceTimes) {
-            if (plan.services.daemon) worker.pathPlugins = parseSourceRuntimePathPluginsLine(line);
             const captures = parseSourceRuntimeSourceCapturesLine(line) ?? {};
             for (const [component, time] of Object.entries(sourceTimes)) {
               if (component === 'ui' ? plan.services.server : plan.services[component]) {
@@ -205,7 +202,6 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
     return {
       sourceTimes: Object.assign({}, ...workers.map(worker => worker.sourceTimes)),
       sourceCaptures: Object.assign({}, ...workers.map(worker => worker.sourceCaptures)),
-      pathPlugins: workers.flatMap(worker => worker.pathPlugins),
       async activate() {
         signal.throwIfAborted();
         for (const worker of workers) worker.child.stdin.write('activate\n');

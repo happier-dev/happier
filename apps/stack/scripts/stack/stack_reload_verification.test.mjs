@@ -68,16 +68,6 @@ test('reload without a baseline requires an identified available replacement and
   }
 });
 
-test('READY reports the admitted plugin revisions from this reload', () => {
-  const { reload, signIn } = validity();
-  reload.pathPlugins = [{ identity: 'default', pluginId: 'happier.telemetry', revision: 'b'.repeat(40),
-    cut: reload.sourceCaptures.daemon.revision, pinned: true }];
-  const verdict = projectStackReloadVerification({ info: readyInfo(), reload, signIn,
-    auth: { authenticated: true }, agent: { status: 'ready' } });
-  assert.equal(verdict.status, 'READY');
-  assert.deepEqual(verdict.pathPlugins, reload.pathPlugins);
-});
-
 test('missing baseline reaches the start owner and reports its failure instead of refusing reload', async t => {
   const storage = await mkdtemp(join(tmpdir(), 'hstack-reload-baseline-'));
   t.after(() => rm(storage, { recursive: true, force: true }));

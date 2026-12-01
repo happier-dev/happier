@@ -54,7 +54,7 @@ export function parseSourceReloadRefusalLine(line, env = process.env) {
 
 export function emitSourceReloadRefusal(error, env = process.env) {
   const refusal = readSourceReloadRefusal(error, env);
-  if (refusal.entryGraph || refusal.sourceStack || refusal.failedMigration || refusal.phase === 'path-plugin-revisions') {
+  if (refusal.entryGraph || refusal.sourceStack || refusal.failedMigration) {
     process.stderr.write(refusalPrefix + JSON.stringify(refusal) + '\n');
   }
 }

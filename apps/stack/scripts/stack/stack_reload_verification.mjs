@@ -66,8 +66,7 @@ export async function readThisReloadRecord({ stackBaseDir, startedAt }) {
   const path = join(stackBaseDir, 'source-runtime', 'reload.json');
   try {
     const [record, info] = await Promise.all([readFile(path, 'utf8').then(JSON.parse), stat(path)]);
-    return { status: record?.status ?? null, fresh: info.mtimeMs >= startedAt,
-      sourceCaptures: record?.sourceCaptures ?? {}, pathPlugins: record?.pathPlugins ?? [] };
+    return { status: record?.status ?? null, fresh: info.mtimeMs >= startedAt, sourceCaptures: record?.sourceCaptures ?? {} };
   } catch (error) {
     if (error?.code === 'ENOENT') return null;
     throw error;

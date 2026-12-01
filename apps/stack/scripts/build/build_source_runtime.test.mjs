@@ -487,54 +487,6 @@ test('reload recaptures retryable dependency drift before activating the replace
   assert.equal((await import(pathToFileURL(selected.entrypoint))).ready, true);
 });
 
-test('source reload refuses a stale path install before selecting its replacement', { skip: process.platform !== 'linux' }, async t => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-reload-path-plugin-', registerCleanup: false });
-  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
-  const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = true;');
-  const native = await installSourceAdmissionFixture(fixture.root);
-  const git = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
-  await writeFile(join(repoDir, '.gitignore'), 'node_modules/\n');
-  await git('init', '--quiet');
-  await git('add', '.');
-  const commit = message => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '-m', message);
-  const revision = async () => (await git('rev-parse', 'HEAD')).stdout.trim();
-  await commit('older source');
-  const older = await revision();
-  await writeFile(join(repoDir, 'apps/cli/src/index.ts'), 'export const ready = 2;');
-  await git('add', 'apps/cli/src/index.ts');
-  await commit('replacement source');
-  const cut = await revision();
-  const stackBaseDir = fixture.path('stacks/consumer');
-  const pluginId = 'happier.telemetry';
-  let installedRevision = cut;
-  const env = { ...process.env, ...native.env, HAPPIER_STACK_HOME_DIR: fixture.path('home'),
-    HAPPIER_STACK_DAEMON: '1', HAPPIER_SERVER_URL: 'http://fixture.invalid', HAPPIER_STACK_PATH_PLUGIN_PINS: '' };
-  const options = { stackName: 'consumer', repoDir, stackBaseDir, env, onHost: true,
-    args: ['--no-server', '--no-ui', `--rev=${cut}`] };
-  // The host's CLI registry subprocess is the boundary. Keep selection, refusal publication and activation real.
-  const readInstalledPathPlugins = async () => [{ identity: 'default', pluginId, revision: installedRevision }];
-  const reload = () => native.prepareReload(options, { readInstalledPathPlugins });
-  const statusPath = join(stackBaseDir, 'source-runtime/reload.json');
-  const readStatus = async () => JSON.parse(await readFile(statusPath, 'utf8'));
-  await reload();
-  assert.equal((await readStatus()).status, 'ready');
-  const selectedPath = join(stackBaseDir, 'source-runtime/selected-daemon.json');
-  const incumbent = await readFile(selectedPath, 'utf8');
-
-  installedRevision = older;
-  await assert.rejects(reload(), error => error.code === 'source_reload_path_plugin_mismatch'
-    && error.message.includes(older) && error.message.includes(cut) && error.message.includes(pluginId));
-  assert.equal((await readStatus()).status, 'failed');
-  assert.equal(await readFile(selectedPath, 'utf8'), incumbent);
-
-  env.HAPPIER_STACK_PATH_PLUGIN_PINS = `${pluginId}=${cut}`;
-  await assert.rejects(reload(), { code: 'source_reload_path_plugin_mismatch' });
-
-  env.HAPPIER_STACK_PATH_PLUGIN_PINS = `${pluginId}=${older}`;
-  await reload();
-  assert.deepEqual((await readStatus()).pathPlugins, [{ identity: 'default', pluginId, revision: older, cut, pinned: true }]);
-});
-
 test('dependency drift preserves its refusal while removing read-only captured author packages', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-runtime-readonly-refusal-', registerCleanup: false });
   t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });

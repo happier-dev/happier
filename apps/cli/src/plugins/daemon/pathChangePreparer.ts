@@ -33,7 +33,6 @@ import {
 } from '@/plugins/store/install/trustIdentity';
 import { join, relative } from 'node:path';
 import type { PluginStateRecord } from '@/plugins/store/state';
-import { readPathPluginSourceRevision } from '@/plugins/store/install/readPathPluginSourceRevision';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
 import { readPluginAuthorAdmissionRefusalCode } from '@/plugins/authoring/toolchainDiagnostics';
 import { readPluginManifest, readAdmittedGenerationNpmPackageName } from '@/plugins/manifest/read';
@@ -240,7 +239,6 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
       const prepareDependencies = (entry?.kind ?? 'packageRoot') === 'packageRoot'
         && (refreshDependencies || (!isSourceOnlyDevelopmentBatch({ expectedPluginId, changedPaths })
           && !await isPluginAuthorRootMaterialized(sourceRootPath)));
-      const sourceRevision = await readPathPluginSourceRevision(sourceRootPath, signal);
       const preparedRoot = await preparePluginDevelopmentRoot({
         sourceRootPath,
         prepareDependencies,
@@ -404,7 +402,6 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
               ? authoringSource.source.manifestPath
               : entry!.entryPath,
             resolvedVersion: projected.manifest.version,
-            ...(sourceRevision ? { resolvedCommit: sourceRevision } : {}),
             installedAt: existing?.source.installedAt ?? approvedAtMs,
             devWatch: true,
           },
@@ -633,7 +630,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
       });
     }
     if (request.kind === 'installPath') {
-      return prepareManagedInstall(await resolveLocalPathPluginSource({ locator: request.locator }), context, signal);
+      return prepareManagedInstall(await resolveLocalPathPluginSource({ locator: request.locator }), context);
     }
     if (request.kind === 'installGit') {
       let prepared: PreparedDaemonPluginChange | undefined;
@@ -641,7 +638,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
         return await withResolvedGitPluginSource(request.source, {
           signal, readCatalogPointer: params.readGitPluginPointer,
         }, async ({ resolved, source, commit, catalog }) => {
-          prepared = await prepareManagedInstall(resolved, context, signal, { source, commit, catalog });
+          prepared = await prepareManagedInstall(resolved, context, { source, commit, catalog });
           return prepared;
         });
       } catch (error) {
@@ -655,7 +652,6 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
   async function prepareManagedInstall(
     source: Awaited<ReturnType<typeof resolveLocalPathPluginSource>>,
     context?: DaemonPathPluginChangePreparationContext,
-    signal?: AbortSignal,
     git?: Readonly<{ source: PluginGitSourceV1; commit: string; catalog?: PluginGitCatalogPointerV1 }>,
   ): Promise<PreparedDaemonPluginChange> {
     if (!source.ok) {
@@ -672,7 +668,6 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
     const distribution = git
       ? { kind: 'git' as const, ...git.source, ...(git.catalog ? { catalog: git.catalog } : {}) }
       : await createLocalPathPluginDistributionIdentity(resolved.sourceLocator);
-    const sourceRevision = git ? undefined : await readPathPluginSourceRevision(resolved.pluginRootPath, signal);
     const preparedGeneration: OwnedPreparedImmutablePluginGeneration = await prepareOwnedImmutablePluginGeneration({
       paths: resolvePluginStorePaths({ happyHomeDir: params.happyHomeDir }),
       pluginId: resolved.manifest.id,
@@ -842,7 +837,6 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
             ...resolved.sourceSpec,
             ...(git ? { kind: 'git' as const, ...git.source, resolvedCommit: git.commit }
               : { kind: 'path' as const, locator: resolved.sourceLocator }),
-            ...(sourceRevision ? { resolvedCommit: sourceRevision } : {}),
             trustPolicy: 'prompt' as const,
             installPolicy: git ? 'managed_install' as const : 'link' as const,
             resolvedPath: preparedGeneration.rootPath,

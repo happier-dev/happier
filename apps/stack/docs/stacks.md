@@ -206,22 +206,6 @@ identities. Empty values clear the incumbent's prior relay settings. Older
 incumbents that do not read these keys retain their settings until the next
 ordinary restart; no version negotiation is performed.
 
-Before a revisioned source reload selects a replacement daemon, it checks
-path-installed plugins on that daemon host, including named CLI identities.
-`READY` reports each path install’s ID, installed revision, daemon cut, and
-whether the stack pinned it. A mismatch keeps the incumbent in service by
-default. Reinstall the plugin from the cut’s clean Git source to match it. To
-intentionally retain another known revision, set an exact pin in the stack
-environment. Here `PLUGIN_COMMIT` is the full installed commit.
-
-```bash
-hstack stack env my-qa-stack set "HAPPIER_STACK_PATH_PLUGIN_PINS=happier.telemetry=$PLUGIN_COMMIT"
-```
-
-Separate multiple entries with commas. A legacy or unversioned install is
-reported as `unknown`. Reinstall it from a revisioned source to establish its
-provenance before retrying the reload.
-
 Use `hstack stack start <stack> --runtime=source --restart --verify` for a
 background reload followed by one `READY` or `NOT_READY` verdict. Verification
 consumes Stack's selected/loaded identities and authenticated daemon-control
