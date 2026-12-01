@@ -29,8 +29,6 @@ export type BotFaceMotionLayers = Readonly<{
   mutter: BotFaceMutter | null;
 }>;
 const STILL_LAYERS: BotFaceMotionLayers = { look: 0, smile: null, turn: null, mutter: null };
-/** The live layer outside a cross-fade: explicitly opaque, so a detached fade never leaves its last opacity behind. */
-const OPAQUE: ViewStyle = { opacity: 1 };
 /** A loop drawing's layers: the same mapping from a look as the live face's, with Dots' smile slide held still. */
 function loopLayers(look: BotFaceLook, turns: BotFaceTurnKind, slide: boolean): BotFaceMotionLayers {
   const turned = look.yaw !== 0 || look.pitch !== 0 || look.roll !== 0;
@@ -102,6 +100,8 @@ export function BotFaceMotion(props: Readonly<{
   const from = useSharedValue(BOT_FACE_REST);
   const currentPose = useSharedValue(BOT_FACE_REST);
   const restingFade = useSharedValue(1);
+  // Whether the live layer is the incoming mouth of a cross-fade; outside one the layer is opaque.
+  const mouthFading = useSharedValue(0);
   const [playing, setPlaying] = React.useState(false);
   const posed = props.posed === true;
   const faceSize = props.size;
@@ -305,7 +305,12 @@ export function BotFaceMotion(props: Readonly<{
   });
   // The incoming mouth fades over the outgoing face, which stays opaque underneath. Each updater reads its shared
   // values itself: Reanimated subscribes a style only to the values in its own closure.
-  const newMouthStyle = useAnimatedStyle(() => ({ opacity: botFaceMouthLayers(reaction.get(), elapsed.get(), restingFade.get()).incoming }));
+  // The live layer keeps this one animated style: on the web Reanimated writes the opacity to the element itself, so a
+  // style swapped in after a fade (a static opaque style) never overwrote the fade's last value, and a face whose fade
+  // settled early stayed at 0, blank (UISYS-POLISH-1201: the demo's third Bot face). Outside a fade it answers 1.
+  const newMouthStyle = useAnimatedStyle(() => ({
+    opacity: mouthFading.get() ? botFaceMouthLayers(reaction.get(), elapsed.get(), restingFade.get()).incoming : 1,
+  }));
   const smileStyle = useAnimatedStyle<ViewStyle>(() => {
     const slide = reaction.get() ? botFaceSmileSlide(currentPose.get()) : { x: 0, y: 0 };
     const turned = brainSlide.get();
@@ -331,6 +336,7 @@ export function BotFaceMotion(props: Readonly<{
     [loopRaster, mouths.to, turns, slides]);
   const showsLoop = loop !== null && pose === null && !playing && mouths.from === mouths.to;
   const fading = pose === null && mouths.from !== mouths.to;
+  React.useLayoutEffect(() => { mouthFading.set(fading ? 1 : 0); }, [fading, mouthFading]);
   const markerStyle = useAnimatedStyle(() => {
     const kind = reaction.get();
     return { opacity: kind && elapsed.get() < (botFaceMoment(kind).markerAtMs ?? 0) ? 0 : 1 };
@@ -343,7 +349,7 @@ export function BotFaceMotion(props: Readonly<{
         (its canvas) stays mounted; the outgoing mouth is an extra layer under it only while it fades. */}
     {showsLoop && loop ? <BotFaceLoopPlayer key="loop" loop={loop} seed={seed} size={size} raster={loopDrawing}>{loopFrame}</BotFaceLoopPlayer> : null}
     {!showsLoop && fading ? <View key="from" style={{ position: 'absolute' }}>{props.children(mouths.from, null, layers)}</View> : null}
-    {!showsLoop ? <Animated.View key="live" style={fading ? newMouthStyle : OPAQUE}>
+    {!showsLoop ? <Animated.View key="live" style={newMouthStyle}>
       {props.children(mouths.to, pose ? { channels: pose.channels, from: mouths.from, to: mouths.to, u: pose.u } : null, layers)}
     </Animated.View> : null}
     </Animated.View>

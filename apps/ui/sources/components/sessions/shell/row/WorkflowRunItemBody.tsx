@@ -42,7 +42,7 @@ import { WORKER_KIND_GLYPHS } from '@/components/sessions/work/workerKindGlyphs'
 import { resolveSessionRowTitleColorRole, sessionRowTitleInk, type SessionListActiveColorModeV1 } from './sessionRowTitleColorRole';
 
 import { resolveCollectionRowDensity, type SessionListRowDensity } from '../resolveSessionListDensityViewState';
-import { isHappierPageRowAccessoryStacked, isHappierPageRowNarrow, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
+import { isHappierPageRowAccessoryStacked, isHappierPageRowNarrow, resolveHappierCollectionRowIdentityMetrics, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { SESSION_LIST_SHEET_INSET_PX } from '../sessionListStyles';
 import { CollectionRowContent, CollectionRowLine, CollectionRowTitle, useTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
@@ -208,6 +208,9 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     if (!summary) return null;
     const density = props.density ?? 'default';
     const rowDensity = resolveCollectionRowDensity(density);
+    // The Run's glyph takes the row's own mark size (a Session row's agent mark), so in a folder both kinds of row share
+    // one icon slot and edge (owner, 2026-12-01); a larger density's avatar-sized mark does not grow a line glyph past md.
+    const runMarkPx = Math.min(resolveHappierCollectionRowIdentityMetrics(rowDensity, readablePhone).markSize, ICON_SIZE.md);
     // A Run is always named: its own title, else the trigger or workflow it belongs to. Why the title
     // could not be read is a quiet part of the line beneath, never the name.
     const displayName = resolveWorkflowRunDisplayName(row.metadata);
@@ -281,7 +284,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
             <CollectionRowContent density={rowDensity} touchCompact={readablePhone} sidebar={!pageRow} textScale={fontScale}
                 selected={props.selected} hovered={hovered} style={bareSectionRow ? styles.bareSectionRow : undefined}
                 trailingBeneath={statusBeneath} wraps={narrowRow} onLayout={pageRow && !oneLine ? onRowLayout : undefined}
-                identity={props.kindMark === true ? <Icon name={WORKER_KIND_GLYPHS.workflow_run} size={ICON_SIZE.md} color={theme.colors.text.secondary} /> : undefined}
+                identity={props.kindMark === true ? <Icon name={WORKER_KIND_GLYPHS.workflow_run} size={runMarkPx} color={theme.colors.text.secondary} /> : undefined}
                 // A Run's title takes the ink a Session row in the same state takes: primary while it runs or
                 // asks, quiet once it has stopped.
                 title={<CollectionRowTitle density={rowDensity} touchCompact={readablePhone} textScale={fontScale}
