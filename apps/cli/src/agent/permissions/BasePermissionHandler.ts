@@ -2053,6 +2053,7 @@ export abstract class BasePermissionHandler {
         sourceRef: string;
         sourceRevisionOrEpoch: string;
         cursor?: string | null;
+        occurrence?: Readonly<{ requestId: string; turnId: string }>;
     }>): SessionPermissionRemotePendingListOutputV1 {
         const mediatorPluginId = params.mediatorPluginId.trim();
         const sourceRef = params.sourceRef.trim();
@@ -2077,7 +2078,9 @@ export abstract class BasePermissionHandler {
         // whole-projection fact, so it is reported on every page.
         let hasUnprojectedSourceRequest = false;
         const requests: MediatedPendingRequest[] = [];
-        for (const context of this.requestCoordinator.listResponseContexts()) {
+        const exact = params.occurrence ? this.requestCoordinator.getResponseContext(params.occurrence.requestId) : null;
+        const contexts = params.occurrence ? (exact ? [exact] : []) : this.requestCoordinator.listResponseContexts();
+        for (const context of contexts) {
             const kind = resolveAgentRequestKind(context.toolName, context.kind, context.questionV1);
             if (kind !== 'permission' && kind !== 'user_action') continue;
             const sourceAuthority = context.owner?.sourceAuthority;
@@ -2100,6 +2103,7 @@ export abstract class BasePermissionHandler {
             // resolvable but are deliberately invisible to this authority-bearing projection.
             const turnId = TurnIdSchema.safeParse(context.turnId);
             if (!turnId.success) continue;
+            if (params.occurrence && turnId.data !== params.occurrence.turnId) continue;
             if (context.correlation !== 'record' || context.status !== 'live') {
                 const identity = mediationRecordIdentityKey({
                     sessionId: this.session.sessionId,

@@ -145,6 +145,11 @@ export async function runSeparateProcessPermissionMediationJourney(): Promise<vo
         const pending = readPending(await actions.execute('session.permission.remote.pending.list', source));
         assert.deepEqual(ids(pending), ids(initial.projection));
         assert.equal(pending.truncated, false);
+        const occurrence = { requestId: 'allow-request', turnId: 'turn-allow-request' };
+        assert.deepEqual(ids(await actions.execute('session.permission.remote.pending.list', { ...source, occurrence })), [occurrence.requestId]);
+        assert.deepEqual(ids(await actions.execute('session.permission.remote.pending.list', {
+            ...source, occurrence: { ...occurrence, turnId: 'stale-turn' },
+        })), []);
         assert.equal((await readConversationPendingPermissions({ actions, source, signal: lifetime.signal })).requests.length, 3);
         const foreign = { token: collaborator.id, encryption: null };
         const foreignExecutor = createActionExecutor(createCliActionDeps({ token: foreign.token, credentials: foreign,
@@ -162,6 +167,7 @@ export async function runSeparateProcessPermissionMediationJourney(): Promise<vo
             { ...allow, sourceRef: 'binding:other' }]) assert.equal((await respond(invalid)).status, 'rejected');
         const wrongMediator = createActions(executor, 'other.plugin');
         assert.deepEqual(readPending(await wrongMediator.execute('session.permission.remote.pending.list', source)).requests, []);
+        assert.deepEqual(ids(await wrongMediator.execute('session.permission.remote.pending.list', { ...source, occurrence })), []);
         command = await createSeparateProcessChannelsIngress({ sessionId: row.id, machineId: machine.id,
             actions, signal: lifetime.signal });
         await command('/allow allow-request', 'allow-message', 'approvalConsumed');

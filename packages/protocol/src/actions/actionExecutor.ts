@@ -5258,21 +5258,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (actionId === 'session.permission.remote.respond') {
           const input = parsed.data as z.infer<typeof SessionPermissionRemoteRespondInputV1Schema>;
           if (input.nativeChoice) {
-            let cursor: string | null | undefined;
-            do {
-              const pending = completeActionResult(await deps.sessionPermissionRemoteAction({
-                actionId: 'session.permission.remote.pending.list', input: { sessionId, sourceRef: input.sourceRef,
-                  sourceRevisionOrEpoch: input.sourceRevisionOrEpoch, ...(cursor ? { cursor } : {}) }, ...common,
-              }));
-              if (!pending.ok) return pending;
-              const page = SessionPermissionRemotePendingListOutputV1Schema.parse(pending.result);
-              const occurrence = page.requests.find(request => request.requestId === input.requestId && request.turnId === input.turnId);
-              if (occurrence) {
-                followUp = readOfferedPermissionFollowUp(occurrence.kind === 'permission' ? occurrence.nativeChoices : undefined, input.nativeChoice);
-                break;
-              }
-              cursor = page.nextCursor;
-            } while (cursor);
+            const pending = completeActionResult(await deps.sessionPermissionRemoteAction({
+              actionId: 'session.permission.remote.pending.list', input: { sessionId, sourceRef: input.sourceRef,
+                sourceRevisionOrEpoch: input.sourceRevisionOrEpoch,
+                occurrence: { requestId: input.requestId, turnId: input.turnId } }, ...common,
+            }));
+            if (!pending.ok) return pending;
+            const page = SessionPermissionRemotePendingListOutputV1Schema.parse(pending.result);
+            const occurrence = page.requests.find(request => request.requestId === input.requestId && request.turnId === input.turnId);
+            if (occurrence?.kind === 'permission') followUp = readOfferedPermissionFollowUp(occurrence.nativeChoices, input.nativeChoice);
           }
         }
         const result = actionId === 'session.permission.remote.pending.list'

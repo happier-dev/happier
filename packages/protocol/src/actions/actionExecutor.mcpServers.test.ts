@@ -18,6 +18,7 @@ import { NativePermissionChoicesV1Schema } from '../sessions/permissions/nativeC
 describe('MCP catalog Actions', () => {
   it('runs the same stored follow-up after a source-scoped remote native answer with an autoapproved catalog policy', async () => {
     const trace: string[] = [];
+    const pendingReads: unknown[] = [];
     const followUp = { actionId: 'mcp.servers.tools.set', input: { serverId: 'docs', tools: { write: 'allow' } } };
     const offer = { requirementId: 'occurrence', source: 'test-agent', choices: [{ id: 'remember', label: 'Remember',
       decision: 'approved' as const, scope: 'session' as const, response: { approved: true }, followUp }] };
@@ -29,7 +30,8 @@ describe('MCP catalog Actions', () => {
       sessionPermissionRemoteAction: async args => {
         if (args.actionId === 'session.permission.remote.pending.list') {
           expect(args.input).toMatchObject({ sessionId: 'session', sourceRef: 'source', sourceRevisionOrEpoch: 'revision' });
-          return args.input.cursor ? { requests: [{ kind: 'permission', requestId: 'request', turnId: 'turn', createdAtMs: 1,
+          pendingReads.push(args.input);
+          return args.input.cursor || 'occurrence' in args.input ? { requests: [{ kind: 'permission', requestId: 'request', turnId: 'turn', createdAtMs: 1,
             allowedScopes: ['request', 'session'], agentRequestSummary: { kind: 'permission', toolLabel: 'Docs', title: 'Write', detail: 'Save a document' },
             nativeChoices: offer }], truncated: false, nextCursor: null } : { requests: [], truncated: false, nextCursor: 'second-page' };
         }
@@ -48,6 +50,10 @@ describe('MCP catalog Actions', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'applied' } });
     expect(trace).toEqual(['native', 'save']);
     expect(catalog.servers[0]).toMatchObject({ tools: { overrides: { write: 'allow' } } });
+    expect(pendingReads).toEqual([{
+      sessionId: 'session', sourceRef: 'source', sourceRevisionOrEpoch: 'revision',
+      occurrence: { requestId: 'request', turnId: 'turn' },
+    }]);
   });
   it('applies an offered native answer before its catalog Action and retries only a failed catalog save', async () => {
     let answered = 0;

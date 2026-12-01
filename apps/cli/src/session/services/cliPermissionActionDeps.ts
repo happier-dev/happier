@@ -172,6 +172,7 @@ export function createCliPermissionActionDeps(
           ...('cursor' in args.input && args.input.cursor !== undefined
             ? { cursor: args.input.cursor }
             : {}),
+          ...(args.input.occurrence ? { occurrence: args.input.occurrence } : {}),
         });
         if (args.signal?.aborted) {
           return rejectUnavailable('canceled');

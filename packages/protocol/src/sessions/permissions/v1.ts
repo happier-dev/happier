@@ -168,7 +168,8 @@ export const SessionPermissionRemotePendingListInputV1Schema = lazyZodSchema(() 
    * here rather than waiting for older requests to settle.
    */
   cursor: z.optional(z.nullable(SessionPermissionCursorV1Schema)),
-}));
+  occurrence: z.optional(z.strictObject({ requestId: SessionPermissionRequestIdV1Schema, turnId: TurnIdSchema })),
+}).check(z.refine(input => input.occurrence === undefined || input.cursor == null, { path: ['cursor'] })));
 export type SessionPermissionRemotePendingListInputV1 = z.infer<typeof SessionPermissionRemotePendingListInputV1Schema>;
 
 const SessionPermissionRemotePendingPermissionRequestV1Schema = lazyZodSchema(() => z.strictObject({
