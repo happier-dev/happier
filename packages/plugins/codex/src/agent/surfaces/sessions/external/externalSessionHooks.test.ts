@@ -500,7 +500,7 @@ describe('Codex External Session hooks contribution', () => {
     const server = installAppServerResponse(hooksListResponse(custodyValue));
     const contribution = createCodexExternalSessionHooksContribution({
       env: {
-        CODEX_HOME: 'C:\\Users\\alice\\.codex',
+        CODEX_HOME: join(tmpdir(), 'codex-hooks-list'),
         FOREIGN_SECRET: 'must-not-reach-codex',
       },
     });
