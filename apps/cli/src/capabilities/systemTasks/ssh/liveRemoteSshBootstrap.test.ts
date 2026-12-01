@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCliPayloadFixture } from '../../../../../../packages/cli-common/src/systemTasks/testkit/createCliPayloadFixture';
 import { computeSshHostKeyFingerprint } from '@happier-dev/protocol/ssh/hostTrust';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { runManagedMachineEnrollment } from '@/machines/managed/enrollment';
 
@@ -1379,7 +1379,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     const correlation = { homeId: 'srv_live_remote_bootstrap', managedId: 'managed-41', requestId: 'request-1',
       expectedIntentRevision: 1, resource };
     const credentialRef = { kind: 'shared_resource' as const, resourceId: 'retained-bootstrap-key' };
-    const row = ManagedMachineV1Schema.parse({ id: correlation.managedId, homeId: correlation.homeId, custodianAccountId: 'owner',
+    const row = ManagedMachineFullV1Schema.parse({ id: correlation.managedId, homeId: correlation.homeId, custodianAccountId: 'owner',
       launch: { provider: resource.contributionRef, schemaVersion: 1, name: 'Guest', choices: {} },
       allocation: 'bound', creationState: 'active', resource, desired: 'start', desiredWhen: 'now', intentRevision: 1,
       retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, bootstrapCredentialRef: credentialRef,

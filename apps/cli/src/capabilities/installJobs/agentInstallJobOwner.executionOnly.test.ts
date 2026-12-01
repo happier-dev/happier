@@ -4,13 +4,15 @@ import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
+import { isPrimaryAgentContributionDefinition } from '@/plugins/projection/registry/agentContributionDefinition';
 
 import { createAgentInstallJobOwner } from './agentInstallJobOwner';
 
 it('installs an execution-only bundled Agent through its declared vendor recipe', async () => {
   const registry = resolveBuiltInContributions({ pluginIds: ['happier.review.coderabbit'] });
   const agent = registry.agents.find(candidate => candidate.identity?.localId === 'coderabbit');
-  expect(agent?.richDefinition?.definition.primary).toBe('executionRuns');
+  const definition = agent?.richDefinition?.definition;
+  expect(definition && isPrimaryAgentContributionDefinition(definition) ? definition.primary : null).toBe('executionRuns');
   const root = await mkdtemp(join(tmpdir(), 'happier-execution-only-install-'));
   const recipeCommand = process.platform === 'win32' ? 'powershell.exe' : 'sh';
   const recipePath = join(root, 'bin', recipeCommand);

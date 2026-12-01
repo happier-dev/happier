@@ -184,7 +184,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
     const observed = new Promise<void>((resolve, reject) => {
       onAbort = () => reject(signal.reason);
       receive = update => {
-        pending = pending.then(() => { if (!stopped) return send(update); });
+        pending = pending.then(() => stopped ? undefined : send(update));
         void pending.catch(reject);
       };
       signal.addEventListener('abort', onAbort, { once: true });

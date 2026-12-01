@@ -9,6 +9,7 @@ import { c as createTarArchive } from 'tar';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
+import { PluginManagedDependencyContributionV2Schema } from '@happier-dev/protocol';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
@@ -106,12 +107,15 @@ describe('pinned archive runtime installable adapter', () => {
       const env = { ...process.env, HAPPIER_HOME_DIR: home, PATH: home };
       const pluginId = plugin.manifest.id;
       const localId = `${kind}-cli`;
-      const contributions = (plugin.manifest.contributes.managedDependencies ?? []).map(definition => ({
-        pluginId, provenance: 'external' as const, source: { kind: 'path' as const },
-        manifestPath: join(home, 'plugin.json'), daemonEntryPath: null,
-        sourceSpec: { kind: 'path' as const, locator: home, trustPolicy: 'local_trusted' as const, installPolicy: 'link' as const },
-        definition,
-      })) satisfies readonly ResolvedInstallableContribution[];
+      const contributions = (plugin.manifest.contributes.managedDependencies ?? []).map(rawDefinition => {
+        const definition = PluginManagedDependencyContributionV2Schema.parse(rawDefinition);
+        return {
+          pluginId, provenance: 'external' as const, source: { kind: 'path' as const },
+          manifestPath: join(home, 'plugin.json'), daemonEntryPath: null,
+          sourceSpec: { kind: 'path' as const, locator: home, trustPolicy: 'local_trusted' as const, installPolicy: 'link' as const },
+          definition,
+        };
+      }) satisfies readonly ResolvedInstallableContribution[];
       const definition = contributions.find(item => item.definition.id === localId)?.definition;
       const archive = definition?.sources.find(source => source.kind === 'pinnedArchive');
       if (archive?.kind !== 'pinnedArchive') throw new Error('Native dependency has no declared archive');

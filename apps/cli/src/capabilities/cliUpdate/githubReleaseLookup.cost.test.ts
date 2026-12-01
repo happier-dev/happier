@@ -7,17 +7,20 @@ import { createCapabilitiesService, type Capability } from '@/capabilities/servi
 import { withAgentCliUpdates } from './agentCliUpdates';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 
+type GitHubReleaseFetch = NonNullable<Parameters<typeof fetchGitHubLatestRelease>[0]['fetchImpl']>;
+
 describe('GitHub release lookup demand and cost', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
   it.each(['latest', 'tag'] as const)('settles a credential redirect loop for a %s lookup', async kind => {
-    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 307,
+    const fetchMock = vi.fn<GitHubReleaseFetch>(async () => new Response(null, { status: 307,
       headers: { location: 'https://other.example.test/?token=hidden' } }));
+    const fetchImpl: GitHubReleaseFetch = (input, init) => fetchMock(input, init);
     const request = { githubRepo: `fixture/redirect-${kind}`, githubToken: 'fixture', fetchImpl };
     await expect(kind === 'latest' ? fetchGitHubLatestRelease(request) : fetchGitHubReleaseByTag({ ...request, tag: 'stable' }))
       .rejects.toMatchObject({ code: 'credential_request_redirect_refused', retryable: false, status: 307 });
     // One lookup exhausts Fetch's existing 20-hop budget without a lookup retry.
-    expect(fetchImpl).toHaveBeenCalledTimes(21);
+    expect(fetchMock).toHaveBeenCalledTimes(21);
   });
 
   it('daemon capability admission and a settled idle hour make no release requests; three view opens share one', async () => {
@@ -57,19 +60,20 @@ describe('GitHub release lookup demand and cost', () => {
   it('shares authenticated action and view reads until the configured update interval expires', async () => {
     let now = 1_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
-    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ tag_name: 'v2.0.0' })));
+    const fetchMock = vi.fn<GitHubReleaseFetch>(async () => new Response(JSON.stringify({ tag_name: 'v2.0.0' })));
+    const fetchImpl: GitHubReleaseFetch = (input, init) => fetchMock(input, init);
     const request = { githubRepo: 'fixture/cost', fetchImpl, githubToken: 'fixture-github-token',
       cacheTtlMs: configuration.installablesRuntimeAutoUpdateCheckIntervalMs };
     // Registering demand-free owners starts no network work.
-    expect(fetchImpl).toHaveBeenCalledTimes(0);
+    expect(fetchMock).toHaveBeenCalledTimes(0);
     for (let i = 0; i < 4; i++) {
       await expect(fetchGitHubLatestRelease(request)).resolves.toMatchObject({ tag_name: 'v2.0.0' });
     }
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-github-token');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer fixture-github-token');
     now += configuration.installablesRuntimeAutoUpdateCheckIntervalMs;
     await fetchGitHubLatestRelease(request);
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('answers repeated capability detects without GitHub requests before the recorded reset, then retries on demand', async () => {
@@ -145,13 +149,14 @@ describe('GitHub release lookup demand and cost', () => {
 
   it('cancelling one observer does not cancel another consumer of the same release', async () => {
     let finish!: () => void;
-    let transportSignal: AbortSignal | undefined;
+    let transportSignal: NonNullable<Parameters<GitHubReleaseFetch>[1]>['signal'] | undefined;
     const response = new Promise<void>((resolve) => { finish = resolve; });
-    const fetchImpl = vi.fn(async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const fetchMock = vi.fn<GitHubReleaseFetch>(async (_input, init) => {
       transportSignal = init?.signal ?? undefined;
       await response;
       return new Response(JSON.stringify({ tag_name: 'v2.0.0' }));
     });
+    const fetchImpl: GitHubReleaseFetch = (input, init) => fetchMock(input, init);
     const controller = new AbortController();
     const request = { githubRepo: 'fixture/cancellation', fetchImpl };
     const first = fetchGitHubLatestRelease({ ...request, signal: controller.signal });
@@ -162,6 +167,6 @@ describe('GitHub release lookup demand and cost', () => {
     expect(transportSignal?.aborted).toBe(false);
     finish();
     await expect(second).resolves.toMatchObject({ tag_name: 'v2.0.0' });
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
