@@ -463,3 +463,49 @@ describe('homeGovernanceEngine', () => {
         release();
     });
 });
+
+describe('homeGovernanceEngine for an Account the Home does not administer', () => {
+    const governanceErrors = (spy: ReturnType<typeof vi.spyOn>) => spy.mock.calls
+        .filter(args => args.map(String).join(' ').toLowerCase().includes('governance'));
+
+    it('sends no governance read on a fresh sign-in or on warm navigation, and logs no error', async () => {
+        const host = 'https://member-home.example';
+        const home = await addHome('Member Home', host);
+        await setActiveServerId(home, { scope: 'device' });
+        homes.answer(home, '/v1/home/governance/eligibility/get', { body: {
+            teamsEnabled: true, createTeam: false, createTeamForChosenAccount: false, homeAdministration: false,
+        } });
+        const scope = createServerAccountScope(home, 'account')!;
+        const errors = vi.spyOn(console, 'error');
+
+        // Fresh sign-in: the first observation of this Account on this device.
+        const release = observeHomeGovernance(scope);
+        await vi.waitFor(() => expect(getHomeGovernanceSnapshot(scope)?.error)
+            .toMatchObject({ kind: 'forbidden', retryable: false, code: 'home_governance_forbidden' }));
+        release();
+        // Warm navigation: the palette and Settings observe the same Home again.
+        const returns = [observeHomeGovernance(scope), observeHomeGovernance(scope)];
+        await Promise.resolve();
+        returns.forEach(dispose => dispose());
+
+        expect(governanceCallCount(host)).toBe(0);
+        expect(homes.requestsFor('/v1/home/governance/eligibility/get')).toHaveLength(1);
+        expect(governanceErrors(errors)).toEqual([]);
+    });
+
+    it('still reads governance for an Account the Home administers', async () => {
+        const host = 'https://admin-home.example';
+        const home = await addHome('Admin Home', host);
+        await setActiveServerId(home, { scope: 'device' });
+        homes.answer(home, '/v1/home/governance/eligibility/get', { body: {
+            teamsEnabled: true, createTeam: true, createTeamForChosenAccount: true, homeAdministration: true,
+        } });
+        runtimeFetchMock.mockImplementation(async () => jsonResponse(projection()));
+        const scope = createServerAccountScope(home, 'account')!;
+
+        const release = observeHomeGovernance(scope);
+        await vi.waitFor(() => expect(getHomeGovernanceSnapshot(scope)?.status).toBe('ready'));
+        release();
+        expect(governanceCallCount(host)).toBe(1);
+    });
+});

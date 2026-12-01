@@ -192,6 +192,8 @@ describe('home governance mutations', () => {
 
     it('re-reads the same Home only after a change it actually accepted', async () => {
         const home = await addHome();
+        // An administered Home: its eligibility admits the governance re-read.
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
         harness.answer(home, '/v1/home/accounts/disable', {
             body: homeAccountRowFixture('acc_target', { status: 'suspended' }),
         });
@@ -254,6 +256,8 @@ describe('home governance mutations', () => {
 
     it('keeps an unfinished erasure distinguishable from a completed one', async () => {
         const home = await addHome();
+        // An administered Home: its eligibility admits the governance re-read.
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
         harness.answer(home, '/v1/home/accounts/delete', {
             body: { status: 'disabled_pending_completion' },
         });
@@ -383,6 +387,8 @@ describe('home governance mutations', () => {
 
     it('claims an ownerless Home with its code and re-reads the Home only once it was accepted', async () => {
         const home = await addHome();
+        // An administered Home: its eligibility admits the governance re-read.
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
         const { claimHomeWithCode } = await operations();
         const scope = { serverId: home, accountId: 'account-admin' } as const;
 

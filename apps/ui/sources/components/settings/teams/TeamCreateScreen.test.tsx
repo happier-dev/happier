@@ -291,7 +291,8 @@ describe('TeamCreateScreen', () => {
         });
 
         expect(harness.requestsFor(GOVERNANCE_PATH)).toHaveLength(1);
-        expect(harness.requestsFor(ELIGIBILITY_PATH)).toHaveLength(0);
+        // The one eligibility read is the Home's admission of that governance read.
+        expect(harness.requestsFor(ELIGIBILITY_PATH)).toHaveLength(1);
         expect(screen.findByTestId('teams-create-submit')?.props.disabled).toBe(true);
     });
 

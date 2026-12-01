@@ -254,7 +254,7 @@ describe('useTeamsDirectory', () => {
         });
         home.answer(named, bindHomeDomainActionHttpRequestV1('home.governance.eligibility.get', {}).path, {
             body: HomeGovernanceEligibilityV1Schema.parse({ teamsEnabled: true, createTeam: true,
-                createTeamForChosenAccount: false, showTeams: true }),
+                createTeamForChosenAccount: false, showTeams: true, homeAdministration: true }),
         });
         getCredentialsForServerUrlMock.mockImplementation(async (url) => {
             const token = home.findByServerUrl(url)?.token;

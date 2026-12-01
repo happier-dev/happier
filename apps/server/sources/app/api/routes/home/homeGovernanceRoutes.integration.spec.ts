@@ -263,6 +263,9 @@ describe("Home governance routes", () => {
         expect(response.statusCode).toBe(409);
         expect(response.json()).toEqual({ error: "home_governance_setup_required" });
         expect(JSON.stringify(response.json())).not.toMatch(/policy|provider|network|ownerCount|authentication/i);
+        // The governance read answers anyone its setup state, so eligibility says to ask it.
+        expect((await post(app, "/v1/home/governance/eligibility/get", first.token, {})).json())
+            .toMatchObject({ homeAdministration: true });
     });
 
     it("denies the administrative projection to a member and exposes only minimum eligibility", async () => {
@@ -283,16 +286,21 @@ describe("Home governance routes", () => {
             "administratorNames",
             "createTeam",
             "createTeamForChosenAccount",
+            "homeAdministration",
             "showTeams",
             "teamCreationPolicy",
             "teamsEnabled",
         ]);
+        // The same check that refused the member's governance read: clients skip that read.
+        expect(eligibility.json().homeAdministration).toBe(false);
         expect(JSON.stringify(eligibility.json())).not.toMatch(/provider|network|revision|role|authentication/i);
         const crossHomeBody = await post(app, "/v1/home/governance/eligibility/get", member.token, {
             serverId: "another-home",
         });
         expect(crossHomeBody.statusCode, crossHomeBody.body).toBe(400);
 
+        expect((await post(app, "/v1/home/governance/eligibility/get", owner.token, {})).json())
+            .toMatchObject({ homeAdministration: true });
         const ownerView = await post(app, "/v1/home/governance/get", owner.token, {});
         expect(ownerView.json()).toMatchObject({
             capabilities: {
@@ -1202,6 +1210,7 @@ describe("Home governance routes", () => {
             // Active owners first, then administrators; an unnamed or inactive one is not named.
             administratorNames: ["Ada Lovelace", "grace"],
             showTeams: true,
+            homeAdministration: false,
         });
         const body = response.body;
         for (const accountId of [owner.accountId, admin.accountId, unnamedAdmin.accountId, disabledAdmin.accountId]) {

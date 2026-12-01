@@ -284,6 +284,25 @@ type HomeGovernanceReadInput = Readonly<{ viewerAccountId: string }> & (
     | (HomeGovernanceAdministrationInputs & Readonly<{ projection?: 'administration_with_ownership' }>)
     | (Partial<HomeGovernanceAdministrationInputs> & Readonly<{ projection: 'session_defaults' }>)
 );
+/**
+ * How the administration read answers one viewer. Eligibility reports the same answer as
+ * `homeAdministration`, so clients ask only a Home that will answer them.
+ */
+async function admitHomeGovernanceAdministrationReadInTx(tx: Tx, viewerAccountId: string) {
+    // Ownerless Homes are a deployment-recovery state, not an authorization
+    // opportunity. Return only the typed setup signal before reading policy,
+    // provider/network configuration, or any other administration fact.
+    const activeOwnerCount = await countActiveHomeOwnersInTx(tx);
+    if (activeOwnerCount === 0) {
+        return { activeOwnerCount, authorization: { status: "rejected", code: "home_governance_setup_required" } as const };
+    }
+    const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
+        actorAccountId: viewerAccountId,
+        request: { operation: "view" },
+    });
+    return { activeOwnerCount, authorization };
+}
+
 export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput & { projection: 'session_defaults' }): Promise<HomeGovernanceResult<HomeSessionDefaultsProjectionV1>>;
 export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput & { projection?: 'administration_with_ownership' }): Promise<HomeGovernanceResult<HomeGovernanceProjectionV1>>;
 export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput): Promise<HomeGovernanceResult<HomeGovernanceProjectionV1 | HomeSessionDefaultsProjectionV1>>;
@@ -296,17 +315,7 @@ export async function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovern
         const policy = await readHomeGovernancePolicyInTx(tx);
         return { status: 'ok', result: { homeDefaults: policy.sessionDefaults ?? null } };
     }
-    // Ownerless Homes are a deployment-recovery state, not an authorization
-    // opportunity. Return only the typed setup signal before reading policy,
-    // provider/network configuration, or any other administration fact.
-    const activeOwnerCount = await countActiveHomeOwnersInTx(tx);
-    if (activeOwnerCount === 0) {
-        return { status: "rejected", code: "home_governance_setup_required" };
-    }
-    const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
-        actorAccountId: input.viewerAccountId,
-        request: { operation: "view" },
-    });
+    const { activeOwnerCount, authorization } = await admitHomeGovernanceAdministrationReadInTx(tx, input.viewerAccountId);
     if (authorization.status === "rejected") return authorization;
     const viewer = authorization.actor;
     const policy = await readHomeGovernancePolicyInTx(tx);
@@ -361,6 +370,8 @@ async function readHomeOverviewOwnershipInTx(tx: Tx) {
  * emails), so a member who cannot create a Team is told whom to ask, and
  * whether its Teams destination is shown. That disclosure is a 2026-09-26 user
  * ruling; an Account that is not active on this Home receives none of it.
+ * Every viewer also learns whether the administration read would serve it
+ * (P03 ORCH ruling 2026-12-01), which is its own answer and no one else's.
  */
 export async function readHomeGovernanceEligibilityInTx(tx: Tx, input: Readonly<{
     viewerAccountId: string;
@@ -374,7 +385,10 @@ export async function readHomeGovernanceEligibilityInTx(tx: Tx, input: Readonly<
         teamCreationPolicy: policy.teamCreationPolicy,
         teamsEnabled: input.teamsEnabled,
     }).createTeam;
+    // Only the viewer's own answer: whether the administration read would serve it.
+    const administration = (await admitHomeGovernanceAdministrationReadInTx(tx, input.viewerAccountId)).authorization;
     return {
+        homeAdministration: administration.status === "authorized" || administration.code === "home_governance_setup_required",
         teamsEnabled: input.teamsEnabled,
         createTeam,
         // Managed creation must name its first owner (`createTeamInTx` refuses it

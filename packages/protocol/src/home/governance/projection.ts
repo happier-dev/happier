@@ -235,6 +235,12 @@ export const HomeGovernanceEligibilityV1Schema = lazyZodSchema(() => z.strictObj
   administratorNames: z.optional(z.array(z.string().check(z.minLength(1)))),
   /** Whether this viewer is offered the Teams destination on this Home. */
   showTeams: z.optional(z.boolean()),
+  /**
+   * Whether `home.governance.get` answers this viewer: it may view this Home's administration, or the Home has no
+   * owner yet and answers its setup state to anyone. Decided by the same check as that read; clients ask it only when
+   * this is true, and treat a missing value as false.
+   */
+  homeAdministration: z.optional(z.boolean()),
 }));
 
 export type HomeGovernanceEligibilityV1 = z.infer<typeof HomeGovernanceEligibilityV1Schema>;

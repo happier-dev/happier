@@ -2,6 +2,7 @@ import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '
 import { readServerEnabledBit, tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { vi } from 'vitest';
+import { HomeGovernanceEligibilityV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import type { ActionSurfaceKey } from '@happier-dev/protocol/actions/actionSettings';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -897,6 +898,15 @@ async function answerForEndpointBody(
         if (artifactResponse) return await artifactResponse;
     }
     if (!answer && /^\/v2\/sessions\/[^/]+$/.test(route)) return undefined;
+    // A Home decides eligibility's `homeAdministration` with the same check as its governance read, so a case that
+    // answers only that read is modelling a Home that serves it (its answer may still be a refusal). A case that
+    // answers eligibility itself, or neither, keeps its own answer.
+    if (!answer && record && route === '/v1/home/governance/eligibility/get'
+        && (record.answers.has('/v1/home/governance/get') || record.answers.has('POST /v1/home/governance/get'))) {
+        return Response.json(HomeGovernanceEligibilityV1Schema.parse({
+            teamsEnabled: false, createTeam: false, createTeamForChosenAccount: false, homeAdministration: true,
+        }));
+    }
     // A Home that was given no answer for this path behaves like one that does
     // not serve it, rather than silently succeeding.
     if (!answer) return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });

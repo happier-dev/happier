@@ -21,6 +21,8 @@ import {
     type HomeGovernanceSnapshotError,
 } from '@/sync/store/home/governance/homeGovernanceSnapshots';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
+import { getHomeGovernanceEligibilitySnapshot } from '@/sync/store/home/governance/homeGovernanceEligibilitySnapshots';
+import { refreshHomeGovernanceEligibility } from './homeGovernanceEligibilityEngine';
 import { isHomeAdministrationAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 /**
@@ -57,6 +59,9 @@ function toSnapshotError(failure: HomeActionFailure): HomeGovernanceSnapshotErro
     return { kind, retryable: failure.retryable, code: failure.code };
 }
 
+/** The Home's own refusal, as eligibility reports it: settled until a wake, an invalidation or a retry asks again. */
+const NOT_ADMINISTERED_HERE: HomeGovernanceSnapshotError = { kind: 'forbidden', retryable: false, code: 'home_governance_forbidden' };
+
 type OwnershipDemand = 'administration_with_ownership';
 const ownershipObservers = new Map<string, number>();
 const baseReads = new Set<string>();
@@ -75,6 +80,16 @@ const loader = createScopedSnapshotLoader<HomeGovernanceTarget>({
     load: async ({ key, scope }, loadContext) => {
         const withOwnership = ownershipObservers.has(key);
         beginHomeGovernanceLoad(scope);
+        // The Home's eligibility answer says whether this read would serve this Account (the server decides both with
+        // one check), so an Account that does not administer the Home is not sent a read whose answer is a refusal.
+        await refreshHomeGovernanceEligibility(scope).catch(() => undefined);
+        if (loadContext.signal.aborted) return;
+        const eligibility = getHomeGovernanceEligibilitySnapshot(scope);
+        if (eligibility?.status !== 'ready' || eligibility.data?.homeAdministration !== true) {
+            applyHomeGovernanceFailure({ scope, error: eligibility?.status === 'ready' || !eligibility?.error
+                ? NOT_ADMINISTERED_HERE : eligibility.error });
+            return;
+        }
         const read = (input: Readonly<{ projection?: 'administration_with_ownership' }>) => queryHomeGovernanceAction({
             scope,
             actionId: 'home.governance.get',
