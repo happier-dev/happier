@@ -337,8 +337,8 @@ describe.skipIf(process.platform !== 'linux')('installed Machine filesystem nati
     assertNativeInvocation(f);
   }, 120_000);
 
-  it('lists member-owned files through the registered native receiver', async () => {
-    const f = await fixture();
+  it('lists member-owned files before the daemon has published shared-user readiness', async () => {
+    const f = await fixture({ coldPolicy: 'managed' });
     await expect(f.invoke(RPC_METHODS.LIST_DIRECTORY, { path: f.member }))
       .resolves.toMatchObject({ success: true,
         entries: expect.arrayContaining([expect.objectContaining({ name: 'owned.dat', type: 'file' })]) });

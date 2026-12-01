@@ -7,9 +7,10 @@ import { resolve as resolvePath } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
-import type {
-  HostAgentIsolationLaunchContext,
-  HostRequesterExecutionIdentity,
+import {
+  readHostAgentIsolationLaunchBinary,
+  type HostAgentIsolationLaunchContext,
+  type HostRequesterExecutionIdentity,
 } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import {
   authorizeWorkspaceEffectLaunch,
@@ -64,7 +65,7 @@ export async function runMemberScmEffect<T>(input: Readonly<{
   /** The requester's own connected accounts; the child receives HTTP authentication only. */
   connectedAccounts?: ScmRequesterConnectedAccounts;
 }>): Promise<T> {
-  const executable = input.agentIsolation.read()?.launch?.managedHappierBinaryPath;
+  const executable = readHostAgentIsolationLaunchBinary(input.agentIsolation);
   if (!executable) throw unavailable();
   const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
   try {

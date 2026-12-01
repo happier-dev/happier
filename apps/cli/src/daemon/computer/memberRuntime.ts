@@ -4,7 +4,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { AgentLaunchOperationMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
-import type { HostAgentIsolationLaunchContext, HostRequesterExecutionIdentity,
+import { readHostAgentIsolationLaunchBinary, type HostAgentIsolationLaunchContext, type HostRequesterExecutionIdentity,
   resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { authorizeResolvedProjectExecLaunchForHost, spawnAuthorizedHostExecLaunchForHost,
   type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
@@ -78,7 +78,7 @@ export async function prepareMemberComputerRuntime(input: Readonly<{
         TMPDIR: native.materialTarget.runtimeHome, TEMP: native.materialTarget.runtimeHome, TMP: native.materialTarget.runtimeHome,
       }) });
       agentIsolation = native.agentIsolation;
-      const binary = native.agentIsolation.read()?.launch?.managedHappierBinaryPath;
+      const binary = readHostAgentIsolationLaunchBinary(native.agentIsolation);
       if (!binary) throw memberComputerUnavailable();
       launchSpec = { filePath: binary, args: ['computer-effect'] };
     }

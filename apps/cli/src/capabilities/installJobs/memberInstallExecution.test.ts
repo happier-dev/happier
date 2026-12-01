@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { createAgentIsolationMemberPreparationBoundary, runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { deriveAgentIsolationMemberIdentity, type AgentIsolationMemberRequester } from '@/daemon/agentIsolation/provisioning';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
+import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { registerMachineAgentInstallJobRpcHandlers } from '@/api/machine/rpcHandlers.agentInstallJobs';
@@ -69,8 +70,14 @@ test.skipIf(process.platform !== 'linux').each([{ role: 'use', accountId: 'membe
   const prepared = await boundary.prepare();
   if (prepared.kind !== 'ready') throw new Error('Native fixture preparation failed');
   boundary.mutations.length = 0; boundary.launches.length = 0;
+  const memberCli = '/opt/happier-member/current/happier';
   const machine: HostAgentIsolationLaunchContext = { managedHappierBinaryPath: boundary.effects.installedCli,
-    read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [] }),
+    memberManagedHappierBinaryPath: memberCli,
+    read: () => ({ ...readAgentIsolationSnapshot({
+      metadata: { status: 'ready', metadataVersion: 1, metadata: { agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } },
+      daemonState: { runtimeId: 'runtime', agentIsolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } },
+      runtimeId: 'runtime', platform: 'linux',
+    }), workspaceRoots: [] }),
     readMember: input => boundary.members.read(input),
     prepareMember: () => { throw new Error('Install must not provision or repair native users'); },
   };
@@ -118,7 +125,7 @@ test.skipIf(process.platform !== 'linux').each([{ role: 'use', accountId: 'membe
     expect(frame.environment).toMatchObject({ HAPPIER_FIRST_PARTY_INSTALL_HOME: join(identity.home, '.happier'),
       HAPPIER_MANAGED_TOOLS_ROOT: join(identity.home, '.happier/tools'), XDG_CONFIG_HOME: join(identity.home, '.config') });
     expect(bytes.toString()).not.toContain('owner-private');
-    expect(os.dispatch[0]?.args).toEqual(['-n', '-u', identity.username, '--', boundary.effects.installedCli, 'agent-launch']);
+    expect(os.dispatch[0]?.args).toEqual(['-n', '-u', identity.username, '--', memberCli, 'agent-launch']);
     expect(os.dispatch[0]?.env).not.toHaveProperty('GITHUB_TOKEN');
     expect(boundary.mutations).toEqual([]); expect(boundary.launches).toEqual([]);
   } finally { await owner.shutdown(); await rm(directory, { recursive: true, force: true }); }

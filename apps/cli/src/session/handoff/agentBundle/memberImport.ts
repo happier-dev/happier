@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { requiresRequesterWorkspaceCapture } from '@/api/machine/machineRpcAuthorization';
 import { privateProjectCheckoutRefusal } from '@/workspaces/activation/privateProjectCheckout';
 import {
+  readHostAgentIsolationLaunchBinary,
   selectHostRequesterExecutionIdentity,
   resolveHostRequesterAgentExecutionIdentity,
   type HostAgentIsolationLaunchContext,
@@ -15,6 +17,7 @@ import {
   runWorkspaceEffectChild,
 } from '@/workspaces/activation/workspaceEffectProcess';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { logger } from '@/ui/logger';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type {
   ImportedSessionHandoffBundle,
@@ -32,6 +35,7 @@ import type {
 
 export type MemberSessionHandoffImportDeps = Readonly<{
   agentIsolation?: HostAgentIsolationLaunchContext;
+  nativeOperationRuntime?: Pick<ApiMachineClient, 'prepareNativeOperation'>;
   resolveHostHomeServerIdentityId?: () => Promise<string | null>;
   platform?: NodeJS.Platform;
 }>;
@@ -64,15 +68,17 @@ export async function prepareMemberSessionHandoffImport(
   const admission = context?.machineAdmission;
   if (!context || !admission || !requiresRequesterWorkspaceCapture(admission))
     return undefined;
+  const agentIsolation = deps.agentIsolation;
+  const snapshot = agentIsolation?.read();
   const placement = resolveMachineAgentExecutionPlacementV1({
-    policy: deps.agentIsolation?.read() ?? { enabled: false },
+    policy: snapshot ?? { enabled: false },
     platform: deps.platform ?? process.platform,
   });
   const unavailable = () =>
     Object.assign(new Error('Member execution setup is unavailable'), {
       code: 'agent_isolation_unavailable',
     });
-  const agentIsolation = deps.agentIsolation;
+  const { nativeOperationRuntime } = deps;
   if (placement !== 'member' || !agentIsolation?.readMember) throw unavailable();
   const homeServerIdentityId =
     (await deps.resolveHostHomeServerIdentityId?.()) ??
@@ -110,7 +116,9 @@ export async function prepareMemberSessionHandoffImport(
           'workspace_private_checkout_review_required',
         );
       }
+      if (!nativeOperationRuntime) throw unavailable();
       const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+      let native: Awaited<ReturnType<ApiMachineClient['prepareNativeOperation']>> | undefined;
       try {
         const registry = lease.registry;
         const pluginId = registry.contributes.agents.find(
@@ -123,8 +131,17 @@ export async function prepareMemberSessionHandoffImport(
           throw new Error(
             `Unsupported handoff provider: ${input.bundle.agentId}`,
           );
-        const executable =
-          agentIsolation.read()?.launch?.managedHappierBinaryPath;
+        const id = randomUUID();
+        const environment = buildMemberAgentInstallEnvironment(observed.identity.home);
+        const material = { materializationKey: id, environment, selectedMaterials: [] };
+        native = await nativeOperationRuntime.prepareNativeOperation({
+          requesterIdentity: selected,
+          preparedIdentity: { ...observed, kind: 'member', requesterIdentity, snapshot },
+          allowMemberPreparation: false,
+          signal: input.signal,
+          readMaterial: () => material,
+        });
+        const executable = readHostAgentIsolationLaunchBinary(native.agentIsolation);
         if (!executable) throw unavailable();
         const effect: MemberSessionImportEffect = {
           kind: 'session_import',
@@ -138,20 +155,20 @@ export async function prepareMemberSessionHandoffImport(
         };
         // The member Workspace effect child, with the member's HOME for the Agent's own state.
         const launch = await authorizeWorkspaceEffectLaunch({
-          agentIsolation,
+          agentIsolation: native.agentIsolation,
           requesterIdentity: selected,
           signal: input.signal,
           assertCurrent: () => input.signal.throwIfAborted(),
           managedHappierBinaryPath: executable,
           workspaceRoot,
-          env: buildMemberAgentInstallEnvironment(observed.identity.home),
+          env: environment,
         });
         let record: MemberSessionImportRecord | undefined;
         let failure: unknown;
         const outcome = await runWorkspaceEffectChild({
           launch,
           signal: input.signal,
-          id: randomUUID(),
+          id,
           effect,
           refusal: (code) => Object.assign(unavailable(), { code }),
           services: {
@@ -192,7 +209,10 @@ export async function prepareMemberSessionHandoffImport(
           sessionStorageMode: input.sessionStorageMode,
         });
       } finally {
-        await lease.release();
+        const cleanup = await Promise.allSettled([native?.dispose(), lease.release()]);
+        if (cleanup.some(result => result.status === 'rejected')) {
+          logger.warnLocalFile('[Session handoff] Member import cleanup failed');
+        }
       }
     },
   };

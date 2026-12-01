@@ -246,7 +246,7 @@ export function createAgentIsolationOperationContext(input: Readonly<{
         ...(input.onOperationRuntimeSelfRetired ? { onOperationRuntimeSelfRetired: input.onOperationRuntimeSelfRetired } : {}) } };
   };
   const onNativeLaunchFailure = member ? memberLaunchFailureRecovery(input) : undefined;
-  return { requesterIdentity, ...(onNativeLaunchFailure ? { onNativeLaunchFailure } : {}),
+  return { requesterIdentity, managedHappierBinaryPath, ...(onNativeLaunchFailure ? { onNativeLaunchFailure } : {}),
     resolveRequesterIdentity: async signal => {
       signal?.throwIfAborted(); input.signal.throwIfAborted(); return requesterIdentity;
     },

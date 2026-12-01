@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { HostAgentIsolationLaunchContext, HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { readHostAgentIsolationLaunchBinary, type HostAgentIsolationLaunchContext, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createMemberWorkspaceReadServices, createMemberWorkspaceReadSource, type MemberWorkspaceReadServices } from './memberWorkspaceSource';
@@ -18,7 +18,7 @@ export async function readProjectAsMember<T>(input: Readonly<{
     workspaceRoot: string; root: string; signal: AbortSignal;
     read(): Promise<T>;
 }>): Promise<T> {
-    const binary = input.agentIsolation.read()?.launch?.managedHappierBinaryPath;
+    const binary = readHostAgentIsolationLaunchBinary(input.agentIsolation);
     if (!binary) throw unavailable('agent_isolation_unavailable');
     const launch = await authorizeWorkspaceEffectLaunch({ agentIsolation: input.agentIsolation, requesterIdentity: input.requesterIdentity,
         workspaceRoot: input.workspaceRoot, managedHappierBinaryPath: binary, signal: input.signal,

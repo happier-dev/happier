@@ -8,7 +8,7 @@ import { projectAcpCatalogForMachineInventory } from '@happier-dev/protocol/capa
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { selectHostRequesterExecutionIdentity, resolveHostRequesterAgentExecutionIdentity,
-  resolveHostRequesterAgentPlacementForHost, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+  readHostAgentIsolationLaunchBinary, resolveHostRequesterAgentPlacementForHost, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { AgentLaunchOperationMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { runMemberAgentEffect } from '@/daemon/agentIsolation/runMemberNativeOperation';
@@ -62,7 +62,7 @@ export async function readMemberAgentInstallExecutor(context: RpcHandlerContext,
     try {
       material = { ...material, environment: { ...environment, TMPDIR: native.materialTarget.runtimeHome,
         TMP: native.materialTarget.runtimeHome, TEMP: native.materialTarget.runtimeHome } };
-      const installedBinary = native.agentIsolation.read()?.launch?.managedHappierBinaryPath;
+      const installedBinary = readHostAgentIsolationLaunchBinary(native.agentIsolation);
       if (!installedBinary) throw new Error('Native install executable unavailable');
       const launch = await authorizeResolvedProjectExecLaunchForHost({
         launch: { command: installedBinary, args: ['agent-install-effect'], cwd: native.workingDirectory, env: environment },

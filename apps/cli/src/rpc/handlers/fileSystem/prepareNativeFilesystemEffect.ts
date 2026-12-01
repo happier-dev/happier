@@ -3,7 +3,7 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import { env as hostEnvironment } from 'node:process';
 import { randomUUID } from 'node:crypto';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import type { HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { readHostAgentIsolationLaunchBinary, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { AgentLaunchOperationMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import { authorizeResolvedProjectExecLaunchForHost, spawnAuthorizedHostExecLaunchForHost,
   type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
@@ -92,7 +92,7 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
       environment: Object.freeze({ ...memberEnvironment, TMPDIR: native.materialTarget.runtimeHome,
         TEMP: native.materialTarget.runtimeHome, TMP: native.materialTarget.runtimeHome }) });
     assertOpen();
-    const installedBinary = native.agentIsolation.read()?.launch?.managedHappierBinaryPath;
+    const installedBinary = readHostAgentIsolationLaunchBinary(native.agentIsolation);
     if (!installedBinary) throw Object.assign(new Error('Installed filesystem executable is unavailable'),
       { code: 'filesystem_identity_custody_unavailable' });
     const launch = await authorizeResolvedProjectExecLaunchForHost({

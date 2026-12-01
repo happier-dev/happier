@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, realpath, rm } from 'node:fs/promises';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import type { HostAgentIsolationLaunchContext, HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { readHostAgentIsolationLaunchBinary, type HostAgentIsolationLaunchContext, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { authorizeWorkspaceEffectLaunch, runWorkspaceEffectChild } from '@/workspaces/activation/workspaceEffectProcess';
 import { createMemberWorkspaceReadServices, type MemberWorkspaceReadServices } from '@/workspaces/activation/memberWorkspaceSource';
@@ -28,7 +28,7 @@ async function removeSessionDirectoryAsMember(input: Readonly<{
     workspaceRoot: string; directory: string; signal: AbortSignal;
     removeSessionDirectory: MemberSessionDirectoryRemovalService;
 }>): Promise<void> {
-    const binary = input.agentIsolation.read()?.launch?.managedHappierBinaryPath;
+    const binary = readHostAgentIsolationLaunchBinary(input.agentIsolation);
     if (!binary) throw unavailable('agent_isolation_unavailable');
     const launch = await authorizeWorkspaceEffectLaunch({ agentIsolation: input.agentIsolation,
         requesterIdentity: input.requesterIdentity, signal: input.signal,

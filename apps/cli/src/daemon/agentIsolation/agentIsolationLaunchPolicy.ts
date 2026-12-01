@@ -483,6 +483,7 @@ export type HostAgentIsolationLaunchContext = Readonly<{
     requesterIdentity?: HostRequesterExecutionIdentity;
     /** Native Session custody is demanded before effects, not at service construction. */
     resolveRequesterIdentity?(signal?: AbortSignal): Promise<HostRequesterExecutionIdentity>;
+    /** Machine launch default, or the selected executable on a prepared operation. */
     managedHappierBinaryPath?: string;
     memberManagedHappierBinaryPath?: string;
     /** Demand-only qualification at the native readiness/publication owner. */
@@ -517,6 +518,12 @@ export type HostAgentIsolationLaunchContext = Readonly<{
         }>;
         signal?: AbortSignal }>): Promise<HostAgentIsolationLaunchContext>;
 }>;
+
+/** Read the executable from the context owner. Prepared snapshot-only contexts
+ * also carry the selected executable with their native launch material. */
+export function readHostAgentIsolationLaunchBinary(context: HostAgentIsolationLaunchContext): string | undefined {
+    return context.managedHappierBinaryPath ?? context.read()?.launch?.managedHappierBinaryPath;
+}
 
 /** Resolve once at admission. Finite preparation carries this verified identity;
  * withdrawal is observed by the next admission, and cancellation stays local. */
