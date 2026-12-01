@@ -255,7 +255,7 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
           ? ['apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs'] : [])]
         // Expo preparation imports the authored tools tree, including nested
         // postinstall modules. Capture and invalidate it with the same owner.
-        : path === 'apps/ui' && component === 'expo' ? ['index.ts', 'public', 'plugins', 'modules', 'tools', 'sources/dev/testkit']
+        : path === 'apps/ui' && component === 'expo' ? ['index.ts', 'public', 'plugins', 'modules', 'tools', 'widgets', 'sources/dev/testkit']
           : path === 'apps/ui' && component === 'daemon'
             ? resolveBundledPluginUiProjectionInputPaths(repoDir).map(input => relative(root, input))
           : path === 'apps/cli' ? ['native/processcustody', 'assets']
