@@ -405,8 +405,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
             } finally {
                 db.$transaction = originalTransaction;
             }
-            // Signed Sessions and Runs are already admitted; continuation checks
-            // credential (and active Session) in one read snapshot without another Machine fence.
+            // Request admission reads current Session and Machine access in a
+            // snapshot without holding another Machine fence.
             for (const personalAuthority of personalAuthorities) {
                 expect(await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
                     request: { v: 2, authority: personalAuthority } })).toEqual({ ok: true });
@@ -500,7 +500,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
                             const reads = presenceReads;
                             expect(await openAccountConnectionProviderBroker(openInput)).toMatchObject({ ok: false });
                             expect(await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-                                request: { v: 2, authority: retained.authority } })).toEqual({ ok: true });
+                                request: { v: 2, authority: retained.authority } })).toEqual(consumer.kind === 'session'
+                                ? { ok: false, reasonCode: 'resource_forbidden' }
+                                : { ok: true });
                             expect(presenceReads).toBe(reads + 1);
                         } finally {
                             db.$transaction = originalTransaction;
@@ -527,7 +529,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Granted broker 
             const readsBeforeRevocation = presenceReads;
             for (const personalAuthority of personalAuthorities) {
                 expect(await admitAccountConnectionProviderBroker({ ...common, verifyAuthority,
-                    request: { v: 2, authority: personalAuthority } })).toEqual({ ok: true });
+                    request: { v: 2, authority: personalAuthority } })).toEqual(personalAuthority.payload.consumer.kind === 'session'
+                    ? { ok: false, reasonCode: 'resource_forbidden' }
+                    : { ok: true });
             }
             expect(presenceReads).toBe(readsBeforeRevocation);
         } finally {

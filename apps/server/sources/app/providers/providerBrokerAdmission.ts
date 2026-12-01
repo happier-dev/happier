@@ -15,7 +15,7 @@ import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } fr
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { signRouteGrantPayload } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
-import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, readActiveProviderBrokerSessionInTx, readProviderBrokerInitiatorEndpointInTx, type ProviderBrokerConsumerCurrentness } from './brokerConsumerAdmission';
+import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, readProviderBrokerInitiatorEndpointInTx, type ProviderBrokerConsumerCurrentness } from './brokerConsumerAdmission';
 
 type ConsumerResolver = (input: Readonly<{
     executionRunId: string; requestingAccountId: string; workerMachineId: string; expectedOccurrenceId: string | null;
@@ -207,21 +207,21 @@ export async function admitAccountConnectionProviderBroker(input: Common & Reado
     if (!parsed.success || !input.verifyAuthority(parsed.data.authority)) return { ok: false, reasonCode: 'invalid_request' };
     const payload = parsed.data.authority.payload;
     if (payload.homeId !== input.homeId || payload.accountId !== input.actorAccountId) return { ok: false, reasonCode: 'resource_forbidden' };
-    // The signed open already admits this exact Session or Run occurrence,
-    // source and Machines. A later application request checks only whether the
-    // Account credential and (for Sessions) the Session itself are still active
-    // in one read snapshot, without cursor locks or Machine presence reads.
-    // Grant expiry bounds new carrier streams, not work already admitted.
+    // The carrier pins the source and routing. A fresh Session request also
+    // needs current access to the exact initiator Machine. Settle admission in
+    // one read snapshot, without holding locks through the provider request.
     const result = await inReadSnapshot(async tx => {
         if (!await auth.isSignedCredentialCurrent(tx, { accountId: input.actorAccountId, tokenEpoch: payload.initiatorTokenEpoch })) {
             return { ok: false, reasonCode: 'operation_not_current' } as const;
         }
         if (payload.consumer.kind === 'session') {
-            const activeSession = await readActiveProviderBrokerSessionInTx(tx, {
+            const admitted = await admitProviderBrokerConsumerInTx(tx, {
                 accountId: input.actorAccountId,
-                sessionId: payload.consumer.sessionId,
+                initiatorMachineId: payload.initiator.machineId,
+                consumer: payload.consumer,
+                executionRun: null,
             });
-            if (!activeSession.ok) return activeSession;
+            if (!admitted.ok) return admitted;
         }
         return { ok: true } as const;
     });

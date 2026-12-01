@@ -51,6 +51,8 @@ import { ensureSessionMachineAccessKeyBinding } from './session/ensureSessionMac
 import { openTeamCredentialProviderBroker } from './client/providerBrokerApi';
 import {
   ProviderBrokerActionAdmissionV3Schema, ProviderBrokerActionAdmissionResponseV3Schema,
+  ProviderBrokerQuotaAdmissionV4Schema, ProviderBrokerQuotaAdmissionResponseV4Schema,
+  type ProviderBrokerQuotaAdmissionV4, type ProviderBrokerQuotaAdmissionResponseV4,
   type ProviderBrokerActionAdmissionResponseV3, type SignedProviderBrokerActionRouteGrantV3,
   type ProviderBrokerActionOpenRequestV3, type ProviderBrokerActionOpenResponseV3,
   PROVIDER_BROKER_ACCOUNT_OPEN_HTTP_PATH_V2, PROVIDER_BROKER_ACCOUNT_ADMIT_HTTP_PATH_V2,
@@ -1363,6 +1365,10 @@ export class ApiClient {
   }
 
   async admitTeamCredentialProviderBrokerRequest(
+    request: ProviderBrokerQuotaAdmissionV4,
+    options?: Readonly<{ signal?: AbortSignal }>,
+  ): Promise<ProviderBrokerQuotaAdmissionResponseV4>;
+  async admitTeamCredentialProviderBrokerRequest(
     request: Readonly<{ v: 3; authority: SignedProviderBrokerActionRouteGrantV3 }>,
     options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<ProviderBrokerActionAdmissionResponseV3>;
@@ -1371,14 +1377,18 @@ export class ApiClient {
     options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<ProviderBrokerRequestAdmissionResponseV1>;
   async admitTeamCredentialProviderBrokerRequest(
-    request: ProviderBrokerRequestAdmissionV1 | Readonly<{ v: 3; authority: SignedProviderBrokerActionRouteGrantV3 }>,
+    request: ProviderBrokerRequestAdmissionV1 | Readonly<{ v: 3; authority: SignedProviderBrokerActionRouteGrantV3 }> | ProviderBrokerQuotaAdmissionV4,
     options?: Readonly<{ signal?: AbortSignal }>,
-  ): Promise<ProviderBrokerRequestAdmissionResponseV1 | ProviderBrokerActionAdmissionResponseV3> {
+  ): Promise<ProviderBrokerRequestAdmissionResponseV1 | ProviderBrokerActionAdmissionResponseV3 | ProviderBrokerQuotaAdmissionResponseV4> {
     options?.signal?.throwIfAborted();
-    const isAction = request.v === 3;
+    const [requestSchema, responseSchema] = request.v === 4
+      ? [ProviderBrokerQuotaAdmissionV4Schema, ProviderBrokerQuotaAdmissionResponseV4Schema] as const
+      : request.v === 3
+        ? [ProviderBrokerActionAdmissionV3Schema, ProviderBrokerActionAdmissionResponseV3Schema] as const
+        : [ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema] as const;
     const response = await axios.post(
       `${resolveServerHttpBaseUrl()}${PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1}`,
-      isAction ? ProviderBrokerActionAdmissionV3Schema.parse(request) : ProviderBrokerRequestAdmissionV1Schema.parse(request),
+      requestSchema.parse(request),
       {
         headers: { Authorization: `Bearer ${this.credential.token}`, 'Content-Type': 'application/json' },
         // The native Provider request owns this admission's lifetime. An
@@ -1387,9 +1397,7 @@ export class ApiClient {
         ...(options?.signal ? { signal: options.signal } : {}),
       },
     );
-    return isAction
-      ? ProviderBrokerActionAdmissionResponseV3Schema.parse(response.data)
-      : ProviderBrokerRequestAdmissionResponseV1Schema.parse(response.data);
+    return responseSchema.parse(response.data);
   }
 
   async authorizeTeamCredentialProviderModelCatalog(

@@ -11436,6 +11436,12 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+Unreleased 0.3 E2EE quota routes carry an opaque Home admission witness in the
+closed provider broker V4 grant. Use matching Home and daemon builds on this
+cut. The broker calls Home for each read and receives the admitted source
+bindings encrypted to its installation. Reopen quota after updating both
+components. Plain quota reads use the existing Home read snapshot.
+
 In 0.3 development, the shared plugin UI icon vocabulary accepts `folder`.
 Railway Project choices carry it as optional presentation metadata in the
 existing options result. Choices without an icon keep their earlier behavior.

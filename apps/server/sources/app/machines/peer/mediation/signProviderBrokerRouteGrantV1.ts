@@ -79,6 +79,12 @@ export function verifyProviderBrokerActionRouteGrantSignatureV3(input: ProviderB
         signingInput: createProviderBrokerActionRouteGrantSigningInputV3(parsed.data.payload) });
 }
 
+export function verifyProviderBrokerQuotaRouteGrantSignatureV4(input: ProviderBrokerSignatureVerificationInput): boolean {
+    const parsed = SignedProviderBrokerQuotaRouteGrantV4Schema.safeParse(input.authority);
+    return parsed.success && verifyProviderBrokerSignature({ ...input, signature: parsed.data.signature,
+        signingInput: createProviderBrokerQuotaRouteGrantSigningInputV4(parsed.data.payload) });
+}
+
 export function signProviderBrokerQuotaRouteGrantV4(
     input: ProviderBrokerGrantSigningInputV1<SignedProviderBrokerQuotaRouteGrantV4['payload']>,
 ): SignedProviderBrokerQuotaRouteGrantV4 {

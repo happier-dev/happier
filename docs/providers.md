@@ -2699,6 +2699,12 @@ metadata while forwarding inference output. A shared pool can expose its aggrega
 quota when the custodian allows it. Brokered inference through a shared pool always
 withholds quota for its individual sources.
 
+Each E2EE quota read is admitted at Home against the recipient's current access
+and the quota visibility of the exact shares contributing to the signed route.
+Home releases the source bindings encrypted to the selected broker after this
+decision. The broker reads and combines the quota locally. Withdrawal takes
+effect at the next read, and a read that already passed admission can finish.
+
 For a brokered Team model, pass the current entitled catalog row's
 `selection` as the Run's top-level `teamCredentialModel` and omit
 `modelSelection`. The shared model selection projection maps the Session's

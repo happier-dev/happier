@@ -207,12 +207,13 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
   const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(48));
   const custodianInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(93));
   const roots = [{ keyId: 'quota-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }];
+  const sealedSources = Buffer.from(sealBoxBundle({ plaintext: Buffer.from(JSON.stringify([source])),
+    recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(custodianInstallation.publicKey),
+    randomBytes: length => new Uint8Array(length).fill(13),
+  })).toString('base64');
   const payload = { v: 4, grantId: 'quota-grant', aud: PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
     issuedAt: 100, expiresAt: 200, teamId: 'team-1', resourceId: 'resource-1',
-    sealedSources: Buffer.from(sealBoxBundle({ plaintext: Buffer.from(JSON.stringify([source])),
-      recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(custodianInstallation.publicKey),
-      randomBytes: length => new Uint8Array(length).fill(13),
-    })).toString('base64'),
+    sealedAdmission: Buffer.from('opaque Home admission witness').toString('base64'),
     consumer: { kind: 'quota_read', sessionId: 'actual-recipient-session' }, initiator: authority.payload.initiator, target: authority.payload.target,
   } satisfies SignedProviderBrokerQuotaRouteGrantV4['payload'];
   const signed = { payload, signature: { alg: 'Ed25519', keyId: 'quota-home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
@@ -228,6 +229,7 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
   });
   const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(6) };
   const sealed = sealProviderAccountUsageSnapshot({ material: encryption, snapshot, randomBytes: length => new Uint8Array(length).fill(4) });
+  let quotaVisible = true;
   const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     expect(config?.headers).toMatchObject({ Authorization: 'Bearer fixture-custodian' });
     const path = new URL(String(url));
@@ -237,6 +239,8 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
         providerAccountId: recordKey.accountSubjectId, fetchedAt: 125, staleAfterMs: 1000 } };
     }
     if (!path.pathname.endsWith('/record')) throw new Error('Unexpected PAU HTTP request');
+    // Withdraw while the already admitted request is fetching its quota.
+    quotaVisible = false;
     return { status: 200, data: { content: { t: 'encrypted', c: sealed.ciphertext },
       metadata: { fetchedAt: 125, staleAfterMs: 1000, status: 'ok' }, sources: [usageSource],
     } };
@@ -248,6 +252,10 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
     sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: payload.target.machineId, custody: { retire: async () => true },
       selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null, openProviderConnectionSource: async () => null }),
     quotaRead: createTeamCredentialQuotaContributionReader({ credentials: { token: 'fixture-custodian', encryption },
+      admit: async presented => {
+        expect(presented).toEqual(signed);
+        return quotaVisible ? { ok: true, sealedSources } : { ok: false, reasonCode: 'quota_hidden' };
+      },
       readInstallationPrivateKey: () => custodianInstallation.secretKey,
       readAccountEncryptionMode: async () => 'e2ee', now: () => 150 }),
     createRequestId: () => 'unused',
@@ -366,9 +374,10 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
   expect(result, JSON.stringify({ result, observed, boundaryErrors })).toMatchObject({ ok: true, result: { windows: [{
     meterId: 'weekly', label: 'Weekly', windowDurationMs: 1_000, remainingPct: 59, resetsAt: 1_000,
   }] } });
+  await expect(executor.execute(actionId, actionInput, context)).resolves.toMatchObject({ ok: false, errorCode: 'quota_hidden' });
   denied = true;
   await expect(executor.execute(actionId, actionInput, context)).resolves.toMatchObject({ ok: false, errorCode: 'access_removed' });
-  expect(observed).toEqual([sessionId, sessionId]);
+  expect(observed).toEqual([sessionId, sessionId, sessionId]);
 
   const other = createTeamCredentialQuotaReader({ ...host, initiatorAccountId: 'other-requester' });
   await expect(other({ resourceId: payload.resourceId, sessionId })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
@@ -652,7 +661,9 @@ async function requestThroughExternalApplicationTarget(input: Readonly<{
 describe('revalidateExternalProviderBrokerAuthorization', () => {
   it('keeps transient Home refusals distinct from operation authority loss', () => {
     expect(revalidateExternalProviderBrokerAuthorization({ ok: true })).toBe(true);
-    for (const reasonCode of ['resource_forbidden', 'session_not_active', 'operation_not_current',
+    expect(() => revalidateExternalProviderBrokerAuthorization({ ok: false, reasonCode: 'resource_forbidden' }))
+      .toThrow(expect.objectContaining({ failure: { ok: false, reasonCode: 'resource_forbidden' } }));
+    for (const reasonCode of ['session_not_active', 'operation_not_current',
       'execution_run_not_found', 'execution_run_terminal'] as const) {
       expect(revalidateExternalProviderBrokerAuthorization({ ok: false, reasonCode })).toBe(false);
     }
@@ -2200,7 +2211,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         admitConsumer: async signed => {
           const key = operationKey(signed.payload.consumer);
           homeReads.push(key);
-          return consumers.get(key) === true;
+          return revalidateExternalProviderBrokerAuthorization(consumers.get(key) === true
+            ? { ok: true } : { ok: false, reasonCode: 'resource_forbidden' });
         },
         projectModels: async () => personalCatalogError ? { status: 'error', error: personalCatalogError }
           : DaemonProviderModelProjectionResponseV1Schema.parse({ status: 'success', agentTargetKey: application.agentTargetKey,
@@ -2391,7 +2403,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       expect(target.child().starts).toBe(1);
     });
 
-    it('refuses the next personal request on one live stream after the job ends without a wake', async () => {
+    it('finishes admitted personal inference and refuses the next request on the same stream', async () => {
       const target = await startRetainedTarget(true);
       const stream = await target.admitStream();
       expect(stream.statusCode).toBe(204);
@@ -2418,9 +2430,11 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         return await response;
       };
       socket.write(stream.localCapability, 'ascii');
+      target.endOnRequest();
       expect(await send('admitted')).toContain('HTTP/1.1 200');
-      target.endConsumer();
-      expect(await send('ended')).toContain('HTTP/1.1 403');
+      const refused = await send('ended');
+      expect(refused).toContain('HTTP/1.1 403');
+      expect(refused).toContain('"code":"resource_forbidden"');
       // Refusing the next request leaves the physical claim for an in-flight
       // response; its explicit owner release retires it.
       expect(target.child()).toMatchObject({ starts: 1, current: true });

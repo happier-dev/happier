@@ -4185,6 +4185,7 @@ export async function startDaemon(
                   machineId: registeredMachineId,
                   quotaRead: createTeamCredentialQuotaContributionReader({
                     credentials,
+                    admit: (authority, signal) => api.admitTeamCredentialProviderBrokerRequest({ v: 4, authority }, { signal }),
                     readInstallationPrivateKey: () => {
                       const installation = readInstallationIdentityIfExistsSync();
                       return installation ? Buffer.from(installation.privateKey, 'base64url') : null;

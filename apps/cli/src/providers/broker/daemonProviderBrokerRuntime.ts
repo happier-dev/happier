@@ -82,9 +82,8 @@ const PROVIDER_BROKER_OPERATION_AUTHORITY_LOST: ReadonlySet<ProviderBrokerAdmiss
 
 /**
  * Map Home's retained-operation authorization result without confusing a
- * temporary inability to observe authority with authority loss. The managed
- * explicit-start owner treats a thrown read as unknown and retains custody;
- * only the explicit operation-loss codes are allowed to retire it.
+ * temporary inability to observe authority with authority loss. Forward an
+ * exact access refusal to the current request while the carrier drains.
  */
 export function revalidateExternalProviderBrokerAuthorization(
   result: Readonly<{
@@ -95,6 +94,7 @@ export function revalidateExternalProviderBrokerAuthorization(
   }>,
 ): boolean {
   if (result.ok) return true;
+  if (result.reasonCode === 'resource_forbidden') throw new ProviderBrokerApplicationFailureError(result);
   if (PROVIDER_BROKER_OPERATION_AUTHORITY_LOST.has(result.reasonCode)) return false;
   throw new Error('external broker authority unavailable');
 }

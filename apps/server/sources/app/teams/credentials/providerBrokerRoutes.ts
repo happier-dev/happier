@@ -1,8 +1,11 @@
-import { ProviderBrokerQuotaOpenRequestV4Schema, ProviderBrokerQuotaOpenResponseV4Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { openTeamCredentialQuotaBroker } from './quotaBrokerAdmission';
+import {
+    ProviderBrokerQuotaOpenRequestV4Schema, ProviderBrokerQuotaOpenResponseV4Schema,
+    ProviderBrokerQuotaAdmissionV4Schema, ProviderBrokerQuotaAdmissionResponseV4Schema,
+} from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { admitTeamCredentialQuotaRead, openTeamCredentialQuotaBroker } from './quotaBrokerAdmission';
 import { ProviderBrokerActionOpenRequestV3Schema, ProviderBrokerActionOpenResponseV3Schema, ProviderBrokerActionAdmissionV3Schema, ProviderBrokerActionAdmissionResponseV3Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { openTeamCredentialActionBroker, admitTeamCredentialActionBrokerRequest } from './actionBrokerAdmission';
-import { verifyProviderBrokerActionRouteGrantSignatureV3 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
+import { verifyProviderBrokerActionRouteGrantSignatureV3, verifyProviderBrokerQuotaRouteGrantSignatureV4 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { ProviderBrokerWatcherOpenRequestV1Schema, ProviderBrokerWatcherOpenResponseV1Schema, ProviderBrokerWatcherRefreshRequestV1Schema, ProviderBrokerWatcherRefreshResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerModelCatalogAuthorizationV1Schema, ProviderBrokerModelCatalogAuthorizationResponseV1Schema, ProviderBrokerOpenResponseV1Schema, ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -229,8 +232,8 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
     });
     const brokerOpenSchema = z.union([ProviderBrokerQuotaOpenRequestV4Schema, ProviderBrokerOpenRequestV1Schema, ProviderBrokerActionOpenRequestV3Schema, ProviderBrokerWatcherOpenRequestV1Schema, ProviderBrokerWatcherRefreshRequestV1Schema]);
     const brokerOpenResponseSchema = z.union([ProviderBrokerQuotaOpenResponseV4Schema, ProviderBrokerOpenResponseV1Schema, ProviderBrokerActionOpenResponseV3Schema, ProviderBrokerWatcherOpenResponseV1Schema, ProviderBrokerWatcherRefreshResponseV1Schema]);
-    const brokerAdmissionSchema = z.union([ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerActionAdmissionV3Schema]);
-    const brokerAdmissionResponseSchema = z.union([ProviderBrokerRequestAdmissionResponseV1Schema, ProviderBrokerActionAdmissionResponseV3Schema]);
+    const brokerAdmissionSchema = z.union([ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerActionAdmissionV3Schema, ProviderBrokerQuotaAdmissionV4Schema]);
+    const brokerAdmissionResponseSchema = z.union([ProviderBrokerRequestAdmissionResponseV1Schema, ProviderBrokerActionAdmissionResponseV3Schema, ProviderBrokerQuotaAdmissionResponseV4Schema]);
     app.post(PROVIDER_BROKER_OPEN_HTTP_PATH_V1, {
         preHandler: app.authenticate,
         config: {
@@ -408,6 +411,15 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
         if (!signing.ok) return reply.send(reportBrokerAdmissionFailure('request',
             { ok: false, reasonCode: 'update_required', refusalReason: signing.reasonCode }));
         const observedAt = new Date();
+        if (parsed.data.v === 4) {
+            const result = await admitTeamCredentialQuotaRead({
+                authenticatedBrokerAccountId: request.userId, authority: parsed.data.authority, signingSecretKey: signing.secretKey,
+                verifyAuthority: authority => verifyProviderBrokerQuotaRouteGrantSignatureV4({
+                    authority, signingCapability: signing.capability, nowMs: observedAt.getTime(),
+                }),
+            });
+            return reply.send(admitResponse(ProviderBrokerQuotaAdmissionResponseV4Schema, result));
+        }
         if (parsed.data.v === 3) {
             const result = await admitTeamCredentialActionBrokerRequest({ authenticatedBrokerAccountId: request.userId,
                 request: parsed.data, verifyAuthority: authority => verifyProviderBrokerActionRouteGrantSignatureV3({

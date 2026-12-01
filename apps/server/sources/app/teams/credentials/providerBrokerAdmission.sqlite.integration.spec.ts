@@ -88,7 +88,8 @@ import {
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
-import { ProviderBrokerQuotaOpenResponseV4Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { ProviderBrokerQuotaAdmissionResponseV4Schema, ProviderBrokerQuotaOpenResponseV4Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import { createProviderAccountUsageRecordKey, createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
 import {
     mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx,
@@ -582,6 +583,43 @@ describe('Team credential Provider broker admission', () => {
                     target: expect.objectContaining({ custodianAccountId: fixture.custodian.id }),
                 }) }) })]);
                 expect((await open()).json()).toEqual({ ok: false, reasonCode: 'machine_required' });
+                const authority = result.routes[0]!.authority;
+                const brokerToken = await auth.createToken(fixture.custodian.id, undefined,
+                    { kind: 'account', authority: 'present_user', signIn: 'new' });
+                const admitQuota = (token = brokerToken) => app.inject({
+                    method: 'POST', url: '/v1/teams/credential-resources/broker/admit',
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 4, authority },
+                });
+                const accepted = await admitQuota();
+                expect(accepted.statusCode, accepted.body).toBe(200);
+                const admission = ProviderBrokerQuotaAdmissionResponseV4Schema.parse(accepted.json());
+                if (!admission.ok) throw new Error(admission.reasonCode);
+                const sealed = openBoxBundleWithSecretKey({
+                    bundle: Buffer.from(admission.sealedSources, 'base64'),
+                    recipientSecretKey: deriveBoxSecretKeyFromSeed(brokerInstallation.secretKey.subarray(0, 32)),
+                });
+                expect(sealed).not.toBeNull();
+                const expectedSources = secondResourceId ? ['private-first-account', 'private-second-account'] : ['private-first-account'];
+                const decoded = JSON.parse(new TextDecoder().decode(sealed!));
+                expect(decoded).toHaveLength(expectedSources.length);
+                expect(decoded).toEqual(expect.arrayContaining(expectedSources.map(accountId => expect.objectContaining({
+                    kind: 'connected_account', target: expect.objectContaining({ account: { service, accountId } }),
+                }))));
+                expect((await admitQuota(token)).json()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+
+                const hiddenResourceId = secondResourceId ? first.resource.id : resource.id;
+                await db.teamCredentialResource.update({ where: { id: hiddenResourceId }, data: { quotaVisible: false } });
+                expect((await admitQuota()).json()).toEqual({ ok: false, reasonCode: 'quota_hidden' });
+                await db.teamCredentialResource.update({ where: { id: hiddenResourceId }, data: { quotaVisible: true } });
+                await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: hiddenResourceId } });
+                expect((await admitQuota()).json()).toEqual({ ok: false, reasonCode: 'access_removed' });
+                // Restore the fixture's entitlement for the placement checks below.
+                const membership = await db.teamMembership.findFirstOrThrow({
+                    where: { teamId: fixture.team.id, accountId: fixture.requester.id },
+                });
+                await db.teamCredentialMemberGrant.create({ data: {
+                    resourceId: hiddenResourceId, teamMembershipId: membership.id, deliveryMode: 'brokered',
+                } });
                 expect(homeUsageReads).toEqual([]);
                 expect(response.body).not.toContain(String(sentinel));
                 expect(response.body).not.toContain('private-first-account');
@@ -1271,6 +1309,17 @@ describe('Team credential Provider broker admission', () => {
         const presenceRooms: string[] = [];
         let presenceFetches = 0;
         let revokeDuringPresence = false;
+        let revokeBeforeAdmitReply = false;
+        app.addHook('onSend', async (request, _reply, payload) => {
+            if (request.routeOptions.url === PROVIDER_BROKER_ACCOUNT_ADMIT_HTTP_PATH_V2 && revokeBeforeAdmitReply) {
+                revokeBeforeAdmitReply = false;
+                await expect(inTx(tx => removeMachineAccessGrantInTx(tx, {
+                    actorAccountId: fixture.custodian.id, machineId: fixture.worker.id,
+                    principal: { kind: 'account', accountId: fixture.requester.id },
+                }))).resolves.toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
+            }
+            return payload;
+        });
         const sockets = [
             { data: { clientType: 'machine-scoped', userId: fixture.custodian.id, machineId: fixture.worker.id } },
             { data: { clientType: 'machine-scoped', userId: fixture.requester.id, machineId: hub.id } },
@@ -1340,16 +1389,15 @@ describe('Team credential Provider broker admission', () => {
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 2, authority: opened.authority } })).json();
             expect((await open({ refreshAuthority: opened.authority })).json()).toMatchObject({ ok: true });
             expect(await admit()).toEqual({ ok: true });
-            await inTx(tx => removeMachineAccessGrantInTx(tx, {
-                actorAccountId: fixture.custodian.id, machineId: fixture.worker.id,
-                principal: { kind: 'account', accountId: fixture.requester.id },
-            }));
+            // The grant is withdrawn after Home settles admission and before
+            // the already admitted request receives its response.
+            revokeBeforeAdmitReply = true;
+            expect(await admit()).toEqual({ ok: true });
+            expect(revokeBeforeAdmitReply).toBe(false);
             const reads = presenceRooms.length;
             expect((await open()).json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
             expect((await open({ refreshAuthority: opened.authority })).json()).toMatchObject({ ok: false });
-            // Already-admitted Session continues via read-snapshot liveness check
-            // without re-reading Machine presence; grant removal takes effect at open/refresh.
-            expect(await admit()).toEqual({ ok: true });
+            expect(await admit()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
             // Discovery prepares transport identities for open/refresh only.
             expect(presenceRooms).toHaveLength(reads + 4);
             await grant();
@@ -1533,7 +1581,7 @@ describe('Team credential Provider broker admission', () => {
         }
     });
 
-    it('continues a signed personal Session with read-snapshot credential and active-session liveness only', async () => {
+    it('requires exact Machine access for each new request on a signed personal Session', async () => {
         const fixture = await createBrokerFixture('personal-session-continuation');
         await db.machine.update({ where: { id: fixture.worker.id }, data: { accountId: fixture.custodian.id,
             installationId: crypto.randomUUID(), metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux',
@@ -1585,6 +1633,11 @@ describe('Team credential Provider broker admission', () => {
         await db.session.update({ where: { id: session.id }, data: { active: false, publisherGenerationLastActiveAt: null } });
         await expect(admit()).resolves.toEqual({ ok: false, reasonCode: 'session_not_active' });
         await db.session.update({ where: { id: session.id }, data: { active: true } });
+        await expect(inTx(tx => removeMachineAccessGrantInTx(tx, {
+            actorAccountId: fixture.custodian.id, machineId: fixture.worker.id,
+            principal: { kind: 'account', accountId: fixture.requester.id },
+        }))).resolves.toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
+        await expect(admit()).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
         await auth.signOutEverywhere(fixture.requester.id);
         await expect(admit()).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
         expect(presenceReads).toBe(0);

@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialConnectedPoolSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { projectComparableQuotaContribution } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { selectConnectedServiceQuotaMetersForLimitSelection } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
-import type { ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { ProviderBrokerQuotaAdmissionResponseV4, ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { readProviderAccountUsageQuotaV4 } from '@/daemon/connectedServices/accountUsage/readQuota';
@@ -15,6 +15,7 @@ const QuotaSources = z.array(z.discriminatedUnion('kind', [
 
 export function createTeamCredentialQuotaContributionReader(input: Readonly<{
     credentials: StoredCredentials;
+    admit(authority: SignedProviderBrokerQuotaRouteGrantV4, signal: AbortSignal): Promise<ProviderBrokerQuotaAdmissionResponseV4>;
     readInstallationPrivateKey(): Uint8Array | null;
     readAccountEncryptionMode(signal: AbortSignal): Promise<'plain' | 'e2ee' | 'unknown'>;
     now?: () => number;
@@ -24,12 +25,14 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
         signal: AbortSignal;
     }>): Promise<ProviderBrokerQuotaProjectionV4> => {
         signal.throwIfAborted();
-        const { sealedSources, quotaLimitSelection } = authority.payload;
+        const { quotaLimitSelection } = authority.payload;
         try {
+            const admission = await input.admit(authority, signal);
+            if (!admission.ok) return admission;
             const installationPrivateKey = input.readInstallationPrivateKey();
             if (!installationPrivateKey) return { ok: false, reasonCode: 'quota_unavailable' };
             const material = openBoxBundleWithSecretKey({
-                bundle: Buffer.from(sealedSources, 'base64'),
+                bundle: Buffer.from(admission.sealedSources, 'base64'),
                 recipientSecretKey: deriveBoxSecretKeyFromSeed(installationPrivateKey.subarray(0, 32)),
             });
             if (!material) return { ok: false, reasonCode: 'quota_unavailable' };

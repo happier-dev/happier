@@ -622,7 +622,7 @@ export const ProviderBrokerQuotaRouteGrantPayloadV4Schema = lazyZodSchema(() => 
   ...providerBrokerRouteGrantCommonV1,
   v: z.literal(4),
   aud: z.literal(PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4),
-  sealedSources: z.string().check(z.base64()),
+  sealedAdmission: z.string().check(z.base64()),
   consumer: ProviderBrokerQuotaConsumerV4Schema,
   quotaLimitSelection: z.optional(ConnectedServiceQuotaLimitSelectionV1Schema),
 }).check(z.superRefine((payload, context) => {
@@ -653,6 +653,13 @@ const ProviderBrokerQuotaFailureV4Schema = lazyZodSchema(() => z.union([
     ok: z.literal(false), reasonCode: z.literal('quota_unavailable'),
     reason: z.optional(z.enum(['no_online_machine', 'confidential_path_unavailable'])),
   }),
+]));
+export const ProviderBrokerQuotaAdmissionV4Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(4), authority: SignedProviderBrokerQuotaRouteGrantV4Schema,
+}));
+export const ProviderBrokerQuotaAdmissionResponseV4Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ok: z.literal(true), sealedSources: z.string().check(z.base64()) }),
+  ProviderBrokerQuotaFailureV4Schema,
 ]));
 export const ProviderBrokerQuotaRouteV4Schema = lazyZodSchema(() => z.strictObject({
   authority: SignedProviderBrokerQuotaRouteGrantV4Schema, target: ProviderBrokerOpenTargetV1Schema,
@@ -687,6 +694,8 @@ export const TeamCredentialQuotaReadResultSchema = lazyZodSchema(() => z.union([
 export type ProviderBrokerQuotaOpenRequestV4 = z.infer<typeof ProviderBrokerQuotaOpenRequestV4Schema>;
 export type ProviderBrokerQuotaOpenResponseV4 = z.infer<typeof ProviderBrokerQuotaOpenResponseV4Schema>;
 export type ProviderBrokerQuotaRouteV4 = z.infer<typeof ProviderBrokerQuotaRouteV4Schema>;
+export type ProviderBrokerQuotaAdmissionV4 = z.infer<typeof ProviderBrokerQuotaAdmissionV4Schema>;
+export type ProviderBrokerQuotaAdmissionResponseV4 = z.infer<typeof ProviderBrokerQuotaAdmissionResponseV4Schema>;
 export type ProviderBrokerQuotaProjectionV4 = z.infer<typeof ProviderBrokerQuotaProjectionV4Schema>;
 export type SignedProviderBrokerQuotaRouteGrantV4 = z.infer<typeof SignedProviderBrokerQuotaRouteGrantV4Schema>;
 export type TeamCredentialQuotaReadRequest = Readonly<{ resourceId: string; sessionId?: string; signal?: AbortSignal }>;
