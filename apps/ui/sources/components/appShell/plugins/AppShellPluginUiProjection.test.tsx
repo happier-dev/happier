@@ -29,6 +29,9 @@ import {
 import { createDeferred, createMachineFixture, createRenderCommitCounter, flushHookEffects, renderScreen, standardCleanup,
     useRenderCommitCounter } from '@/dev/testkit';
 import * as projectionCurrentness from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { forgetPluginUiProjectionAdmissionSnapshots, pluginUiProjectionAdmissionTargetKey,
+    readPluginUiProjectionAdmissionSnapshot, savePluginUiProjectionAdmissionSnapshot } from '@/sync/domains/plugins/ui/projectionWarmCache';
+import { prepareWarmCacheEncryptionKey } from '@/sync/domains/state/warmCacheEncryptionKey';
 import * as executionOriginSelection from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import * as translationRuntime from '@/sync/domains/plugins/ui/i18n';
 import * as translationBytes from '@/sync/domains/plugins/availability/translationResourceBytes';
@@ -3102,6 +3105,42 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(getProjectedEntry(pluginId)).toMatchObject({ supportsToken: true });
         expect(projectionDescribeSpy).toHaveBeenCalledTimes(1);
         expect(passiveMachines()).toEqual([machineId]);
+    });
+
+    it('keeps retained Machine presentation read-only without mounting a passive reader for every warm Machine', async () => {
+        const { serverId } = storageState.activeServer;
+        const scope = { serverId, accountId: APP_SCOPE_FIXTURE.accountId };
+        const machineIds = Array.from({ length: 32 }, (_, index) => `machine-warm-${index}`);
+        const machineId = machineIds[0]!;
+        const pluginId = 'acme.retained-fleet';
+        const placementId = `surfacePlacement:${pluginId}:panel`;
+        const origin = installSelectedAppScopePluginFixture({ machineId, pluginId,
+            replicaMachineIds: machineIds.slice(1), contributes: appTabContributes() });
+        await prepareWarmCacheEncryptionKey();
+        onTestFinished(() => forgetPluginUiProjectionAdmissionSnapshots(scope));
+        for (const id of machineIds) {
+            const machineOrigin = id === machineId ? origin : unselectedAppScopeOrigin({ machineId: id, pluginId });
+            const projection = pluginUiProjectionWithAppTab({ generation: 7, pluginId, origin: machineOrigin });
+            savePluginUiProjectionAdmissionSnapshot({ scope, machineId: id,
+                targetKey: pluginUiProjectionAdmissionTargetKey({ serverId, machineId: id }), projection });
+        }
+        expect(readPluginUiProjectionAdmissionSnapshot({ scope, machineId,
+            targetKey: pluginUiProjectionAdmissionTargetKey({ serverId, machineId }) })?.surfacePlacementsById[placementId]).toBeDefined();
+        storageState.machines = [];
+        const reads = vi.spyOn(projectionCurrentness, 'usePluginUiProjectionCurrentness');
+        onTestFinished(() => reads.mockRestore());
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 5 });
+
+        expect(screen.findByType('ProjectionProbe' as never).props.value).toMatchObject({
+            interactionEnabled: false,
+            pluginUiProjection: { surfacePlacementsById: { [placementId]: { display: { title: 'Panel' } } } },
+        });
+        expect(projectionDescribeSpy).not.toHaveBeenCalled();
+        const passiveMachines = new Set(reads.mock.calls.flatMap(([input]) =>
+            input.load === false && input.machineId ? [input.machineId] : []));
+        expect(passiveMachines.size).toBe(0);
     });
 
     it('does not render unchanged machine owners when the app shell rerenders, but still refreshes invalidated projections', async () => {

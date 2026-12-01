@@ -216,10 +216,18 @@ function createRestoredLoadedProjectionState(input: Readonly<{
             platform: input.platform,
         })
         : null;
-    if (!restored) return createEmptyLoadedProjectionState(input.targetKey, input.accountLifetime);
+    return createRetainedLoadedProjectionState(input.targetKey, input.accountLifetime, restored);
+}
+
+function createRetainedLoadedProjectionState(
+    targetKey: string,
+    accountLifetime: ActiveServerAccountScopeLifetime | null,
+    restored: PluginUiProjectionModel | null,
+): LoadedProjectionState {
+    if (!restored) return createEmptyLoadedProjectionState(targetKey, accountLifetime);
     return {
-        targetKey: input.targetKey,
-        accountLifetime: input.accountLifetime,
+        targetKey,
+        accountLifetime,
         authorityKey: null,
         phase: 'current',
         pluginUiProjection: restored,
@@ -306,9 +314,9 @@ const sameProjectionReachability = (left: readonly MachinePresenceSummary[], rig
     left.length === right.length && left.every((presence, index) => presence.reachability === right[index]?.reachability);
 
 /**
- * An unfetched Machine has only cold presence/Account facts. Read them for the
- * fleet together and attach a passive reader when that Machine has an answer
- * or a retained model. The same reader then owns its reconnects and revisions.
+ * Read presence and retained Device presentation together. A Machine attaches
+ * a passive reader once it has published a live answer; that reader then owns
+ * its reconnects and revisions.
  */
 export function usePluginUiProjectionObservers<T extends PluginUiProjectionTarget>(
     serverId: string | null,
@@ -345,13 +353,7 @@ export function usePluginUiProjectionObservers<T extends PluginUiProjectionTarge
         };
         const discoverAll = () => {
             if (!scope || !accountLifetime?.isCurrent() || candidates.size === 0) return;
-            const warmEntries = loadPluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId);
-            for (const [key, target] of candidates) {
-                if (!discover(key) && !attached.has(target)
-                    && readPluginUiProjectionAdmissionEntry(warmEntries[pluginUiProjectionAdmissionTargetKey(target)], {
-                        machineId: target.machineId, platform,
-                    })) attach(target);
-            }
+            for (const key of candidates.keys()) discover(key);
         };
         discoverAll();
         return {
@@ -373,7 +375,7 @@ export function usePluginUiProjectionObservers<T extends PluginUiProjectionTarge
                 return unsubscribe;
             },
         };
-    }, [accountLifetime, platform, targets]);
+    }, [accountLifetime, targets]);
     const attached = React.useSyncExternalStore(observer.subscribe, observer.getSnapshot, observer.getSnapshot);
     React.useLayoutEffect(() => {
         previousObservers.current = { accountLifetime, targets: attached };
@@ -384,31 +386,42 @@ export function usePluginUiProjectionObservers<T extends PluginUiProjectionTarge
     }, [attached, targets]);
     const coldIds = React.useMemo(() => coldTargets.map(target => target.machineId), [coldTargets]);
     const presence = useMachinePresenceSummaries(serverId, coldIds, undefined, sameProjectionReachability);
-    const coldReports = React.useMemo(() => coldTargets.map((target, index): PluginUiProjectionCurrentness => {
-        const reachability = presence[index]?.reachability;
-        const awaitingFocusedEndpoint = endpointFirstConnecting && reachability !== 'unreachable';
-        const hasAuthority = endpointAdmitsReads && reachability === 'reachable';
-        const phase = resolvePluginUiProjectionPhase(pluginUiProjectionAdmissionTargetKey(target),
-            accountLifetimeCurrent, accountResolving, null, awaitingFocusedEndpoint, hasAuthority);
-        return {
-            pluginUiProjection: phase === 'unavailable' ? null : EMPTY_PLUGIN_UI_PROJECTION,
-            pluginBrowserProjection: null,
-            phase,
-            unavailableReasonCode: phase === 'unavailable' && accountLifetimeCurrent ? 'plugin_machine_unreachable' : undefined,
-            interactionEnabled: false,
-            machineId: target.machineId,
-            serverId: target.serverId,
-            platform,
-            accountLifetime,
-            connectedAccountProjection: null,
-            installedPackagesProjection: null,
-            presentedPluginIds: null,
-            registrySourcesCurrent: false,
-            skillsCurrent: false,
-            themesCurrent: false,
-            listExtensionsCurrent: false,
-        };
-    }), [accountLifetime, accountLifetimeCurrent, accountResolving, coldTargets, endpointAdmitsReads,
+    const coldReports = React.useMemo(() => {
+        const scope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
+        const warmEntries = scope && coldTargets.length > 0
+            ? loadPluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId) : null;
+        return coldTargets.map((target, index): PluginUiProjectionCurrentness => {
+            const reachability = presence[index]?.reachability;
+            const awaitingFocusedEndpoint = endpointFirstConnecting && reachability !== 'unreachable';
+            const hasAuthority = endpointAdmitsReads && reachability === 'reachable';
+            const targetKey = pluginUiProjectionAdmissionTargetKey(target);
+            const retained = readPluginUiProjectionAdmissionEntry(warmEntries?.[targetKey], {
+                machineId: target.machineId, platform,
+            });
+            const loaded = retained ? createRetainedLoadedProjectionState(targetKey, accountLifetime, retained) : null;
+            const phase = resolvePluginUiProjectionPhase(targetKey, accountLifetimeCurrent, accountResolving,
+                loaded, awaitingFocusedEndpoint, hasAuthority);
+            return {
+                pluginUiProjection: phase === 'unavailable' ? null : retained ?? EMPTY_PLUGIN_UI_PROJECTION,
+                pluginBrowserProjection: null,
+                phase,
+                unavailableReasonCode: (phase === 'unavailable' || phase === 'retainedOffline') && accountLifetimeCurrent
+                    ? 'plugin_machine_unreachable' : undefined,
+                interactionEnabled: false,
+                machineId: target.machineId,
+                serverId: target.serverId,
+                platform,
+                accountLifetime,
+                connectedAccountProjection: null,
+                installedPackagesProjection: null,
+                presentedPluginIds: null,
+                registrySourcesCurrent: false,
+                skillsCurrent: false,
+                themesCurrent: false,
+                listExtensionsCurrent: false,
+            };
+        });
+    }, [accountLifetime, accountLifetimeCurrent, accountResolving, coldTargets, endpointAdmitsReads,
         endpointFirstConnecting, platform, presence]);
     return { attached, coldReports };
 }
