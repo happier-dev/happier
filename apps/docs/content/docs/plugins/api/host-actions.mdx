@@ -980,7 +980,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `agents.models.list`
 
-**List agent models** — List available models for an agent backend. With purpose "llm_task_runner" and a task (memory_hints, deploy_suggestion, scm_commit_message, scm_diff_summary, session_replay_summary), report which Agent and model that background task runs on the machine: the stored choice when one is set, otherwise what Auto picks among the ready Agents, or why nothing is ready. Omit serverId; the authenticated host binds the Home.
+**List agent models** — List available models for an agent backend. With purpose "llm_task_runner" and a task (memory_hints, deploy_suggestion, scm_commit_message, scm_diff_summary, session_replay_summary, side_question), report which Agent and model that background task runs on the machine: the stored choice when one is set, otherwise what Auto picks among the ready Agents, or why nothing is ready. Omit serverId; the authenticated host binds the Home.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -3920,6 +3920,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sessionId` (text): Session id
 - `logSelection` (json): Log selection
+- `scope` (text): Scope
 
 ## `bugreport.getLogTail`
 
@@ -6254,6 +6255,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `projectSourceId` (text): Project source
 - `cursor` (text): Next page cursor
 - `limit` (number): Page size
+- `domainIds` (text_list): Domain ids
 
 ## `deployments.domains.remove`
 
@@ -6544,6 +6546,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `previewWatcher` (json): Preview watcher
 - `defaultsFor` (select): Defaults for
 - `creationDefaults` (json): Creation defaults
+- `cloudflareWorkerBuilds` (json): Cloudflare worker builds
 
 ## `deployments.health.current`
 
@@ -8366,7 +8369,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `execution.run.send`
 
-**Send to detached execution run** — Send a message to a detached execution run on the selected Machine. Requires sessionId: null. Session-owned runs use session.message.send with a recipient.
+**Send to execution run** — Send to a detached run or continue a promoted side question using its Session id and resume: true. Other Session-owned runs use session.message.send with a recipient.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -8376,7 +8379,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (select, required): Detached scope (null)
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
 - `message` (textarea, required): Message
 - `resume` (boolean): Resume if needed
@@ -8461,6 +8464,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
+- `sideQuestion` (boolean): Side question
 
 ## `execution.run.stream.cancel`
 
@@ -9615,6 +9619,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `owner` (json, required): Owner
+- `registrationId` (text): Registration id
 
 ## `identity.githubApps.manifestSetup.start`
 
@@ -11428,6 +11433,145 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text, required): Home ID
 - `clientId` (text): Client id
 
+## `machines.localHistory.cleanup.preview`
+
+**Preview Agent session cleanup** — Count eligible sessions and bytes before changing automatic cleanup.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`, `api`.
+
+### Input guidance
+
+- `serverId` (text): Server id
+- `machineId` (text, required): Machine id
+- `agentId` (text, required): Agent id
+- `olderThanDays` (integer, required): Older than days
+
+## `machines.localHistory.cleanup.set`
+
+**Set automatic Agent session cleanup** — Turn cleanup off or choose when old sessions move to Trash. Read a cleanup preview before enabling or shortening it.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
+
+### Input guidance
+
+- `serverId` (text): Server id
+- `machineId` (text, required): Machine id
+- `agentId` (text, required): Agent id
+- `olderThanDays` (json, required): Older than days
+- `expectedCurrentDays` (json): Expected current days
+
+## `machines.localHistory.due.list`
+
+**Read kept sessions leaving soon** — List kept native sessions that are due for another decision.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`, `api`.
+
+### Input guidance
+
+- `serverId` (text): Server id
+- `machineId` (text, required): Machine id
+
+## `machines.localHistory.keep`
+
+**Keep local Agent sessions longer** — Snooze the removal of selected native sessions.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`, `api`.
+
+### Input guidance
+
+- `serverId` (text): Server id
+- `machineId` (text, required): Machine id
+- `items` (json, required): Items
+
+## `machines.localHistory.letGo`
+
+**Let kept Agent sessions go** — Stop snoozing the selected sessions. Their Agent may remove them at its normal cleanup.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`, `api`.
+
+### Input guidance
+
+- `serverId` (text): Server id
+- `machineId` (text, required): Machine id
+- `items` (json, required): Items
+
+## `machines.localHistory.retention.set`
+
+**Set Agent log retention** — Change an Agent’s built-in log retention. Read the current period and shortening count before proposing the change.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`, `api`.
+
+### Input guidance
+
+- `serverId` (text): Server id
+- `machineId` (text, required): Machine id
+- `source` (json, required): Source
+- `days` (json, required): Days
+- `expectedCurrentDays` (json): Expected current days
+
+## `machines.localHistory.sessions.list`
+
+**List local Agent sessions** — Read a page of native Agent session logs on the selected Machine.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`, `api`.
+
+### Input guidance
+
+- `serverId` (text): Server id
+- `machineId` (text, required): Machine id
+- `source` (json): Source
+- `search` (text): Search
+- `project` (text): Project
+- `leavingSoon` (boolean): Leaving soon
+- `sort` (select): Sort
+- `cursor` (text): Cursor
+- `pageSize` (integer): Page size
+
+## `machines.localHistory.status.get`
+
+**Read local Agent history settings** — Read retention and optional session totals for the selected Machine.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`, `api`.
+
+### Input guidance
+
+- `serverId` (text): Server id
+- `machineId` (text, required): Machine id
+- `includeTotals` (boolean): Include totals
+- `retentionPreview` (json): Retention preview
+
 ## `machines.managed.acquire`
 
 **Create managed machine** — Create Account-owned compute and install Happier using the reviewed provider, price and lifetime on the selected Home. For a one-off selection, read descriptor.launchSchema on the selected entry from machines.provisioners.list and resolve its options with machines.provisioners.options. Supply schema-shaped launch.choices; an option display label is not a launch input. Retain the reviewed facts from that configuration.
@@ -11647,6 +11791,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `archived` (select): Machine history
 - `presetId` (text): Preset id
 - `enrolledMachineId` (text): Enrolled machine id
+- `sandboxController` (json): Sandbox controller
 
 ## `machines.managed.power.set`
 
@@ -11880,6 +12025,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `memberMachineIds` (json): Machines to check for pool membership
 - `sharedWithTeamId` (text): Shared with team id
+- `projection` (text): Projection
 
 ## `machines.pools.resolve`
 
@@ -12740,6 +12886,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `mode` (select): Mode
 - `appChildren` (json): App children
 - `updates` (json): Updates
+- `candidateCheckRecipes` (json): Candidate check recipes
 
 ## `machines.setup.remove`
 
@@ -24677,6 +24824,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `kinds` (multiselect): Kinds
 - `sort` (text): Sort
 - `cursor` (text): Cursor
+- `rowsOnly` (boolean): Rows only
 
 ## `subagents.delegate.start`
 
@@ -24744,6 +24892,21 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamCredentialSessionBindingConsent` (json): Team credential session binding consent
 - `sessionConfigOptionOverrides` (json): Session config option overrides
 - `target` (json): Target
+
+## `subagents.side_question.start`
+
+**Ask a side question** — Ask about this Session without interrupting the main conversation.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `api`.
+
+### Input guidance
+
+- `sessionId` (select, required): Session id
+- `question` (text, required): Question
 
 ## `supporter.ask.close`
 
@@ -25178,6 +25341,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cursor` (json): Cursor
 - `limit` (json): Limit
 - `teamIds` (json): Team ids
+- `resourceIds` (json): Resource ids
+- `applications` (json): Applications
 
 ## `teams.credentials.externalKeys.authorize`
 
@@ -25334,6 +25499,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `limit` (json): Limit
 - `filter` (json): Filter
 - `scope` (json): Scope
+- `projection` (json): Projection
 
 ## `teams.credentials.preparation.get`
 
@@ -29472,8 +29638,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source.replay.intent` (select): Continuation — Omit for ordinary Run again. Another round retains accepted inputs and supplies authorized outcomes as previousRoundContext; that JSON input must be declared by the workflow.
 - `inputs` (json): Workflow inputs — Values keyed by declared workflow input names. Resolve input choices with action.options.resolve using a workflow consumer and the declared input name as fieldPath. Machine/workspace routing comes from Action context, not this object. Another round inherits the completed Run inputs; it never substitutes current picker defaults.
 - `executionTarget` (json): Step execution kind — Optional leaf execution kind: session or detached_run. This does not select a Machine or directory; a Session caller inherits those from its authenticated context.
-- `managedProjectFiles` (json): Managed project files
 - `managedCreation` (json): Managed creation
+- `managedProjectFiles` (json): Managed project files
 - `source.sourceArtifactId` (json): Source artifact id
 - `source.definition` (json): Definition
 - `source.visibleTeamId` (json): Visible team id
@@ -29500,7 +29666,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sourceArtifactIds` (json): Saved definition sources — Choose saved-definition summaries with recent, or triggered Workflow summaries with automationIds. These are separate strict input alternatives.
 - `automationIds` (json): Triggered Workflow sources — Use this alternative alone for triggered Workflow occurrence summaries; do not combine it with sourceArtifactIds or recent.
-- `recent` (json): Recent
+- `recent` (integer, required): Recent
 
 ## `workflow.run.view.get`
 
