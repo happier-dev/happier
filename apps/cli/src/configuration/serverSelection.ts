@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
@@ -8,6 +8,7 @@ import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organiz
 
 import { deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
+import { readSettingsFileSnapshotSync } from './settingsFileSnapshot';
 
 type PersistedServerProfile = Readonly<{
   id: string;
@@ -23,8 +24,7 @@ type PersistedServerSettings = Readonly<{
 
 export function readActiveServerFromSettingsFile(path: string): PersistedServerSettings | null {
   try {
-    if (!existsSync(path)) return null;
-    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    const { raw } = readSettingsFileSnapshotSync(path);
     if (!raw || typeof raw !== 'object') return null;
     const schemaVersion = Number((raw as any).schemaVersion ?? 0);
     if (!Number.isFinite(schemaVersion) || schemaVersion < 5) return null;

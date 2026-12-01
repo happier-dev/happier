@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 import { readSettings } from '@/persistence';
+import { readSettingsFileSnapshotSync } from '@/configuration/settingsFileSnapshot';
 import {
   discoverInstalledDaemonServiceEntries,
   readInstalledDaemonServiceHomeDir,
@@ -92,8 +92,8 @@ function readSettingsSnapshotForHomeDir(homeDir: string | null | undefined): Set
   if (!resolvedHomeDir) return null;
 
   try {
-    const parsed = JSON.parse(readFileSync(join(resolvedHomeDir, 'settings.json'), 'utf8'));
-    return normalizeSettingsSnapshot(parsed);
+    const { raw } = readSettingsFileSnapshotSync(join(resolvedHomeDir, 'settings.json'));
+    return normalizeSettingsSnapshot(raw);
   } catch {
     return null;
   }

@@ -19,6 +19,7 @@ import type { AccountE2eeCustody } from '@happier-dev/sync-client'
 import { dirname, join } from 'node:path'
 import { resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 import { configuration } from './configuration';
+import { readSettingsFileSnapshot, readSettingsFileSnapshotSync, type SettingsFileSnapshot } from './configuration/settingsFileSnapshot';
 import { resolveCliApiToken } from './auth/cliApiToken';
 import { resolveDaemonStateCandidatePaths } from './daemon/ownership/daemonOwnershipPaths';
 import {
@@ -402,10 +403,13 @@ async function readSettingsFromDisk(): Promise<{ settings: Settings; needsMigrat
     throw error;
   }
 
-  const raw = JSON.parse(content)
+  const { migrated, needsMigration } = normalizeSettingsData(JSON.parse(content));
+  return { settings: { ...getDefaultSettings(), ...migrated }, needsMigration };
+}
 
-  // Check schema version (default to 1 if missing)
-  const schemaVersion = raw.schemaVersion ?? 1;
+function normalizeSettingsData(raw: unknown): { migrated: Settings; needsMigration: boolean } {
+  if (!raw || typeof raw !== 'object') throw new TypeError('Invalid settings file');
+  const schemaVersion = 'schemaVersion' in raw ? Number(raw.schemaVersion ?? 1) : 1;
 
   // Warn if schema version is newer than supported
   if (schemaVersion > SUPPORTED_SCHEMA_VERSION) {
@@ -415,20 +419,35 @@ async function readSettingsFromDisk(): Promise<{ settings: Settings; needsMigrat
     );
   }
 
-  // Migrate if needed
-  const migrated = migrateSettings(raw, schemaVersion);
+  return {
+    migrated: serializeSettingsForDisk(migrateSettings(raw, schemaVersion)),
+    needsMigration: schemaVersion < SUPPORTED_SCHEMA_VERSION || hasReleasedMachineRegistrationKeys(raw),
+  };
+}
 
-  // Merge with defaults to ensure all required fields exist
-  const merged: Settings = serializeSettingsForDisk({ ...getDefaultSettings(), ...migrated });
+const normalizedSettings = new WeakMap<SettingsFileSnapshot, Settings>();
 
-  return { settings: merged, needsMigration: schemaVersion < SUPPORTED_SCHEMA_VERSION || hasReleasedMachineRegistrationKeys(raw) };
+function copySettingsFromSnapshot(snapshot: SettingsFileSnapshot): Settings {
+  let migrated = normalizedSettings.get(snapshot);
+  if (!migrated) {
+    // The legacy migration may edit nested rows. Keep bootstrap's raw view intact.
+    migrated = normalizeSettingsData(structuredClone(snapshot.raw)).migrated;
+    normalizedSettings.set(snapshot, migrated);
+  }
+  return { ...getDefaultSettings(), ...structuredClone(migrated) };
+}
+
+export function readSettingsSync(): Settings {
+  return copySettingsFromSnapshot(readSettingsFileSnapshotSync(configuration.settingsFile));
 }
 
 export async function readSettings(): Promise<Settings> {
   try {
-    return (await readSettingsFromDisk()).settings;
+    return copySettingsFromSnapshot(await readSettingsFileSnapshot(configuration.settingsFile));
   } catch (error) {
-    logger.warn(`Failed to read settings: ${error instanceof Error ? error.message : String(error)}`);
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      logger.warn(`Failed to read settings: ${error instanceof Error ? error.message : String(error)}`);
+    }
     return getDefaultSettings();
   }
 }
@@ -1121,7 +1140,7 @@ function readServerProfileObservationsFile(): ServerProfileObservations | null {
 function readLegacyServerProfileObservations(): ServerProfileObservations {
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(configuration.settingsFile, 'utf8'));
+    ({ raw } = readSettingsFileSnapshotSync(configuration.settingsFile));
   } catch (error) {
     if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return {};
     throw error;
@@ -1199,7 +1218,7 @@ function readAccountChangesCursorsFile(): AccountChangesCursors | null {
 function readLegacyAccountChangesCursors(): AccountChangesCursors {
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(configuration.settingsFile, 'utf8'));
+    ({ raw } = readSettingsFileSnapshotSync(configuration.settingsFile));
   } catch (error) {
     // Match readSettings' existing malformed-JSON recovery. Unreadable settings
     // have no usable checkpoint to import and must remain repairable.

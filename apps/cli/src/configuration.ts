@@ -130,6 +130,13 @@ class Configuration extends SessionRuntimeConfiguration {
     this.logsDir = homeStoragePaths.logsDir
     this.settingsFile = homeStoragePaths.settingsFile
     this.serversDir = homeStoragePaths.serversDir
+    if (process.platform !== 'win32') {
+      try {
+        if (existsSync(this.settingsFile)) chmodSync(this.settingsFile, 0o600)
+      } catch {
+        // Best-effort tightening before the settings snapshot observes the file.
+      }
+    }
 
     const envServerUrl = (process.env.HAPPIER_SERVER_URL ?? '').toString().trim();
     const envLocalServerUrl = (process.env.HAPPIER_LOCAL_SERVER_URL ?? '').toString().trim();
@@ -264,7 +271,6 @@ class Configuration extends SessionRuntimeConfiguration {
     // Best-effort tightening for existing sensitive files (covers upgrades from older versions).
     if (process.platform !== 'win32') {
       const maybeSensitiveFiles = [
-        this.settingsFile,
         this.legacyPrivateKeyFile,
         this.privateKeyFile,
         this.installationIdentityFile,
