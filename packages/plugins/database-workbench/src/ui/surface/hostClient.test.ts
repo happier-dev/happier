@@ -34,6 +34,28 @@ function createHostFixture(instanceId: string, handlers: PluginUiTestkitHostHand
   });
 }
 
+it('publishes place changes once and keeps sort and paging local', async () => {
+  const descriptor = createDatabaseDescriptorV1Fixture();
+  const replacePageLocation = vi.fn<NonNullable<PluginUiTestkitHostHandlers['replacePageLocation']>>(
+    async ({ subPath }) => subPath,
+  );
+  const fixture = await createHostFixture('workbench-navigation', { replacePageLocation });
+  const client = createHostWorkbenchClient(fixture.context.hostApi, { pageLocation: true });
+  const location = { targetKey: workbenchTargetKey(descriptor.target), mode: 'data' as const,
+    relation: { schema: 'public', name: 'items' }, sort: [], page: { rows: 20, offset: 0 }, columns: [], fkTrail: [] };
+  try {
+    await client.navigate(location);
+    await client.navigate({ ...location, page: { rows: 20, offset: 20 } });
+    expect(replacePageLocation.mock.calls.map(([request]) => request.subPath)).toEqual(['data/public/items']);
+    await client.openRoot();
+    await client.navigate(location);
+    expect(replacePageLocation.mock.calls.map(([request]) => request.subPath)).toEqual(['data/public/items', '', 'data/public/items']);
+    client.observePageLocation?.('overview');
+    await client.navigate(location);
+    expect(replacePageLocation).toHaveBeenCalledTimes(4);
+  } finally { client.dispose(); await fixture.dispose(); }
+});
+
 it('saves an export through the host download owner and the export download Action, with the rows and completeness it was given', async () => {
   const downloadFile = vi.fn<NonNullable<PluginUiTestkitHostHandlers['downloadFile']>>(async () => ({
     success: true, status: 'completed', transferId: 't1', destinationId: 'd1', name: 'invoices.csv', sizeBytes: 32, sha256: 'a'.repeat(64),

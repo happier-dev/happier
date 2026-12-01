@@ -129,7 +129,7 @@ export function useRelationSummary(targetKey: string, relation: DatabaseRelation
         .find(candidate => candidate.name === relation.name);
     // MySQL bulk pages carry identities. Only the selected read asks for estimates.
     const mysql = instance.target(targetKey).engine === 'mysql';
-    const exact = useResource(instance.relationSummary(targetKey, relation), held === undefined || mysql);
+    const exact = useResource(instance.relationSummary(targetKey, relation), { demand: held === undefined || mysql });
     const summary = exact.status === 'loading' ? held : exact.data;
     return { summary, estimatesUnavailable: mysql && exact.status === 'ready'
         && summary?.kind === 'table' && summary.approxRows === null && summary.size === undefined };
@@ -189,20 +189,23 @@ export function useDatabaseAccess(targetKey: string, demand = true) {
     const instance = useWorkbenchInstance();
     const descriptor = instance.target(targetKey);
     const resource = instance.access(targetKey);
-    const snapshot = useSyncExternalStore(resource.subscribe, resource.get, resource.get);
+    const snapshot = useResource(resource, { demand, observeWithoutDemand: true });
     const target = descriptor.target;
     const environmentTarget = target.kind === 'managed_deployment' || target.kind === 'deployment_service' ? target : null;
     const viewerAccessHook = useHostDatabaseWorkbench()?.useEnvironmentViewerAccess;
     const useViewerAccess = viewerAccessHook ?? useNoEnvironmentViewerAccess;
     const viewerAccess = useViewerAccess(environmentTarget);
-    useEffect(() => { if (demand) void resource.demand(); }, [demand, resource]);
+    const refresh = useCallback(() => {
+        resource.invalidate();
+        void resource.demand();
+    }, [resource]);
     return useMemo(() => {
         const status = projectWorkbenchStatus(snapshot);
         const summary = environmentTarget && viewerAccessHook ? viewerAccess : snapshot.data?.access ?? descriptor.access;
         const canWrite = status !== 'stale' && status !== 'unavailable' && summary?.canWrite === true;
         return { value: snapshot.data, summary, environmentTarget, canWrite, status, error: snapshot.error,
-            refresh: resource.invalidate };
-    }, [descriptor, environmentTarget, resource, snapshot, viewerAccess, viewerAccessHook]);
+            refresh };
+    }, [descriptor, environmentTarget, refresh, snapshot, viewerAccess, viewerAccessHook]);
 }
 export function useWorkbenchDraft(instance: WorkbenchInstance, scope?: Readonly<{ targetKey: string; relation: DatabaseRelationV1 }>) {
     const changes = useSyncExternalStore(instance.drafts.subscribe, instance.drafts.changes, instance.drafts.changes);
@@ -322,7 +325,7 @@ export function useWorkbenchCellState(rowKey: string, column: string) {
 export function useDatabaseInsights(targetKey: string, request: Exclude<DatabaseStatsReadV1, { group: 'activity' }>, presented = true) {
     const instance = useWorkbenchInstance();
     const resource = instance.stats(targetKey, request);
-    const snapshot = useResource(resource, presented);
+    const snapshot = useResource(resource, { demand: presented });
     return useMemo(() => ({ observation: snapshot.data, status: projectWorkbenchStatus(snapshot), error: snapshot.error,
         refresh: () => {
             if (request.group === 'statements' && snapshot.data?.status !== 'available') {
@@ -376,10 +379,11 @@ export function useDatabaseActivity(targetKey: string, request: ActivityRead, pr
 
 /** Overview reads Connections from the same resource with the scheduler's manual cadence. */
 export function useDatabaseActivitySnapshot(targetKey: string, request: ActivityRead, presented: boolean) {
-    return useRetainedDatabaseActivity(targetKey, request, presented, 0);
+    return useRetainedDatabaseActivity(targetKey, request, presented, 0, false);
 }
 
-function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, presented: boolean, intervalMs: number | null) {
+function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, presented: boolean,
+    intervalMs: number | null, refreshOnReveal = true) {
     const instance = useWorkbenchInstance();
     const useActivityMachineOffline = useHostDatabaseWorkbench()?.useActivityMachineOffline ?? useUnknownActivityMachine;
     const selected = useMemo(() => {
@@ -398,8 +402,10 @@ function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, p
     // Keep the first sample and manual Refresh available while the Account cadence loads.
     useEffect(() => {
         if (!resource || offline) return;
-        return resource.retainAutoRefresh({ intervalMs: 0 });
-    }, [resource, offline]);
+        const { value, error } = resource.getSnapshot();
+        return resource.retainAutoRefresh({ intervalMs: 0,
+            ...(!refreshOnReveal && value !== null && error === null ? { refreshOnRetain: false } : {}) });
+    }, [resource, offline, refreshOnReveal]);
     useEffect(() => {
         if (!resource || offline || intervalMs === null || intervalMs === 0) return;
         return resource.retainAutoRefresh({ intervalMs, refreshOnRetain: false });

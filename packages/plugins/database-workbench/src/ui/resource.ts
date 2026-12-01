@@ -6,8 +6,13 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
     let request: Promise<void> | undefined;
     let cancellation: AbortController | undefined;
     let disposed = false;
-    const listeners = new Set<() => void>();
-    const publish = (next: ResourceSnapshot<T>) => { state = next; for (const listener of listeners) listener(); };
+    const readers = new Set<() => void>();
+    const observers = new Set<() => void>();
+    const publish = (next: ResourceSnapshot<T>) => {
+        state = next;
+        for (const listener of readers) listener();
+        for (const listener of observers) listener();
+    };
     function publishReady(data: T) {
         if (equivalent && state.status === 'ready' && state.data !== undefined && equivalent(state.data, data)) return;
         publish({ status: 'ready', data });
@@ -39,15 +44,19 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
     return {
         cancel,
         get: () => state,
-        subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        subscribe(listener: () => void, demandOnInvalidation = true) {
+            const listeners = demandOnInvalidation ? readers : observers;
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
         demand,
         accept(data: T) {
             if (disposed) return;
             request = Promise.resolve();
             publishReady(data);
         },
-        dispose() { if (disposed) return; disposed = true; cancel(); request = undefined; publish({ status: 'loading' }); listeners.clear(); },
-        invalidate() { if (disposed) return; cancel(); request = undefined; if (listeners.size) void demand(); },
+        dispose() { if (disposed) return; disposed = true; cancel(); request = undefined; publish({ status: 'loading' }); readers.clear(); observers.clear(); },
+        invalidate() { if (disposed) return; cancel(); request = undefined; if (readers.size) void demand(); },
     };
 }
 export type WorkbenchResource<T> = ReturnType<typeof createResource<T>>;

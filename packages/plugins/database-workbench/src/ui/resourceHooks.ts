@@ -4,9 +4,17 @@ import { usePluginHostReadiness, usePluginSurfaceActivity } from '@happier-dev/p
 import type { DatabaseTargets, WorkbenchStatus } from './models.js';
 import type { WorkbenchResource } from './resource.js';
 
-export function useResource<T>(resource: WorkbenchResource<T>, canDemand = true, readmissionRevision = 0) {
+export function useResource<T>(resource: WorkbenchResource<T>, options: Readonly<{
+    demand?: boolean;
+    observeWithoutDemand?: boolean;
+    readmissionRevision?: number;
+}> = {}) {
+    const { demand = true, observeWithoutDemand = false, readmissionRevision = 0 } = options;
+    const { active } = usePluginSurfaceActivity();
+    const canDemand = active && demand;
+    const observe = active && (canDemand || observeWithoutDemand);
     const subscribe = useCallback((listener: () => void) =>
-        canDemand ? resource.subscribe(listener) : () => {}, [canDemand, resource]);
+        observe ? resource.subscribe(listener, canDemand) : () => {}, [canDemand, observe, resource]);
     const snapshot = useSyncExternalStore(subscribe, resource.get, resource.get);
     useEffect(() => {
         if (!canDemand) return;
@@ -25,11 +33,10 @@ export function projectWorkbenchStatus<T>(snapshot: ReturnType<WorkbenchResource
 }
 const emptyTargets = Object.freeze([]);
 export function useTargetCatalogue(resource: WorkbenchResource<DatabaseTargets>, scope: DatabaseTargetsListInputV1['scope']) {
-    const { active } = usePluginSurfaceActivity();
     const readiness = usePluginHostReadiness(scope.kind === 'worktree');
     // A retained rail can render while the host has withdrawn its Machine.
     // Wait for the presented mount and drop a cached refusal on readmission.
-    const snapshot = useResource(resource, active && !readiness.pending, readiness.revision);
+    const snapshot = useResource(resource, { demand: !readiness.pending, readmissionRevision: readiness.revision });
     return useMemo(() => ({ targets: snapshot.data?.targets ?? emptyTargets, looked: snapshot.data?.looked ?? emptyTargets,
         completeness: snapshot.data?.completeness,
         status: projectWorkbenchStatus(snapshot, snapshot.data?.targets.length === 0), error: snapshot.error,

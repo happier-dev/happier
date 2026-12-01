@@ -18,7 +18,7 @@ import {
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { Action, Button, EmptyState, ErrorState, Item, ItemGroup, Row, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { type PluginActionExecution, useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
+import { type PluginActionExecution, useExecutePluginAction, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { useWorkbenchInstance } from '../../hooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
 import { FindingBrief } from './FindingBrief.js';
@@ -34,10 +34,12 @@ type EvidenceGroup = 'statements' | 'tables' | 'indexes' | 'activity';
 function useFindingAction(action: typeof listAction | typeof readAction,
   target: DatabaseTargetV1, request: DatabaseStatsReadV1, recordKey?: string) {
   const { client } = useWorkbenchInstance();
+  const { active } = usePluginSurfaceActivity();
   const { execute, execution } = useExecutePluginAction(action);
   const [demandError, setDemandError] = React.useState<{ details?: string } | null>(null);
   const [revision, refresh] = React.useReducer(value => value + 1, 0);
   React.useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     const { signal } = controller;
     setDemandError(null);
@@ -57,7 +59,7 @@ function useFindingAction(action: typeof listAction | typeof readAction,
     }
     void read();
     return () => controller.abort();
-  }, [client, execute, target, request, recordKey, revision]);
+  }, [active, client, execute, target, request, recordKey, revision]);
   return { execution, refresh, demandError };
 }
 

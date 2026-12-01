@@ -230,7 +230,10 @@ describe('semantic database Action runtime', () => {
             const context = createTestResourceInvocationContext({ requesterAccount: { accountId: 'alice' },
                 secrets,
                 context: { kind: 'surface', mountInstanceKey: 'selected', launchInput: { operation: 'describe', target } } });
+            let heldOpenings = 0;
+            let standaloneOpenings = 0;
             const demand = createDatabaseConnectionResourceRuntime({ async resolve({ signal }) {
+                heldOpenings++;
                 return { descriptor: pgDescriptor, connection: await open(signal) };
             } });
             const producer = await demand.createProducer!(context);
@@ -238,6 +241,7 @@ describe('semantic database Action runtime', () => {
                 return producer.invoke!(input.input, { signal: options?.signal ?? context.signal });
             } };
             const runtime = createDatabaseRuntime({ async admit() {}, async resolve({ context }) {
+                standaloneOpenings++;
                 return { descriptor: pgDescriptor, connection: await open(context.signal) };
             } });
             const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
@@ -266,10 +270,11 @@ describe('semantic database Action runtime', () => {
                 `)).rows[0]!.count;
                 await expect.poll(workbenchWaits).toBe(1);
                 pending.push(kit.invokeAction(catalogueId, catalogueInput, invocation));
-                const activity = kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1), {
+                const readActivity = () => kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1), {
                     operation: 'stats.read', target, subscriptionId: 'open-pane',
                     request: { kind: 'stats.read', group: 'activity', selection: { page: { rows: 20 } } },
                 }, invocation);
+                const activity = readActivity();
                 pending.push(activity);
                 let result: unknown;
                 void activity.then(value => { result = value; }, error => { result = error; });
@@ -279,6 +284,8 @@ describe('semantic database Action runtime', () => {
                     })]),
                 } });
                 expect(await workbenchWaits()).toBe(1);
+                expect(await readActivity()).toMatchObject({ ok: true, observation: { group: 'activity', status: 'available' } });
+                expect({ heldOpenings, standaloneOpenings }).toEqual({ heldOpenings: 2, standaloneOpenings: 0 });
             } finally {
                 await holder.end();
                 await Promise.allSettled(pending);
@@ -419,6 +426,14 @@ describe('semantic database Action runtime', () => {
         try {
             expect(await kit.invokeAction(runId, read)).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'before' }] }] }] });
             expect(await kit.invokeAction(runId, read)).toMatchObject({ ok: true });
+            for (const group of ['activity', 'indexAdvice'] as const) {
+                expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1), {
+                    operation: 'stats.read', target, subscriptionId: 'open-pane',
+                    request: group === 'activity'
+                        ? { kind: 'stats.read', group, selection: { page: { rows: 20 } } }
+                        : { kind: 'stats.read', group, selection: { statementKey: 'fixture' } },
+                })).toMatchObject({ ok: true, observation: { group, status: 'unavailable', reason: 'unsupported_group' } });
+            }
             expect({ acquisitions, openings, closures }).toEqual({ acquisitions: 1, openings: 1, closures: 0 });
             expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target }))
                 .toEqual({ ok: true, operation: 'describe', descriptor: {

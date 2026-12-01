@@ -1752,7 +1752,7 @@ describe('Database workbench surfaces', () => {
 
   it('shows Overview facts with a single Activity sample even when the Account enables auto-refresh', async () => {
     const basis = { bindingKey: 'binding', databaseIdentity: 'billing_dev', selectionKey: 'overview' };
-    const retainAutoRefresh = vi.fn<(demand: { intervalMs: number }) => void>();
+    const retainAutoRefresh = vi.fn<(demand: { intervalMs: number; refreshOnRetain?: boolean }) => void>();
     const presentationHost: PluginUiPresentationHost = {
       renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
       databaseWorkbench: {
@@ -1773,7 +1773,7 @@ describe('Database workbench surfaces', () => {
             },
             retainAutoRefresh: demand => {
               retainAutoRefresh(demand);
-              void refresh();
+              if (demand.refreshOnRetain !== false) void refresh();
               return () => {};
             },
             refresh, invalidate: () => {}, dispose: () => {},
@@ -1802,13 +1802,15 @@ describe('Database workbench surfaces', () => {
               status: 'unavailable', group: group ?? 'statements', reason: 'extension_missing' },
       });
     });
+    let active = true;
+    const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'page-overview-tiles', mountNonce: 'page-overview-tiles' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
-        presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
+        presentationHost={presentationHost}>{renderPage({ ...context, activity: { active } })}</PluginUiHostPresentationScope>,
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'overview',
-      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: { ...connectionResourceHandlers(), executeAction, replacePageLocation: async ({ subPath }) => subPath },
     });
     try {
@@ -1817,6 +1819,46 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByRole('group', { name: 'Statement statistics: Off, Needs pg_stat_statements' })).toBeTruthy();
       expect(retainAutoRefresh.mock.calls).toEqual([[{ intervalMs: 0 }]]);
       expect(await fixture.getByRole('group', { name: 'Connections: 0' })).toBeTruthy();
+      const statementSample = executeAction.mock.calls.map(([call]) => call.input)
+        .find(input => typeof input === 'object' && input !== null && 'request' in input
+          && typeof input.request === 'object' && input.request !== null && 'group' in input.request
+          && input.request.group === 'statements');
+      const activityReads = () => executeAction.mock.calls.filter(([call]) =>
+        call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)
+        && (call.input as { request?: { group?: string } }).request?.group === 'activity');
+      expect(activityReads()).toHaveLength(1);
+      active = false;
+      await act(async () => { await fixture.updateSurface(surfaceContext); });
+      active = true;
+      await act(async () => { await fixture.updateSurface(surfaceContext); });
+      expect(activityReads()).toHaveLength(1);
+      expect(await fixture.getByRole('group', { name: 'Connections: 0' })).toBeTruthy();
+      expect(statementSample).toMatchObject({ request: { selection: { page: { rows: 1 } } } });
+    } finally { await fixture.dispose(); }
+  });
+
+  it('waits for a retained Workbench to be shown before loading its catalogue', async () => {
+    let active = false;
+    const executeAction = vi.fn(daemonAnswers([descriptor]));
+    const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+      pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'hidden-workbench', mountNonce: 'hidden-workbench' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => renderPage({ ...context, activity: { active } }),
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext, adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    const reads = () => executeAction.mock.calls.filter(([call]) =>
+      call.action === databaseActionLocalIdV1(DATABASE_SCHEMAS_LIST_ACTION_ID_V1));
+    try {
+      await settle(20);
+      expect(reads()).toHaveLength(0);
+      active = true;
+      await act(async () => { await fixture.updateSurface(surfaceContext); });
+      await settle(20);
+      expect(reads()).toHaveLength(1);
     } finally { await fixture.dispose(); }
   });
 

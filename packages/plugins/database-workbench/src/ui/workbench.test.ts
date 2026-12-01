@@ -16,6 +16,7 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
         columns: [{ name: 'id', nativeType: 'bigint', semanticType: 'integer', nullable: false, generated: false }],
         primaryKey: ['id'], indexes: [], foreignKeys: [], capabilities: [] };
     const calls: string[] = [];
+    const readAccess = vi.fn(async () => ({ setBy: 'machine' as const, agentAccess: 'read' as const, access: { canRead: true, canWrite: false } }));
     const continuation: DatabaseRowsContinuationV1 = { kind: 'offset', offset: 1, binding: {
         target: descriptor.target, relation, columns: ['id'], order: [],
     } };
@@ -58,7 +59,7 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
             }
             throw new Error('Unexpected operation');
         },
-        access: async () => { throw new Error('Read caching does not read policy'); },
+        access: readAccess,
         subscribeOwnWrites(listener) { ownWrite = listener; return () => { ownWrite = undefined; }; },
         navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError(error) { throw error; }, saveExport: async () => { throw new Error('Nothing is saved as a file here'); },
     };
@@ -143,6 +144,16 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
         const afterOwnWrite = calls.length;
         await laterPage.demand();
         expect(calls.slice(afterOwnWrite)).toEqual(['rows.read']);
+
+        const access = instance.access(targetKey);
+        off.push(access.subscribe(() => {}));
+        await access.demand();
+        ownWrite?.({ target: descriptor.target });
+        await access.demand();
+        expect(readAccess).toHaveBeenCalledOnce();
+        access.invalidate();
+        await access.demand();
+        expect(readAccess).toHaveBeenCalledTimes(2);
 
         const nativeStatic = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
         Reflect.deleteProperty(AbortSignal, 'any');

@@ -186,7 +186,7 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
               onPress={
                 tab === 'activity' ? activity.refresh
                   : tab === 'statements' ? statements.stats.refresh
-                    : () => instance.refresh(props.targetKey)
+                    : () => instance.refreshTableStatistics(props.targetKey)
               }
             />
           )

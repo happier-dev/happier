@@ -43,13 +43,14 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
         read: unavailable,
         observe: unavailable,
         async createProducer(context) {
-            if (context.context.kind !== 'surface' || !context.requesterAccount || !context.secrets) {
+            const { requesterAccount, secrets } = context;
+            if (context.context.kind !== 'surface' || !requesterAccount || !secrets) {
                 throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
             }
             const input = DatabaseDescribeInputV1Schema.parse(context.context.launchInput);
             const targetKey = workbenchTargetKey(input.target);
-            const opening = options.resolve({
-                input, requesterAccount: context.requesterAccount, secrets: context.secrets, signal: context.signal,
+            const open = () => options.resolve({
+                input, requesterAccount, secrets, signal: context.signal,
                 ...(context.chosenMachine ? { chosenMachine: context.chosenMachine } : {}),
                 ...(context.daemonStorage ? { daemonStorage: context.daemonStorage } : {}),
                 ...(context.deploymentDatabases ? { deploymentDatabases: context.deploymentDatabases } : {}),
@@ -58,6 +59,15 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 ...(context.agentCaller === undefined ? {} : { agentCaller: context.agentCaller }),
                 ...(context.authority ? { authority: context.authority } : {}),
             }).then(({ descriptor, connection }) => ({ descriptor: projectDatabaseDescriptor(descriptor), connection }));
+            const opening = open();
+            let statisticsConnection: ReturnType<typeof open> | undefined;
+            function openStatisticsConnection() {
+                // Activity reads lock waits while the primary connection is busy.
+                return statisticsConnection ??= open().catch(error => {
+                    statisticsConnection = undefined;
+                    throw error;
+                });
+            }
             // Publish the producer before opening so notifications can match its target immediately.
             void opening.catch(() => {});
             let ownWriteRevision = 0;
@@ -83,10 +93,13 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                         throw new PluginError({ code: 'database_demand_target_mismatch' });
                     }
                     const { descriptor, connection } = await opening;
+                    const executionConnection = operation.operation === 'stats.read' && descriptor.engine !== 'sqlite'
+                        && (operation.request.group === 'activity' || operation.request.group === 'indexAdvice')
+                        ? (await openStatisticsConnection()).connection : connection;
                     const { serverId, machineId } = descriptor.placement;
                     const result = operation.operation === 'describe'
                         ? { ok: true as const, operation: 'describe' as const, descriptor }
-                        : await connection.execute(operation, invocation.signal);
+                        : await executionConnection.execute(operation, invocation.signal);
                     return { result, sourceScope: { serverId, machineId } } satisfies DatabaseOperationExecution;
                 },
                 notify(operand: JsonValue) {
@@ -103,8 +116,10 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 async dispose() {
                     invalidate = undefined;
                     lastRelationWrite = undefined;
-                    const opened = await opening.catch(() => undefined);
-                    await opened?.connection.close();
+                    await Promise.all([opening, statisticsConnection].map(async pending => {
+                        const opened = await pending?.catch(() => undefined);
+                        await opened?.connection.close();
+                    }));
                 },
             };
         },

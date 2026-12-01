@@ -721,9 +721,10 @@ describe('Database Insights surfaces', () => {
       projectNativeJsonValueForTransport({ ok: true, finding: { ...observation, target: descriptor.target,
         normalizedShape: LINES, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 },
         verification: { read: statementByKey('q-lines'), basis } } }));
+    let active = true;
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'native-findings', mountNonce: 'native-findings' },
-      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage, subPath: 'insights',
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: context => renderPage({ ...context, activity: { active } }), subPath: 'insights',
       surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
       handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath, openAutomationEvent,
@@ -734,7 +735,13 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(list).not.toHaveBeenCalled();
       expect(detail).not.toHaveBeenCalled();
+      active = false;
+      await act(async () => { await page.updateSurface(pageContext()); });
       await page.press(await page.getByRole('tab', { name: 'Findings' }));
+      await settle();
+      expect(list).not.toHaveBeenCalled();
+      active = true;
+      await act(async () => { await page.updateSurface(pageContext()); });
       await settle();
       expect(list).toHaveBeenCalledTimes(1);
       expect(detail).not.toHaveBeenCalled();
@@ -1057,6 +1064,7 @@ describe('Database Insights surfaces', () => {
   it('reaches all 150 tables in a schema with one table stats read per new page', async () => {
     const execute = daemon(statements);
     const reads: { group: string; offset: number }[] = [];
+    const actions: unknown[] = [];
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'insights-tables-pages', mountNonce: 'insights-tables-pages' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -1066,6 +1074,7 @@ describe('Database Insights surfaces', () => {
       handlers: {
         ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
         executeAction: call => {
+          actions.push(call.action);
           const request = (call.input as { request?: { group: string; selection: { page?: { rows: number; offset: number } } } })?.request;
           const window = request?.selection.page;
           if (call.action !== databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1) || !request || !window) return execute(call);
@@ -1095,6 +1104,11 @@ describe('Database Insights surfaces', () => {
       expect(await page.getByText('scale_table_51')).toBeTruthy();
       expect(reads.filter(read => read.group === 'tables').map(read => read.offset)).toEqual([0, 50, 100]);
       expect(reads.filter(read => read.group === 'indexes')).toHaveLength(1);
+      const before = actions.length;
+      await page.press(await page.getByRole('button', { name: 'Refresh' }));
+      await settle();
+      expect(reads.slice(-2)).toEqual(expect.arrayContaining([{ group: 'tables', offset: 50 }, { group: 'indexes', offset: 0 }]));
+      expect(actions.slice(before)).toEqual(Array(2).fill(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)));
     } finally { await page.dispose(); }
   });
 

@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createResource } from './resource.js';
 import { useResource } from './resourceHooks.js';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import type { WorkbenchChange, WorkbenchClient, WorkbenchLocation } from './models.js';
 import { workbenchTargetKey, createWorkbenchInstance } from './workbench.js';
-import { useDatabaseRelations, useDatabaseSchemaRelations, useWorkbenchDraft, WorkbenchProvider } from './hooks.js';
+import { useDatabaseAccess, useDatabaseRelations, useDatabaseSchemaRelations, useWorkbenchDraft, WorkbenchProvider } from './hooks.js';
+
+// These hooks run without a mounted plugin surface. The composed surface suite exercises real host activity.
+vi.mock(import('@happier-dev/plugin-ui/hostApi'), async importOriginal => ({
+    ...await importOriginal(),
+    usePluginSurfaceActivity: () => ({ active: true }),
+}));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,9 +21,9 @@ const descriptor = createDatabaseDescriptorV1Fixture();
 const targetKey = workbenchTargetKey(descriptor.target);
 const relation = { schema: 'public', name: 'items' };
 const location: WorkbenchLocation = { targetKey, relation, mode: 'data', sort: [], columns: [], page: { rows: 40, offset: 0 }, fkTrail: [] };
-function workbench(operation?: WorkbenchClient['operation']) {
+function workbench(operation?: WorkbenchClient['operation'], access?: WorkbenchClient['access']) {
     const unexpected = async (): Promise<never> => { throw new Error('Draft intents do not execute database operations'); };
-    const client: WorkbenchClient = { targets: unexpected, operation: operation ?? unexpected, access: unexpected,
+    const client: WorkbenchClient = { targets: unexpected, operation: operation ?? unexpected, access: access ?? unexpected,
         subscribeOwnWrites: () => () => {}, navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {},
         presentDeviceStorageError(error) { throw error; }, saveExport: async () => { throw new Error('Nothing is saved as a file here'); } };
     return createWorkbenchInstance({ client, scope: { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
@@ -29,7 +35,7 @@ it('defers invalidated reads while a retained consumer is hidden', async () => {
     let reads = 0;
     const resource = createResource(async () => ++reads);
     function Probe({ active }: { active: boolean }) {
-        const snapshot = useResource(resource, active);
+        const snapshot = useResource(resource, { demand: active });
         return createElement('div', {}, snapshot.data);
     }
     const container = document.createElement('div');
@@ -46,6 +52,32 @@ it('defers invalidated reads while a retained consumer is hidden', async () => {
         expect(reads).toBe(2);
         expect(container.textContent).toBe('2');
     } finally { await act(async () => root.unmount()); }
+});
+
+it('publishes the current access answer to observers without admitting another access read', async () => {
+    let reads = 0;
+    const instance = workbench(undefined, async () => {
+        reads++;
+        return { access: { canRead: true, canWrite: reads > 1 }, setBy: 'machine', agentAccess: 'read' };
+    });
+    function Probe({ demand }: { demand: boolean }) {
+        const access = useDatabaseAccess(targetKey, demand);
+        return createElement('div', {}, String(access.canWrite));
+    }
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const render = (demand: boolean) => act(async () => root.render(createElement(WorkbenchProvider,
+        { instance }, createElement(Probe, { demand }))));
+    try {
+        await render(true);
+        expect(container.textContent).toBe('false');
+        await render(false);
+        await act(async () => instance.access(targetKey).invalidate());
+        expect(reads).toBe(1);
+        await act(async () => { await instance.access(targetKey).demand(); });
+        expect(reads).toBe(2);
+        expect(container.textContent).toBe('true');
+    } finally { await act(async () => root.unmount()); instance.close(); }
 });
 
 it('reviews, counts, discards and applies only the selected relation transaction while retaining other drafts', async () => {

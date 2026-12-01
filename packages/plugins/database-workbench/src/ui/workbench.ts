@@ -45,14 +45,16 @@ type ReviewScope = Pick<WorkbenchChange, 'targetKey' | 'relation'>;
 type DraftRow = ReviewScope & Pick<WorkbenchChange, 'rowKey'>;
 const draftKey = (row: DraftRow) => key([row.targetKey, row.relation, row.rowKey]);
 const reviewKey = (scope: ReviewScope) => key([scope.targetKey, scope.relation]);
-type RelationResourceScope = Readonly<{ relation: DatabaseRelationV1; kind: 'rows' | 'structure' }>;
+type ResourceScope = Readonly<{ kind: 'rows' | 'structure'; relation: DatabaseRelationV1 }>
+    | Readonly<{ kind: 'access' }>
+    | Readonly<{ kind: 'stats'; group: DatabaseStatsReadV1['group'] }>;
 type ApplyConflict = Extract<WorkbenchApplyOutcome, { kind: 'conflict' }>;
 
 /** A physical workbench occurrence owns this object until close/Account retirement. */
 export function createWorkbenchInstance(options: WorkbenchOptions) {
     const { client } = options;
     const reads = new AbortController();
-    const resources = new Map<string, { targetKey?: string; scope?: RelationResourceScope; resource: { invalidate(): void; dispose?(): void } }>();
+    const resources = new Map<string, { targetKey?: string; scope?: ResourceScope; resource: { invalidate(): void; dispose?(): void } }>();
     const targets = new Map<string, DatabaseDescriptorV1>();
     const local = createKeyedState<WorkbenchLocation>(() => options.location);
     const widths = createKeyedState<Readonly<Record<string, number>>>(() => ({}));
@@ -64,7 +66,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     let closed = false;
     if (options.selectedTarget) targets.set(workbenchTargetKey(options.selectedTarget.target), options.selectedTarget);
     function resource<T>(
-        resourceKey: string, load: () => Promise<T>, targetKey?: string, scope?: RelationResourceScope,
+        resourceKey: string, load: () => Promise<T>, targetKey?: string, scope?: ResourceScope,
         equivalent?: (previous: T, next: T) => boolean,
     ): WorkbenchResource<T> {
         if (closed) throw new Error('Workbench instance is closed');
@@ -80,16 +82,17 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         if (!descriptor) throw new Error('Select a discovered database target first');
         return descriptor;
     }
-    function invalidate(targetKey?: string, relation?: DatabaseRelationV1, rowsOnly = false) {
+    function invalidate(targetKey?: string, relation?: DatabaseRelationV1, ownWrite = false) {
         for (const held of resources.values()) {
+            if (ownWrite && held.scope?.kind === 'access') continue;
             if (targetKey !== undefined && held.targetKey !== targetKey) continue;
-            if (relation && (!held.scope || !sameRelation(held.scope.relation, relation))) continue;
-            if (rowsOnly && held.scope?.kind !== 'rows') continue;
+            if (relation && (!held.scope || !('relation' in held.scope) || !sameRelation(held.scope.relation, relation))) continue;
+            if (ownWrite && relation && held.scope?.kind !== 'rows') continue;
             held.resource.invalidate();
         }
     }
     // Only edits.apply publishes an exact relation. SQL writes and lost revisions still refresh the target.
-    const unsubscribe = client.subscribeOwnWrites(change => invalidate(workbenchTargetKey(change.target), change.relation, change.relation !== undefined));
+    const unsubscribe = client.subscribeOwnWrites(change => invalidate(workbenchTargetKey(change.target), change.relation, true));
     const draftOff = drafts.subscribeDirty(dirty => { void client.setUnsavedChanges(dirty); });
     function structure(targetKey: string, relation: DatabaseRelationV1) {
         return resource(key(['structure', targetKey, relation]), async () => success(await client.operation({ operation: 'relation.structure', target: target(targetKey).target, relation }, reads.signal), 'relation.structure').structure, targetKey, { relation, kind: 'structure' });
@@ -217,7 +220,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         stats(targetKey: string, request: Exclude<DatabaseStatsReadV1, { group: 'activity' }>): WorkbenchResource<DatabaseStatsObservationV1> {
             return resource(key(['stats', targetKey, request]), async () => success(await client.operation({
                 operation: 'stats.read', target: target(targetKey).target, request,
-            }, reads.signal), 'stats.read').observation, targetKey);
+            }, reads.signal), 'stats.read').observation, targetKey, { kind: 'stats', group: request.group });
         },
         lastLook(targetKey: string) {
             if (closed) throw new Error('Workbench instance is closed');
@@ -325,7 +328,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 }
             }, location.targetKey, { relation, kind: 'rows' });
         },
-        access(targetKey: string) { return resource(key(['access', targetKey]), () => client.access(target(targetKey).target, reads.signal), targetKey); },
+        access(targetKey: string) { return resource(key(['access', targetKey]), () => client.access(target(targetKey).target, reads.signal), targetKey, { kind: 'access' }); },
         console(targetKey: string): WorkbenchConsole {
             let held = consoles.get(targetKey);
             if (!held) { held = createConsole(instance, targetKey); consoles.set(targetKey, held); }
@@ -351,6 +354,13 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         async back() {
             const previous = foreignKeyBack(local.get('location'));
             if (previous) { await client.navigate(previous); local.set('location', previous); }
+        },
+        refreshTableStatistics(targetKey: string) {
+            for (const { targetKey: owner, scope, resource } of resources.values()) {
+                if (owner === targetKey && scope?.kind === 'stats' && (scope.group === 'tables' || scope.group === 'indexes')) {
+                    resource.invalidate();
+                }
+            }
         },
         refresh(targetKey?: string, relation?: DatabaseRelationV1) {
             invalidate(targetKey, relation);

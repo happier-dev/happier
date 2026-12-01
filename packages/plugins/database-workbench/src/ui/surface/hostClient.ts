@@ -60,6 +60,7 @@ export function createHostWorkbenchClient(
   }>>;
   dispose(): void;
 }> {
+  let subPath: string | undefined;
   const listeners = new Set<Parameters<WorkbenchClient['subscribeOwnWrites']>[0]>();
   const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; subscriptionId(): string; dispose(): void }>>();
   function demand(target: DatabaseTargetV1) {
@@ -194,18 +195,25 @@ export function createHostWorkbenchClient(
         dispose();
       };
     },
+    observePageLocation(current) {
+      subPath = current;
+    },
     async navigate(location, signal) {
       if (!options.pageLocation) return;
-      await hostApi.replacePageLocation(encodeWorkbenchSubPath(location, options.pageTarget, options.pageDisplay), {
+      const next = encodeWorkbenchSubPath(location, options.pageTarget, options.pageDisplay);
+      if (next === subPath) return;
+      ({ subPath } = await hostApi.replacePageLocation(next, {
         // Every place goes back to the database's root, which a phone shows as the rail (lab tablesp).
         backLocation: encodeWorkbenchSubPath(undefined, options.pageTarget, options.pageDisplay),
         preserveUnsavedChanges: true,
         ...(signal ? { signal } : {}),
-      });
+      }));
     },
     async openRoot() {
       if (!options.pageLocation) return;
-      await hostApi.replacePageLocation(encodeWorkbenchSubPath(undefined, options.pageTarget, options.pageDisplay), { preserveUnsavedChanges: true });
+      const next = encodeWorkbenchSubPath(undefined, options.pageTarget, options.pageDisplay);
+      if (next === subPath) return;
+      ({ subPath } = await hostApi.replacePageLocation(next, { preserveUnsavedChanges: true }));
     },
     async setUnsavedChanges(value) {
       await hostApi.setUnsavedChanges(value);

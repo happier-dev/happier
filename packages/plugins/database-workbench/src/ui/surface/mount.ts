@@ -85,6 +85,9 @@ export function useWorkbenchMount(
     // A new scope is a different workbench; location changes go through the instance's navigation owner.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hostApi, scopeKey, linkedClient, options.pageLocation, activityResource, lastLook, accountScope?.serverId, accountScope?.accountId]);
+  React.useLayoutEffect(() => {
+    instance?.client.observePageLocation?.(context.subPath);
+  }, [instance, context.subPath]);
   const invalidateTargets = React.useCallback(() => {
     if (instance) instance.targets(instance.scope).invalidate();
   }, [instance]);

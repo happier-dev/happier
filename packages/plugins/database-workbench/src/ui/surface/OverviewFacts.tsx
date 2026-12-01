@@ -14,6 +14,11 @@ const SIZE_READ: Extract<DatabaseStatsReadV1, { group: 'size' }> = {
   selection: {},
 };
 
+const STATEMENT_AVAILABILITY_READ: typeof STATEMENTS_BY_TOTAL_TIME = {
+  ...STATEMENTS_BY_TOTAL_TIME,
+  selection: { ...STATEMENTS_BY_TOTAL_TIME.selection, page: { rows: 1, offset: 0 } },
+};
+
 type Activity = Extract<
   DatabaseStatsObservationV1,
   { status: 'available'; group: 'activity' }
@@ -21,8 +26,8 @@ type Activity = Extract<
 
 /**
  * The database at a glance (lab directory header): its size, its connections and whether statement statistics are
- * on. Each fact is the Insights owner's own read (the same resources Insights opens), so nothing is read twice;
- * Overview takes one Connections sample. A fact the database does not share says
+ * on. Overview asks for one statement to check availability and holds its Connections sample.
+ * A fact the database does not share says
  * so in its tile rather than disappearing, so the row never reflows as reads land.
  */
 export function OverviewFacts(props: Readonly<{ targetKey: string }>) {
@@ -32,7 +37,7 @@ export function OverviewFacts(props: Readonly<{ targetKey: string }>) {
     | undefined;
   const statements = useDatabaseInsights(
     props.targetKey,
-    STATEMENTS_BY_TOTAL_TIME,
+    STATEMENT_AVAILABILITY_READ,
   ).observation as DatabaseStatsObservationV1 | undefined;
   const activity = useDatabaseActivitySnapshot(props.targetKey, ACTIVITY_READ, usePluginSurfaceActivity().active);
   const sessions =
