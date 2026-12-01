@@ -15,6 +15,7 @@ import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 import { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx } from './machineAccess';
 
@@ -46,9 +47,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         // Same real signed bindings and encrypted carriers as the Machine
         // currentness SQLite integration; only transport interleaving is added.
         const ownerKeys = tweetnacl.box.keyPair();
-        const recipientKeys = tweetnacl.box.keyPair();
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
-        const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(recipientKeys.publicKey) } });
+        const recipients = await Promise.all(Array.from({ length: 10 }, async () => {
+            const keys = tweetnacl.box.keyPair();
+            const row = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+            return { id: row.id, publicKey: keys.publicKey };
+        }));
         const dataKey = tweetnacl.randomBytes(32);
         const seal = (recipientPublicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes }));
         const ownerEnvelope = seal(ownerKeys.publicKey);
@@ -57,7 +61,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             metadata: encodeBase64(await sealSessionDataKeyBundleV0({ host: 'old' }, dataKey)),
             daemonState: encodeBase64(await sealSessionDataKeyBundleV0({ status: 'offline' }, dataKey)),
         } });
-        await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.machineGrant.createMany({ data: recipients.map(recipient => ({
+            principalKind: 'account', machineId: machine.id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id,
+        })) });
         const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: owner.id, machineId: machine.id }));
         if ('kind' in census) throw new Error(census.code);
         const input = {
@@ -66,10 +72,19 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
             expectedMetadataVersion: census.content.metadataVersion,
             expectedDaemonStateVersion: census.content.daemonStateVersion,
-            recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, encryptedDataKey: seal(recipientKeys.publicKey),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey) }],
+            recipientKeyEnvelopes: recipients.map(recipient => ({ recipientAccountId: recipient.id, encryptedDataKey: seal(recipient.publicKey),
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey) })),
         };
-        expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, input))).toMatchObject({ appliedRecipientAccountIds: [recipient.id] });
+        const firstCommit: string[] = [];
+        const stopObserving = observePrismaRequests(db, { before: ({ model, action }) => {
+            if (model === 'MachineKeyEnvelope') firstCommit.push(action);
+        } });
+        try {
+            expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, input)))
+                .toMatchObject({ appliedRecipientAccountIds: recipients.map(recipient => recipient.id) });
+        } finally { stopObserving(); }
+        console.info('postgres-machine-envelope-first-commit', firstCommit);
+        expect(firstCommit).toEqual(['findMany', 'createMany']);
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createFakeSocket({ data: {
             clientType: 'machine-scoped', machineId: machine.id,
@@ -92,19 +107,21 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             const [backend] = await tx.$queryRawUnsafe<Array<{ pid: number }>>('SELECT pg_backend_pid() AS pid');
             envelopePid = backend.pid;
             const intercepted = new Proxy(tx, { get(target, property, receiver) {
-                if (property !== 'machineKeyEnvelope') return Reflect.get(target, property, receiver);
-                return new Proxy(target.machineKeyEnvelope, { get(delegate, method, delegateReceiver) {
-                    const operation = Reflect.get(delegate, method, delegateReceiver);
-                    if (method !== 'upsert') return operation;
-                    return async (...args: Parameters<typeof delegate.upsert>) => {
+                const operation = Reflect.get(target, property, receiver);
+                if (property !== '$executeRaw') return operation;
+                return async (...args: Parameters<typeof target.$executeRaw>) => {
+                    const [statement] = args;
+                    if ('sql' in statement && /^UPDATE "MachineKeyEnvelope"/u.test(statement.sql)) {
                         atTuple.resolve();
                         await releaseTuple.promise;
-                        return Reflect.apply(operation, delegate, args);
-                    };
-                } });
+                    }
+                    return Reflect.apply(operation, target, args);
+                };
             } });
             return commitMachineRecipientKeyEnvelopesInTx(intercepted, {
-                ...input, recipientKeyEnvelopes: [{ ...input.recipientKeyEnvelopes[0], encryptedDataKey: seal(recipientKeys.publicKey) }],
+                ...input, recipientKeyEnvelopes: input.recipientKeyEnvelopes.map((entry, index) => ({
+                    ...entry, encryptedDataKey: seal(recipients[index]!.publicKey),
+                })),
             });
         })]);
         try {
@@ -130,7 +147,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             if (outcome.status === 'rejected') throw outcome.reason;
             console.info('machine-envelope-currentness', { envelopePid, peerCommittedBeforeTuple, blocked, outcome: outcome.value, retries: 0 });
             if (peerCommittedBeforeTuple) expect(outcome.value).toEqual({ kind: 'refused', code: 'machine_key_changed' });
-            else expect(outcome.value).toMatchObject({ appliedRecipientAccountIds: [recipient.id] });
+            else expect(outcome.value).toMatchObject({ appliedRecipientAccountIds: recipients.map(recipient => recipient.id) });
             await metadataWrite;
             expect(callback).toHaveBeenCalledWith(expect.objectContaining({ result: 'success', version: 1 }));
             expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).metadataVersion).toBe(1);
@@ -139,7 +156,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             await envelopeOutcome;
             await metadataWrite;
             await db.machine.deleteMany({ where: { id: machine.id } });
-            await db.account.deleteMany({ where: { id: { in: [owner.id, recipient.id] } } });
+            await db.account.deleteMany({ where: { id: { in: [owner.id, ...recipients.map(recipient => recipient.id)] } } });
         }
     });
 });

@@ -24,11 +24,11 @@ import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actio
 import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/actions/npmRegistryProfileActionFamily';
 import { isProviderActionIdV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { withManagedWakeAvailabilityInTx } from './managed/managedWakeAvailability';
 import { persistentMachineWhere } from './machineSelection';
 import type { MachineSerializationRow } from './machineSerialization';
-import { getDbProviderFromEnv } from '@/storage/db';
+import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { projectResourceGrantRows, resolveValidatedResourceGrantPrincipalInTx, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
@@ -454,7 +454,7 @@ export async function resolveMachineAccessFromFactsInTx(
     const roles = (await machineRolesInTx(tx, [facts], [actorAccountId])).get(facts.id);
     return accessFromFactsInTx(tx, facts, actorAccountId, undefined, roles?.get(actorAccountId) ?? null);
 }
-export async function resolveMachineAccess(input: MachineActor) { return inTx(tx => resolveMachineAccessInTx(tx, input)); }
+export async function resolveMachineAccess(input: MachineActor) { return inReadSnapshot(tx => resolveMachineAccessInTx(tx, input)); }
 export async function readAccessibleMachineAccessInTx(tx: Tx, input: MachineActor): Promise<AccessibleMachineAccessV1 | null> {
     const openings = await readAccessibleMachineOpeningsInTx(tx, { actorAccountId: input.actorAccountId, machineIds: [input.machineId] });
     return openings.get(input.machineId)?.access ?? null;
@@ -993,7 +993,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
         ...(input.purpose === 'workflow' ? { availability: 'available' as const } : {}),
         ...(input.retainDisconnectedDiagnostic && disconnectedDiagnostic ? { disconnectedDiagnostic } : {}) };
 }
-export async function resolveMachineAdmission(input: MachineAdmissionInput): Promise<MachineAdmission> { return inTx(tx => resolveMachineAdmissionInTx(tx, input)); }
+export async function resolveMachineAdmission(input: MachineAdmissionInput): Promise<MachineAdmission> { return inReadSnapshot(tx => resolveMachineAdmissionInTx(tx, input)); }
 /**
  * Whether a denial's code may be shown to the requester. A plain `access_denied`
  * (no grant, a withdrawn grant, or a missing Machine) is returned before any
@@ -1305,6 +1305,46 @@ export async function readMachineRecipientCensusInTx(tx: Tx, input: MachineActor
         callerDataEncryptionKey: callerKey ? encodeBase64(callerKey) : null, nextCursor, recipients,
         content: { metadata: row.metadata, metadataVersion: row.metadataVersion, daemonState: row.daemonState, daemonStateVersion: row.daemonStateVersion } };
 }
+/** The caller has validated every entry and holds the Machine publication lock. */
+async function writeMachineRecipientEnvelopesInTx(tx: Tx, machineId: string, fingerprint: string,
+    envelopes: readonly Pick<MachineKeyEnvelope, 'recipientAccountId' | 'encryptedDataKey' | 'recipientContentPublicKeyFingerprint'>[],
+): Promise<void> {
+    const prisma = getActivePrismaRuntime();
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    const column = (name: string) => prisma.raw(dialect === 'mysql' ? `\`${name}\`` : `"${name}"`);
+    const recipient = column('recipientAccountId');
+    const encryptedDataKey = column('encryptedDataKey');
+    const recipientFingerprint = column('recipientContentPublicKeyFingerprint');
+
+    // Each existing row needs two CASE arms (four binds) and one IN operand.
+    // Inserts have five supplied fields and two timestamp columns.
+    for (const batch of portableQueryChunks({ values: envelopes, bindingsPerValue: 7, fixedBindings: 3 })) {
+        const existing = new Set((await tx.machineKeyEnvelope.findMany({
+            where: { machineId, recipientAccountId: { in: batch.map(entry => entry.recipientAccountId) } },
+            select: { recipientAccountId: true },
+        })).map(entry => entry.recipientAccountId));
+        const inserts = batch.filter(entry => !existing.has(entry.recipientAccountId));
+        const updates = batch.filter(entry => existing.has(entry.recipientAccountId));
+        if (inserts.length > 0) {
+            await tx.machineKeyEnvelope.createMany({
+                data: inserts.map(entry => ({ ...entry, machineId, machineOwnerEnvelopeFingerprint: fingerprint })),
+            });
+        }
+        if (updates.length > 0) {
+            // Update in place to preserve the tuple's creation time on reseal or replay.
+            const keys = updates.map(entry => prisma.sql`WHEN ${entry.recipientAccountId} THEN ${entry.encryptedDataKey}`);
+            const bindings = updates.map(entry => prisma.sql`WHEN ${entry.recipientAccountId} THEN ${entry.recipientContentPublicKeyFingerprint}`);
+            await tx.$executeRaw(prisma.sql`UPDATE ${column('MachineKeyEnvelope')}
+                SET ${encryptedDataKey} = CASE ${recipient} ${prisma.join(keys, ' ')} ELSE ${encryptedDataKey} END,
+                    ${recipientFingerprint} = CASE ${recipient} ${prisma.join(bindings, ' ')} ELSE ${recipientFingerprint} END,
+                    ${column('machineOwnerEnvelopeFingerprint')} = ${fingerprint},
+                    ${column('updatedAt')} = ${new Date()}
+                WHERE ${column('machineId')} = ${machineId}
+                    AND ${recipient} IN (${prisma.join(updates.map(entry => entry.recipientAccountId))})`);
+        }
+    }
+}
+
 /** Atomic opaque tuple commit after current Manage, holder, whole-blob versions and recipient binding recheck. */
 export async function commitMachineRecipientKeyEnvelopesInTx(tx: Tx, input: MachineRecipientKeyEnvelopeCommitInputV1 & Readonly<{ actorAccountId: string }>): Promise<MachineRecipientKeyEnvelopeCommitResponseV1 | MachineAccessRefusalV1> {
     await acquireMachineAccessPublicationLocksInTx(tx, input.machineId);
@@ -1339,11 +1379,7 @@ export async function commitMachineRecipientKeyEnvelopesInTx(tx: Tx, input: Mach
         if (readiness?.status !== 'available' || readiness.binding.contentPublicKeyFingerprint !== envelope.recipientContentPublicKeyFingerprint) return refusal('recipient_binding_changed');
         prepared.push({ recipientAccountId: envelope.recipientAccountId, encryptedDataKey, recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint });
     }
-    for (const envelope of prepared) {
-        const data = { encryptedDataKey: envelope.encryptedDataKey, machineOwnerEnvelopeFingerprint: fingerprint, recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint };
-        await tx.machineKeyEnvelope.upsert({ where: { machineId_recipientAccountId: { machineId: row.id, recipientAccountId: envelope.recipientAccountId } },
-            create: { machineId: row.id, recipientAccountId: envelope.recipientAccountId, ...data }, update: data });
-    }
+    await writeMachineRecipientEnvelopesInTx(tx, row.id, fingerprint, prepared);
     await markAccountsChanged(tx, { accountIds: prepared.map(envelope => envelope.recipientAccountId), kind: 'machine', entityId: row.id });
     return { appliedRecipientAccountIds: prepared.map(envelope => envelope.recipientAccountId), skippedRecipientAccountIds: [] };
 }

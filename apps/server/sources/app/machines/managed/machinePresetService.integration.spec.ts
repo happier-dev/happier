@@ -18,6 +18,7 @@ import { db } from "@/storage/db";
 import { AccountStatus } from '@/storage/enums.generated';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
@@ -174,6 +175,12 @@ describe("Machine preset relational owner", () => {
         expect(row.launch).toEqual({ contentEncryptionMode: 'plain', content, recipients });
         expect(row.setup).toBeNull();
         expect(row.name).toBe('');
+        const { result: got, ...transactions } = await captureSqliteTransactionModes('ManagedMachinePreset', () =>
+            requestPreset(accountId, 'get', { homeId, id }));
+        expect(got.statusCode, got.body).toBe(200);
+        expect(got.json()).toEqual({ kind: 'found', preset: saved.json().preset });
+        console.info('machine-preset-read-modes', transactions);
+        expect(transactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
     });
 
     it.each(['plain', 'e2ee'] as const)('persists successive %s configuration counters independently of row revisions', async mode => {
@@ -552,12 +559,14 @@ describe("Machine preset relational owner", () => {
             presetContent: { content: sealed.content, recipients: sealed.recipients }, presetContentOverride });
         expect(replay.machine).not.toHaveProperty('launch');
 
-        const read = await getManagedMachine({ actorAccountId: accountId,
-            input: { homeId, managedId: admitted.machine.id } });
+        const { result: read, ...transactions } = await captureSqliteTransactionModes('ManagedMachine', () =>
+            getManagedMachine({ actorAccountId: accountId, input: { homeId, managedId: admitted.machine.id } }));
         expect(read).toMatchObject({ machine: { id: admitted.machine.id, preset: { id, revision: 0 } },
             presetContent: { content: sealed.content, recipientEnvelope: sealed.recipients[0]!.envelope } });
         expect(read).not.toHaveProperty('recipients');
         expect(read).not.toHaveProperty('machine.launch');
+        console.info('managed-machine-read-modes', transactions);
+        expect(transactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
 
         const listed = await listManagedMachines({ actorAccountId: accountId, input: { homeId } });
         expect(listed.machines).toEqual(expect.arrayContaining([expect.objectContaining({

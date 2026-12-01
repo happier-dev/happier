@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol';
 import { auth } from '@/app/auth/auth';
 import { db, initDbPostgres } from '@/storage/db';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -1399,11 +1400,20 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const test = await setup();
         const failureCause = { phase: 'machines.managed.power.set', errorClass: 'ManagedMachineControllerError',
             errorCode: 'request_headers_too_large', httpStatus: 431, nativeErrorCode: 'fixture_native' };
-        const prepared = await prepareManagedFiniteActionWake({ io: new Server(), signal: new AbortController().signal,
-            actionOrigin: test.actionOrigin,
-            forwardRpc: async () => ({ ok: true as const, result: { ok: false, errorCode: 'request_headers_too_large',
-                error: 'request_headers_too_large', failureCause } }) });
+        const { result: prepared, ...finiteTransactions } = await captureSqliteTransactionModes('Machine', () =>
+            prepareManagedFiniteActionWake({ io: new Server(), signal: new AbortController().signal,
+                actionOrigin: test.actionOrigin,
+                forwardRpc: async () => ({ ok: true as const, result: { ok: false, errorCode: 'request_headers_too_large',
+                    error: 'request_headers_too_large', failureCause } }) }));
         expect(prepared).toEqual({ kind: 'unavailable', controllerErrorCode: 'request_headers_too_large', failureCause });
+        const request = { homeId: test.row.homeId,
+            controller: { machineId: test.controller.id, installationId: test.controller.installationId! } };
+        const { result: pending, ...reconnectTransactions } = await captureSqliteTransactionModes('ManagedMachine', () =>
+            readManagedWakeTargets({ actorAccountId: test.account.id, request }));
+        expect(pending.targets).toEqual([]);
+        console.info('managed-wake-read-modes', { finiteTransactions, reconnectTransactions });
+        expect(finiteTransactions).toEqual({ readSnapshots: 2, writeTransactions: 0 });
+        expect(reconnectTransactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
     });
 
     it('admits one finite wake once and uses local cancellation at each transport step', async () => {

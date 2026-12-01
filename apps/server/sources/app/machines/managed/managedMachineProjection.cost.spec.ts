@@ -1,11 +1,12 @@
 import * as schemas from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import * as strictJson from '@happier-dev/protocol/plugins/contributions/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema, ManagedOpaqueMachineSetupStateV1Schema, ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedOpaquePresetObservationV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { expect, it, vi } from 'vitest';
 
 import { serializeManagedInputRuntime } from '../machineSerialization';
-import { projectManagedMachineFull } from './managedMachineProjection';
+import { projectManagedMachine, projectManagedMachineFull, storeOpaquePresetLaunch } from './managedMachineProjection';
 import type { StoredManagedMachine } from './managedRows';
 
 function managedRow(index: number) {
@@ -39,6 +40,37 @@ function managedRow(index: number) {
         createdAt: new Date(1), updatedAt: new Date(2),
     } satisfies StoredManagedMachine;
 }
+
+it('validates each opaque field once and rejects private or inconsistent stored fields', () => {
+    const full = managedRow(0);
+    const row = {
+        ...full, presetId: 'preset', presetRevision: 0,
+        launch: storeOpaquePresetLaunch({
+            contentEncryptionMode: 'plain',
+            content: { t: 'plain', v: { v: 1, name: 'Private preset', launch: full.launch } },
+            recipients: [],
+        }),
+        machineSetup: { state: 'pending', operation: { operationId: 'install' } },
+    } satisfies StoredManagedMachine;
+    const observation = vi.spyOn(ManagedOpaquePresetObservationV1Schema._zod.def.checks![0]!._zod, 'check');
+    const setup = vi.spyOn(ManagedOpaqueMachineSetupStateV1Schema._zod.def.checks![0]!._zod, 'check');
+    try {
+        const projected = projectManagedMachine(row);
+        const counts = { observation: observation.mock.calls.length, setup: setup.mock.calls.length };
+        expect(ManagedOpaquePresetMachineV1Schema.parse(projected)).toEqual(projected);
+        expect(projected).toMatchObject({ observation: row.observation, machineSetup: row.machineSetup });
+        for (const key of ['launch', 'resource', 'reviewedFacts']) expect(projected).not.toHaveProperty(key);
+        expect(() => projectManagedMachine({ ...row, observation: { ...row.observation, nativeCause: 'private' } })).toThrow();
+        expect(() => projectManagedMachine({ ...row, observation: { ...row.observation, observedAt: 'bad' } })).toThrow();
+        expect(() => projectManagedMachine({ ...row, machineSetup: { ...row.machineSetup, errorCode: 'bad' } })).toThrow();
+        expect(() => projectManagedMachine({ ...row, machineSetup: { state: 'pending', operation: { operationId: 'install', private: true } } })).toThrow();
+        console.info('managed-opaque-validation-counts', counts);
+        expect(counts).toEqual({ observation: 1, setup: 1 });
+    } finally {
+        observation.mockRestore();
+        setup.mockRestore();
+    }
+});
 
 it('reuses unchanged managed declarations across a census and projects changed stored runtime facts', () => {
     const rows = Array.from({ length: 110 }, (_, index) => managedRow(index));

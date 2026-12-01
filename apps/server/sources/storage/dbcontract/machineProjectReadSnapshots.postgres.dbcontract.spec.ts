@@ -16,6 +16,7 @@ import { accessKeyHandler } from '@/app/api/socket/accessKeyHandler';
 import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { dispatchMachineAccessLossCustody, recoverMachineAccessLossCustody } from '@/app/machines/machineAccessCustody';
 import { eventRouter } from '@/app/events/connectionEventRouter';
+import { resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { resolveMachineSetup } from '@/app/machines/managed/machineSetup';
 import { prepareManagedPolicy } from '@/app/machines/managed/managedMutations';
 
@@ -115,6 +116,30 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                 expect(captured.observed).toEqual({ locks: 0, readOnly: 'on' });
             });
         } finally { await db.machine.delete({ where: { id: machine.id } }); await db.account.delete({ where: { id: owner.id } }); }
+    });
+
+    it('admits a shared Machine from one read snapshot and observes a withdrawn grant on the next request', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        const grant = await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id,
+            accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        try {
+            const read = () => resolveMachineAdmission({ actorAccountId: recipient.id, machineId: machine.id, requiredRole: 'use' });
+            const { result, observed } = await acrossCommit({ model: 'machine', method: 'findMany', read,
+                write: tx => tx.machineGrant.delete({ where: { id: grant.id } }) });
+            expect(result).toMatchObject({ kind: 'admitted', role: 'use', custodianAccountId: owner.id });
+            expect(observed).toEqual({ locks: 0, readOnly: 'on' });
+            expect(await read()).toEqual({ kind: 'denied', code: 'access_denied' });
+        } finally {
+            await db.machine.delete({ where: { id: machine.id } });
+            await db.account.deleteMany({ where: { id: { in: [owner.id, recipient.id] } } });
+        }
     });
 
     it('keeps Machine census content and recipient binding coherent without predicate locks', async () => {

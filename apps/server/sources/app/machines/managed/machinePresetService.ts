@@ -1010,7 +1010,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
 }
 
 export async function getMachinePreset(params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetGetInputV1 }>): Promise<ManagedMachinePresetGetResultV1> {
-    try { return await inTx(tx => getMachinePresetInTx(tx, params)); } catch (error) { return refusal(error); }
+    try { return await inReadSnapshot(tx => getMachinePresetInTx(tx, params)); } catch (error) { return refusal(error); }
 }
 
 async function readPresetLastUsedTimesInTx(tx: Tx, homeId: string, presetIds: readonly string[]): Promise<Map<string, number>> {

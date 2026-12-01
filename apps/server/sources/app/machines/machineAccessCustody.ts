@@ -5,7 +5,7 @@ import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/pr
 import { CLIENT_UPGRADE_REQUIRED_ERROR_CODE } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx } from './machineAccess';
 import type { RpcAckResponseEmitter } from '@/app/api/socket/rpc/_types';
@@ -107,7 +107,7 @@ export async function dispatchMachineAccessLossCustody(input: CustodyLoss): Prom
 export async function recoverMachineAccessLossCustody(input: MachineCustody): Promise<void> {
     const admission = await inReadSnapshot(tx => readCurrentCustodyInTx(tx, input));
     if (admission.kind === 'incomplete') return;
-    const bindings = await inTx(tx => readMachineAccessKeySessionBindingsInTx(tx, {
+    const bindings = await inReadSnapshot(tx => readMachineAccessKeySessionBindingsInTx(tx, {
         accountId: input.expectedCustodianAccountId, machineId: input.machineId,
     }));
     const subjects = new Set(bindings.map(binding => binding.accountId));

@@ -23,6 +23,7 @@ import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx, removeMachineAccessGrantInTx, resolveMachineAdmission } from './machineAccess';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { dispatchMachineAccessLossCustody, recoverMachineAccessLossCustody } from './machineAccessCustody';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { MachineAccessLossCustodyRequestV1Schema, MachineAdmissionVerifyResponseV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RpcHandlerManager } from '../../../../cli/src/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '../../../../cli/src/api/machine/machineRpcAuthorization';
@@ -1382,7 +1383,9 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         try {
             const custody = { machineId: machine.id, expectedCustodianAccountId: owner.id, expectedInstallationId: machine.installationId! };
             expect(await dispatchMachineAccessLossCustody({ ...custody, subjectAccountId: requester.id })).toEqual({ kind: 'settled' });
-            await recoverMachineAccessLossCustody(custody);
+            const { result: _result, ...transactions } = await captureSqliteTransactionModes('AccessKey', () => recoverMachineAccessLossCustody(custody));
+            console.info('machine-custody-reconnect-read-modes', transactions);
+            expect(transactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
         } finally { eventRouter.clearIo(); }
         // Live dispatch, reconnect census, reconnect re-dispatch: each its own id, none persisted or reused.
         expect(requestIds).toHaveLength(3);

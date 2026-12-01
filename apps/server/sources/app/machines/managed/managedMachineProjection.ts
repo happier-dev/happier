@@ -199,6 +199,14 @@ export function projectManagedMachineFull(row: StoredManagedMachine, admission?:
         : managedMachineFullReadSchema.parse(projection);
 }
 
+// Retain the stored reader's structural projection and enforce the two opaque
+// fields' closed shapes in the same traversal before they can be disclosed.
+const managedOpaquePresetReadSchema = lazyDefinition(() =>
+    z.safeExtend(createStoredReadSchema(ManagedOpaquePresetMachineV1Schema), {
+        machineSetup: z.optional(ManagedOpaqueMachineSetupStateV1Schema),
+        observation: z.optional(ManagedOpaquePresetObservationV1Schema),
+    }));
+
 /** Project an already selected opaque row without opening its private content. */
 export function projectManagedMachineOpaque(row: StoredManagedMachine, admittedLaunch?: StoredOpaquePresetLaunch): ManagedOpaquePresetMachineV1 {
     const storedOpaquePreset = admittedLaunch ?? readStoredOpaquePresetLaunch(row.launch);
@@ -207,18 +215,12 @@ export function projectManagedMachineOpaque(row: StoredManagedMachine, admittedL
         ...structural,
         ...(structural.preset ? { preset: { ...structural.preset, contentEncryptionMode: storedOpaquePreset.contentEncryptionMode } } : {}),
     };
-    if (admittedLaunch) {
-        return {
-            ...projection,
-            ...(row.observation !== null ? { observation: row.observation } : {}),
-            ...(row.machineSetup !== null ? { machineSetup: row.machineSetup } : {}),
-        } as ManagedOpaquePresetMachineV1;
-    }
-    return createStoredReadSchema(ManagedOpaquePresetMachineV1Schema).parse({
+    const withLifecycle = {
         ...projection,
-        ...(row.observation !== null ? { observation: ManagedOpaquePresetObservationV1Schema.parse(row.observation) } : {}),
-        ...(row.machineSetup === null ? {} : { machineSetup: ManagedOpaqueMachineSetupStateV1Schema.parse(row.machineSetup) }),
-    });
+        ...(row.observation !== null ? { observation: row.observation } : {}),
+        ...(row.machineSetup !== null ? { machineSetup: row.machineSetup } : {}),
+    };
+    return admittedLaunch ? withLifecycle as ManagedOpaquePresetMachineV1 : managedOpaquePresetReadSchema.parse(withLifecycle);
 }
 
 /** Project admitted storage through the generic stored reader, never today's provider declaration. */

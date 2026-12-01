@@ -24,7 +24,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol';
 import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionSections';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { RequesterSessionCurrentnessPurposeV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readCurrentSessionScopedMachineAccessFactsInTx } from '@/app/api/socket/sessionScopedBinding';
@@ -428,7 +428,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             machineId: context.machineId,
             operationRpcMethod: method.slice(prefix.length),
         };
-        const current = purpose ? await inTx(async tx => {
+        const current = purpose ? await inReadSnapshot(async tx => {
             const access = await readCurrentSessionScopedMachineAccessFactsInTx({
                 tx, accountId: context.actorAccountId, machineId: context.machineId, sessionId: purpose.sessionId,
             });
@@ -462,7 +462,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 return reply.code(403).send({ error: 'access_denied' });
             }
         }
-        if (custodySubjectAccountId && await inTx(tx => resolveEffectiveMachineRoleInTx(tx, {
+        if (custodySubjectAccountId && await inReadSnapshot(tx => resolveEffectiveMachineRoleInTx(tx, {
             actorAccountId: custodySubjectAccountId, machineId: context.machineId,
         })) !== null) return reply.code(403).send({ error: 'access_denied' });
         return reply.send({ v: 1, ok: true });

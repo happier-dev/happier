@@ -9,7 +9,7 @@ import { SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { Prisma } from '@prisma/client';
 import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
-import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -203,7 +203,7 @@ function canReadManagedMachine({ roles, creator }: ManagedMachineActorFacts): bo
 export async function getManagedMachine(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.get">;
     enrolledMachineId?: string }>) {
     const { input, actorAccountId } = params;
-    return await inTx(async tx => {
+    return await inReadSnapshot(async tx => {
         const project = async (row: StoredManagedMachine, facts: ManagedMachineActorFacts) =>
             projectManagedMachineReadForActor(row, await projectManagedMachineWithActorFactsInTx(tx, row, facts), actorAccountId);
         await requireHome(tx, input.homeId);

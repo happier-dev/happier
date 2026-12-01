@@ -9,6 +9,7 @@ import { SOCKET_RPC_EVENTS, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSou
 import { auth } from '@/app/auth/auth';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
@@ -68,6 +69,19 @@ describe('Machine receiver current admission on SQLite', () => {
             expect((await verify({ v: 1, context: privilegedContext, method: privilegedMethod, proof: privilegedProof })).statusCode).toBe(403);
             await db.machineGrant.delete({ where: { principalKind: 'account', machineId_accountId: { machineId: machine.id, accountId: actor.id } } });
             expect((await verify(body)).statusCode).toBe(403);
+            const session = await db.session.create({ data: { accountId: custodian.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+            await db.accessKey.create({ data: { accountId: custodian.id, machineId: machine.id, sessionId: session.id, data: 'key' } });
+            const sessionContext = { ...context, actorAccountId: custodian.id, role: 'manage' as const };
+            const purpose = { kind: 'requester_session_currentness' as const, sessionId: session.id };
+            const sessionProof = signMachineInstallationProof({ payload: { version: 1, machineId: machine.id,
+                installationId: context.installationId, accountId: custodian.id, rpcAdmission: { context: sessionContext, purpose } },
+                privateKey: key.secretKey });
+            const sessionBody = { v: 1, context: sessionContext, purpose, proof: sessionProof };
+            const { result: sessionAdmission, ...sessionTransactions } = await captureSqliteTransactionModes('AccessKey', () => verify(sessionBody));
+            expect(sessionAdmission.statusCode, sessionAdmission.body).toBe(200);
+            expect(sessionAdmission.json()).toEqual({ v: 1, ok: true });
+            await db.accessKey.deleteMany({ where: { sessionId: session.id } });
+            expect((await verify(sessionBody)).statusCode).toBe(403);
             const custodyContext = { ...context, actorAccountId: custodian.id, role: 'manage' as const };
             const custodyMethod = `${machine.id}:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`;
             const custodyProof = signMachineInstallationProof({ payload: { version: 1, machineId: machine.id,
@@ -81,12 +95,17 @@ describe('Machine receiver current admission on SQLite', () => {
             const censusBody = { v: 1, context: custodyContext, method: custodyMethod, proof: censusProof };
             expect((await verify(censusBody)).statusCode).toBe(200);
             expect((await verify(censusBody, stranger.id)).statusCode).toBe(403);
-            expect((await verify(custodyBody)).statusCode).toBe(200);
+            const { result: custodyAdmission, ...custodyTransactions } = await captureSqliteTransactionModes('Machine', () => verify(custodyBody));
+            expect(custodyAdmission.statusCode, custodyAdmission.body).toBe(200);
+            expect(custodyAdmission.json()).toEqual({ v: 1, ok: true });
             expect((await verify({ ...custodyBody, custodySubjectAccountId: stranger.id })).statusCode).toBe(403);
             await db.machineGrant.create({ data: { ...grant, principalKind: 'account' as const } });
             expect((await verify(custodyBody)).statusCode).toBe(403);
             await db.machine.update({ where: { id: machine.id }, data: { installationId: randomUUID() } });
             expect((await verify(body)).statusCode).toBe(403);
+            console.info('machine-route-read-modes', { sessionTransactions, custodyTransactions });
+            expect(sessionTransactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+            expect(custodyTransactions).toEqual({ readSnapshots: 2, writeTransactions: 0 });
         } finally { await app.close(); }
     });
 

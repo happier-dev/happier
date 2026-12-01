@@ -9,7 +9,7 @@ import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAc
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
-import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
+import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import * as access from './machineAccess';
@@ -74,6 +74,27 @@ describe('Machine current access (real SQLite)', () => {
         await makeShareEligibleForTest(actorAccountId, accountId);
         return inTx(tx => access.setMachineAccessGrantInTx(tx, { actorAccountId, machineId, principal: { kind: 'account', accountId }, level }));
     };
+
+    it('resolves Machine access and admission without reaching the SQLite writer', async () => {
+        const { owner, machine } = await fixture();
+        const outsider = await account();
+        const input = { actorAccountId: owner.id, machineId: machine.id };
+        const operations = [
+            ['machine access', () => access.resolveMachineAccess(input), { owned: true, role: 'manage' }],
+            ['machine admission', () => access.resolveMachineAdmission(input), { kind: 'admitted', role: 'manage' }],
+        ] as const;
+        const measurements = [];
+        for (const [operation, run, expected] of operations) {
+            const { result, ...transactions } = await captureSqliteTransactionModes('Machine', async () => run());
+            expect(result).toMatchObject(expected);
+            measurements.push({ operation, ...transactions });
+        }
+        expect(await access.resolveMachineAccess({ ...input, actorAccountId: outsider.id })).toBeNull();
+        expect(await access.resolveMachineAdmission({ ...input, actorAccountId: outsider.id }))
+            .toEqual({ kind: 'denied', code: 'access_denied' });
+        console.info('machine-access-read-modes', measurements);
+        expect(measurements).toEqual(operations.map(([operation]) => ({ operation, readSnapshots: 1, writeTransactions: 0 })));
+    });
 
     it.each(SESSION_LIFECYCLE_ACTION_SPECS.filter(spec => spec.id === 'session.handoff' || spec.id.startsWith('session.handoff.')))(
         'admits signed handoff Action $id at Use while refusing non-members and raw RPCs',
@@ -1927,12 +1948,35 @@ describe('Machine current access (real SQLite)', () => {
         const input = { ...actor, expectedMachineOwnerEnvelopeFingerprint: first.value.machineOwnerEnvelopeFingerprint!,
             expectedCallerDataEncryptionKey: first.value.callerDataEncryptionKey!, expectedMetadataVersion: first.value.content.metadataVersion,
             expectedDaemonStateVersion: first.value.content.daemonStateVersion, recipientKeyEnvelopes: entries };
-        const committed = await inTx(async tx => {
-            const observed = observePrismaReads(tx, ['account']);
-            const value = await access.commitMachineRecipientKeyEnvelopesInTx(observed.tx, input);
-            return { value, reads: observed.reads };
-        });
-        expect(committed.value).toEqual({ appliedRecipientAccountIds: recipients.map(row => row.id), skippedRecipientAccountIds: [] });
+        const sample = async (recipientKeyEnvelopes: typeof entries) => {
+            const actions: string[] = [];
+            const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+                if (model === 'MachineKeyEnvelope'
+                    || (action === 'executeRaw' && JSON.stringify(args).includes('MachineKeyEnvelope'))) actions.push(action);
+            } });
+            try {
+                const committed = await inTx(async tx => {
+                    const observed = observePrismaReads(tx, ['account']);
+                    const value = await access.commitMachineRecipientKeyEnvelopesInTx(observed.tx, { ...input, recipientKeyEnvelopes });
+                    return { value, reads: observed.reads };
+                });
+                expect(committed.value).toEqual({
+                    appliedRecipientAccountIds: recipientKeyEnvelopes.map(row => row.recipientAccountId), skippedRecipientAccountIds: [],
+                });
+                return { actions, reads: committed.reads };
+            } finally { stop(); }
+        };
+        const firstCommit = await sample(entries.slice(0, 10));
+        const retained = await db.machineKeyEnvelope.findMany({ where: { machineId: f.machine.id } });
+        const mixedCommit = await sample(entries);
+        const replay = await sample(entries.slice(0, 10));
+        const current = await db.machineKeyEnvelope.findMany({ where: { machineId: f.machine.id } });
+        expect(current).toHaveLength(recipients.length);
+        for (const existing of retained) {
+            expect(current.find(row => row.recipientAccountId === existing.recipientAccountId)?.createdAt).toEqual(existing.createdAt);
+        }
+        console.info('machine-share-envelope-requests', { first: firstCommit.actions, mixed: mixedCommit.actions, replay: replay.actions });
+        const committed = mixedCommit;
         const healthy = await read();
         expect(healthy.value).toMatchObject({ recipients: [], nextCursor: null });
         const all = await read(undefined, 'all');
@@ -1964,6 +2008,9 @@ describe('Machine current access (real SQLite)', () => {
             expect(page.audienceQueries).toBe(1);
             expect(page.reads).toEqual([]);
         }
+        expect(firstCommit.actions).toEqual(['findMany', 'createMany']);
+        expect(mixedCommit.actions).toEqual(['findMany', 'createMany', 'executeRaw']);
+        expect(replay.actions).toEqual(['findMany', 'executeRaw']);
         expect(committed.reads).toEqual(['account.findMany']);
     });
 

@@ -18,7 +18,7 @@ import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGua
 import { isCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
-import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { markAccountChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
@@ -96,7 +96,7 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     // steps; guest dispatch and controller Home calls admit as new requests.
     const isCurrent = async (): Promise<boolean> => !input.signal.aborted;
     if (input.signal.aborted || (input.isOriginalSourceCurrent && !await input.isOriginalSourceCurrent())) return { kind: 'unavailable' };
-    const initial = await inTx(async tx => {
+    const initial = await inReadSnapshot(async tx => {
         if (await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return null;
         const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
             machineId: binding.machineId, actionId: binding.actionId });
@@ -127,7 +127,7 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     // Target admission owns requester power. This read selects that resource's
     // installed custodian transport; the signed original requester stays on the Action.
     const controllerCustodianAccountId = initial.controllerCustodianAccountId;
-    const controller = await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: controllerCustodianAccountId,
+    const controller = await inReadSnapshot(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: controllerCustodianAccountId,
         machineId: controllerBinding.machineId, requiredRole: 'manage', requireOnline: true }));
     const controllerAvailability = resolveManagedWakeAvailabilityV1(controllerBinding, controller.kind === 'admitted'
         ? { id: controllerBinding.machineId, installationId: controller.installationId, online: true } : undefined);
@@ -401,7 +401,7 @@ export async function readPendingManagedWakeTargetInTx(tx: Tx, sessionId: string
 export async function readManagedWakeTargets(input: Readonly<{
     actorAccountId: string; request: ManagedWakeTargetsReadRequestV1; managedIds?: readonly string[];
 }>) {
-    return inTx(async tx => {
+    return inReadSnapshot(async tx => {
         await requireManagedControllerInTx(tx, { ...input.request, custodianAccountId: input.actorAccountId });
         return readAdmittedManagedWakeTargetsInTx(tx, input);
     });
