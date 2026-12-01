@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
+import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -14,7 +15,7 @@ import { buildTargetActionInvocationRegistry } from './buildTargetActionRegistry
 import { createProductionPluginInvocationServiceOwners } from './services/production';
 
 describe('buildTargetActionInvocationRegistry connected_account.bind count contract', () => {
-    it('resolves connected-account targets once per Action admission across preDispatch and connected_account.bind', async () => {
+    it('resolves the inventory and binds once per Action across preDispatch and listed acquisitions', async () => {
         const pluginId = 'acme.perf.connected';
         const localId = 'read-item';
         const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
@@ -129,15 +130,28 @@ describe('buildTargetActionInvocationRegistry connected_account.bind count contr
                 displayName: target.account.accountId,
             };
         });
-        const unavailable = async (): Promise<never> => { throw new Error('Action fixture does not select or materialize Accounts'); };
+        const unavailable = async (): Promise<never> => { throw new Error('Action fixture does not select Accounts'); };
+        const materializeAccount = vi.fn(async () => ({ kind: 'environment' as const, env: { ACME_TOKEN: 'fixture' } }));
         const purposeOwner = createConnectedAccountPurposeBindingOwner({
             store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
             selectTarget: unavailable,
             resolveTarget,
-            materializeAccount: unavailable,
+            materializeAccount,
             projectTargetAccounts: unavailable,
-            assertTargetAccountMaterializable: unavailable,
+            assertTargetAccountMaterializable: async () => undefined,
         });
+        const activatePurposeBindings = vi.fn(purposeOwner.activatePurposeBindings);
+        const handler: ActionHandler = async (input, context) => {
+            if (!input || typeof input !== 'object' || !('credentialRef' in input)) throw new Error('Expected the admitted Account selection');
+            const account = QualifiedConnectedAccountRefSchema.parse(input.credentialRef);
+            for (let acquisition = 0; acquisition < 2; acquisition++) {
+                await context.services.connectedAccounts.materializeListedAccount({
+                    purpose: 'github-account', account,
+                    materialization: { kind: 'environment', keys: ['ACME_TOKEN'] },
+                });
+            }
+            return { ok: true };
+        };
         const facts: PluginTargetActivationFact = {
             pluginId,
             pluginVersion: manifest!.version,
@@ -151,7 +165,7 @@ describe('buildTargetActionInvocationRegistry connected_account.bind count contr
             bound: [{ family: 'actions', localId }],
             diagnostics: [],
         };
-        const owners = createProductionPluginInvocationServiceOwners({});
+        const owners = createProductionPluginInvocationServiceOwners({ connectedAccounts: purposeOwner });
         const target = buildTargetActionInvocationRegistry({
             readMachineLocalDatabaseAgentLevel: async () => undefined,
             ...owners,
@@ -163,7 +177,7 @@ describe('buildTargetActionInvocationRegistry connected_account.bind count contr
                 registration: {
                     family: 'actions',
                     localId,
-                    value: (async () => ({ ok: true })) satisfies ActionHandler,
+                    value: handler,
                 },
             }],
             readCurrentPluginOccurrenceId: () => occurrenceId,
@@ -177,7 +191,7 @@ describe('buildTargetActionInvocationRegistry connected_account.bind count contr
             actionFormConnectedAccounts: {
                 resolveBindingIntent: purposeOwner.resolveBindingIntent,
                 resolveBindingIntentSelection: purposeOwner.resolveBindingIntentSelection,
-                activatePurposeBindings: purposeOwner.activatePurposeBindings,
+                activatePurposeBindings,
             },
         });
         try {
@@ -193,6 +207,7 @@ describe('buildTargetActionInvocationRegistry connected_account.bind count contr
                 },
             });
             expect(first).toMatchObject({ status: 'executed', value: { ok: true } });
+            expect(activatePurposeBindings).toHaveBeenCalledOnce();
             expect(resolveTarget).toHaveBeenCalledTimes(1);
 
             // Second distinct Action with a different account resolves fresh once (no stale cache).
@@ -208,7 +223,9 @@ describe('buildTargetActionInvocationRegistry connected_account.bind count contr
                 },
             });
             expect(second).toMatchObject({ status: 'executed', value: { ok: true } });
+            expect(activatePurposeBindings).toHaveBeenCalledTimes(2);
             expect(resolveTarget).toHaveBeenCalledTimes(2);
+            expect(materializeAccount).toHaveBeenCalledTimes(4);
         } finally {
             target.dispose();
         }

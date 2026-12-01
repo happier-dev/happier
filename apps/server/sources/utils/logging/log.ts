@@ -173,9 +173,10 @@ function serializeHttpResponseForLog(reply: Pick<import('fastify').FastifyReply,
     authTokenKind,
     authAuthority: authority === 'present_user' || authority === 'account_automation' ? authority : 'unknown',
     // This existing CLI telemetry is caller-declared, never authorization.
-    // Only known non-content labels leave the header boundary.
+    // Only known non-content labels and UUID Action roots leave the header boundary.
     requestPurpose: rawPurpose === undefined ? 'unknown'
-      : typeof rawPurpose === 'string' && HTTP_REQUEST_LOG_PURPOSES.has(rawPurpose) ? rawPurpose : 'unrecognized',
+      : typeof rawPurpose === 'string' && (HTTP_REQUEST_LOG_PURPOSES.has(rawPurpose) || QUALIFIED_ACCOUNT_ACTION_ROOT_PURPOSE.test(rawPurpose))
+        ? rawPurpose : 'unrecognized',
     ...(request?.followSourceRoute ? { followSourceRoute: {
       resultCode: request.followSourceRoute.resultCode,
       ...(request.followSourceRoute.sourceKind ? { sourceKind: request.followSourceRoute.sourceKind } : {}),
@@ -195,6 +196,8 @@ function serializeHttpResponseForLog(reply: Pick<import('fastify').FastifyReply,
 // deliverSessionEndMutation.ts, sessionFollowInactiveObservationsHttp.ts and
 // api/client/qualifiedConnectedAccountApi.ts (CLI).
 // This does not introduce a header protocol.
+const QUALIFIED_ACCOUNT_ACTION_ROOT_PURPOSE = /^connected-accounts:action-root:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+
 const HTTP_REQUEST_LOG_PURPOSES = new Set([
   'connected-accounts:qualification',
   'connected-accounts:daemon-coordinator',

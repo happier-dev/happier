@@ -1666,7 +1666,7 @@ export function createConnectedAccountPurposeBindingOwner(
       }
       throw error;
     };
-    const before = await readAuthorizedResolved(authorizationInput)
+    const before = await readAuthorizedResolved({ ...authorizationInput, useAdmittedExactAccount: true })
       .catch(error => markScopeRefusal(error, 'listed_purpose_resolution'));
     if (!before) return markScopeRefusal(bindingOutOfScope(), 'listed_purpose_resolution');
     const assertConfiguredOrigin = await dependencies.assertTargetAccountMaterializable({

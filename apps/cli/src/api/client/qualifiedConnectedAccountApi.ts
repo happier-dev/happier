@@ -1,6 +1,7 @@
 import * as z from 'zod/mini';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
+import { readTracedExternalActionRootRequestId } from '@/daemon/externalActions/externalActionPhase';
 import { classifyActionTransportFailure } from './classifyServerEndpointError';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema, openProviderAccountUsageRecordV4 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
@@ -29,7 +30,7 @@ import type {
 import { resolveConnectedServicesServerApiTimeoutMs } from "./connectedServicesServerApiTimeout";
 import { resolveServerHttpBaseUrl } from "./serverHttpBaseUrl";
 
-function requestHeaders(token: string, requestPurpose?: QualifiedConnectedAccountReadRequestPurpose): Readonly<Record<string, string>> {
+function requestHeaders(token: string, requestPurpose?: QualifiedConnectedAccountReadRequestPurpose | `connected-accounts:action-root:${string}`): Readonly<Record<string, string>> {
     return {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         Authorization: `Bearer ${token}`,
@@ -450,10 +451,13 @@ export async function listQualifiedConnectedAccountsV4(params: QualifiedConnecte
     } : {
         service: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, params.service),
     });
+    const actionRootRequestId = readTracedExternalActionRootRequestId();
     const response = await axios.get(
         `${resolveServerHttpBaseUrl()}/v4/connect/qualified/accounts?${query.toString()}`,
         {
-            headers: requestHeaders(params.token, params.requestPurpose ?? 'connected-accounts:qualification'),
+            headers: requestHeaders(params.token, actionRootRequestId
+                ? `connected-accounts:action-root:${actionRootRequestId}`
+                : params.requestPurpose ?? 'connected-accounts:qualification'),
             timeout: resolveConnectedServicesServerApiTimeoutMs(),
             ...(params.signal ? { signal: params.signal } : {}),
         },

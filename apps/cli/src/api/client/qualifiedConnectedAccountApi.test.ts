@@ -3,6 +3,7 @@ import { buildProviderAccountUsageRecordId } from "@happier-dev/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from "@/api/clientCompatibility/cliClientCompatibility";
+import { runTracedExternalActionStage } from "@/daemon/externalActions/externalActionPhase";
 
 import {
     acquireQualifiedConnectedAccountRefreshLeaseV4,
@@ -105,7 +106,8 @@ describe("qualified Connected Account V4 API", () => {
     });
 
     it('attributes credential, configuration and quota reads without adding or skipping requests', async () => {
-        getResponse.mockResolvedValue({ status: 404, data: {} });
+        getResponse.mockResolvedValue({ status: 404, data: {} })
+            .mockResolvedValueOnce({ status: 404, data: { error: 'connect_credential_not_found' } });
         const ref = { service, accountId: 'work' };
         await readQualifiedConnectedAccountCredentialV4({ token: 'fixture', ref,
             requestPurpose: 'connected-accounts:purpose-binding' });
@@ -313,6 +315,27 @@ describe("qualified Connected Account V4 API", () => {
         expect(url).toContain("service%2Fwith%2Fpath");
         const parsed = new URL(String(url));
         expect(parsed.searchParams.getAll("service")).toHaveLength(1);
+    });
+
+    it("labels an Action's qualified inventory reads with its trace root only inside that Action", async () => {
+        const traceSetting = process.env.HAPPIER_WEB_LATENCY_TRACE;
+        const requestId = '00000000-0000-4000-8000-000000000001';
+        getResponse.mockResolvedValue({ status: 200, data: { service, accounts: [] } });
+        process.env.HAPPIER_WEB_LATENCY_TRACE = '1';
+        try {
+            const read = () => listQualifiedConnectedAccountsV4({ token: 'token', service });
+            await runTracedExternalActionStage('action.invoke', `rpc_${requestId}`, 'dispatch', read);
+            await runTracedExternalActionStage('action.invoke', 'PRIVATE_SENTINEL', 'dispatch', read);
+            await read();
+            expect(getResponse.mock.calls.map(([, config]) => config.headers['X-Happier-Request-Purpose'])).toEqual([
+                `connected-accounts:action-root:${requestId}`,
+                'connected-accounts:qualification',
+                'connected-accounts:qualification',
+            ]);
+        } finally {
+            if (traceSetting === undefined) delete process.env.HAPPIER_WEB_LATENCY_TRACE;
+            else process.env.HAPPIER_WEB_LATENCY_TRACE = traceSetting;
+        }
     });
 
     it("uses exact structured group list/read queries", async () => {

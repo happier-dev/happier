@@ -19,6 +19,11 @@ import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorization
 
 const innerStageContext = new AsyncLocalStorage<Readonly<{ actionId: string; rootRequestId: string }>>();
 
+/** UUID-qualified correlation for the existing API diagnostics. */
+export function readTracedExternalActionRootRequestId(): string | undefined {
+  return innerStageContext.getStore()?.rootRequestId;
+}
+
 export type ExternalActionInnerDiagnostic = Readonly<PluginHttpTraceDiagnostic & {
   artifactId?: string;
   approvalStatus?: TargetActionApprovalRequestV1['status'] | null;

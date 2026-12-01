@@ -138,7 +138,8 @@ describe('structured errors', () => {
   it.each(['connected-accounts:daemon-coordinator', 'connected-accounts:requester-coordinator', 'connected-accounts:qualification',
     'connected-accounts:purpose-binding', 'connected-accounts:startup-hydration', 'connected-accounts:quota-qualification',
     'connected-accounts:usage-persistence', 'connected-accounts:request-auth-replacement', 'connected-accounts:auth-group',
-    'connected-accounts:spawn', 'connected-accounts:persistence'])(
+    'connected-accounts:spawn', 'connected-accounts:persistence',
+    'connected-accounts:action-root:00000000-0000-4000-8000-000000000001'])(
     'retains the bounded connected-account purpose %s without request or credential data', purpose => {
       const output: string[] = [];
       const logger = structuredErrorLogger;
@@ -158,7 +159,8 @@ describe('structured errors', () => {
     },
   );
 
-  it.each([{ purpose: 'PRIVATE_SENTINEL' }, { purpose: ['connected-accounts:qualification', 'PRIVATE_SENTINEL'] }])(
+  it.each([{ purpose: 'PRIVATE_SENTINEL' }, { purpose: ['connected-accounts:qualification', 'PRIVATE_SENTINEL'] },
+    { purpose: 'connected-accounts:action-root:PRIVATE_SENTINEL' }])(
     'rejects unrecognized or malformed purpose headers without logging their contents', ({ purpose }) => {
       const output: string[] = [];
       const logger = structuredErrorLogger;

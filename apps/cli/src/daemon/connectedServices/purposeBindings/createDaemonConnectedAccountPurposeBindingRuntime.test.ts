@@ -3365,6 +3365,36 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     }]);
   });
 
+  it('uses the admitted inventory for listed credential acquisitions within an exact operation', async () => {
+    const account = { service: openAiService, accountId: 'standard-openai' };
+    const { runtime, qualifiedApi, invokeWithReceipt } = createInventoryRuntime({
+      accounts: [testQualifiedProfile({ accountId: account.accountId }), testQualifiedProfile({ accountId: 'foreign' })],
+      store: selectedStore(),
+    });
+    const signal = new AbortController().signal;
+    const selection = await runtime.resolveBindingIntentSelection({
+      purpose, target: { kind: 'account', account }, serviceRefs: [openAiService], signal,
+    });
+    const lease = runtime.activatePurposeBindings({
+      subject: { kind: 'operation', operationId: 'exact-listed', consumer: purpose.consumer, isCurrent: () => true },
+      purposes: [purpose], bindings: [selection.binding], bindingSelections: [selection],
+    });
+    const request = { purpose, serviceRefs: [openAiService], account, exactPurposeBindingSubjectId: lease.subjectId,
+      request: { kind: 'environment' as const, keys: ['OPENAI_API_KEY'] }, signal };
+    try {
+      for (let acquisition = 0; acquisition < 2; acquisition++) {
+        await expect(runtime.owner.materializeListedAccount(request)).resolves.toMatchObject({ kind: 'environment' });
+      }
+      expect(qualifiedApi.listAccounts).toHaveBeenCalledOnce();
+      await expect(runtime.owner.materializeListedAccount({ ...request, account: { ...account, accountId: 'foreign' } })).rejects.toMatchObject({
+        code: 'plugin_connected_account_binding_out_of_scope',
+      });
+    } finally { lease.dispose(); }
+    await expect(runtime.owner.materializeListedAccount(request)).rejects.toMatchObject({ code: 'plugin_connected_account_binding_out_of_scope' });
+    expect(invokeWithReceipt).toHaveBeenCalledTimes(2);
+    expect(qualifiedApi.listAccounts).toHaveBeenCalledOnce();
+  });
+
   it.each(['displayName', 'email', 'providerAccount', 'unknown'] as const)('records an exact listed group member using its own authorized label and materialization Account: %s', async identity => {
     const recordOperationCredentialUse = vi.fn();
     const { displayName: _displayName, ...profile } = testQualifiedProfile({ accountId: 'backup-openai' });
