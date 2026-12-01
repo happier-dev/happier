@@ -1499,15 +1499,23 @@ describe('HomeHub plugin widgets', () => {
             expect(widgets.bodyMounts.latest ?? 0).toBe(0);
 
             await lay(screen, { [LATEST]: 900, [CHECKS]: 5000 });
+            // Both frames have measured positions. The first is just below the fold and must not
+            // instantiate the runtime (and its declarations) during the cold Home presentation.
+            expect(widgets.bodyMounts.latest ?? 0).toBe(0);
+            expect(widgets.bodyMounts.checks ?? 0).toBe(0);
+            expect(screen.findByTestId(`home-hub.section.${LATEST}.deferred`)).toBeTruthy();
+
+            const scroll = (y: number) => act(async () => {
+                settings.scrollOffset = y;
+                screen.findByTestId('home-hub')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y } } });
+            });
+            await scroll(150);
             expect(widgets.bodyMounts.latest).toBe(1);
             expect(widgets.bodyMounts.checks ?? 0).toBe(0);
             expect(screen.findByTestId(`home-hub.section.${CHECKS}.deferred`)).toBeTruthy();
 
             // Scrolled far down: the first leaves, the second arrives.
-            await act(async () => {
-                settings.scrollOffset = 4600;
-                screen.findByTestId('home-hub')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 4600 } } });
-            });
+            await scroll(4600);
             await flushHookEffects({ cycles: 2 });
             expect(widgets.bodyMounts.latest).toBe(0);
             expect(widgets.bodyMounts.checks).toBe(1);
@@ -1525,10 +1533,7 @@ describe('HomeHub plugin widgets', () => {
             });
             expect(screen.getTextContent()).toContain('widget:checks=17');
             // Scrolling an unfocused pane must also instantiate its newly visible widget.
-            await act(async () => {
-                settings.scrollOffset = 0;
-                screen.findByTestId('home-hub')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 0 } } });
-            });
+            await scroll(150);
             await flushHookEffects({ cycles: 2 });
             expect(widgets.bodyMounts.latest).toBe(1);
             expect(widgets.bodyMounts.checks).toBe(0);
@@ -1538,7 +1543,7 @@ describe('HomeHub plugin widgets', () => {
     it('re-renders only the widget whose data changed — never the hub or its sibling sections', async () => {
         installWidgets();
         const screen = await renderHome();
-        await lay(screen, { [LATEST]: 900, [CHECKS]: 1100 });
+        await lay(screen, { [LATEST]: 400, [CHECKS]: 650 });
         expect(widgets.bodyMounts.latest).toBe(1);
         expect(widgets.bodyMounts.checks).toBe(1);
 

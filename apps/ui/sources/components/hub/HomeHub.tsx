@@ -484,14 +484,23 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     }, []);
     // Settings › Appearance asks Home to open its own Customize rather than mounting a second editor.
     React.useEffect(() => subscribeHomeCustomizeRequest(openCustomize), [openCustomize]);
-    // Where the page is scrolled, for the widgets' near-viewport rule. It is a store the widgets
-    // subscribe to one by one; scrolling never re-renders the hub.
+    // Widget bodies can load declarations and start plugin execution. Their frames keep their
+    // place until the measured scroll viewport reaches them. Each card subscribes on its own.
     const initialViewportHeight = useWindowDimensions().height;
     const [tracker] = React.useState(() => createNearViewportTracker({
         quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
         initialViewportHeight,
         readContentNode: () => contentRef.current ?? listRef.current?.getInnerViewNode(),
     }));
+    const widgetViewport = React.useMemo(() => ({
+        ...tracker,
+        getWindow: tracker.getVisibleWindow,
+        subscribe(listener: () => void) {
+            const unsubscribeLayout = tracker.subscribe(listener);
+            const unsubscribeViewport = tracker.subscribeVisibleWindow(listener);
+            return () => { unsubscribeLayout(); unsubscribeViewport(); };
+        },
+    }), [tracker]);
     React.useEffect(() => { tracker.invalidateLayout(); }, [tracker, layout.sections]);
     // Planet and moons use the measured window to pause when they scroll out of view.
     const [visibleWindow] = React.useState(() => createNearViewportTracker({
@@ -682,7 +691,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     const wallpaper = atmosphere.source === 'picture' && atmosphere.picture.layout === 'wallpaper';
     const atmosphereSuggestions = firstRun ? 'none' as const : wallpaper || planetSource ? 'pills' as const : 'links' as const;
     const composerSuggestions = heroActive || firstRun ? atmosphereSuggestions : 'tiles' as const;
-    const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, onMachineSetupOpenChange: setMachineSetupOpen, tracker, widgetDrag,
+    const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, onMachineSetupOpenChange: setMachineSetupOpen, tracker: widgetViewport, widgetDrag,
         customizing: customizeOpen, showGrips: customizeOpen, groupOperations, movementSourceItem: movement.sourceItem, homeSurface: surface };
     // Desktop Brief me sits on the greeting's line (lab B0): the hero's headline, or the page header's
     // actions; phone gives it the page's width under the Bots' faces (lab B0p).
