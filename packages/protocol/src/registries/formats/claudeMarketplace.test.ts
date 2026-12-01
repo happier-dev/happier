@@ -80,6 +80,60 @@ it.each([
 });
 
 describe('Claude marketplace skills',()=>{
+  it('pins relative plugins to one repository read per listing and resolves a fresh pin on the next listing', async () => {
+    const commit = 'a'.repeat(40);
+    const nextCommit = 'b'.repeat(40);
+    const deletedPath = 'plugins/second/skills/two/SKILL.md';
+    let pin = commit;
+    const requested: string[] = [];
+    const http: RegistryHttpV1 = {
+      getJson: async url => {
+        requested.push(url);
+        if (url.endsWith('marketplace.json')) {
+          return { ok: true, fetchedAt: 1, value: { plugins: [
+            { name: 'first', source: './plugins/first' },
+            { name: 'second', source: './plugins/second' },
+            { name: 'remote', source: { source: 'github', repo: 'owner/remote' } },
+          ] } };
+        }
+        const remote = url.includes('/owner/remote/');
+        if (url.includes('/commits/')) {
+          return { ok: true, fetchedAt: 1, value: { sha: remote ? commit : pin } };
+        }
+        const paths = remote ? ['skills/three/SKILL.md'] : [
+          'plugins/first/skills/one/SKILL.md', ...(pin === commit ? [deletedPath] : []),
+        ];
+        return { ok: true, fetchedAt: 1, value: { sha: 'tree',
+          tree: paths.map(path => ({ path, mode: '100644', type: 'blob', sha: 'blob' })),
+        } };
+      },
+      getText: async () => { throw new Error('Listing reads only the index and repository trees'); },
+      getBytes: async () => { throw new Error('Listing reads only the index and repository trees'); },
+    };
+
+    const listing = () => claudeMarketplaceRegistryAdapterV1.list({ http }, { source, kind: 'skill' });
+    expect((await listing()).items.map(({ itemId, version }) => ({ itemId, version }))).toEqual([
+      { itemId: 'first/skills/one', version: commit },
+      { itemId: 'second/skills/two', version: commit },
+      { itemId: 'remote/skills/three', version: commit },
+    ]);
+    const marketplaceReads = () => requested.filter(url => url.startsWith('https://api.github.com/repos/owner/market/'));
+    expect(marketplaceReads()).toEqual([
+      'https://api.github.com/repos/owner/market/commits/HEAD',
+      `https://api.github.com/repos/owner/market/git/trees/${commit}?recursive=1`,
+    ]);
+
+    requested.length = 0;
+    pin = nextCommit;
+    expect((await listing()).items.map(({ itemId, version }) => ({ itemId, version }))).toEqual([
+      { itemId: 'first/skills/one', version: nextCommit },
+      { itemId: 'remote/skills/three', version: commit },
+    ]);
+    expect(marketplaceReads()).toEqual([
+      'https://api.github.com/repos/owner/market/commits/HEAD',
+      `https://api.github.com/repos/owner/market/git/trees/${nextCommit}?recursive=1`,
+    ]);
+  });
   it.each([undefined, '.'])('resolves relative plugins from a raw index with source path %s and reads the pinned manifest', async path => {
     const rawSource={...source,path,url:'https://raw.githubusercontent.com/owner/market/main/.claude-plugin/marketplace.json'};
     const commit='3'.repeat(40);const requested:string[]=[];

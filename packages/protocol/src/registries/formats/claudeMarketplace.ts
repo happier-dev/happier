@@ -1,5 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { githubRegistryAdapterV1, readGitHubRepositoryV1, registryRelativePathV1 } from './github.js';
+import { createGitHubRegistryOperationV1, githubRegistryAdapterV1, readGitHubRepositoryV1, registryRelativePathV1 } from './github.js';
 import type { RegistryDetectedSourceV1, RegistryFetchContextV1, RegistryFormatAdapterV1, RegistrySkillFormatAdapterV1 } from './registryFormatAdapterV1.js';
 import { REGISTRY_FORMAT_KINDS_V1, type RegistrySourceV1 } from '../registrySourcesV1.js';
 import { RegistryVendorPluginSummaryV1Schema } from '../registryItemsV1.js';
@@ -159,7 +159,8 @@ type ClaudeMarketplaceAdapterV1 = RegistryFormatAdapterV1 & Readonly<{
   read(ctx: RegistryFetchContextV1, req: Parameters<RegistryFormatAdapterV1['read']>[1] & { kind: 'skill' }): Promise<RegistrySkillItemV1>;
 }>;
 
-export function createClaudeMarketplaceRegistryAdapterV1(github: RegistrySkillFormatAdapterV1): ClaudeMarketplaceAdapterV1 {
+export function createClaudeMarketplaceRegistryAdapterV1(operationGithub?: RegistrySkillFormatAdapterV1): ClaudeMarketplaceAdapterV1 {
+  const github = operationGithub ?? githubRegistryAdapterV1;
   function pluginSummary(source: RegistrySourceV1, plugin: z.infer<typeof pluginSchema>, target: RegistrySourceV1 | null): RegistryItemSummaryV1 {
     return { sourceId: source.id, kind: 'plugin', itemId: plugin.name, title: plugin.name,
       ...(plugin.description ? { description: plugin.description } : {}),
@@ -205,10 +206,14 @@ return {
       return { sourceId: req.source.id, status: { state: 'ok', fetchedAt: catalog.fetchedAt }, items, nextCursor: null };
     }
     const items=[];
+    // Relative plugins share one tree and pin for this listing. Other repositories
+    // are read independently so the listing holds at most the marketplace's tree.
+    const marketplaceGithub = operationGithub ?? createGitHubRegistryOperationV1();
     for(const plugin of catalog.items) {
       const source=pluginSource(catalog.source,plugin,catalog.repo);
       if (!source) {items.push({sourceId:req.source.id,kind:'skill' as const,itemId:plugin.name+'/',title:plugin.name,problem:{code:'unsupported_entry' as const,reason:'distribution' as const}});continue;}
-      const page=await github.list(ctx,{source,kind:'skill',query:req.query});
+      const reader = source.url === catalog.repo?.url && source.ref === catalog.source.ref ? marketplaceGithub : github;
+      const page=await reader.list(ctx,{source,kind:'skill',query:req.query});
       if(page.status.state !== 'ok') return {...page,sourceId:req.source.id};
       items.push(...page.items.map(item=>({...item,itemId:`${plugin.name}/${item.itemId}`})));
     }
@@ -249,4 +254,4 @@ return {
   },
 };
 }
-export const claudeMarketplaceRegistryAdapterV1 = createClaudeMarketplaceRegistryAdapterV1(githubRegistryAdapterV1);
+export const claudeMarketplaceRegistryAdapterV1 = createClaudeMarketplaceRegistryAdapterV1();
