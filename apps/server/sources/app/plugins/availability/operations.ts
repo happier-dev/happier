@@ -55,7 +55,7 @@ import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGua
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 import { storageSql } from "@/app/artifacts/artifactStorageService";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from "@/utils/logging/log";
@@ -2008,44 +2008,41 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             if (!account) {
                 throw new PluginAvailabilityOperationError("plugin_account_not_found");
             }
-            const machines = await tx.machine.findMany({
-                // Large fleets repeat wide JSON rows under each Machine. Batch the
-                // relation inside this snapshot to avoid a per-Machine PostgreSQL JSON aggregate.
-                ...(getDbProviderFromEnv(process.env, "postgres") === "postgres"
-                    ? { relationLoadStrategy: "query" as const } : {}),
-                // Only machines the claim path would accept (`isClaimableMachineRowV1`):
-                // a revoked or replaced machine's retained rows are not current availability.
+            const currentMachines = await tx.machine.findMany({
+                // Only machines the claim path would accept (`isClaimableMachineRowV1`).
                 where: {
                     accountId: params.accountId,
                     pluginMaterializationRevision: { not: null },
                     revokedAt: null,
                     replacedByMachineId: null,
                 },
-                select: {
-                    id: true,
-                    pluginMaterializations: {
-                        where: pluginFilter,
-                        select: {
-                            serverIdentityId: true,
-                            machineId: true,
-                            materializationId: true,
-                            pluginId: true,
-                            version: true,
-                            sourceClass: true,
-                            portableRelease: true,
-                            archiveDigestSha256: true,
-                            uiArtifacts: true,
-                            enabled: true,
-                            trustState: true,
-                            observedAt: true,
-                        },
-                        orderBy: [{ pluginId: "asc" }, { materializationId: "asc" }],
-                    },
-                },
+                select: { id: true },
                 orderBy: { id: "asc" },
             });
-            const portableRows = machines.flatMap(machine => machine.pluginMaterializations)
-                .filter(row => row.portableRelease);
+            // Every admitted Machine belongs to this Account. Bind it once so
+            // PostgreSQL can use the Account/plugin order of the existing index.
+            const materializationRows = currentMachines.length === 0 ? [] : await tx.pluginMachineMaterialization.findMany({
+                where: { accountId: params.accountId, machineId: { in: currentMachines.map(machine => machine.id) }, ...pluginFilter },
+                select: {
+                    serverIdentityId: true,
+                    machineId: true,
+                    materializationId: true,
+                    pluginId: true,
+                    version: true,
+                    sourceClass: true,
+                    portableRelease: true,
+                    archiveDigestSha256: true,
+                    uiArtifacts: true,
+                    enabled: true,
+                    trustState: true,
+                    observedAt: true,
+                },
+                orderBy: [{ pluginId: "asc" }, { materializationId: "asc" }],
+            });
+            const materializationsByMachine = new Map<string, StoredMaterializationRow[]>(currentMachines.map(({ id }) => [id, []]));
+            for (const row of materializationRows) materializationsByMachine.get(row.machineId)!.push(row);
+            const machines = currentMachines.map(({ id }) => ({ id, pluginMaterializations: materializationsByMachine.get(id)! }));
+            const portableRows = materializationRows.filter(row => row.portableRelease);
             const coordinates = new Map(portableRows.map(row => [`${row.pluginId}\0${row.version}`, {
                 pluginId: row.pluginId, version: row.version,
             }]));

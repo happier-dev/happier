@@ -104,6 +104,7 @@ const boundary = vi.hoisted(() => {
         accountPluginUiArtifact: { findUnique: vi.fn() },
         artifact: { findUnique: vi.fn() },
         machine: { findMany: vi.fn() },
+        pluginMachineMaterialization: { findMany: vi.fn() },
     };
     const transactionSnapshot = {
         account: { findUnique: vi.fn() },
@@ -112,6 +113,7 @@ const boundary = vi.hoisted(() => {
         accountPluginUiArtifact: { findUnique: vi.fn() },
         artifact: { findUnique: vi.fn() },
         machine: { findMany: vi.fn() },
+        pluginMachineMaterialization: { findMany: vi.fn() },
     };
     return { directDb, transactionSnapshot };
 });
@@ -174,15 +176,12 @@ describe("plugin Availability read currentness", () => {
         });
         boundary.directDb.accountPluginRelease.findUnique.mockResolvedValue(directRelease);
         boundary.directDb.accountPluginRelease.findMany.mockResolvedValue([directRelease]);
-        boundary.directDb.machine.findMany.mockResolvedValue([{
-            id: "machine-direct",
-            pluginMaterializationRevision: BigInt(7),
-            pluginMaterializations: [materializationRow({
-                machineId: "machine-direct",
-                materializationId: "materialization-direct",
-                archiveDigestSha256: `sha256:${"7".repeat(64)}`,
-            })],
-        }]);
+        boundary.directDb.machine.findMany.mockResolvedValue([{ id: "machine-direct" }]);
+        boundary.directDb.pluginMachineMaterialization.findMany.mockResolvedValue([materializationRow({
+            machineId: "machine-direct",
+            materializationId: "materialization-direct",
+            archiveDigestSha256: `sha256:${"7".repeat(64)}`,
+        })]);
 
         // A database transaction must instead return one committed snapshot.
         boundary.transactionSnapshot.account.findUnique.mockResolvedValue({ seq: 8 });
@@ -202,15 +201,12 @@ describe("plugin Availability read currentness", () => {
         });
         boundary.transactionSnapshot.accountPluginRelease.findUnique.mockResolvedValue(snapshotRelease);
         boundary.transactionSnapshot.accountPluginRelease.findMany.mockResolvedValue([snapshotRelease]);
-        boundary.transactionSnapshot.machine.findMany.mockResolvedValue([{
-            id: "machine-transaction",
-            pluginMaterializationRevision: BigInt(8),
-            pluginMaterializations: [materializationRow({
-                machineId: "machine-transaction",
-                materializationId: "materialization-transaction",
-                archiveDigestSha256: `sha256:${"8".repeat(64)}`,
-            })],
-        }]);
+        boundary.transactionSnapshot.machine.findMany.mockResolvedValue([{ id: "machine-transaction" }]);
+        boundary.transactionSnapshot.pluginMachineMaterialization.findMany.mockResolvedValue([materializationRow({
+            machineId: "machine-transaction",
+            materializationId: "materialization-transaction",
+            archiveDigestSha256: `sha256:${"8".repeat(64)}`,
+        })]);
     });
 
     it("pairs intent and materialization facts with one committed Availability cursor", async () => {
