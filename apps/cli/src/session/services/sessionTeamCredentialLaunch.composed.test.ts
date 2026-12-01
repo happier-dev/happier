@@ -377,6 +377,39 @@ describe('Session Team launch composition', () => {
     })).rejects.toBeInstanceOf(SessionTeamCredentialLaunchUnavailableError);
   });
 
+  it('starts independent Team catalog reads together and preserves Team and cursor order', async () => {
+    const firstStarted = Promise.withResolvers<void>();
+    const firstPage = Promise.withResolvers<void>();
+    const requests: Array<{ teamId: string; cursor: string | null }> = [];
+    const result = readSessionTeamCredentialResourceCatalog({
+      applications: [], teamIds: ['team-a', 'team-b'],
+      homeDomainAction: async request => {
+        const { teamId, cursor } = TeamCredentialResourceReadInputV1Schema.parse(request.input);
+        requests.push({ teamId, cursor: cursor ?? null });
+        if (teamId === 'team-a' && !cursor) {
+          firstStarted.resolve();
+          await firstPage.promise;
+        }
+        return {
+          resources: [{ ...resource, teamId, id: `${teamId}-${cursor ? 'second' : 'first'}` }],
+          nextCursor: cursor ? null : `${teamId}-next`,
+        };
+      },
+    });
+    try {
+      await firstStarted.promise;
+      expect([...requests]).toEqual([{ teamId: 'team-a', cursor: null }, { teamId: 'team-b', cursor: null }]);
+    } finally {
+      firstPage.resolve();
+      await result;
+    }
+    expect(await result).toMatchObject([
+      { teamId: 'team-a', id: 'team-a-first' }, { teamId: 'team-a', id: 'team-a-second' },
+      { teamId: 'team-b', id: 'team-b-first' }, { teamId: 'team-b', id: 'team-b-second' },
+    ]);
+    expect(requests).toHaveLength(4);
+  });
+
   it('sends the exact application through the shared strict catalog transport and refuses failed reads', async () => {
     const application = resource.providerModels[0]!.application;
     const resources = await readSessionTeamCredentialResourceCatalog({ applications: [application], teamIds: ['team-a'],

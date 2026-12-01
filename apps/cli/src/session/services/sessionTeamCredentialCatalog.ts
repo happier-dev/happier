@@ -81,8 +81,8 @@ export async function readSpawnConnectedServicesTeamResources(params: Readonly<{
   application?: ProviderBrokerApplicationBindingV1;
   signal?: AbortSignal;
 }>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
-  const resources: TeamCredentialResourceCatalogEntryV1[] = [];
-  for (const teamId of params.teamIds) {
+  const readTeam = async (teamId: string): Promise<TeamCredentialResourceCatalogEntryV1[]> => {
+    const resources: TeamCredentialResourceCatalogEntryV1[] = [];
     let cursor: string | null = null;
     do {
       params.signal?.throwIfAborted();
@@ -99,6 +99,19 @@ export async function readSpawnConnectedServicesTeamResources(params: Readonly<{
       resources.push(...parsed.data.resources);
       cursor = parsed.data.nextCursor ?? null;
     } while (cursor);
+    return resources;
+  };
+
+  // Start independent Teams together while preserving catalog and refusal order.
+  const reads = params.teamIds.map(teamId => readTeam(teamId).then(
+    resources => ({ ok: true as const, resources }),
+    (error: unknown) => ({ ok: false as const, error }),
+  ));
+  const resources: TeamCredentialResourceCatalogEntryV1[] = [];
+  for (const read of reads) {
+    const result = await read;
+    if (!result.ok) throw result.error;
+    resources.push(...result.resources);
   }
   return resources;
 }
