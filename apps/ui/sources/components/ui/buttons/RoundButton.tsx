@@ -377,7 +377,7 @@ export const RoundButton = React.memo((props: {
                     {tooltip && (reasonRevealed || state.hovered || state.focused) ? (
                         <>
                             <View ref={reasonAnchorRef} style={styles.reasonAnchor} />
-                            <DeferredAnchoredTooltip activationKey={`${state.hovered}:${state.focused}:${reasonRevealed}`} anchorRef={reasonAnchorRef}
+                            <DeferredAnchoredTooltip hovered={state.hovered} focused={state.focused} immediate={reasonRevealed} activationKey={`${state.hovered}:${state.focused}:${reasonRevealed}`} anchorRef={reasonAnchorRef}
                                 label={tooltip} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
                         </>
                     ) : null}

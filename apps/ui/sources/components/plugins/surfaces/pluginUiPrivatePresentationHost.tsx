@@ -519,7 +519,7 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     collectionColumns: { useShownFieldKeys: useCollectionShownFieldKeys },
     renderPopoverTriggerTooltip(input: Parameters<NonNullable<PluginUiPresentationHost['renderPopoverTriggerTooltip']>>[0]) {
         return (
-            <DeferredAnchoredTooltip
+            <DeferredAnchoredTooltip hovered={input.hovered} focused={input.focused}
                 anchorRef={input.anchorRef as React.RefObject<View | null>}
                 label={withShortcut(input.label, input.shortcut)}
                 activationKey={input.activationKey}

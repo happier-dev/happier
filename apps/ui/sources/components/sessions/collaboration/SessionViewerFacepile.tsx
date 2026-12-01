@@ -64,7 +64,7 @@ export function SessionViewerFacepile({ viewers, stale, attentionLabel, onPress 
             accessibilityRole="button" accessibilityLabel={label} accessibilityHint={t('session.collaboration.open')}
             style={({ pressed, hovered, focused }) => [styles.button, hovered && styles.hovered, focusRingStyle({ focused, color: theme.colors.border.focus }), { opacity: pressed ? motionTokens.press.opacity : stale ? STALE_PRESENCE_OPACITY : 1 }]}
             overlay={Platform.OS === 'web' ? ({ hovered, focused }) => (hovered || focused
-                ? <DeferredAnchoredTooltip anchorRef={anchorRef} activationKey={`${hovered}:${focused}`} label={t('session.collaboration.open')} />
+                ? <DeferredAnchoredTooltip hovered={hovered} focused={focused} anchorRef={anchorRef} activationKey={`${hovered}:${focused}`} label={t('session.collaboration.open')} />
                 : null) : undefined}
         >
             <View accessible={false} importantForAccessibility="no-hide-descendants" style={{ flexDirection: 'row', alignItems: 'center' }}>

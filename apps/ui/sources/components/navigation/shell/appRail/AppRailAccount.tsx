@@ -76,6 +76,7 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
     const identity = useProfile(profile => resolveAccountIdentity(profile, state.accountService));
     const anchorRef = React.useRef<View>(null);
     const [hovered, setHovered] = React.useState(false);
+    const [focused, setFocused] = React.useState(false);
     const title = identity.kind === 'signedIn' ? identity.name : identity.title;
     const tooltip = `${title} · ${state.homeLabel}`;
     return (
@@ -92,6 +93,7 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
                 // The avatar fills its rail slot's width; above and below it the hit area takes half the slot's free space.
                 hitReach={{ top: APP_RAIL_ITEM_EDGES_PX.top, bottom: APP_RAIL_ITEM_EDGES_PX.bottom }}
                 onPress={state.activate}
+                onFocusChange={setFocused}
                 style={(pressState) => [
                     styles.trigger,
                     pressState.hovered || state.open ? styles.triggerActive : null,
@@ -118,8 +120,8 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
                     )}
                 </View>
             </HappierPressable>
-            {Platform.OS === 'web' && hovered && !state.open ? (
-                <DeferredAnchoredTooltip
+            {Platform.OS === 'web' && (hovered || focused) && !state.open ? (
+                <DeferredAnchoredTooltip hovered={hovered} focused={focused}
                     activationKey={`${hovered}`}
                     anchorRef={anchorRef}
                     placement="right"

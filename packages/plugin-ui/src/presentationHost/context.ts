@@ -607,6 +607,8 @@ export type PluginUiPresentationHost = Readonly<{
     label: string;
     shortcut: string;
     activationKey: string;
+    hovered?: boolean;
+    focused?: boolean;
   }>): ReactNode;
   renderPopover(input: Readonly<{
     open: boolean;

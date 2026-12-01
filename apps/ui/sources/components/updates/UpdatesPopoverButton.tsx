@@ -180,7 +180,7 @@ export const UpdatesPopoverButton = React.memo(function UpdatesPopoverButton(pro
             </View>
             {/* The sentence the mark stands for, on hover or keyboard focus (web). */}
             {Platform.OS === 'web' && copy && !open && (hovered || focused) ? (
-                <DeferredAnchoredTooltip
+                <DeferredAnchoredTooltip hovered={hovered} focused={focused}
                     activationKey={`${hovered}:${focused}`}
                     anchorRef={markRef}
                     placement={opensUpward ? 'top' : 'bottom'}

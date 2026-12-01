@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
+import { markPointerTooltipShown, useTooltipTiming } from './tooltipTiming';
 import { useKeyboardShortcutHintsShown } from '@/keyboard/shortcutLabels';
 
 type TooltipComponent = typeof import('./AnchoredTooltip').default;
@@ -6,10 +8,20 @@ type TooltipComponent = typeof import('./AnchoredTooltip').default;
 type DeferredAnchoredTooltipProps = React.ComponentProps<TooltipComponent> & Readonly<{
     /** Existing trigger interaction state; a later hover/focus retries a failed fetch. */
     activationKey: string;
+    hovered?: boolean;
+    focused?: boolean;
+    /** Explicit disabled-reason readout, like native long press, answers immediately. */
+    immediate?: boolean;
 }>;
 
 /** Optional tooltip loading stays local; the module loader owns successful import caching. */
-export function DeferredAnchoredTooltip({ activationKey, ...tooltipProps }: DeferredAnchoredTooltipProps) {
+export function DeferredAnchoredTooltip({ hovered = true, focused = false, immediate = false, ...props }: DeferredAnchoredTooltipProps) {
+    const pointer = Platform.OS === 'web' && hovered;
+    const ready = useTooltipTiming(pointer, Platform.OS !== 'web' || focused || immediate);
+    return ready ? <LoadedAnchoredTooltip {...props} hovered={pointer} /> : null;
+}
+
+function LoadedAnchoredTooltip({ activationKey, hovered, ...tooltipProps }: Omit<DeferredAnchoredTooltipProps, 'focused' | 'immediate'>) {
     // The held keys are the help while they show; only a mounted tooltip subscribes to that fact.
     const heldHintsShown = useKeyboardShortcutHintsShown();
     const [Component, setComponent] = React.useState<TooltipComponent | null>(null);
@@ -22,5 +34,8 @@ export function DeferredAnchoredTooltip({ activationKey, ...tooltipProps }: Defe
         );
         return () => { active = false; };
     }, [activationKey, Component]);
+    React.useEffect(() => {
+        if (Component && !heldHintsShown && hovered) markPointerTooltipShown();
+    }, [Component, heldHintsShown, hovered]);
     return Component && !heldHintsShown ? <Component {...tooltipProps} /> : null;
 }

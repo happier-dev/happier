@@ -76,7 +76,7 @@ export function Tooltip(props: Readonly<{
                 <HeldKeyboardCommandHint commandId={props.shortcutCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} />
             ) : null}
             {Platform.OS === 'web' && props.label !== '' && isVisible({ hovered, focused }) ? (
-                <DeferredAnchoredTooltip activationKey={`${hovered}:${focused}`} anchorRef={anchorRef} label={label}
+                <DeferredAnchoredTooltip hovered={hovered} focused={focused} activationKey={`${hovered}:${focused}`} anchorRef={anchorRef} label={label}
                     placement={side === 'above' ? 'top' : 'bottom'} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
             ) : null}
             {touchReadout && held && !hidden ? (

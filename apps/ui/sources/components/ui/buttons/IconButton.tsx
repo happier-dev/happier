@@ -359,7 +359,7 @@ export function IconButton(props: Readonly<{
             overlay={hasTooltip || heldHintCommandId ? (state) => (<>
                 {heldHintCommandId ? <HeldKeyboardCommandHint commandId={heldHintCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} /> : null}
                 {hasTooltip && (showReason || isTooltipVisible(state)) ? (Platform.OS === 'web' ? (
-                    <WebActionTooltip size={size} activationKey={`${state.hovered}:${state.focused}:${showReason}`} placement={props.tooltipPlacement} label={tooltipContent ?? props.accessibilityLabel} content={richTooltipContent} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
+                    <WebActionTooltip hovered={state.hovered} focused={state.focused} immediate={showReason} size={size} activationKey={`${state.hovered}:${state.focused}:${showReason}`} placement={props.tooltipPlacement} label={tooltipContent ?? props.accessibilityLabel} content={richTooltipContent} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
                 ) : (
                     <View style={styles.tooltipWrap}>
                         <View {...{ dataSet: themeSurfaceDataSet('tooltip', 'root') }} testID={props.testID ? `${props.testID}-tooltip` : undefined} style={[styles.tooltip, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tooltip', part: 'root' } : undefined)]}>

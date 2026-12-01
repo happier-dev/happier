@@ -360,6 +360,7 @@ function PopoverPresentation({
           open || state.pressed || (!state.hovered && !state.focused) ? null : renderTriggerTooltip({
             anchorRef, label: triggerAccessibilityLabel ?? trigger, shortcut: triggerShortcut,
             activationKey: `${state.hovered}:${state.focused}`,
+            hovered: state.hovered, focused: state.focused,
           })}
         accessibilityLabel={triggerAccessibilityLabel}
         accessibilityRole="button"

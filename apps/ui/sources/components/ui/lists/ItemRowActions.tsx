@@ -470,7 +470,7 @@ function RowActionControl({ frame, gap, focusColor, visuallyHidden, children, ..
             onHoverChange={(hovered) => { if (!hovered) tooltip.onHoverOut(); }}
             overlay={Platform.OS === 'web' ? ({ hovered, focused }) => (
                 tooltip.isVisible({ hovered, focused }) ? (
-                    <WebActionTooltip
+                    <WebActionTooltip hovered={hovered} focused={focused}
                         activationKey={`${hovered}:${focused}`}
                         size={frame.width}
                         label={props.accessibilityLabel}

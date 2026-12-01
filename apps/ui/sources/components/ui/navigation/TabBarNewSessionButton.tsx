@@ -161,7 +161,7 @@ export const TabBarNewSessionButton = React.memo(function TabBarNewSessionButton
             {button}
             {Platform.OS === 'web' ? <HeldKeyboardCommandHint commandId="session.new" testID="sidebar-start-new-session-key-hint" /> : null}
             {Platform.OS === 'web' && (hovered || focused) ? (
-                <DeferredAnchoredTooltip
+                <DeferredAnchoredTooltip hovered={hovered} focused={focused}
                     activationKey={`${hovered}:${focused}`}
                     anchorRef={anchorRef}
                     placement="top"
