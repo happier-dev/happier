@@ -5,6 +5,8 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
 
+import type { UsageWidgetBodyInput } from './UsageWidgetBody';
+import { UsageWidgetQueryDemandHostContext } from './usageWidgetQueryDemandHost';
 import { UsageCostFactsReading } from './UsageCostFactsReading';
 import { usageBodyOccurrence, useUsageBodyRememberedHeight } from './usageBodyHeightMemory';
 
@@ -13,11 +15,23 @@ const Content = retryableLazy(async () => ({
     default: (await import('./UsageWidgetBody')).UsageWidgetBody,
 }));
 
-export const UsageWidgetBody = React.memo((props: React.ComponentProps<typeof Content>) => (
-    <React.Suspense fallback={<UsageBodyLoadingRoom id={props.id} serverId={props.serverId} testID={props.testID} />}>
+export const UsageWidgetBody = React.memo((props: UsageWidgetBodyInput) => {
+    const DemandHost = React.useContext(UsageWidgetQueryDemandHostContext);
+    // The frame has been measured and the binder has resolved the widget. Commit
+    // its query outside Suspense so the lazy visual chunk cannot hold the batch.
+    if (DemandHost && props.id !== 'usage_sources' && !props.facts) {
+        return <DemandHost id={props.id} input={props.input}>
+            {queryDemand => <UsageWidgetBodyChunk {...props} queryDemand={queryDemand} />}
+        </DemandHost>;
+    }
+    return <UsageWidgetBodyChunk {...props} />;
+});
+
+function UsageWidgetBodyChunk(props: React.ComponentProps<typeof Content>) {
+    return <React.Suspense fallback={<UsageBodyLoadingRoom id={props.id} serverId={props.serverId} testID={props.testID} />}>
         <Content {...props} />
-    </React.Suspense>
-));
+    </React.Suspense>;
+}
 
 /**
  * While the body's code loads, hold the room the body last drew here so its arrival moves nothing below it. The room

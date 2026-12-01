@@ -13,7 +13,8 @@ import { t } from '@/text';
 import { UsageBodyReadFailed, UsageBodyReading, type UsageBodyProps, type UsageWidgetPresentationInputs } from './usageBodyKit';
 import { UsageExactHistoryDemandContext } from './usageMountedControls';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { useUsageWidgetModel } from './usageWidgetBatch';
+import { useUsageWidgetModel, useUsageWidgetDemandModel } from './usageWidgetBatch';
+import type { UsageQueryWidgetId, UsageWidgetDemand } from './usageWidgetQueryDemandHost';
 import { useUsageQueryActions } from './useUsageQueryActions';
 import { UsageDailyReading, UsageDailyWidget } from './UsageDailyWidget';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -118,7 +119,7 @@ export type UsageWidgetBodyInput = Readonly<{
  * Session Usage). Lifecycle states live here once; bodies render admitted facts only.
  */
 export function UsageWidgetBody(
-  props: UsageWidgetBodyInput,
+  props: UsageWidgetBodyInput & Readonly<{ queryDemand?: UsageWidgetDemand }>,
 ): React.ReactElement {
   // Cold-load geometry is decided here once for every Usage body: until a body's reads settle it holds the
   // height it last settled at on this device (same occurrence and width), so arrivals land inside that room.
@@ -140,6 +141,7 @@ export function UsageWidgetBody(
         {props.id === 'usage_sources'
           ? <UsageSourcesWidget input={props.input} serverId={props.serverId} testID={props.testID} />
           : props.facts ? <UsageSuppliedWidgetBody {...props} id={props.id} facts={props.facts} />
+          : props.queryDemand ? <UsageAdmittedQueryWidgetBody {...props} id={props.id} demand={props.queryDemand} />
           : <UsageQueryWidgetBody {...props} id={props.id} />}
       </View>
     </UsageBodySettledReportContext.Provider>
@@ -147,11 +149,21 @@ export function UsageWidgetBody(
   </UsageChartInteractions>;
 }
 
-function UsageQueryWidgetBody(
-  props: UsageWidgetBodyInput &
-    Readonly<{ id: Exclude<UsageBuiltinWidgetIdV1, 'usage_sources'> }>,
-) {
-  const { model, query, acquireExactHistory } = useUsageWidgetModel(props.input, props.id);
+type UsageQueryWidgetBodyInput = UsageWidgetBodyInput & Readonly<{ id: UsageQueryWidgetId }>;
+
+function UsageQueryWidgetBody(props: UsageQueryWidgetBodyInput) {
+  const read = useUsageWidgetModel(props.input, props.id);
+  return <UsageQueryWidgetPresentation {...props} {...read} />;
+}
+
+function UsageAdmittedQueryWidgetBody(props: UsageQueryWidgetBodyInput & Readonly<{ demand: UsageWidgetDemand }>) {
+  const model = useUsageWidgetDemandModel(props.demand);
+  const { registration, acquireExactHistory } = props.demand;
+  return <UsageQueryWidgetPresentation {...props} model={model} query={registration?.query ?? null} acquireExactHistory={acquireExactHistory} />;
+}
+
+function UsageQueryWidgetPresentation(props: UsageQueryWidgetBodyInput & ReturnType<typeof useUsageWidgetModel>) {
+  const { model, query, acquireExactHistory } = props;
   return <UsageExactHistoryDemandContext.Provider value={acquireExactHistory}>
     <UsageQueryWidgetActions {...props} query={model.slice?.shownQuery ?? query} slice={model.slice} />
     <UsageQueryWidgetContent {...props} model={model} query={query} />

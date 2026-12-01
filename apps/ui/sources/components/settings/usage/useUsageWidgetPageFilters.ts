@@ -181,12 +181,14 @@ export function useUsageWidgetPageFilters(page: UsageWidgetPageContextState, fal
     // Filters consume names, not Machine runtime/presence. Select the canonical
     // display strings so those publications cannot invalidate every chart's drill.
     const machineNames = useAllMachines(React.useCallback(machines => {
-        if (sessionScoped) return {};
+        // Before inventory names any choices, there is nothing to disambiguate.
+        if (referencedMachineIds.length === 0) return {};
         const listed = new Set(machines.map(machine => machine.id));
         return Object.fromEntries(resolveMachineDisplayNames([...machines,
             ...referencedMachineIds.filter(id => !listed.has(id)).map(id => ({ id, absence: 'unlisted' as const }))]));
-    }, [referencedMachineIds, sessionScoped]));
-    const projectMachineNames = useUsageProjectChoiceMachineNames(!sessionScoped);
+    }, [referencedMachineIds]));
+    // Only opened checkout facts can supply a baseline Machine to project titles.
+    const projectMachineNames = useUsageProjectChoiceMachineNames(!sessionScoped && Boolean(projectFacts?.size));
     const retained = React.useRef<Readonly<{ setScope: typeof setScope; filters: readonly UsageWidgetPageFilter[] }> | null>(null);
     const selectFilters = React.useCallback((inventory: UsageQueryResultSlice | null, optionsPending: boolean): readonly UsageWidgetPageFilter[] => {
         const slices = inventory ? [inventory] : fallbackSlices;

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Dimensions } from 'react-native';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
@@ -13,7 +13,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalizeUsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
 import { ProviderAccountUsagePageProjectionWriteV1Schema, QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -53,6 +53,8 @@ import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetai
 import { ItemRowActions, type ItemRowActionsProps } from '@/components/ui/lists/ItemRowActions';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
+import type { UsageWidgetBodyInput } from './widgets/UsageWidgetBody';
+
 import { UsagePeriodSummaryWidget } from './widgets/UsagePeriodSummaryWidget';
 import { UsageCoachWidget } from './widgets/UsageCoachWidget';
 import { UsageWidgetPage } from './UsageWidgetPage';
@@ -90,6 +92,17 @@ import { currentUiContextCommandClientRpcMethod } from '@happier-dev/protocol/ac
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 
 const currentRoute = vi.hoisted(() => ({ segments: ['(app)', 'settings', 'usage'], params: {} as Record<string, string> }));
+
+const usageBodyPlatform = vi.hoisted(() => ({
+    web: null as typeof import('./widgets/UsageWidgetBodyHost.web')['UsageWidgetBody'] | null,
+}));
+// Select the same host Metro selects on web, while keeping the page and binder real.
+vi.mock('./widgets/UsageWidgetBodyHost', async importOriginal => {
+    const native = await importOriginal<typeof import('./widgets/UsageWidgetBodyHost')>();
+    return { UsageWidgetBody: (props: UsageWidgetBodyInput) =>
+        React.createElement(usageBodyPlatform.web ?? native.UsageWidgetBody, props) };
+});
+
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -2370,23 +2383,54 @@ describe('mounted Usage page scope commands', () => {
         observe = undefined;
     });
 
-    it('defers never-near widgets and keeps admitted content mounted through partial visibility and scroll return', async () => {
+    it.each(['native control', 'web with body chunk held'] as const)('defers never-near widgets and keeps admitted content mounted through partial visibility and scroll return (%s)', async platform => {
         // Change viewport demand without also advancing the accounting period's end.
-        const observedAt = Date.now();
+        const observedAt = Date.UTC(2026, 10, 7, 12);
         vi.spyOn(Date, 'now').mockReturnValue(observedAt);
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        let layoutArtifactId: string | undefined;
+        const layoutReads: Array<{ startedAt: number; endedAt: number }> = [];
+        let firstBatchAt: number | undefined;
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-viewport.test', accountId: 'account-a' }],
-            route: request => request.path === '/v1/features' || request.path === '/v1/features/authenticated'
-                ? Response.json(createRootLayoutFeaturesResponse())
-                : request.path === '/v1/kv/bulk' ? Response.json({ values: [] })
-                : request.path === '/v2/usage/query' ? Response.json(accounting)
-                : request.path === '/v2/usage/query-batch' ? undefined
-                : artifacts.handle(request.url.toString(), { method: request.method })
-                    ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined });
+            route: async request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated')
+                    return Response.json(createRootLayoutFeaturesResponse());
+                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (request.path === '/v2/usage/query') return Response.json(accounting);
+                if (request.path === '/v2/usage/query-batch') {
+                    firstBatchAt ??= performance.now();
+                    return undefined;
+                }
+                const selectedLayoutRead = layoutArtifactId !== undefined
+                    && (request.method === 'GET' && request.path === `/v1/artifacts/${layoutArtifactId}`
+                        || request.path === '/v1/artifacts/read'
+                        && ArtifactReadBatchHttpInputV1Schema.parse(request.body).artifactIds.includes(layoutArtifactId));
+                const startedAt = performance.now();
+                const response = await artifacts.handle(request.url.toString(), { method: request.method,
+                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
+                if (selectedLayoutRead) {
+                    layoutReads.push({ startedAt, endedAt: performance.now() });
+                }
+                return response ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+            } });
         const server = home.homes.a!;
+        layoutArtifactId = buildWidgetSurfaceArtifactIdV1({ serverId: server.id, accountId: 'account-a',
+            owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'how-you-work' } });
         publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const memberSets = new Set<string>();
+        const getStore = usageResources.getUsageQueryResourceStore;
+        vi.spyOn(usageResources, 'getUsageQueryResourceStore').mockImplementation((...args) => {
+            const store = getStore(...args);
+            return { ...store, getEntry(...entryArgs) {
+                const reference = entryArgs[0];
+                if (typeof reference !== 'string' && 'hostRead' in reference && reference.hostRead === 'usage.query') {
+                    memberSets.add(JSON.stringify(normalizeUsageQueryBatchInput(reference.input)));
+                }
+                return store.getEntry(...entryArgs);
+            } };
+        });
         const positions = new Map<string, number>();
         let offset = 0;
         type MeasureDone = (x: number, y: number, width: number, height: number) => void;
@@ -2396,7 +2440,30 @@ describe('mounted Usage page scope commands', () => {
         const shownAccounting: Array<number | null> = [];
         let renderCount = 0;
         let observeContent: (() => void) | undefined;
-        const screen = await renderScreen(<React.Profiler id="usage-scroll" onRender={() => {
+        let pageCommittedAt: number | undefined;
+        let firstFrameCommittedAt: number | undefined;
+        const bodyChunk = createDeferred<void>();
+        const web = platform === 'web with body chunk held';
+        let bodyChunkRequested = false;
+        if (web) {
+            usageBodyPlatform.web = (await import('./widgets/UsageWidgetBodyHost.web')).UsageWidgetBody;
+            vi.doMock('./widgets/UsageWidgetBody', async importOriginal => {
+                bodyChunkRequested = true;
+                await bodyChunk.promise;
+                return importOriginal();
+            });
+            onTestFinished(() => {
+                bodyChunk.resolve();
+                vi.doUnmock('./widgets/UsageWidgetBody');
+                usageBodyPlatform.web = null;
+            });
+        }
+        let preFrameRenderMs = 0;
+        const screen = await renderScreen(<React.Profiler id="usage-scroll" onRender={(_, __, actualDuration) => {
+            if (firstFrameCommittedAt === undefined) preFrameRenderMs += actualDuration;
+            const committedAt = performance.now();
+            pageCommittedAt ??= committedAt;
+            if (positions.size > 0) firstFrameCommittedAt ??= committedAt;
             renderCount++;
             if (renderCount > 200) throw new Error(`usage WidgetArea render guard exceeded: ${renderCount}`);
             observeContent?.();
@@ -2425,6 +2492,17 @@ describe('mounted Usage page scope commands', () => {
         const bodies = () => screen.findAllByType(WidgetSurface).map(node => node.props.testID as string);
         const ids = [...positions.keys()];
         await vi.waitFor(() => expect(bodies()).toEqual(ids.slice(0, 4).map(id => `${id}.body`)));
+        const batches = () => home!.httpRequests.filter(request => request.path === '/v2/usage/query-batch');
+        if (web) {
+            try {
+                await waitForHomeGovernance(() => expect(bodyChunkRequested).toBe(true));
+                await waitForHomeGovernance(() =>
+                    expect(batches(), 'the exact viewport batch issues with the visual chunk still held').toHaveLength(1));
+                expect(screen.findAllByType(UsageRhythmWidget)).toHaveLength(0);
+            } finally {
+                await act(async () => { bodyChunk.resolve(); });
+            }
+        }
         const firstBody = screen.root.findAllByType(WidgetSurface)[0]!;
         let presentationFlipCount = 0;
         let lastPresented: boolean | undefined;
@@ -2440,8 +2518,24 @@ describe('mounted Usage page scope commands', () => {
         };
         await flushHookEffects({ cycles: 20 });
         recordPresentation();
-        const batches = () => home!.httpRequests.filter(request => request.path === '/v2/usage/query-batch');
         expect(batches(), 'cold visible widgets and inventory share one mount batch').toHaveLength(1);
+        expect(memberSets.size, 'cold admission publishes one exact Resource member set').toBe(1);
+        console.info('Usage cold batch bytes', JSON.stringify({ resource: [...memberSets][0], http: batches()[0]!.body }));
+        expect(layoutReads, 'cold admission reads the selected layout once').toHaveLength(1);
+        const layoutRead = layoutReads[0]!;
+        if (pageCommittedAt === undefined || firstFrameCommittedAt === undefined || firstBatchAt === undefined) {
+            throw new Error('Missing Usage page, frame or batch timing mark');
+        }
+        // Diagnostic timings only. The physical geometry gate and request counts are the assertions.
+        console.info('Usage cold open timing (ms)', {
+            pageToLayoutRequest: layoutRead.startedAt - pageCommittedAt,
+            layoutHttp: layoutRead.endedAt - layoutRead.startedAt,
+            layoutResponseToFrame: firstFrameCommittedAt - layoutRead.endedAt,
+            pageToFrame: firstFrameCommittedAt - pageCommittedAt,
+            preFrameRenderMs,
+            frameToBatch: firstBatchAt - firstFrameCommittedAt,
+            pageToBatch: firstBatchAt - pageCommittedAt,
+        });
         const firstContent = () => screen.root.findAllByType(UsageRhythmWidget)[0]!;
         await vi.waitFor(() => expect(firstContent().props.slice.accounting?.totals.tokens.total).toBe(15));
         const loadedContent = firstContent();

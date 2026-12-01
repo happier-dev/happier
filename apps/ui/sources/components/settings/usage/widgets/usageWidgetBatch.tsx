@@ -4,7 +4,6 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext, type WidgetFrameDemand } from '@/components/widgets/frame/widgetFrameDemand';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
 import { readBuiltinWidgetDescriptorV1, proposeWidgetInputDefaultBindingsV1 } from '@happier-dev/protocol/widgets';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import {
@@ -22,6 +21,12 @@ import { decodeUsageQueryResource } from '@/sync/api/account/usageQueryResource'
 import { resolveAvailableCostModes } from '@/sync/api/account/usageAnalytics';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
+import {
+  UsageWidgetQueryDemandHostContext,
+  type UsageWidgetQueryDemandHostProps,
+  type UsageQueryWidgetId,
+  type UsageWidgetDemand,
+} from './usageWidgetQueryDemandHost';
 import { readUsageChartSources, readUsageSourceStates } from './usageSourceSelection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { UsageWidgetQueryPlan } from '../usageWidgetQueries';
@@ -44,7 +49,6 @@ import {
 type Registration = Readonly<{ query: UsageQuery; key: string }>;
 type UsageWidgetBatchClauses = UsageWidgetQueryOverrides & Readonly<{ metric?: UsageAccountingMetric }>;
 type BoundRegistration = Registration & Readonly<{ clauses: UsageWidgetBatchClauses; projectSlice?: UsageWidgetSliceProjection }>;
-type UsageQueryWidgetId = Exclude<UsageBuiltinWidgetIdV1, 'usage_sources'>;
 // Each body declares the facts it renders. Unlisted accounting output sections
 // remain undemanded; style-specific consumers refine this at resolveQuery.
 const USAGE_WIDGET_DEMAND = {
@@ -110,7 +114,9 @@ const UsageWidgetBatchContext = React.createContext<UsageWidgetBatch | null>(
 
 /** A setup preview belongs to its destination, independently of the page beneath it. */
 export function UsageWidgetBatchBoundary(props: Readonly<{ children: React.ReactNode }>) {
-  return <UsageWidgetBatchContext.Provider value={null}>{props.children}</UsageWidgetBatchContext.Provider>;
+  return <UsageWidgetBatchContext.Provider value={null}>
+    <UsageWidgetQueryDemandHostContext.Provider value={null}>{props.children}</UsageWidgetQueryDemandHostContext.Provider>
+  </UsageWidgetBatchContext.Provider>;
 }
 
 /**
@@ -142,6 +148,8 @@ export function buildUsageWidgetQueryPlan(
     widgets,
   };
 }
+
+const INACTIVE_STANDALONE_PLAN = buildUsageWidgetQueryPlan(null, new Map());
 
 /** Mounted by a page that shows several Usage widgets: their distinct requests travel in one `usage.query`. */
 export function UsageWidgetBatchProvider(
@@ -241,7 +249,9 @@ export function UsageWidgetBatchProvider(
   return (
     <UsageWidgetBatchContext.Provider value={value}>
       <WidgetFrameDemandContext.Provider value={demand}>
-        {props.children}
+        <UsageWidgetQueryDemandHostContext.Provider value={UsageWidgetPageDemandHost}>
+          {props.children}
+        </UsageWidgetQueryDemandHostContext.Provider>
       </WidgetFrameDemandContext.Provider>
     </UsageWidgetBatchContext.Provider>
   );
@@ -378,21 +388,16 @@ export function resolveUsageWidgetQuery(
   }
 }
 
-/**
- * The one way a Usage body reads facts. On the Usage page it joins the page batch; elsewhere (Home,
- * a Project) it reads its own single-query batch through the same Resource store and decode path.
- */
-export function useUsageWidgetModel(
+/** Register the query from the already admitted widget input, independently of its renderer. */
+export function useUsageWidgetDemand(
   input: Readonly<Record<string, JsonValue>>,
   widgetId: UsageQueryWidgetId,
 ): Readonly<{
-  model: UsageWidgetBodyModel;
-  query: UsageQuery | null;
+  id: string;
+  registration: BoundRegistration | null;
   acquireExactHistory(): () => void;
 }> {
   const batch = React.useContext(UsageWidgetBatchContext);
-  const auth = useAuth();
-  const viewer = useActiveServerAccountScope();
   const ownId = React.useId();
   const id = React.useContext(WidgetFrameInstanceIdContext) ?? ownId;
   const [standaloneClauses] = React.useState(readStandaloneClauses);
@@ -415,6 +420,19 @@ export function useUsageWidgetModel(
     () => (registration && register ? register(id, registration) : undefined),
     [register, id, registration],
   );
+  return React.useMemo(() => ({ id, registration, acquireExactHistory }), [id, registration, acquireExactHistory]);
+}
+
+function UsageWidgetPageDemandHost(props: UsageWidgetQueryDemandHostProps) {
+  const demand = useUsageWidgetDemand(props.input, props.id);
+  return props.children(demand);
+}
+
+export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidgetBodyModel {
+  const batch = React.useContext(UsageWidgetBatchContext);
+  const auth = useAuth();
+  const viewer = useActiveServerAccountScope();
+  const { id, registration } = demand;
   const scope = React.useMemo(
     () =>
       viewer
@@ -422,21 +440,26 @@ export function useUsageWidgetModel(
         : null,
     [viewer?.serverId, viewer?.accountId],
   );
+  const standalone = batch === null;
   const ownPlan = React.useMemo(
-    () =>
-      buildUsageWidgetQueryPlan(
-        batch ? null : scope,
-        registration ? new Map([[id, registration]]) : new Map(),
-      ),
-    [batch, scope, registration, id],
+    () => standalone
+      ? buildUsageWidgetQueryPlan(scope, registration ? new Map([[id, registration]]) : new Map())
+      : INACTIVE_STANDALONE_PLAN,
+    [standalone, scope, registration, id],
   );
   const own = useUsageWidgetResource({
     credentials: auth.credentials,
-    enabled: !batch && auth.credentials != null,
+    enabled: standalone && auth.credentials != null,
     plan: ownPlan,
   });
-  const model = useUsageWidgetBodyModel(batch?.resource ?? own, id, registration?.projectSlice);
-  return { model, query: registration?.query ?? null, acquireExactHistory };
+  return useUsageWidgetBodyModel(batch?.resource ?? own, id, registration?.projectSlice);
+}
+
+/** Standalone or synchronously rendered bodies use the same registration and Resource. */
+export function useUsageWidgetModel(input: Readonly<Record<string, JsonValue>>, widgetId: UsageQueryWidgetId) {
+  const demand = useUsageWidgetDemand(input, widgetId);
+  const model = useUsageWidgetDemandModel(demand);
+  return { model, query: demand.registration?.query ?? null, acquireExactHistory: demand.acquireExactHistory };
 }
 
 const EMPTY_RESULTS: readonly UsageQueryResultSlice[] = Object.freeze([]);

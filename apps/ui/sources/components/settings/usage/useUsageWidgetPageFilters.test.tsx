@@ -9,7 +9,7 @@ import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccounti
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
-import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import * as machineNames from '@/utils/sessions/machineDisplayNames';
 import { readUsageWidgetPageScope } from './usageWidgetPageContext';
 import { useUsageWidgetPageContext } from './useUsageWidgetPageContext';
 import { useUsageWidgetPageFilters } from './useUsageWidgetPageFilters';
@@ -75,8 +75,9 @@ it('retains the drill choices when a batch changes only facts outside its scope 
 
 it('keeps filter consumers quiet through Machine runtime changes while names, locks and missing choices stay live', async () => {
     const original = storage.getState();
-    const machines = Array.from({ length: 150 }, (_, index) => createMachineFixture({ id: `machine-${index}` }));
-    const scope = readUsageWidgetPageScope(normalizeUsageQuery({ machines: ['machine-0', 'machine-1', 'missing'] }));
+    const machines = Array.from({ length: 600 }, (_, index) => createMachineFixture({ id: `machine-${index}` }));
+    let scope = readUsageWidgetPageScope(normalizeUsageQuery({}));
+    const naming = vi.spyOn(machineNames, 'resolveMachineDisplayNames');
     const counter = createRenderCommitCounter();
     storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
         machineListByServerId: {}, machineListStatusByServerId: {} });
@@ -88,7 +89,12 @@ it('keeps filter consumers quiet through Machine runtime changes while names, lo
         return filters.find(filter => filter.field === 'machines')!;
     });
     try {
-        const expected = () => resolveMachineDisplayNames([
+        expect(naming, 'the cold toolbar has no Machine choices to qualify').not.toHaveBeenCalled();
+        scope = readUsageWidgetPageScope(normalizeUsageQuery({ machines: ['machine-0', 'machine-1', 'missing'] }));
+        await hook.rerender();
+        expect(naming).toHaveBeenCalled();
+        naming.mockRestore();
+        const expected = () => machineNames.resolveMachineDisplayNames([
             ...Object.values(storage.getState().machines), { id: 'missing', absence: 'unlisted' as const },
         ]);
         const labels = () => new Map(hook.getCurrent().options.map(option => [option.id, option.label]));
@@ -117,6 +123,7 @@ it('keeps filter consumers quiet through Machine runtime changes while names, lo
         expect(labels().get('machine-0')).not.toBe('Build box');
         expect(labels().get('missing')).toBe(expected().get('missing'));
     } finally {
+        naming.mockRestore();
         await hook.unmount();
         storage.setState({ machines: original.machines, machineListByServerId: original.machineListByServerId,
             machineListStatusByServerId: original.machineListStatusByServerId });
@@ -176,7 +183,7 @@ it('D21 names accounting-only Project choices from the opened Project owner and 
         const options = hook.getCurrent().options.slice(1);
         expect(options.slice(0, 3).map(option => option.id)).toEqual(keys.slice(0, 3));
         expect(options).toHaveLength(keys.length);
-        const names = resolveMachineDisplayNames(machines);
+        const names = machineNames.resolveMachineDisplayNames(machines);
         for (const [index, machine] of machines.entries()) {
             expect(options[index]!.label).toContain('happier');
             expect(options[index]!.subtitle).toBe(names.get(machine.id));
