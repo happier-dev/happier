@@ -1282,11 +1282,18 @@ export async function getWorkflowRun(params: Readonly<{ accountId: string; runId
         assertWorkflowStoredEnvelopeOuterForMode({ raw: row.workflowAcceptedSnapshotEnvelope, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: keyCensus.ownerAccountId, runId: params.runId } });
         if (checkpointEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: keyCensus.ownerAccountId, runId: params.runId } });
         if (resultEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: keyCensus.ownerAccountId, runId: params.runId } });
-        const progress = await readWorkflowRunProjectionProgressInTx(tx, [row], "held");
-        const runBase = await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, progress.attentionIds);
-        const usageSummary = params.includeUsage === true && mode === "plain" && row.workflowInvocations.length > 0
-            ? await readPlainWorkflowRunUsageSummaryInTx(tx, { accountId: keyCensus.ownerAccountId, runId: params.runId })
-            : undefined;
+        const [progress, continuation, usageSummary] = await Promise.all([
+            readWorkflowRunProjectionProgressInTx(tx, [row], "held"),
+            readWorkflowRunFrontierContinuationsInTx(tx, [row]),
+            params.includeUsage === true && mode === "plain" && row.workflowInvocations.length > 0
+                ? readPlainWorkflowRunUsageSummaryInTx(tx, { accountId: keyCensus.ownerAccountId, runId: params.runId })
+                : Promise.resolve(undefined),
+        ]);
+        const runBase = projectRun({
+            ...(row as WorkflowRunProjectionRow),
+            invocationAttentionRequired: progress.attentionIds.has(row.id),
+            frontierContinuationAvailable: continuation.has(row.id),
+        }, params.accountId);
         const run = usageSummary === undefined ? runBase : { ...runBase, usageSummary };
         return { run, managedCreationId: row.managedCreationId, acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope, checkpointEnvelope, resultEnvelope, keyCensus,
             rootProgress: projectWorkflowInvocationProgress(progress.rootsByRunId.get(row.id), keyCensus),

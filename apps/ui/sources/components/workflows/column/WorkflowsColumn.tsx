@@ -327,6 +327,9 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
     pathname: string;
 }>) {
     const definitions = props.view === 'definitions';
+    const hasShownDefinitionsRef = React.useRef(definitions);
+    if (definitions) hasShownDefinitionsRef.current = true;
+    const hasShownDefinitions = hasShownDefinitionsRef.current;
     const runsShown = props.view === 'runs';
     const hasShownRunsRef = React.useRef(runsShown);
     if (runsShown) hasShownRunsRef.current = true;
@@ -341,8 +344,8 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
     }, []);
     const activeChrome = chromeByTab[props.view];
     const definitionsPanel = React.useMemo(
-        () => <WorkflowsColumnDefinitionsPanel active={definitions} onChrome={updateTabChrome} />,
-        [definitions, updateTabChrome],
+        () => hasShownDefinitions ? <WorkflowsColumnDefinitionsPanel active={definitions} onChrome={updateTabChrome} /> : null,
+        [definitions, hasShownDefinitions, updateTabChrome],
     );
     const runsPathname = runsShown ? props.pathname : '';
     const runsPanel = React.useMemo(

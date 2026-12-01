@@ -5520,4 +5520,83 @@ describe('WorkflowRunScreen', () => {
         expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.lifecycles !== undefined)).toHaveLength(0);
         await screen.unmount();
     });
+
+    it('L11(a): skips redundant refreshWorkflowRunById before getRun when a running Run already transitioned to terminal in the shared store', async () => {
+        const runId = '11111111-1111-4111-8111-111111111111';
+        const root = createWorkflowInvocationIndexFixture({
+            id: '77777777-7777-4777-8777-777777777777', runId, parentRecordId: null, sequence: '0', lifecycle: 'running', contentRevision: '1',
+        });
+        const runningRun = createWorkflowRunSummaryFixture({
+            id: runId, state: 'running', revision: 2, heldCount: 0, invocationAttentionRequired: false, origin: { kind: 'direct' },
+        });
+        const finishedRun = createWorkflowRunSummaryFixture({
+            id: runId, state: 'succeeded', revision: 3, heldCount: 0, invocationAttentionRequired: false, origin: { kind: 'direct' },
+        });
+        let destinationVisible = true;
+        const wrap = (element: React.ReactElement) => React.createElement(DestinationInstanceHost, {
+            tabId: 'workflow-run-tab',
+            ref: { kind: 'workflowRun', params: { runId } },
+            pathname: `/workflows/runs/${runId}`,
+            focused: destinationVisible,
+            visible: destinationVisible,
+            navigation: { ...routerSpy, replace: vi.fn() },
+            children: element,
+        });
+        const screen = await renderRunScreen({
+            run: runningRun,
+            invocations: [root],
+            invocationDetails: [{
+                index: root,
+                parentRevision: runningRun.revision,
+                progress: WorkflowProgressEnvelopeV1Schema.parse({
+                    kind: 'happier.workflow-progress.v1',
+                    blockKind: 'root',
+                    attempt: root.attempt,
+                    logicalInvocationRecordId: root.id,
+                    invocationPath: { blockId: '$root', scope: [] },
+                }),
+            }],
+            invocationPageParentRevision: runningRun.revision,
+            wrap,
+        });
+        await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('running'));
+        const priorDetail = await detailActions.getRun.mock.results[0]!.value;
+
+        // Tab goes hidden; Run finishes and shared summary updates in the store while hidden.
+        destinationVisible = false;
+        await screen.update(wrap(createRunScreenElement()));
+        await act(async () => {
+            storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(finishedRun)]);
+        });
+
+        detailActions.listRuns.mockClear();
+        detailActions.getRun.mockClear();
+        detailActions.listInvocations.mockClear();
+        detailActions.listRuns.mockResolvedValue({ runs: [finishedRun], nextCursor: undefined });
+        detailActions.getRun.mockResolvedValue({ ...priorDetail, run: finishedRun });
+        const completedRoot = { ...root, lifecycle: 'completed' as const, contentRevision: '2' };
+        detailActions.listInvocations.mockResolvedValue({
+            invocations: [completedRoot],
+            invocationDetails: [{
+                index: completedRoot,
+                parentRevision: finishedRun.revision,
+                progress: WorkflowProgressEnvelopeV1Schema.parse({
+                    kind: 'happier.workflow-progress.v1',
+                    blockKind: 'root',
+                    attempt: completedRoot.attempt,
+                    logicalInvocationRecordId: completedRoot.id,
+                    invocationPath: { blockId: '$root', scope: [] },
+                }),
+            }],
+            parentRevision: finishedRun.revision,
+        });
+
+        // Returning to the tab should dispatch getRun directly without a sequential refreshWorkflowRunById (listRuns) round-trip.
+        destinationVisible = true;
+        await screen.update(wrap(createRunScreenElement()));
+        await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('succeeded'));
+        expect(detailActions.listRuns).toHaveBeenCalledTimes(0);
+        expect(detailActions.getRun).toHaveBeenCalled();
+        await screen.unmount();
+    });
 });

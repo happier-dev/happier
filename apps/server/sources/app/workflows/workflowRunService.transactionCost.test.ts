@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { WorkflowStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 
 const boundary = await vi.hoisted(async () => {
     const { createDbMaintenanceClient } = await import('@/storage/prisma');
@@ -119,6 +120,7 @@ function retainedInvocationFixture() {
             findFirst: parentRead, findUnique: parentRead },
         account: { findMany: async () => [account] },
         workflowRunDataKeyEnvelope: { findMany: async () => [] },
+        workflowRunDestination: { findMany: async () => [] },
         workflowRunInvocation: { findFirst: async () => invocation },
     };
     return { invocation, parentRead, run, accountId, runId, invocationId, parentRecordId };
@@ -815,4 +817,118 @@ it('rejects commits against a superseded seq-0 root invocation when a higher roo
         expectedLifecycle: 'running', lifecycle: 'running', contentEnvelope: envelope,
         accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     })).rejects.toMatchObject({ code: 'currentness_conflict' });
+});
+
+it('dispatches progress, frontier continuation, and plain usage reads concurrently inside getWorkflowRun (W8-X-2)', async () => {
+    vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPY_DB_PROVIDER', 'postgres');
+    const accountId = 'owner';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const rootId = '22222222-2222-4222-8222-222222222222';
+    const stepId = '33333333-3333-4333-8333-333333333333';
+    const now = new Date();
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        acceptedSnapshot: await materializeWorkflowAcceptedSnapshotFixture({
+            definition: {
+                version: 1,
+                inputs: [],
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+                blocks: [{ kind: 'step', id: 'step-1', document: { text: 'Check', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+            },
+            context: {
+                source: { kind: 'inline' },
+                inputs: {},
+                machineId: 'm0',
+                executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId: 'm0', directory: '/repo', checkoutRootPath: '/repo' } },
+                origin: { kind: 'direct' },
+                authorization: { principal: { kind: 'host' } },
+            },
+        }),
+    }));
+    const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+            recordId: rootId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+            blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId },
+    }));
+    const stepEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+            recordId: stepId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'step-1', scope: [] },
+            blockKind: 'step', attempt: '0', logicalInvocationRecordId: stepId,
+            execution: { kind: 'session_ready', sessionId: 'sess-1' },
+            usage: { inputTokens: 120, outputTokens: 30, costUsd: 0.01 } },
+    }));
+    const account = { id: accountId, seq: 1, publicKey: 'ab'.repeat(32), encryptionMode: 'plain',
+        contentPublicKey: null, contentPublicKeySig: null, settings: null, settingsVersion: 0 };
+    const run = {
+        id: runId, accountId, account, managedCreationId: null, sourceArtifactId: null, visibleTeamId: null,
+        originKind: 'direct', automationId: null, automationScopeCaptured: false, automationScopeSessionId: null,
+        originSessionId: null, causeKind: null, causeSessionId: null, causeRunId: null, causeTriggerId: null,
+        causeEventId: null, state: 'interrupted', errorCode: null, errorMessage: null, revision: 3, attempt: 0,
+        claimedByMachineId: 'm0', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+        attentionSeenFailureAt: null, createdAt: now, updatedAt: now, scheduledAt: null, startedAt: now, finishedAt: null,
+        workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowCheckpointEnvelope: null, workflowCheckpointEnvelopeBytes: null,
+        executionInputEnvelope: null, resultEnvelope: null, resultEnvelopeBytes: null,
+        assignments: [{ machineId: 'm0' }], workflowInvocations: [{ id: rootId }],
+        _count: { workflowInvocations: 0 },
+    };
+    const rootRow = { id: rootId, runId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n,
+        attempt: 0n, contentRevision: 0n, lifecycle: 'running', contentEnvelope: rootEnvelope, createdAt: now, updatedAt: now };
+    const stepRow = { id: stepId, runId, sequence: 1n, parentRecordId: rootId, memberOrdinal: 0n,
+        attempt: 0n, contentRevision: 0n, lifecycle: 'completed', contentEnvelope: stepEnvelope, createdAt: now, updatedAt: now };
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const trackConcurrent = async <T>(fn: () => T): Promise<T> => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        try {
+            return fn();
+        } finally {
+            inFlight -= 1;
+        }
+    };
+
+    boundary.tx = {
+        automationRun: {
+            findFirst: async () => run,
+            findUnique: async () => run,
+        },
+        account: { findMany: async () => [account] },
+        workflowRunDataKeyEnvelope: { findMany: async () => [] },
+        workflowRunDestination: { findMany: async () => [] },
+        workflowRunInvocation: {
+            groupBy: async () => trackConcurrent(() => []),
+            findMany: async ({ select, where }: { select?: Record<string, unknown>; where?: Record<string, unknown> }) => {
+                // Destination envelopes query inside readWorkflowRunProjectionProgressInTx (runs after root fetch)
+                if (where && 'rootRecordId' in where) return [];
+                // Frontier continuation query: selects lifecycle without contentEnvelope
+                if (select && 'lifecycle' in select && !('contentEnvelope' in select)) {
+                    return trackConcurrent(() => [rootRow, stepRow]);
+                }
+                // Plain usage summary query: selects contentEnvelope without lifecycle
+                if (select && 'contentEnvelope' in select && !('lifecycle' in select)) {
+                    return trackConcurrent(() => [rootRow, stepRow]);
+                }
+                // Root/held progress query
+                return [rootRow];
+            },
+        },
+    };
+
+    const result = await getWorkflowRun({ accountId, runId, includeUsage: true });
+    expect(maxInFlight).toBe(3);
+    expect(result.run.id).toBe(runId);
+    expect(result.run.invocationAttentionRequired).toBe(false);
+    expect(result.run.availability.resumeBoundary).toBe(true);
+    expect(result.run.usageSummary).toMatchObject({ inputTokens: 120, outputTokens: 30, costUsd: 0.01 });
+    expect(result.rootProgress?.index.id).toBe(rootId);
+    expect(result.heldProgress).toBeNull();
 });

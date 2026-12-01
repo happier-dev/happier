@@ -791,7 +791,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     ? readAttentionSpan() : null;
                 void backgroundHistory?.catch(() => undefined);
                 void backgroundAttention?.catch(() => undefined);
-                if (isBackgroundRefresh && summaryInvalidation !== 'materialized'
+                const knownTerminalTransition = isBackgroundRefresh && loadedDetail.terminal === false && observedTerminal;
+                if (isBackgroundRefresh && !knownTerminalTransition && summaryInvalidation !== 'materialized'
                     && (summaryInvalidation === 'refresh' || pendingRefreshRevision === null)) {
                     await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;

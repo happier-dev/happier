@@ -1999,6 +1999,33 @@ describe('WorkflowsColumn', () => {
         }
     });
 
+    it('L11(b): defers mounting WorkflowsColumnDefinitionsPanel until Definitions tab is shown', async () => {
+        answerLists();
+        const libraryViewMod = await import('../library/useWorkflowLibraryView');
+        const spaceHeaderMod = await import('../library/useWorkflowLibrarySpaceHeader');
+        const libraryViewSpy = vi.spyOn(libraryViewMod, 'useWorkflowLibraryView');
+        const spaceHeaderSpy = vi.spyOn(spaceHeaderMod, 'useWorkflowLibrarySpaceHeader');
+        try {
+            libraryViewSpy.mockClear();
+            spaceHeaderSpy.mockClear();
+            executeMock.mockClear();
+            const screen = await renderScreen(<WorkflowsColumn initialView="runs" />, { wrapper: TestAuth });
+            await vi.waitFor(() => expect(executeMock.mock.calls.some(([actionId]) => actionId === 'workflow.run.list')).toBe(true));
+            expect(libraryViewSpy).not.toHaveBeenCalled();
+            expect(spaceHeaderSpy).not.toHaveBeenCalled();
+            expect(executeMock.mock.calls.filter(([actionId]) => actionId === 'workflow.definition.list')).toHaveLength(0);
+
+            await pressView(screen, 'definitions');
+            await vi.waitFor(() => expect(libraryViewSpy).toHaveBeenCalled());
+            expect(spaceHeaderSpy).toHaveBeenCalled();
+            expect(screen.findByTestId('workflows-column:builtin:builtin:plan-with-a-panel')).not.toBeNull();
+            await screen.unmount();
+        } finally {
+            libraryViewSpy.mockRestore();
+            spaceHeaderSpy.mockRestore();
+        }
+    });
+
 });
 // Third-party rendering boundary; the collection does not render Markdown.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
