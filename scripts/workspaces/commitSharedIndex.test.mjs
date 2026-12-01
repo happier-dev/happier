@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -126,6 +126,61 @@ test('terminating the index worker while it owns the shared lock cleans up befor
   assert.equal(isRunning(gitPid), false);
   assert.deepEqual(readdirSync(join(fixture.repo, '.git')).filter(name => name.startsWith('index.commit-writer-')), []);
   fixture.git('add', 'new');
+});
+
+test('queued index publishers recover when the worker holding the Git lock is killed', {
+  skip: process.platform === 'win32', timeout: 15_000,
+}, async t => {
+  const fixture = repository(t);
+  const { repo, git } = fixture;
+  const foreign = 'foreign stage';
+  writeFileSync(join(repo, foreign), 'preserve this stage\n');
+  git('add', '--', foreign);
+  const stage = git('ls-files', '--stage', '--', foreign);
+  const { exited, ownerPid } = await startPausedPublisher(t, fixture, 'publish');
+  const lock = join(repo, '.git', 'index.lock');
+  const interruptedInode = statSync(lock).ino;
+  const queued = Promise.all([syncPublishedIndex(fixture), syncPublishedIndex(fixture)]);
+  try {
+    process.kill(ownerPid, 'SIGKILL');
+    assert.deepEqual(await exited, [1, null]);
+    assert.notEqual(statSync(lock, { throwIfNoEntry: false })?.ino, interruptedInode,
+      'the dead worker still owns the Git lock');
+  } finally {
+    // Let the queued fixtures exit even when demonstrating the baseline failure.
+    if (statSync(lock, { throwIfNoEntry: false })?.ino === interruptedInode) rmSync(lock);
+    assert.deepEqual((await queued).sort(), [0, 1]);
+  }
+  assert.equal(existsSync(lock), false);
+  assert.equal(git('ls-files', '--stage', '--', foreign), stage);
+  assert.equal(git('ls-files', '--', 'new'), 'new');
+});
+
+test('worker cleanup preserves a lock owned by native Git', {
+  skip: process.platform === 'win32', timeout: 15_000,
+}, async t => {
+  const fixture = repository(t);
+  const { repo } = fixture;
+  const { exited, ownerPid } = await startPausedPublisher(t, fixture, 'prepare');
+  const lock = join(repo, '.git', 'index.lock');
+  const gitWriter = spawn('git', ['update-index', '--index-info'], { cwd: repo });
+  const gitExited = once(gitWriter, 'exit');
+  t.after(() => {
+    if (gitWriter.exitCode === null && gitWriter.signalCode === null) gitWriter.kill('SIGKILL');
+  });
+  while (!existsSync(lock)) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    t.signal.throwIfAborted();
+    assert.equal(gitWriter.exitCode, null, 'native index writer exited before acquiring its lock');
+  }
+  const nativeInode = statSync(lock).ino;
+  assert.equal(statSync(lock).size, 0);
+  process.kill(ownerPid, 'SIGKILL');
+  assert.deepEqual(await exited, [1, null]);
+  assert.equal(statSync(lock).ino, nativeInode);
+  gitWriter.stdin.end();
+  assert.deepEqual(await gitExited, [0, null]);
+  assert.equal(existsSync(lock), false);
 });
 
 test('publication preserves non-UTF-8 index path bytes', { skip: process.platform !== 'linux' }, async t => {

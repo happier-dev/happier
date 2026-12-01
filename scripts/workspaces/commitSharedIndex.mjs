@@ -83,6 +83,20 @@ function readIndexIdentity(index) {
   return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null;
 }
 
+function releasePublicationLock(index, temp) {
+  const prepared = lstatSync(temp, { bigint: true, throwIfNoEntry: false });
+  if (!prepared) return;
+  const lock = `${index}.lock`;
+  const held = lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+  // Only release the hard link to this worker's prepared index.
+  if (held?.dev === prepared.dev && held.ino === prepared.ino) rmSync(lock, { force: true });
+}
+
+function removePreparation(temp) {
+  rmSync(`${temp}.lock`, { force: true });
+  rmSync(temp, { force: true });
+}
+
 // Cancellation waits for Git's exit before the worker removes its temporary
 // index. Keep index-info input as bytes, including non-UTF-8 pathnames.
 function runPublicationGit(args, { repo, env, signal, input }) {
@@ -104,7 +118,7 @@ function runPublicationGit(args, { repo, env, signal, input }) {
   });
 }
 
-async function prepareAndPublishIndex(git, env, index, repo, base, commit, checkout, paths, signal) {
+async function prepareAndPublishIndex(git, env, index, temp, repo, base, commit, checkout, paths, signal) {
   if (git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() !== checkout) return 0;
   const tip = git(['rev-parse', '--verify', 'HEAD']).trim();
   try { git(['merge-base', '--is-ancestor', commit, tip]); }
@@ -124,7 +138,6 @@ async function prepareAndPublishIndex(git, env, index, repo, base, commit, check
   if (!changes.size) return 0;
 
   const lock = `${index}.lock`;
-  const temp = `${index}.commit-writer-${randomUUID()}`;
   const tempEnv = { ...env, GIT_INDEX_FILE: temp };
   const tempGit = (args, options) => git(args, { env: tempEnv, ...options });
   try {
@@ -153,20 +166,18 @@ async function prepareAndPublishIndex(git, env, index, repo, base, commit, check
       ownsLock = false;
       return updates.length;
     } finally {
-      if (ownsLock) rmSync(lock, { force: true });
+      if (ownsLock) releasePublicationLock(index, temp);
     }
   } finally {
-    rmSync(temp, { force: true });
-    rmSync(`${temp}.lock`, { force: true });
+    removePreparation(temp);
   }
 }
 
-async function publishIndex({ repo, base, commit, checkout, paths }, signal) {
+async function publishIndex({ repo, base, commit, checkout, paths, index, temp }, signal) {
   const env = gitEnv();
   const run = gitIn(repo);
   const git = (args, options) => run(args, { env, encoding: 'latin1', ...options });
   checkout ??= git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim();
-  const index = git(['rev-parse', '--path-format=absolute', '--git-path', 'index'], { encoding: 'utf8' }).trim();
   const watcher = watch(dirname(index));
   try {
     for (;;) {
@@ -176,7 +187,7 @@ async function publishIndex({ repo, base, commit, checkout, paths }, signal) {
       changed.catch(() => {});
       try {
         if (!existsSync(`${index}.lock`)) {
-          const result = await prepareAndPublishIndex(git, env, index, repo, base, commit, checkout, paths, signal);
+          const result = await prepareAndPublishIndex(git, env, index, temp, repo, base, commit, checkout, paths, signal);
           if (result !== null) return result;
           continue;
         }
@@ -199,29 +210,43 @@ async function publishIndex({ repo, base, commit, checkout, paths }, signal) {
 const publicationModule = fileURLToPath(import.meta.url);
 const publicationWorkerArg = '--index-publication-worker';
 
-/** Prepare from a private snapshot and publish through Git's lock.
- * The worker owns its scratch and the lock until publication or cleanup finishes.
- * Parent loss closes IPC, so even SIGKILL lets the worker cancel Git and release
- * only its own locks. Isolate it from the caller's process group on POSIX. */
+/** Admit one worker per checkout index. The worker cleans up on parent
+ * disconnect, and the caller cleans up the worker's own files on abrupt exit. */
 export async function syncPublishedIndex({ repo, base, commit, checkout, paths }) {
+  const git = gitIn(repo);
+  const index = git(['rev-parse', '--path-format=absolute', '--git-path', 'index'], { env: gitEnv() }).trim();
+  const temp = `${index}.commit-writer-${randomUUID()}`;
+  // The flock supervisor holds admission for its worker's lifetime. Close
+  // its lock descriptor in the worker so orphaned Git children cannot pin it.
+  // This guard is per checkout, separate from Git's index.lock.
   const worker = fork(publicationModule, [publicationWorkerArg], {
     detached: process.platform !== 'win32',
-    execArgv: [],
+    ...(process.platform === 'linux'
+      ? { execPath: 'flock', execArgv: ['--exclusive', '--close', `${index}.publication`, process.execPath] }
+      : { execArgv: [] }),
     serialization: 'advanced', // Preserve the optional Set of paths.
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     windowsHide: true,
   });
-  return await new Promise((resolve, reject) => {
-    let response;
-    worker.once('message', message => { response = message; });
-    worker.once('error', reject);
-    worker.once('close', (code, signal) => {
-      if (response?.error !== undefined) reject(new Error(response.error));
-      else if (code === 0 && response) resolve(response.count);
-      else reject(new Error(`shared index publication worker exited without a result (${signal ?? code})`));
+  try {
+    return await new Promise((resolve, reject) => {
+      let response;
+      let failure;
+      worker.once('message', message => { response = message; });
+      worker.once('error', error => { failure = error; });
+      worker.once('close', (code, signal) => {
+        if (failure) reject(failure);
+        else if (response?.error !== undefined) reject(new Error(response.error));
+        else if (code === 0 && response) resolve(response.count);
+        else reject(new Error(`shared index publication worker exited without a result (${signal ?? code})`));
+      });
+      // Even if IPC fails, wait for the worker to exit before touching its files.
+      worker.send({ repo, base, commit, checkout, paths, index, temp }, error => { if (error) failure = error; });
     });
-    worker.send({ repo, base, commit, checkout, paths }, error => { if (error) reject(error); });
-  });
+  } finally {
+    try { releasePublicationLock(index, temp); }
+    finally { removePreparation(temp); }
+  }
 }
 
 async function runPublicationWorker() {
@@ -234,7 +259,17 @@ async function runPublicationWorker() {
   let response;
   try {
     const [options] = await once(process, 'message', { signal: controller.signal });
-    response = { count: await publishIndex(options, controller.signal) };
+    const publish = () => publishIndex(options, controller.signal);
+    if (process.platform === 'linux') {
+      response = { count: await publish() };
+    } else {
+      const { withJsonOwnerFileLock } = await import('../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs');
+      response = { count: await withJsonOwnerFileLock(publish, {
+        lockPath: `${options.index}.publication-owner`,
+        signal: controller.signal,
+        errorLabel: 'Shared index publication',
+      }) };
+    }
   } catch (error) {
     response = { error: error.message };
   } finally {
