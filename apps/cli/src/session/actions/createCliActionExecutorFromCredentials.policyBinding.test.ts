@@ -268,7 +268,8 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
     const isAcceptedAuthorizationCurrent = createWorkflowAcceptedAuthorizationCurrentness({ accountId: 'workflow-role-owner',
       // The token registry is the external credential store; its canonical
       // accepted-authority evaluator remains real at the assigned Run executor.
-      listAccountApiTokens: async () => ({ tokens: authorityCurrent ? [{ tokenId: 'workflow-api-token', label: 'Workflow',
+      listAccountApiTokens: async () => ({ tokens: authorityCurrent ? [{ tokenId: 'workflow-api-token',
+        label: { content: { t: 'plain', v: 'Workflow' }, recipientEnvelope: null },
         displayPrefix: 'hap_v1_test', createdAt: '2026-01-01T00:00:00.000Z', lastUsedAt: null, expiresAt: null,
         hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1,
         parentTokenId: null, activeChildCount: 0, embedConfig: null }] : [] }),

@@ -89,7 +89,7 @@ export function createCliMachineResourceActionDeps(
     if (context.machineAdmission && context.machineAdmission.machineId !== machineId) return refused();
     const admission = context.machineAdmission ?? params.savedSecretOperationContext?.machineAdmission;
     if (admission) return permits(isCustodianMachineAdmission(admission), admission.role) ? null : refused();
-    if (context.executionRunWorkflowRunId && params.savedSecretOperationContext) return refused();
+    if (actionContext.executionRunWorkflowRunId && params.savedSecretOperationContext) return refused();
     if (!custodianAccountId || !installationId) return refused();
     if (identity.kind === 'unknown') return refused();
     return permits(isCustodianMachineAdmission({ actorAccountId: identity.requester.accountId, custodianAccountId }),

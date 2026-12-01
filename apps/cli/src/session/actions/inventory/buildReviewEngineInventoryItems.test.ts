@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AccountSettingsSchema, buildBackendTargetKeyV2, PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { AccountSettingsSchema, buildBackendTargetKeyV2, PluginAgentContributionV2Schema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
@@ -88,7 +88,7 @@ describe('buildReviewEngineInventoryItems', () => {
       definition: PluginAgentContributionV2Schema.parse({ id: 'pi', title: 'Pi', primary: 'sessions', runtime: { kind: 'custom' },
         capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }),
     });
-    const machinesAgentsList = async () => ({ items: [{ agentId: agent.id, title: 'Pi', installed, version: null, latestVersion: null,
+    const machinesAgentsList: NonNullable<ActionExecutorDeps['machinesAgentsList']> = async () => ({ items: [{ agentId: agent.id, title: 'Pi', installed, version: null, latestVersion: null,
       update: { supported: false, command: null }, signIn: { status: 'signedOut', required: true, loginSupport: 'login_terminal' },
       platform: { supported: true }, install: { available: true, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [] }] });
     const inventory = await buildReviewEngineInventory({ acpCatalogSnapshot: emptyCatalog,
@@ -109,7 +109,7 @@ describe('buildReviewEngineInventoryItems', () => {
     const result = await executor.execute('review.start', { sessionId: 'pi-session', scope: 'repository',
       instructions: 'Review the repository.', permissionMode: 'read-only', reviewers: [{ kind: 'engine', engineId: agent.id, connectedServices }],
     }, { surface: 'ui' });
-    expect(result).toMatchObject({ ok: true, result: { results: [installed ? { ok: true } : { ok: false, errorCode: 'review_engine_unavailable' }] } });
+    expect(result).toMatchObject({ ok: true, result: { results: [installed ? { ok: true } : { ok: false, errorCode: 'notInstalled' }] } });
     expect(inventory.items[0]?.readiness).toBe(installed ? 'needsSignIn' : 'notInstalled');
     expect(requests.map(request => request.connectedServices)).toEqual(installed ? [connectedServices] : []);
   });
@@ -166,7 +166,8 @@ describe('buildReviewEngineInventoryItems', () => {
         capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } } }),
     }));
     const registrySnapshot = { agentDefinitionsById: new Map(agents.map(agent => [agent.id, agent])), executionRunProfiles: [] };
-    const profileCatalog = buildExecutionRunProfileCatalog([{ pluginId: 'acme.review', definition: {
+    const profileCatalog = buildExecutionRunProfileCatalog([{ pluginId: 'acme.review',
+      sourceCustody: { kind: 'managed', immutableGenerationId: 'repository-profile', installSource: 'archive' }, definition: {
       id: 'clawpatch', title: 'clawpatch', intent: 'review', compatibleAgents: ['clawpatch'], promptAsset: 'prompt',
       metadata: { reviewScopes: ['repository'] },
       defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'requestResponse' },
@@ -231,7 +232,7 @@ describe('buildReviewEngineInventoryItems', () => {
       definition: PluginAgentContributionV2Schema.parse({ id, title: id, primary: 'sessions', runtime: { kind: 'custom' },
         capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }),
     }));
-    const machinesAgentsList = vi.fn(async () => ({ items: agents.map((agent, index) => ({
+    const machinesAgentsList = vi.fn<NonNullable<ActionExecutorDeps['machinesAgentsList']>>(async () => ({ items: agents.map((agent, index) => ({
       agentId: agent.id, title: agent.id, installed: index === 0, version: null, latestVersion: null,
       update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
       platform: { supported: true }, install: { available: true, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
@@ -413,7 +414,7 @@ describe('buildReviewEngineInventoryItems', () => {
       executionRunProfiles: [] };
     const profileCatalog = buildExecutionRunProfileCatalog([]);
     // Machine inventory is the external OS/process observation; projection and readiness remain real.
-    const machinesAgentsList = async () => ({ items: [
+    const machinesAgentsList: NonNullable<ActionExecutorDeps['machinesAgentsList']> = async () => ({ items: [
       { agentId: sessionAgent.id, installed: true },
       { agentId: contribution.id, definitionId: 'review-bot', installed: false },
     ].map(target => ({ ...target, title: target.agentId, version: null, latestVersion: null,

@@ -99,7 +99,7 @@ describe('CLI host Message admission', () => {
       writes.push(body); return { status: 200, data: { didWrite: true, terminal: false } };
     });
     const deps = createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
-      serverId, serverIdentityId, machineAdmissionTransport: async request => {
+      serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), serverIdentityId, machineAdmissionTransport: async request => {
         writes.push(request);
         return { status: 'accepted', localId: 'approval-result:retained' };
       } });
@@ -139,7 +139,7 @@ describe('CLI host Message admission', () => {
       throw new Error(`Unexpected approval-result HTTP read: ${url}`);
     });
     const deps = createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
-      serverId, serverIdentityId });
+      serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), serverIdentityId });
     const result = await deps.sessionSendMessage!({ sessionId, message: 'Recorded Action result',
       localId: 'approval-result:retained', requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none',
       actionCaller: { kind: 'host' }, callerSurface: 'mcp',

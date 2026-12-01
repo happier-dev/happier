@@ -61,7 +61,7 @@ it('reads automatic runner credential readiness from admitted requester custody,
     const inventory = createCliActionInventoryDeps({ credentials: ownerCredentials, token: ownerCredentials.token,
       serverId: 'home', serverHttpBaseUrl: 'https://host-owner-home.test', sessionId: '', mode: 'plain', ctx: null,
       localMachineId: 'machine', authorizeConnectedAccountRequest: signer });
-    await inventory.agentsModelsList!({ purpose: 'llm_task_runner', task: 'deploy_suggestion', machineId: 'machine', choice: null },
+    await inventory.agentsModelsList!({ purpose: 'llm_task_runner', task: 'deploy_suggestion', machineId: 'machine', choice: { v: 1, mode: 'auto' } },
       { surface: 'cli', externalActionExecutionAuthorization: custody.authorization });
     // The admitted custody, not a signed custodian read under this root, owns
     // the requester's launch credential metadata (Home admits no profile or Team read here).

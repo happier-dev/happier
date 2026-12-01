@@ -977,6 +977,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     const family = requester && (requester.credentials.token !== params.token
       || requester.serverHttpBaseUrl !== params.serverHttpBaseUrl)
       ? createCliWorkflowFamily({ ...params, credentials: requester.credentials, token: requester.credentials.token,
+        serverId: projectHomeId,
         serverHttpBaseUrl: requester.serverHttpBaseUrl,
         serverIdentityId: requester.authorization.binding.serverIdentityId,
         admittedAccountEncryptionMode: requester.accountEncryptionCurrentness.mode,
@@ -1529,7 +1530,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         }
       }
       if (actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 && 'mode' in input && input.mode === 'preview'
-        && input.defaultsFor === 'alerts' && getActionSpec(actionId).safetyForInput?.(input) === 'safe') {
+        && 'defaultsFor' in input && input.defaultsFor === 'alerts' && getActionSpec(actionId).safetyForInput?.(input) === 'safe') {
         if (!params.credentials) return executionRunActionFailure('client_required');
         try {
           return await prepareCliDeploymentAlertDefaults(input, context, {

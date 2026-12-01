@@ -2,7 +2,7 @@ import axios from 'axios';
 import { ed25519 } from '@noble/curves/ed25519';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema,
   projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createCliActionDeps } from './createCliActionDeps';
@@ -46,6 +46,7 @@ it.each(['ui', 'cli'] as const)('routes compact platform logs from %s through th
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     try {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
       expect(request.envelope).toEqual({ v: 1, requestId: 'platform-log-request',
         target: { kind: 'machine', machineId: controller.id }, input });
       if (String(url).endsWith('/execution-authorization')) return { status: 200,
@@ -57,13 +58,13 @@ it.each(['ui', 'cli'] as const)('routes compact platform logs from %s through th
           deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, input),
         } }) };
       expect(url).toBe(`https://deployment-home.test/v1/actions/${actionId}`);
-      delivered.push(request.envelope.input);
+      delivered.push(envelope.input);
       return { status: 200, data: { v: 1, actionId, requestId: request.envelope.requestId,
         execution: { ok: true, result: retained } } };
     } catch (error) { boundaryErrors.push(error); throw error; }
   });
   const deps = createCliActionDeps({ token, credentials: { token, encryption: null },
-    sessionId: 'deployment-session', machineId: 'd227', mode: 'plain', ctx: null, serverId: input.serverId,
+    sessionId: 'deployment-session', runtimeActionMachineId: 'd227', mode: 'plain', ctx: null, serverId: input.serverId,
     serverIdentityId: 'srv_deployment_home', serverHttpBaseUrl: 'https://deployment-home.test' });
   const actual = await deps.deploymentAction!(actionId, input, { surface, authority: 'present_user',
     actionCaller: { kind: 'host' }, actionRequestId: 'platform-log-request', runtimeAccountId: 'deployment-account',

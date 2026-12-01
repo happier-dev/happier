@@ -205,7 +205,7 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
         if (path === `/v1/machines/${machine.id}`) return { status: 200, data: { machine } };
         if (path === '/v1/machines') return { status: 200, data: [machine] };
         const res = await prevGet(url, config);
-        if (path.startsWith('/v1/artifacts/') && res.status === 404) {
+        if (path.startsWith('/v1/artifacts/') && typeof res === 'object' && res !== null && 'status' in res && res.status === 404) {
           artifact404Probes += 1;
           notifyLiveOnlyProbe?.();
         }
@@ -218,6 +218,7 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
           if (path === bindExternalActionExecutionAuthorizationHttpPathV1(actionId)) {
             const req = body as { envelope: unknown; machineId: string };
             const env = ExternalActionRequestEnvelopeSchema.parse(req.envelope);
+            if (!env.requestId) throw new Error('Expected the admitted request id');
             return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
               v: 1, token: 'auth-tok', binding: {
                 accountId: 'alice', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },

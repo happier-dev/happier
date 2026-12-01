@@ -79,7 +79,7 @@ describe('CLI widget Session input scope', () => {
       storedContentMode: 'plain', metadata: { path: '/repo', host: 'host', machineId: 'machine' }, agentState: null });
     return createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', share: null, metadataVersion: 0,
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
-      ownerMetadata: fields.ownerMetadata, displayProjectionV1: fields.displayProjectionV1 });
+      ownerMetadata: fields.ownerMetadata, displayProjectionV1: fields.displayProjectionV1 ?? undefined });
   };
 
   it('admits the Session the options resolver offers for the portable Home identity', async () => {

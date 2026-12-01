@@ -143,7 +143,8 @@ describe('MCP Machine Action transport disposition', () => {
         const availability = absentAccountPluginAvailabilityHttpResponse(new URL(request.url!, base).href, body);
         if (availability) {
           response.statusCode = availability.status;
-          return response.end(JSON.stringify(availability.data));
+          response.end(JSON.stringify(availability.data));
+          return;
         }
       }
       if (request.url === '/v1/account/encryption/currentness') response.end(JSON.stringify({ mode: 'plain', version: 1,

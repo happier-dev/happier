@@ -17,7 +17,9 @@ export type CliApprovalActionDeps = Pick<ActionExecutorDeps, 'buildApprovalPrevi
   artifactApprovalStore: ReturnType<typeof createCliApprovalsArtifactStore> | null;
 }>;
 export function createCliApprovalActionDeps(
-  params: Pick<CliActionDepsParams, 'happyHomeDir' | 'requesterSessionBootstrap'>,
+  params: Pick<CliActionDepsParams, 'happyHomeDir'> & Readonly<{
+    requesterSessionBootstrap?: Pick<NonNullable<CliActionDepsParams['requesterSessionBootstrap']>, 'attribution' | 'isCurrent'>;
+  }>,
   { approvalsStore, managedMachineReferences, normalizeStringValue, pluginInstallApprovalChangeServices, readRecord, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry }: Readonly<{
     approvalsStore: ReturnType<typeof createCliApprovalsArtifactStore> | null;
     managedMachineReferences: NonNullable<ActionExecutorDeps["managedMachineReferences"]>;
@@ -49,7 +51,7 @@ buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machine
         && await params.requesterSessionBootstrap.isCurrent()) {
         const bootstrap = params.requesterSessionBootstrap;
         const parsed = SessionSpawnNewActionInputV2Schema.safeParse(input);
-        if (parsed.success && parsed.data.executionTarget.serverId === bootstrap.attribution.serverId
+        if (parsed.success && parsed.data.executionTarget?.serverId === bootstrap.attribution.serverId
           && parsed.data.executionTarget.machineId === bootstrap.attribution.machineId) {
           return { ...defaultPreview, requesterCredentialDisclosure: projectRequesterSessionCredentialDisclosure({
             disposition: 'ordinary_requester', accountId: bootstrap.attribution.accountId,

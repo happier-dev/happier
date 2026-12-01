@@ -65,7 +65,7 @@ describe('CLI Session target composition', () => {
   const context = { surface: 'cli', authority: 'present_user', serverId: 'srv_target_home' } as const;
 
   it('proceeds with the not-checked note when there is no Account credential', async () => {
-    const deps = createCliActionDeps({ token: '', sessionId, serverId: context.serverId, serverHttpBaseUrl: home });
+    const deps = createCliActionDeps({ token: '', sessionId, mode: 'plain', ctx: null, serverId: context.serverId, serverHttpBaseUrl: home });
     const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'account.name.set': ['cli'] } });
     const profile = { name: 'Checked', firstName: 'Checked', lastName: null, timestamp: 1 };
     const executor = createActionExecutor({ actionAutomations: deps.actionAutomations, homeDomainAction: async () => profile });

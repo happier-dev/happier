@@ -223,7 +223,7 @@ export function createCliApprovalCreation(params: Readonly<{
     sourceId: string;
     readLegacyIdentity?: () => string | null;
     inspect: (artifact: AccountArtifact | null) => T;
-    hasCandidate: (result: { inspection: T; hasTerminalPredecessor: boolean }) => boolean;
+    hasCandidate: (result: { inspection: NoInfer<T>; hasTerminalPredecessor: boolean }) => boolean;
   }>) {
     const canonical = await readPluginInstallApprovalChain(input);
     if (!input.readLegacyIdentity || input.hasCandidate(canonical)) return canonical;

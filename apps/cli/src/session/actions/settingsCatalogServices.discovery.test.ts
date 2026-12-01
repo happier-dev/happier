@@ -169,8 +169,10 @@ async function createNativeCatalog() {
                     admission: resolveTeamAdmissionProjectionV1(), counts: null,
                 }] : [], nextCursor: null }) };
                 if (path === resourcesRead.path.split('?')[0]) {
-                    const application = ProviderBrokerApplicationBindingV1Schema.parse(request.data?.application);
-                    expect(request.data?.executionMachineId).toBe('native-model-machine');
+                    const data: unknown = request.data;
+                    if (!data || typeof data !== 'object' || !('application' in data) || !('executionMachineId' in data)) throw new Error('Missing credential request body');
+                    const application = ProviderBrokerApplicationBindingV1Schema.parse(data.application);
+                    expect(data.executionMachineId).toBe('native-model-machine');
                     const resources = teamMember && application.agentTargetKey === 'agent:happier.agent.codex/codex'
                         && application.protocol === 'openai-responses' ? [TeamCredentialResourceCatalogEntryV1Schema.parse({
                             id: 'team-resource', teamId: 'team', resourceRevision: 7,
@@ -350,7 +352,7 @@ describe('Summary native model discovery', () => {
                     expectedResourceRevision: 7, deliveryMode: 'brokered', modelId: 'gpt-5.6-luna' },
             } } } });
             const readTeamModel = async () => (await observe()).automaticProfiles?.find(profile =>
-                profile.modelSelector?.modelSelection?.source === 'team_resource');
+                profile.modelSelector?.modelSelection && 'source' in profile.modelSelector.modelSelection && profile.modelSelector.modelSelection.source === 'team_resource');
             expect(await readTeamModel()).toMatchObject({ structuredOutput: 'supported' });
             setTeamModelStructuredOutput(false);
             expect(await readTeamModel()).toMatchObject({ structuredOutput: 'unknown' });

@@ -2,7 +2,7 @@ import { onTestFinished, expect } from 'vitest';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ExternalActionServerPrincipalV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema,
+import { ExternalActionAccountServerPrincipalV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema,
     ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyRequestV1Schema,
     ExternalActionExecutionAuthorizationVerifyResponseV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
@@ -227,7 +227,7 @@ type MachineActionHomeFixtureInput = MachineReceiverFixtureInput & Readonly<{
 export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance, input: MachineActionHomeFixtureInput) {
     const provenance = readAuthTokenProvenance(decodeJwtPayload(input.credentials.token), { allowLegacyHome: false });
     if (provenance?.provenance.kind !== 'account') throw new Error('Expected the fixture Account credential');
-    const principal = ExternalActionServerPrincipalV1Schema.parse({
+    const principal = ExternalActionAccountServerPrincipalV1Schema.parse({
         accountId: readAccountIdFromToken(input.credentials.token), authority: provenance.provenance.authority,
         authentication: { kind: provenance.provenance.kind, tokenEpoch: readCredentialEpochFromToken(input.credentials.token) },
     });

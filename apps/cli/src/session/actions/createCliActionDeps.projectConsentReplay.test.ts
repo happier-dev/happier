@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import axios, { AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -12,7 +13,7 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
-  ExternalActionRequestEnvelopeV2Schema, ExternalActionResponseEnvelopeV1Schema,
+  ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema, ExternalActionResponseEnvelopeV1Schema,
   bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -80,7 +81,7 @@ it('approves exact held remembered consent without re-authoring its origin or is
     externalActionExecutionAuthorization: authorization ?? ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-admission', binding: {
       accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: homeId,
       machineId: 'machine', installationId: 'installation', actionId: 'projects.prepare', requestId, target,
-      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: StrictJsonValueSchema.parse(input) }),
     } }),
     signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ authorizationToken: args.authorization.token,
       actionId: args.actionId, input: args.input, target: args.target, privateKey: keys.secretKey }),
@@ -144,8 +145,10 @@ it('approves exact held remembered consent without re-authoring its origin or is
       } }));
     expect(url).toBe('https://home.test/v1/actions/projects.prepare');
     reauthoredPrepare = true;
-    const execution = await owner.execute('projects.prepare', envelope.input,
-      signedContext(envelope.input, envelope.requestId, request.executionAuthorization));
+    const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse(envelope);
+    if (!plainEnvelope.requestId) throw new Error('Missing prepare request id');
+    const execution = await owner.execute('projects.prepare', plainEnvelope.input,
+      signedContext(plainEnvelope.input, plainEnvelope.requestId, request.executionAuthorization));
     return reply(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.prepare', requestId: envelope.requestId, execution }));
   });
   vi.spyOn(machineTransport, 'callExactMachineRpc').mockImplementation(async ({ method }) => {

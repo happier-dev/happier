@@ -16,6 +16,7 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { DaemonMcpServersPreviewRequestSchema } from '@happier-dev/protocol/mcp/servers/previewV1';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 describe('native Action configuration discovery', () => {
   it('previews MCP servers in each hosted Session directory unless a directory or Session path is supplied', async () => {
@@ -33,12 +34,12 @@ describe('native Action configuration discovery', () => {
     const inventory = createInventory();
     await Promise.all(['/hosted/first', '/hosted/second'].map(async workingDirectory => {
       await runAddedHostedSession({ environment: process.env, workingDirectory, end: () => {} }, async () => {
-        expect(await inventory.spawnMcpServersPreview!({ agentId: 'codex' })).toMatchObject({ ok: true });
-        await inventory.spawnMcpServersPreview!({ agentId: 'codex', directory: '/explicit/project' });
-        await createInventory('/metadata/project').spawnMcpServersPreview!({ agentId: 'codex' });
+        expect(await inventory.spawnMcpServersPreview!({ agentId: 'codex' }, { surface: 'cli' })).toMatchObject({ ok: true });
+        await inventory.spawnMcpServersPreview!({ agentId: 'codex', directory: '/explicit/project' }, { surface: 'cli' });
+        await createInventory('/metadata/project').spawnMcpServersPreview!({ agentId: 'codex' }, { surface: 'cli' });
       });
     }));
-    await inventory.spawnMcpServersPreview!({ agentId: 'codex' });
+    await inventory.spawnMcpServersPreview!({ agentId: 'codex' }, { surface: 'cli' });
     expect(directories.sort()).toEqual(['/hosted/first', '/explicit/project', '/metadata/project',
       '/hosted/second', '/explicit/project', '/metadata/project', process.cwd()].sort());
   });
@@ -59,7 +60,7 @@ describe('native Action configuration discovery', () => {
       expect(result).toMatchObject({ ok: true, result: { source: 'dynamic' } });
       if (!result.ok) throw new Error('Model inventory refused');
       const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.models.list'].parse(result.result);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Expected model inventory object');
+      if (!isJsonObject(parsed)) throw new Error('Expected model inventory object');
       expect(parsed.items).toContainEqual({ id: 'model-0', label: 'Model 0' });
       expect(parsed.items).toHaveLength(count);
     }
@@ -109,17 +110,17 @@ describe('native Action configuration discovery', () => {
       },
     });
     const args = { agentId, backendTargetKey, machineId: 'worker', modelId: 'small' };
-    expect(await inventory.agentsModelsList(args)).toMatchObject({ items: [{ id: 'small' }], source: 'dynamic' });
-    const config = await inventory.agentsConfigOptionsList!(args);
+    expect(await inventory.agentsModelsList(args, { surface: 'cli' })).toMatchObject({ items: [{ id: 'small' }], source: 'dynamic' });
+    const config = await inventory.agentsConfigOptionsList!(args, { surface: 'cli' });
     expect(config).toMatchObject({ items: [{ id: 'reasoning_effort', options: [{ value: 'low' }] }], source: 'dynamic' });
     expect(JSON.stringify(config)).not.toContain('private-current');
-    expect(await inventory.agentsConfigOptionsList!({ ...args, modelId: 'other' })).toMatchObject({ items: [] });
+    expect(await inventory.agentsConfigOptionsList!({ ...args, modelId: 'other' }, { surface: 'cli' })).toMatchObject({ items: [] });
     mismatch = true;
-    expect(await inventory.agentsConfigOptionsList!(args)).toMatchObject({ items: [], source: 'unavailable' });
+    expect(await inventory.agentsConfigOptionsList!(args, { surface: 'cli' })).toMatchObject({ items: [], source: 'unavailable' });
     mismatch = false;
     unavailable = true;
     for (const read of [inventory.agentsModelsList, inventory.agentsConfigOptionsList!]) {
-      expect(await read(args)).toMatchObject({ ok: false, errorCode: 'connected-service-preflight-failed' });
+      expect(await read(args, { surface: 'cli' })).toMatchObject({ ok: false, errorCode: 'connected-service-preflight-failed' });
     }
   });
 

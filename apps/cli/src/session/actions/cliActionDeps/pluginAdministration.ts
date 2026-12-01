@@ -33,6 +33,8 @@ export function createCliPluginAdministrationActionDeps(
   }>,
 ): CliPluginAdministrationActionDeps {
   const pluginChangeService = params.pluginChangeService;
+  const decideChange: NonNullable<NonNullable<Parameters<typeof decideUserPluginChange>[1]>['decideChange']> | undefined =
+    pluginChangeService ? (decision, options) => pluginChangeService.decidePluginChange(decision, options?.signal) : undefined;
   const pluginChangeServices = pluginChangeService ? {
     ...(pluginChangeService.readPluginList ? {
       readPluginList: pluginChangeService.readPluginList,
@@ -43,7 +45,7 @@ export function createCliPluginAdministrationActionDeps(
       return requestUserPluginChange(input, {
       ensureDaemon: async () => undefined,
       requestChange: pluginChangeService.requestPluginChange,
-      decideChange: pluginChangeService.decidePluginChange,
+      decideChange,
     });
     },
     decideUserPluginChange: async (input: Parameters<typeof decideUserPluginChange>[0]) => {
@@ -51,7 +53,7 @@ export function createCliPluginAdministrationActionDeps(
       return decideUserPluginChange(input, {
       ensureDaemon: async () => undefined,
       readStatus: pluginChangeService.statusPluginChange,
-      decideChange: pluginChangeService.decidePluginChange,
+      decideChange,
     });
     },
   } : {};
@@ -65,7 +67,7 @@ export function createCliPluginAdministrationActionDeps(
       requestChange: (request: Parameters<DaemonPluginChangeService['requestPluginChange']>[0],
         options?: Parameters<DaemonPluginChangeService['requestPluginChange']>[1]) =>
         pluginChangeService.requestPluginChange(request, { ...options, retainReview: true }),
-      decideChange: pluginChangeService.decidePluginChange,
+      decideChange,
     });
     },
   } : {};

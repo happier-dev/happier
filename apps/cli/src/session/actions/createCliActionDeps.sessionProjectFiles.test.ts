@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareHostReviewedChildrenV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleApproval';
@@ -63,7 +64,7 @@ it('does not duplicate spec-declared session project-files reviewed children on 
     declaredChildren,
     admitCredentialScope: async () => null,
     approvalReplay: false,
-    isSameHome: async () => true,
+    isSameHome: () => true,
   });
   expect(review, JSON.stringify(review)).not.toHaveProperty('ok', false);
   if ('ok' in review) throw new Error('Spawn review unavailable');
@@ -92,7 +93,7 @@ it('does not duplicate spec-declared session project-files reviewed children on 
   const childResult = await port.invoke({
     action: SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.action,
     role: SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.role,
-    input: sourceOpenInput!,
+    input: StrictJsonValueSchema.parse(sourceOpenInput),
   });
   expect(childResult).toEqual({ ok: true, result: { ok: true } });
   expect(executed).toHaveLength(1);
@@ -122,7 +123,7 @@ it('still appends birth-context project-files children when absent from input an
     declaredChildren: birthDeclared,
     admitCredentialScope: async () => null,
     approvalReplay: false,
-    isSameHome: async () => true,
+    isSameHome: () => true,
   });
   expect(birthReview, JSON.stringify(birthReview)).not.toHaveProperty('ok', false);
   if ('ok' in birthReview) throw new Error('Birth spawn review unavailable');
@@ -143,7 +144,7 @@ it('still appends birth-context project-files children when absent from input an
     declaredChildren: overlapDeclared,
     admitCredentialScope: async () => null,
     approvalReplay: false,
-    isSameHome: async () => true,
+    isSameHome: () => true,
   });
   expect(overlapReview, JSON.stringify(overlapReview)).not.toHaveProperty('ok', false);
   if ('ok' in overlapReview) throw new Error('Overlap spawn review unavailable');

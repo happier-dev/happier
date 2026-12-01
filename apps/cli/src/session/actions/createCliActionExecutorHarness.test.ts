@@ -108,7 +108,7 @@ it.each(['happier.scm.forge.github/github', 'github'])(
   } });
   const operations = createHostActionOperationRuntime({ serverId: 'home', machineId: target.machineId,
     resolveAccountId: async () => 'account', generateOperationId: () => 'normalized-open' });
-  const opened = { kind: 'opened', setup: 'prepared', directory: '/fixture/checkout',
+  const opened: Awaited<ReturnType<NonNullable<ActionExecutorDeps['projectsOpen']>>> = { kind: 'opened', setup: 'prepared', directory: '/fixture/checkout',
     workspace: { serverId: 'home', machineId: target.machineId, workspaceId: 'checkout', rootPath: '/fixture/checkout' } };
   let effects = 0;
   const harness = createCliActionExecutorHarness({ token, credentials: { token, encryption: null },
@@ -280,6 +280,7 @@ describe('createCliActionExecutorHarness', () => {
     let projectKey: string | null = 'accepted-project';
     const { deps } = createCliActionExecutorHarness({ token: 'fixture-token', sessionId: 'bound-session',
       mode: 'plain', ctx: null, serverId: 'home', serverIdentityId: 'home',
+      serverHttpBaseUrl: 'https://home.invalid',
       getCurrentSessionMetadata: () => ({ machineId: 'bound-machine', path: '/work', id: 'incidental-project' }),
       getCurrentSessionProjectKey: () => { projectReads++; return projectKey; },
     });
@@ -513,7 +514,7 @@ describe('createCliActionExecutorHarness', () => {
   });
 
   it('returns the durable receipt and closes observation when the one-shot caller leaves approval to the app', async () => {
-    const receipt = { kind: 'approval_request_created', artifactId: 'unattended-approval', actionId: 'browser.diagnostics.snapshot' };
+    const receipt = { kind: 'approval_request_created', artifactId: 'unattended-approval', actionId: 'browser.diagnostics.snapshot' } as const;
     const request = ApprovalRequestV2Schema.parse({ v: 2, createdAtMs: 1, updatedAtMs: 1,
       createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId: receipt.actionId,
       actionArgs: { browserSessionId: 'session', viewId: 'view' }, summary: 'Browser diagnostics',
@@ -675,7 +676,7 @@ describe('createCliActionExecutorHarness', () => {
     const input = { serverId: 'home', environmentId: 'environment', expectedRevision: 3, requestKey: 'deploy-request',
       targetLinkId: 'link', expectedTargetLinkRevision: 4, contentArtifactId: 'definition', contentHeaderVersion: 1, contentBodyVersion: 1 };
     const { executor } = createCliActionExecutorHarness({ token: 'token', sessionId: 'origin', mode: 'plain', ctx: null,
-      serverId: 'home', actionsSettingsProvider: { getActionsSettings: () => policy, getApprovalProfiles: () => [{
+      serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', actionsSettingsProvider: { getActionsSettings: () => policy, getApprovalProfiles: () => [{
         id: profile.id, profile, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } }] },
     }, {
       prepareDeploymentAction: async () => ({ input, preview: { sourceMethod: 'gitIntegration' } }),
@@ -749,7 +750,7 @@ describe('createCliActionExecutorHarness', () => {
       serverId: 'pdf-home', serverHttpBaseUrl: 'https://pdf-home.test', mode: 'plain', ctx: null,
       getCurrentSessionMetadata: () => ({ machineId: 'pdf-machine' }),
     }, {
-      hostActionApprovalLifetime: { actionId: 'artifact.publish_from_file', surface: 'agent', signal: lifetime.signal },
+      hostActionApprovalLifetime: { operationId: 'publish-artifact', signal: lifetime.signal },
       approvalsCreate: async args => { request = ApprovalRequestV2Schema.parse(args.request); return { artifactId: 'pdf-approval' }; },
       approvalsGet: async () => request,
       approvalsUpdate: async args => { request = ApprovalRequestV2Schema.parse(args.request); return { ok: true }; },

@@ -23,6 +23,7 @@ import {
 } from '@happier-dev/protocol';
 
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { sealExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -188,7 +189,8 @@ describe('createCliApprovalsArtifactStore', () => {
       selection: { kind: 'preset', homeId: 'srv_home', id: presetId, revision: 1 },
       controller, retention, wakeOnAcceptedMessage: false, presetContentOverride,
     });
-    const envelope = { v: 1 as const, requestId: 'foreign-approval', target, input };
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'foreign-approval', target, input });
+    if (!envelope.requestId) throw new Error('Expected the fixture request identifier');
     const request = ApprovalRequestV2Schema.parse({ v: 2, actionId, status: 'open', summary: 'Review delivery',
       createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' }, actionArgs: envelope.input,
       executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
@@ -216,6 +218,7 @@ describe('createCliApprovalsArtifactStore', () => {
     const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1,
       actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } });
     const executorFor = (store: typeof custodian, credentials: StoredCredentials) => createCliActionExecutorHarness({
+      mode: 'plain', ctx: null,
       token: credentials.token, credentials, sessionId: 'cli-global', serverId: 'home', serverIdentityId: 'srv_home',
       serverHttpBaseUrl: 'http://127.0.0.1:24599', runtimeActionMachineId: target.machineId,
       actionsSettingsProvider: { getActionsSettings: () => actionsSettings, getAccountSettings: () => null },

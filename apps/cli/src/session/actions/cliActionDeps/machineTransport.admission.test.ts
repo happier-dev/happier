@@ -133,7 +133,7 @@ describe('isolation and admin-access Machine admission', () => {
         request: { machineId: 'machine', terminalKey: 'idle' }, context, exactMachine: true }).catch((error: Error) => error.message);
       return { result, local, home };
     };
-    it.each(['machines.terminal.open', 'machines.processes.startAgain', 'machines.storage.trash.restore'])(
+    it.each(['machines.terminal.open', 'machines.processes.startAgain', 'machines.storage.trash.restore'] as const)(
       'runs the %s child on this Machine with the receiving Undo admission', async effectActionId => {
         const { result, local, home } = await run('machines.guard.activity.undo', effectActionId, getActionSpec(effectActionId).bindings!.rpcMethod!);
         expect(result).toEqual({ ok: true });

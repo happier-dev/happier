@@ -589,7 +589,7 @@ async function resolvePatActionTransportPlan(params: Readonly<{
         // Placement reaches the admitted daemon. Only the shared Action front
         // door enumerates the selector and freezes its approval/effect targets.
         const base = readNonEmptyString(params.context?.defaultSessionId);
-        const input = !target.of && base
+        const input = target.selector !== 'sessions' && !target.of && base
           ? replaceActionSessionTargetField(targetInput, spec.sessionTarget.field, { ...target, of: base })
           : params.input;
         if (daemonLocalMachineId) return { kind: 'ready', input,
@@ -2138,13 +2138,13 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           invocation: createOneShotPatInvocation(async () => actionFailure('invalid_parameters')) };
         const selected = resolveExternalActionMachineTarget({ actionId, rawInput: parsed.data,
           target: context.externalActionTarget ?? (params.machineId ? { kind: 'machine', machineId: params.machineId } : undefined),
-          ownerMachineId: parsed.data.creation.executionTarget.machineId, context });
+          ownerMachineId: parsed.data.creation.executionTarget?.machineId, context });
         if (selected.kind === 'rejected') return { context,
           invocation: createOneShotPatInvocation(async () => selected.execution) };
         const requestId = context.actionRequestId ?? randomUUID();
         const requesterContext = { ...context, actionRequestId: requestId };
         return { context: requesterContext, invocation: createOneShotPatInvocation(() => dispatchOriginalAccountAction({
-          actionId, input: parsed.data, requestId, target: { kind: 'machine', machineId: parsed.data.creation.executionTarget.machineId },
+          actionId, input: parsed.data, requestId, target: { kind: 'machine', machineId: selected.machineId },
           credentials, serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId ?? params.serverIdentityId,
           authority: context.authority, ...(context.signal ? { signal: context.signal } : {}),
           // The shared Account dispatcher admits the root; the ordinary executor
@@ -2422,11 +2422,6 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           if (target && (target.kind !== 'machine' || target.machineId !== originalMachineSetup.data.machineId)) return { context: originalContext,
             invocation: createOneShotPatInvocation(async () => actionFailure('target_unavailable')) };
           target ??= { kind: 'machine', machineId: originalMachineSetup.data.machineId };
-        }
-        // Public V2 already names the Machine. Keep the same exact Account /
-        // publication check when the caller omits the optional outer flag.
-        if (!target && pairedSessionCreation?.success) {
-          target = { kind: 'machine', machineId: pairedSessionCreation.data.executionTarget.machineId };
         }
         const daemonControlTarget = originalDaemonTarget;
         const needsMachineProof = !target && !ownManagedNativeIngress

@@ -503,12 +503,12 @@ async function writeActivatedPluginActionFixture(rootDir: string): Promise<void>
   );
 }
 
-type CliActionExecutorTestOverrides = Pick<
+type CliActionExecutorTestOverrides = Partial<Pick<
   Parameters<typeof createCliActionExecutor>[0],
   'happyHomeDir' | 'listContributedActionDefinitions' | 'pluginActionExecutionOwner' | 'rawSession'
   | 'serverIdentityId' | 'externalActionMachineRequestPrivateKey' | 'externalActionMachineInstallationId'
   | 'token' | 'credentials'
->;
+>>;
 
 const unavailableAutomationNotices = [{ code: 'action_automations_not_checked',
   reason: ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 }] satisfies ActionAutomationNoticeV1[];

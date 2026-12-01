@@ -139,7 +139,7 @@ describe('createCliActionInventoryDeps', () => {
         rawSession: { host: 'local-machine', path: directory, metadata: {} } });
       await expect(deps.agentsModelsList!({ agentId: 'codex',
         backendTargetKey: 'agent:happier.agent.codex/codex', limit: 10,
-      })).resolves.toEqual({ agentId: 'codex', items: [
+      }, { surface: 'cli' })).resolves.toEqual({ agentId: 'codex', items: [
         { id: 'default', label: 'Default' }, { id: 'fixture-model', label: 'Native Model' },
       ], supportsFreeform: false, source: 'dynamic' });
       expect((await readFile(callsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line)))
@@ -155,7 +155,7 @@ describe('createCliActionInventoryDeps', () => {
         } } });
       await expect(deps.agentsModelsList!({ agentId: 'codex',
         backendTargetKey: 'agent:happier.agent.codex/codex', limit: 10,
-      })).resolves.toEqual({ agentId: 'codex', items: [
+      }, { surface: 'cli' })).resolves.toEqual({ agentId: 'codex', items: [
         { id: 'default', label: 'Default' }, { id: 'metadata-model', label: 'Metadata Model' },
       ], supportsFreeform: false, source: 'session_metadata' });
       expect(await readFile(callsPath, 'utf8')).toContain('initialize');
@@ -179,7 +179,7 @@ describe('createCliActionInventoryDeps', () => {
       const deps = createCliActionInventoryDeps({ token: 'token', sessionId: 'sess-1', mode: 'plain', ctx: null,
         rawSession: { host: 'local-machine', path: directory, metadata: {} } });
       const result = await deps.agentsConfigOptionsList!({ agentId: 'codex',
-        backendTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture-model', limit: 10 });
+        backendTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture-model', limit: 10 }, { surface: 'cli' });
       expect(result).toEqual({ agentId: 'codex', items: [{ id: 'reasoning_effort', label: 'Thinking', type: 'select',
         options: [{ value: 'medium', label: 'Medium' }, { value: 'xhigh', label: 'XHigh', description: 'Maximum reasoning' }],
       }], source: 'dynamic' });
@@ -228,7 +228,7 @@ describe('createCliActionInventoryDeps', () => {
         agentId: 'codex',
         machineId: 'machine-1',
         directory: '/repo',
-      });
+      }, { surface: 'cli' });
 
       expect(result).toMatchObject({
         ok: true,

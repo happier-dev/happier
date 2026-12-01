@@ -341,6 +341,7 @@ describe('Project finite Actions through exact Machine transport', () => {
           ? 'projects.worker.status' : 'projects.script.run';
       const target = actionId === 'projects.inspect' ? source : installed;
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
+      if (!envelope.requestId) throw new Error('Missing finite request id');
       expect(request.machineId).toBe(target.id);
       expect(envelope).toMatchObject({ target: { kind: 'machine', machineId: target.id },
         input: actionId === 'projects.inspect' ? { workspace } : actionId === 'projects.worker.status'

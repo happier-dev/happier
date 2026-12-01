@@ -137,7 +137,7 @@ describe('Session consent binding on the Session host', () => {
       const read = deps().readSessionApprovalConsents!;
       const bound: ActionExecutorContext = {
         ...agent,
-        actionCaller: { kind: 'session', sessionId },
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
       };
       expect(await read(bound)).toEqual({ sessionId, rows: [row] });
       // Selectors are never Session identity: a default, an input Session or another caller kind.
@@ -146,11 +146,11 @@ describe('Session consent binding on the Session host', () => {
         { ...agent, actionCaller: { kind: 'host' } },
         {
           ...agent,
-          actionCaller: { kind: 'session', sessionId: 'other-session' },
+          actionCaller: { kind: 'session', sessionId: 'other-session', starterDepth: 0, turnDepth: 0 },
         },
         {
           ...agent,
-          actionCaller: { kind: 'session', sessionId },
+          actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
           runtimeAccountId: 'another-account',
         },
       ] satisfies ActionExecutorContext[])
@@ -178,7 +178,7 @@ describe('Session consent binding on the Session host', () => {
       }).readSessionApprovalConsents!;
       const bound: ActionExecutorContext = {
         ...agent,
-        actionCaller: { kind: 'session', sessionId },
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
       };
       expect(await read(bound)).toEqual({ sessionId, rows: [row] });
       const afterFirst = http.reads.length;
@@ -209,7 +209,7 @@ describe('Session consent binding on the Session host', () => {
         ctx: null,
       }).readSessionApprovalConsents!;
       await expect(
-        read({ ...agent, actionCaller: { kind: 'session', sessionId } }),
+        read({ ...agent, actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }),
       ).rejects.toThrow('Home unavailable');
     } finally {
       get.mockRestore();
@@ -229,7 +229,7 @@ describe('Session consent binding on the Session host', () => {
         mode: 'plain',
         ctx: null,
       }).readSessionApprovalConsents!;
-      const context = { ...agent, actionCaller: { kind: 'session', sessionId } } satisfies ActionExecutorContext;
+      const context = { ...agent, actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } } satisfies ActionExecutorContext;
       await expect(read(context)).rejects.toThrow('approval_context_unavailable');
       unavailable = false;
       expect(await read(context)).toEqual({ sessionId, rows: [restrict] });

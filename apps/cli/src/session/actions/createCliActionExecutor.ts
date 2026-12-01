@@ -63,6 +63,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     runtimeActionExecute?: RuntimeActionExecute;
     /** Daemon-owned finite broker transport retained by Account child execution. */
     executeTeamCredentialBrokerAction?: import('@/plugins/runtime/accountExecutionRuntime').AccountExecutionRuntimeInput['executeTeamCredentialBrokerAction'];
+    teamCredentialUsageExport?: ActionExecutorDeps['teamCredentialUsageExport'];
     prepareLocalServiceStartApproval?: ActionExecutorDeps['prepareLocalServiceStartApproval'];
     clientActionExecute?: ActionExecutorDeps['clientActionExecute'];
     machineManagedInstallationRespond?: ActionExecutorDeps['machineManagedInstallationRespond'];

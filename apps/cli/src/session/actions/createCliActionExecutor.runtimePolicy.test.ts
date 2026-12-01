@@ -147,7 +147,7 @@ describe('runtime Actions policy binding', () => {
   it.each(['execute', 'prepare'] as const)('rechecks runtime enablement after a blocking approval during %s', async (method) => {
     const lifetime = new AbortController();
     let settings = normalizeActionsSettingsV1({ v: 1, actions: {
-      'action.spec.get': { approvalRequiredSurfaces: ['agent'] },
+      'action.spec.get': { approvalRequiredSurfaces: ['cli'] },
     } });
     let storedRequest: ApprovalRequest | null = null;
     const harness = createCliActionExecutorHarness({
@@ -155,7 +155,7 @@ describe('runtime Actions policy binding', () => {
       getCurrentSessionMetadata: () => ({}),
       actionsSettingsProvider: { getActionsSettings: () => settings },
     }, {
-      hostActionApprovalLifetime: { actionId: 'action.spec.get', surface: 'agent', signal: lifetime.signal },
+      hostActionApprovalLifetime: { actionId: 'action.spec.get', surface: 'cli', signal: lifetime.signal },
       // The Account-private Artifact store and human decision are external boundaries.
       approvalsCreate: async ({ request }) => {
         storedRequest = request;
@@ -176,7 +176,7 @@ describe('runtime Actions policy binding', () => {
     });
 
     const result = await harness.executor[method]('action.spec.get', { id: 'session.message.send' }, {
-      surface: 'agent', authority: 'account_automation', defaultSessionId: 'session-a',
+      surface: 'cli', authority: 'account_automation', defaultSessionId: 'session-a',
       serverId: 'runtime-policy-home', serverIdentityId: 'runtime-policy-home-identity',
       actionRequestId: `runtime-policy-${method}`, signal: lifetime.signal,
       defaultSessionMachineId: 'runtime-policy-machine',

@@ -41,6 +41,7 @@ import { createCliMcpServerStore } from '@/settings/mcp/mcpServerStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { BotTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 
 // The daemon uses bundled Undici; keep the file's HTTP fixtures at that same
 // network boundary while retaining its real control transport and parsers.
@@ -196,6 +197,41 @@ describe('paired terminal Action admission', () => {
         });
     });
 
+    it.each(['execute', 'prepare'] as const)('keeps template %s target refusal typed when creation omits its Machine', async method => {
+        await withConfiguredDaemonTestHome({ prefix: 'template-omitted-machine-' }, async () => {
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+            const input = BotTemplateInstantiateInputV1Schema.parse({
+                source: { kind: 'artifact', serverId: 'srv_home', artifactId: '84a6bc9c-0418-44f6-a593-8a751bde13e0' },
+                expectedVersion: '1.0.0', creation: { directory: { kind: 'managed' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            });
+            const sourceReads: string[] = [];
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                const path = new URL(String(url)).pathname;
+                if (path.startsWith('/v1/artifacts/')) sourceReads.push(path);
+                if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                throw new Error(`Unexpected template read ${path}`);
+            });
+            const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Untargeted creation must not request Home admission'));
+            vi.stubGlobal('fetch', async () => { throw new Error('Requester template admission must not contact a daemon'); });
+            const executor = createCliActionExecutorFromCredentials({
+                credentials: { token, encryption: null, credentialProvenance: 'stored_session' }, externalActionClient: true,
+                serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+            });
+            const context = { surface: 'cli' as const, authority: 'present_user' as const };
+            const result = method === 'execute' ? await executor.execute('template.instantiate', input, context)
+                : await (async () => {
+                    const prepared = await executor.prepare('template.instantiate', input, context);
+                    return prepared.kind === 'ready' ? prepared.invocation.run() : prepared.result;
+                })();
+            expect(result).toMatchObject({ ok: false, errorCode: 'target_required' });
+            expect(sourceReads).toEqual([]);
+            expect(post).not.toHaveBeenCalled();
+        });
+    });
+
     it('keeps the Account-scoped configured Machine ahead of the global default', async () => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-session-create-configured-' }, async () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
@@ -247,15 +283,20 @@ describe('paired terminal Action admission', () => {
         });
     });
 
-    it.each(['execute', 'prepare'] as const)('rejects raw terminal CLI observer authoring before %s transport', async method => {
+    it.each([
+        { method: 'execute', omitTarget: false }, { method: 'prepare', omitTarget: false },
+        { method: 'execute', omitTarget: true }, { method: 'prepare', omitTarget: true },
+    ] as const)('rejects raw terminal CLI observer authoring before $method transport (omitted target: $omitTarget)', async ({ method, omitTarget }) => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-terminal-observer-admission-', }, async () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
                 provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
             const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+            if (omitTarget) await updateMachineRegistration(registration => ({ ...registration,
+                accountId: 'owner', machineIdByAccountId: { ...registration.machineIdByAccountId, owner: 'own-machine' } }));
             writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
                 controlToken: 'fixture-control-token', machineId: 'own-machine', accountId: 'owner' });
             const input = { creationKey: 'terminal-observer-admission',
-                executionTarget: { serverId: configuration.activeServerId, machineId: 'own-machine' },
+                ...(!omitTarget ? { executionTarget: { serverId: configuration.activeServerId, machineId: 'own-machine' } } : {}),
                 directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
             const transported: unknown[] = [];
             const keys = nacl.sign.keyPair();
@@ -300,8 +341,9 @@ describe('paired terminal Action admission', () => {
             };
             expect(await invoke(input)).toMatchObject({ ok: true, result: { type: 'error', code: 'spawn_failed', retryable: false } });
             expect(transported).toHaveLength(1);
-            expect(transported[0]).toEqual({ ...SessionSpawnNewInputV2Schema.parse(input),
-                sessionPlacement: { kind: 'machine', target: input.executionTarget } });
+            const executionTarget = { serverId: configuration.activeServerId, machineId: 'own-machine' };
+            expect(transported[0]).toEqual({ ...SessionSpawnNewInputV2Schema.parse({ ...input, executionTarget }),
+                ...(!omitTarget ? { sessionPlacement: { kind: 'machine', target: executionTarget } } : {}) });
             const postCount = post.mock.calls.length;
             const observed = await invoke({ ...input, observeSessionCommit: true });
             expect(observed).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });

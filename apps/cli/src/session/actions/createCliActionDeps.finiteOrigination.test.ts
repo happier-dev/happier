@@ -372,6 +372,7 @@ describe('original CLI Account finite Project admission', () => {
         expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
         const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(carrier.envelope);
+        if (!envelope.requestId) throw new Error('Missing finite request id');
         expect(envelope).toMatchObject({ v: 1, requestId: 'original-finite-request', target: { kind: 'machine', machineId: workspace.machineId }, input });
         const sync = projectWorkspaceSyncAdmissionInputV1(actionId, envelope.input);
         if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'home-original-finite-origin', binding: {

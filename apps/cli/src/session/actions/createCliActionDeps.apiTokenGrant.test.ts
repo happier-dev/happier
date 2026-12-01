@@ -65,7 +65,7 @@ describe('CLI grant source attribution', () => {
       return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
     });
     const deps = createCliActionDeps({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
-      sessionId: 'cli-global', mode: 'plain', ctx: null, serverHttpBaseUrl: home, serverIdentityId: 'review-home',
+      sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'review-home', serverHttpBaseUrl: home, serverIdentityId: 'review-home',
       externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' });
     const records = deps.reviewRecords?.(context);
     if (!records) throw new Error('missing Review record owner');

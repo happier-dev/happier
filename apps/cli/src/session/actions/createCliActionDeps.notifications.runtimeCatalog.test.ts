@@ -167,7 +167,7 @@ describe('CLI Notify me host composition', () => {
 
   it.each(['ordinary', 'native-confirmed'] as const)('tests one configured webhook with its real signature, reports refusal, and retries only when invoked again (%s)', async admission => {
     const channel = admission === 'native-confirmed' ? await createRequesterCurrentnessSocketHarness() : null;
-    let custody: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
+    const custody: { current: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> } = { current: null };
     const observed: { body: Buffer; signature: string | undefined }[] = [];
     const receiver = createServer(async (request, response) => {
       const chunks: Buffer[] = [];
@@ -226,15 +226,15 @@ describe('CLI Notify me host composition', () => {
         approvalWaivedSurfaces: { [actionId]: ['cli'] } }) };
       const send = async (channelId: string) => {
         if (admission !== 'native-confirmed') return executor.execute(actionId, { channelId }, context);
-        await custody?.dispose();
+        await custody.current?.dispose();
         const confirmed = confirmedAccountInvocation(actionId, { channelId });
-        custody = await admitRequesterAccountActionContext({ authorization: confirmed.externalActionExecutionAuthorization!,
+        custody.current = await admitRequesterAccountActionContext({ authorization: confirmed.externalActionExecutionAuthorization!,
           credentials: operation.credentials, serverId: 'notification-home', serverIdentityId: 'notification-home',
           serverHttpBaseUrl: home, isCurrent: async () => true });
-        expect(custody).not.toBeNull();
-        expect(await custody!.savedSecretOperationContext.commitNotificationChannelCatalog({ expectedSettingsVersion: 1,
+        expect(custody.current).not.toBeNull();
+        expect(await custody.current!.savedSecretOperationContext.commitNotificationChannelCatalog({ expectedSettingsVersion: 1,
           catalog: admittedSnapshot!.notificationChannelCatalog! })).toBe(true);
-        return executor.execute(actionId, { channelId }, { ...confirmed, externalActionExecutionAuthorization: custody!.authorization });
+        return executor.execute(actionId, { channelId }, { ...confirmed, externalActionExecutionAuthorization: custody.current!.authorization });
       };
       await expect(send('test-channel'))
         .resolves.toEqual({ ok: true, result: { status: 'refused', reason: 'http_rejected', httpStatus: 503 } });
@@ -263,7 +263,7 @@ describe('CLI Notify me host composition', () => {
         .resolves.toEqual({ ok: true, result: { status: 'unreachable', reason: 'ECONNREFUSED' } });
       expect(observed).toHaveLength(2);
     } finally {
-      await custody?.dispose();
+      await custody.current?.dispose();
       await channel?.close();
       if (receiver.listening) { receiver.close(); await once(receiver, 'close'); }
     }

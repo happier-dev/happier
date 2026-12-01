@@ -75,7 +75,8 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
         const producer = createActionExecutor({ ...createAccountServerActionDeps({ token: credentials.token, serverId,
           serverHttpBaseUrl: home, isCredentialCurrent: async () => true }),
           actionAutomations: createActionAutomationHttpPortV1({ accountId, request: async (path, request) => {
-            const response = await app.inject({ method: request.method, url: path, payload: request.body });
+            const response = await app.inject({ method: request.method, url: path, payload: JSON.stringify(request.body),
+              headers: { 'content-type': 'application/json' } });
             expect(response.statusCode).toBe(200);
             return response.json();
           } }),

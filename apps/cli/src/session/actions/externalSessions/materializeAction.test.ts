@@ -1166,6 +1166,7 @@ describe('external session materialize action', () => {
           if (command.kind === 'resume') return {
             v: 1, kind: 'ready', claim: command.claim, revision: command.expectedRevision,
             historicalImportJobId: 'initial-partial-job', priorStableStorage: machineOnlyPriorStableStorage,
+            limits: { maxItems: 200, maxSerializedBytes: 524_288 },
             acceptedThroughServerSeq: 3,
           };
           throw new Error(`Unexpected control command: ${command.kind}`);

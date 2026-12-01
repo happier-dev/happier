@@ -134,7 +134,7 @@ async function retainFilesystemSessionFixture(sessionId: string, rootPath: strin
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: {
       ...createSessionRecordFixture({ id: sessionId, active: true, share: null, encryptionMode: 'plain',
         metadataVersion: 0, metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
-        ownerMetadata: fields.ownerMetadata, displayProjectionV1: fields.displayProjectionV1 }),
+        ownerMetadata: fields.ownerMetadata, displayProjectionV1: fields.displayProjectionV1 ?? undefined }),
       responsibleAccountId: null, responsibleAccount: null, effectiveAccess: { v: 1, level: 'owner',
         sources: [{ kind: 'owner' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
     } } };

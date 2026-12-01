@@ -2,6 +2,7 @@ import { logger } from '@/ui/logger';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { isDiscussionInviteActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { isActionEnabledWithSessionMemory, resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
@@ -541,7 +542,7 @@ export function createCliActionExecutorHarness(
             const request = await runWithServerHttpBaseUrl(serverUrl, () => getApproval({ artifactId: args.artifactId, serverId: params.serverId ?? null }));
             if (!request) return failure(args.signal.aborted ? 'cancelled' : 'approval_not_found');
             const origin = 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
-            if (!origin || (request.v !== 2 && !('kind' in request && request.kind === 'plugin_target_action'))
+            if (!origin || (request.v !== 2 && !isTargetApproval(request))
               || Object.entries(args.expectedOrigin).some(([key, value]) => Reflect.get(origin, key) !== value)
               // Machine-hosted core Actions need no external target. The exact
               // origin Machine above still binds their recorded execution.
@@ -556,9 +557,9 @@ export function createCliActionExecutorHarness(
             // The Workflow held this Account approval while its operand belonged to
             // the original process. Reclaim can withdraw the Ask, never recreate it.
             const workflow = args.workflowTarget;
-            if (workflow && request.status === 'open' && 'kind' in request && request.kind === 'plugin_target_action'
+            if (workflow && request.status === 'open' && isTargetApproval(request)
               && request.approvalInputCustody === 'live_only' && !request.replayPlacement
-              && origin.caller.kind === 'workflowRun' && origin.caller.runId === workflow.runId
+              && request.executionOriginV1.caller.kind === 'workflowRun' && request.executionOriginV1.caller.runId === workflow.runId
               && request.qualifiedActionId === workflow.qualifiedActionId
               && coordinator.getLiveWaiterCount(args.artifactId) === 0) {
               const store = authorizedStore ?? createCliApprovalsArtifactStore({ credentials: params.credentials!,
@@ -572,7 +573,7 @@ export function createCliActionExecutorHarness(
             // A returned approval id is the deferred flow. Its observer must not
             // claim another Machine's live blocking decision continuation.
             if (request.v === 2 ? request.approval?.flow !== 'deferred'
-              : !('kind' in request && request.kind === 'plugin_target_action') || request.approvalInputCustody === 'live_only')
+              : !isTargetApproval(request) || request.approvalInputCustody === 'live_only')
               return failure('approval_context_unavailable');
             // A receipt observer must not claim the authenticated decision's
             // live waiter. Both local updates and Account socket changes only

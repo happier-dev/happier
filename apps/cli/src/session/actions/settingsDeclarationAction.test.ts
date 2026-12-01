@@ -86,7 +86,7 @@ describe('headless settings conditional writes', () => {
             return { status: 200, data: { success: true, version: ++version } };
         });
         const token = `test.${Buffer.from(JSON.stringify({ sub: 'collection-display-test' })).toString('base64url')}.test`;
-        const action = createCliSettingsDeclarationAction({ credentials: { token, encryption: null }, serverId: 'collection-home' });
+        const action = createCliSettingsDeclarationAction({ credentials: { token, encryption: null }, serverId: 'collection-home', serverHttpBaseUrl: 'https://collection-home.example.test' });
         const anchor = 'appearance.collectionDisplay';
         const context = { surface: 'agent' } as const;
         const value = { kind: 'workflow', lines: 3, details: { steps: true } };
@@ -118,7 +118,7 @@ describe('headless settings conditional writes', () => {
             return { status: 200, data: { success: true, version: ++version } };
         });
         const token = `test.${Buffer.from(JSON.stringify({ sub: 'collection-latest-message-test' })).toString('base64url')}.test`;
-        const action = createCliSettingsDeclarationAction({ credentials: { token, encryption: null }, serverId: 'collection-home' });
+        const action = createCliSettingsDeclarationAction({ credentials: { token, encryption: null }, serverId: 'collection-home', serverHttpBaseUrl: 'https://collection-home.example.test' });
         const anchor = 'appearance.collectionDisplay';
         const context = { surface: 'agent' } as const;
         const read = () => action({ actionId: 'settings.get', input: { anchor }, context });

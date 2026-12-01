@@ -196,6 +196,7 @@ function installSignedMachineHomeFixture(params: Readonly<{
     }
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
+    if (!envelope.requestId) throw new Error('Expected the admitted request id');
     expect(request.machineId).toBe(target.machineId);
     expect(envelope.target).toEqual({ kind: 'machine', machineId: target.machineId });
     if (url.pathname === mintPath) {
@@ -373,9 +374,9 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       });
       // A mismatched fixed URL provides an observable stop after both Home
       // lookups succeeded, before the Action can perform any remote effects.
-      const executor = createCliActionExecutorFromCredentials({ credentials,
-        ...(missing === null ? { serverId: destination, serverApiUrl: 'https://other-home.example.test' } : {}),
-      });
+      const executor = createCliActionExecutorFromCredentials(missing === null
+        ? { credentials, serverId: destination, serverApiUrl: 'https://other-home.example.test' }
+        : { credentials });
       const result = await executor.execute('daemon.filesystem.copy', { kind: 'target_copy',
         source: { serverId: source, machineId: 'source', rootPath: '/source', path: 'file.dat' },
         destination: { serverId: destination, machineId: 'destination', rootPath: '/destination', path: 'copy.dat' },
@@ -1535,6 +1536,25 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     expect(fetchSessionById).not.toHaveBeenCalled();
     expect(fetchSessionsPage).not.toHaveBeenCalled();
     expect(lookupSessionsByTags).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { sessionId: { selector: 'sessions', addresses: [{ serverId: 'home', sessionId: exactSessionId }] } },
+  ])('preserves explicit PAT Session targets with a current Session (%j)', async ({ sessionId }) => {
+    resolveCurrentAccountMachineTarget.mockResolvedValue({
+      kind: 'selected', target: { kind: 'machine', machineId: 'machine-selected' },
+    });
+    const fetch = vi.fn<FetchLike>(() => apiSuccess('session.status.get', sessionStatusResult()));
+    installPatActionTransportMock(fetch);
+    const executor = createCliActionExecutorFromCredentials({
+      credentials: { token: SYNTHETIC_API_TOKEN, encryption: null, credentialProvenance: 'api_token' },
+      machineId: 'machine-selected',
+    });
+    const result = await executor.execute('session.status.get', { sessionId },
+      { surface: 'cli', defaultSessionId: 'current-session' });
+    expect(result).toEqual({ ok: true, result: sessionStatusResult() });
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({ input: { sessionId } });
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).input.sessionId).toEqual(sessionId);
   });
 
   it('resolves a PAT Session selector and starts a delegate through public Actions without legacy bootstrap', async () => {

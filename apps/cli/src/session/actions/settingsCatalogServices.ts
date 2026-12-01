@@ -7,7 +7,7 @@ import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/cat
 import { buildScmDiffSummaryModelProfiles } from '@happier-dev/protocol/actions/settings/scmDiffSummaryModels';
 import { type StoredCredentials } from '@/persistence';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
-import { readAgentStructuredOutputCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { isPrimaryAgentContributionDefinition, readAgentStructuredOutputCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { projectNativeModelStructuredOutputCapabilities } from '@/capabilities/probes/nativeCatalogModels';
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import { probeAgentModelsBestEffort } from './cliActionDeps/resolveAgentProbeInventoryDeps';
@@ -348,7 +348,9 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                         const staticModels = getAgentStaticModels(entry.id, { catalogOnly: true });
                         if (targets.length === 0) return [];
                         const targetKeys = targets.map(buildBackendTargetKeyV2);
-                        const noTools = entry.richDefinition?.definition.capabilities.tools?.noTools;
+                        const definition = entry.richDefinition?.definition;
+                        const noTools = definition && isPrimaryAgentContributionDefinition(definition)
+                            ? definition.capabilities.tools?.noTools : undefined;
                         for (const key of targetKeys) {
                             discoveryTargetKeys.add(key);
                             if (noTools !== undefined) noToolsByTarget.set(key, noTools);

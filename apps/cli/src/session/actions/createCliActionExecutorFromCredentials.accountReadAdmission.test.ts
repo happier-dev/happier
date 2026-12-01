@@ -6,6 +6,8 @@ import { ExternalActionRequestEnvelopeV2Schema, openExternalActionRequestV2, pre
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ApprovalQueueListResultV1Schema, ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
@@ -111,12 +113,12 @@ describe('original CLI Account admission', () => {
             if (!result.ok) {
                 expect(result.errorCode).toBe(expected);
             } else if (actionId === 'approval.request.get') {
-                const read = getActionSpec(actionId).outputSchema.safeParse(result.result);
-                expect(read.success && read.data.artifactId).toBe(expected);
+                const read = ApprovalRequestGetResultV1Schema.parse(result.result);
+                expect(read.artifactId).toBe(expected);
             } else {
                 expect(expected).toBe('queue');
-                const read = getActionSpec('approval.request.list').outputSchema.safeParse(result.result);
-                expect(read.success && read.data.items.map(item => item.artifactId)).toEqual([artifact.id]);
+                const read = ApprovalQueueListResultV1Schema.parse(result.result);
+                expect(read.items.map(item => item.artifactId)).toEqual([artifact.id]);
             }
         });
     });
@@ -266,7 +268,8 @@ describe('original CLI Account admission', () => {
             if (!exported.ok) throw new Error(`Expected export, received ${exported.errorCode} (UI calls: ${clientActionExecute.mock.calls.length})`);
             expect(exported).toMatchObject({ ok: true });
             expect(clientActionExecute).not.toHaveBeenCalled();
-            const csv = Buffer.from(exported.result.base64, 'base64').toString('utf8');
+            const output = TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1['teams.credentials.usage.export'].parse(exported.result);
+            const csv = Buffer.from(output.base64, 'base64').toString('utf8');
             expect(csv).toContain(resourceName);
             expect(csv).toContain(keyLabel);
             expect(requests).toHaveLength(1);

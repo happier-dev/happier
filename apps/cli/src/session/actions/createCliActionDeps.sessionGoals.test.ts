@@ -93,7 +93,7 @@ describe('CLI inactive goal transport', () => {
                 agentRuntimeDescriptorV1: buildTestCodexRuntimeDescriptorV1({ backendMode: 'appServer', providerSessionId: 'thread-1' }) }, agentState: null });
         const rawSession = createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain', active: false, seq: 19,
             machineId: 'target-machine', metadataVersion: 0, metadataLayoutVersion: fields.metadataLayoutVersion,
-            metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, displayProjectionV1: fields.displayProjectionV1 });
+            metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, displayProjectionV1: fields.displayProjectionV1 ?? undefined });
         // Only persisted credentials/settings and the HTTP/process transport are replaced.
         vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
         await updateMachineRegistration(() => ({ machineId: 'target-machine' }));

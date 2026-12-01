@@ -34,6 +34,8 @@ export function createRandomSpawnNonce(namespace: string): string {
 
 export function isAmbiguousSpawnSessionFailure(
   result: SpawnSessionResult,
-): result is Extract<SpawnSessionResult, { type: 'error' }> {
+): result is Extract<SpawnSessionResult, { type: 'error' }> & {
+  errorCode: typeof SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT;
+} {
   return result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT;
 }

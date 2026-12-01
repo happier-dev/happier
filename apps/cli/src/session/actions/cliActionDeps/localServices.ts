@@ -22,7 +22,7 @@ import type { readMachineRpcRequestDisposition } from '@/session/transport/rpc/m
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
-export type CliLocalServiceActionDeps = Pick<ActionExecutorDeps, 'homeRuntimeTaskRpc' | 'prepareLocalServiceStartApproval' | 'runtimeActionExecute'>;
+export type CliLocalServiceActionDeps = Required<Pick<ActionExecutorDeps, 'homeRuntimeTaskRpc' | 'prepareLocalServiceStartApproval' | 'runtimeActionExecute'>>;
 export type CliLocalServiceHost = Readonly<{
   callMachineAction: CliMachineActionCall;
   projectHomeId: string;

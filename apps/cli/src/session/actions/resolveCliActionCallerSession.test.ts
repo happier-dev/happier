@@ -121,7 +121,7 @@ describe('Account Action caller Session metadata authority', () => {
   it.each([0, 1] as const)('opens caller workspace and Agent using layout %s, not the bound host', async (layout) => {
     const sessionId = 'c111111111111111111111111';
     const credentials = { token: 'token', encryption: null };
-    const sessionWorkspaceLocationV1 = { v: 1, machineId: 'caller-machine',
+    const sessionWorkspaceLocationV1 = { v: 1 as const, machineId: 'caller-machine',
       agentPath: 'relative/repo', machinePath: '/owner/repo' };
     const rawSession = createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: 'plain', workDepth: 2,
       ...(layout === 0 ? { metadata: JSON.stringify({ path: 'relative/repo', machineId: 'caller-machine', flavor: 'codex', sessionWorkspaceLocationV1 }) }

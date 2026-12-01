@@ -23,11 +23,12 @@ describe('CLI Action caller settlement', () => {
 
   it('observes late rejection without making the cancelled caller wait', async () => {
     const caller = new AbortController();
-    const handler = Promise.withResolvers<never>();
-    const pending = awaitCliActionResult(() => handler.promise, caller.signal);
+    let rejectHandler!: (reason: Error) => void;
+    const handler = new Promise<never>((_resolve, reject) => { rejectHandler = reject; });
+    const pending = awaitCliActionResult(() => handler, caller.signal);
     caller.abort();
     expect(await pending).toMatchObject({ ok: false, errorCode: 'cancelled', details: { outcome: 'unknown' } });
-    handler.reject(new Error('late native failure'));
+    rejectHandler(new Error('late native failure'));
     await Promise.resolve();
   });
 });

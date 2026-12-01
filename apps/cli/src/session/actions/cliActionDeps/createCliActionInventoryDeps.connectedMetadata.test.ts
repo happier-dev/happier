@@ -75,7 +75,7 @@ it.each(['ready', 'partial', 'unavailable'] as const)('projects real connected i
   });
   const deps = createCliActionInventoryDeps({ token: credentials.token, credentials, sessionId: 'session',
     mode: 'plain', ctx: null, ...{ savedSecretOperationContext: operationContext } });
-  const result = await deps.spawnConnectedServicesList!({ agentId: 'codex', backendTargetKey: 'agent:happier.agent.codex/codex' });
+  const result = await deps.spawnConnectedServicesList!({ agentId: 'codex', backendTargetKey: 'agent:happier.agent.codex/codex' }, { surface: 'cli' });
   const accountLabel = status === 'unavailable' ? 'Native Account' : 'Row Account';
   const groupLabel = status === 'unavailable' ? 'Native Group' : 'Row Group';
   expect(result).toMatchObject({ profileOptionsByServiceId: {

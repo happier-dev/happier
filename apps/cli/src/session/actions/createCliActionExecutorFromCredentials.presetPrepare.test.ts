@@ -24,6 +24,7 @@ it('preserves the installed Prepare owner refusal through the credentialed daemo
     // The actual native owner has no admitted provider authority. Its typed
     // refusal must survive composition; omitting the port returns unsupported_action.
     const managed = createDaemonManagedMachineActionAdapter({ credentials, machineId: target.machineId,
+        installationIdentity: null,
         serverId: 'home', serverBaseUrl: 'https://prepare.test',
         acquireRuntimeRegistryLease: acquireAuthoritativePluginRuntimeRegistryLease });
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-root', binding: {

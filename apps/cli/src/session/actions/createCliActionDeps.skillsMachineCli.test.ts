@@ -114,7 +114,7 @@ async function fixture(approvalRequired = false, invalidReply = false) {
         accountEncryptionMode: 'plain', serverIdentityId: identity, machineId: 'selected-machine', installationId: 'skills-installation',
         actionId, requestId: envelope.requestId, target: envelope.target, idempotencyKey: envelope.idempotencyKey,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-        ...(envelope.machineRuntimeDemand === undefined ? {} : { machineRuntimeDemand: envelope.machineRuntimeDemand }),
+        ...('machineRuntimeDemand' in envelope ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
       } } };
       expect(carrier.executionAuthorization?.token).toBe('skills-admission');
       if (actionId !== 'skills.machine.install' && actionId !== 'skills.machine.uninstall') throw new Error('Unexpected Skills Action');

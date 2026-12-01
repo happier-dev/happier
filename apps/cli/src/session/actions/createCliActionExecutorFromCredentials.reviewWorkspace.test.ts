@@ -6,6 +6,8 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { ActionApprovalRequestCreatedResultSchema, buildWorktreeRelativePath,
   readActionOperationTerminalResultV1 } from '@happier-dev/protocol';
 import { ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { SessionAgentSpawnPolicyV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
@@ -226,20 +228,20 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         inputSchema: { type: 'object', additionalProperties: approvalShape },
         run: async (_input, context) => {
           sourceEntered = true;
-          if (workflowAccountSource) return context.services.actions.execute({ pluginId: portableSourceManifest.id, localId: 'account-scope' }, {});
+          if (workflowAccountSource) return StrictJsonValueSchema.parse(await context.services.actions.execute({ pluginId: portableSourceManifest.id, localId: 'account-scope' }, {}));
           if (workflowSessionScmRead) {
             const status = await context.services.actions.execute('scm.status.snapshot', {
               sessionId: sourceSessionId, detail: 'facts',
             });
-            if (workflowSessionStatus) return status;
+            if (workflowSessionStatus) return StrictJsonValueSchema.parse(status);
             expect(status).toMatchObject({ success: true, snapshot: { repo: { isRepo: true } } });
           }
           if (approvalShape) expect(await createConnectedServiceCredentialApi(credentials)
             .getAccountEncryptionMode({ throwOnTransportError: true })).toBe('plain');
-          if (approvalShape) return (verifyShape ? verifyGithubTriageReviewWorkspace : prepareGithubTriageReviewWorkspace)(_input, { ...github.context,
+          if (approvalShape) return StrictJsonValueSchema.parse(await (verifyShape ? verifyGithubTriageReviewWorkspace : prepareGithubTriageReviewWorkspace)(_input, { ...github.context,
             signal: context.signal, services: { ...github.context.services, actions: context.services.actions } },
-            { now: () => 1_700_000_000_000 });
-          return context.services.actions.execute('scm.reviewWorkspace.materializePrepared', input);
+            { now: () => 1_700_000_000_000 }));
+          return StrictJsonValueSchema.parse(await context.services.actions.execute('scm.reviewWorkspace.materializePrepared', input));
         },
       } } });
     const accountSettings = accountSettingsParse({
@@ -371,7 +373,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         actionId: 'scm.reviewWorkspace.materializePrepared' });
       const releaseApprovalObservation = operations.store.subscribe(() => {
         const held = operations.store.findByRequestIdentity({ accountId, machineId }, request.qualifiedActionId, request.requestId);
-        if (held?.progress?.approval) approvalReady(held.progress.approval);
+        if (held?.progress?.kind === 'phase' && held.progress.approval) approvalReady(held.progress.approval);
       });
       if (accountChild) {
         vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async call => {
@@ -402,7 +404,8 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
             verifyMachineAdmissionCurrent: async () => { throw new Error('Finite children must not re-admit the parent'); } }) };
         let execute = async (context: RpcActionExecutorContext) => executeContributedAction({ runtimeRegistry: runtime.registry, actionId: request.qualifiedActionId,
           input: providerInput, approvalContext: context, actionsSettings: { v: 1, actions: {} }, context: {
-            ...context, operationRequestId: request.requestId, operationRpcContext: context,
+            ...context, defaultSessionId: context.defaultSessionId ?? undefined,
+            operationRequestId: request.requestId, operationRpcContext: context,
             ...(workflowChild ? { initiatingActionCaller: context.actionCaller } : {}),
             ...(unobservedPluginChild ? {} : { observePluginExecution: operations.observePluginExecution }),
           } });
@@ -425,7 +428,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
           }), attribution, transport.resolveActionRequesterContext);
           approvalContext = { ...await resolveContext({ runId, authorization: {
             principal: workflowSessionPrincipal ? { kind: 'session', sessionId: sourceSessionId } : { kind: 'host' },
-            admittedPermissionCeiling: 'default' }, workspace: { machineId, directory: root, checkoutRootPath: root }, workDepth: 0,
+            admittedPermissionCeiling: 'default' }, workspace: { machineId, directory: root }, workDepth: 0,
             origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'native-workflow-start',
               requester: { serverId: 'srv_review_home', accountId } } } }),
             serverId, serverIdentityId: 'srv_review_home' };
@@ -485,14 +488,15 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
                     resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: 'https://review-home.test' }),
                     isAccountCurrent: async () => true,
                     readWorkflowActionAdmission: createCredentialedWorkflowActionAdmissionReader({ credentials, serverHttpBaseUrl: 'https://review-home.test' }),
-                    resolveCurrentSessionAgentSpawnPolicyV1: async () => approvalContext.sessionAgentSpawnPolicyV1 ?? null,
+                    resolveCurrentSessionAgentSpawnPolicyV1: async () => approvalContext.sessionAgentSpawnPolicyV1 == null
+                      ? null : SessionAgentSpawnPolicyV1Schema.parse(approvalContext.sessionAgentSpawnPolicyV1),
                     listAccountApiTokens: async () => { throw new Error('Workflow source has no PAT'); },
                   })({ ...request, reportStale: reason => {
                     sourceStaleReasons.push(reason); request.reportStale?.(reason); } });
                   originWorkflowOperations.push(...workflowOperations.slice(start));
                   return current;
                 } });
-              return { matched: true as const, result };
+              return { matched: true as const, result: result.ok ? { ...result, result: StrictJsonValueSchema.parse(result.result) } : result };
             };
           }
           const invoke = execute;
@@ -503,7 +507,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
                 if (!attempt.matched) throw new Error('Expected Workflow SDK source child');
                 return attempt.result;
               } });
-            return { matched: true as const, result };
+            return { matched: true as const, result: result.ok ? { ...result, result: StrictJsonValueSchema.parse(result.result) } : result };
           };
         }
         child = execute(approvalContext).then(attempt => {

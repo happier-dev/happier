@@ -3,7 +3,7 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -63,7 +63,7 @@ it.each([
   });
   const transport = createCliMachineActionTransport({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
     serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.example.test' });
-  const result = await transport.callMachineAction({ machineId: 'machine', method: RPC_METHODS.EXECUTION_RUN_ACTION,
+  const result = await transport.callMachineAction({ machineId: 'machine', method: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
     effectActionId: 'execution.run.action', request: { runId: 'retained-review', sessionId: null,
       actionId: runActionId, input: { fresh: true } },
     context: { surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', actionRequestId: 'new-round' },
@@ -175,7 +175,7 @@ it('delivers the reviewed Agent install operand to Home and retains the receivin
   const context: RpcActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId: 'srv_home',
     actionRequestId: requestId, executionRunWorkflowRunId: 'run', externalActionExecutionAuthorization: authorization,
     externalActionTarget: target, actionCaller: { kind: 'workflowRun', runId: 'run', authorization: {
-      principal: { kind: 'host' }, externalActionExecutionAuthorization: authorization,
+      principal: { kind: 'host' }, admittedPermissionCeiling: 'default', externalActionExecutionAuthorization: authorization,
     } } };
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'member', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
@@ -198,7 +198,7 @@ it('delivers the reviewed Agent install operand to Home and retains the receivin
   // Home and generic Machine RPC are transport boundaries. The latter cannot
   // spend a parent Apply proof as a separate native install invocation.
   vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('No receiving child admission'));
-  const params = { credentials: { token, encryption: null, credentialProvenance: 'stored_session' as const },
+  const params = { token, credentials: { token, encryption: null, credentialProvenance: 'stored_session' as const },
     serverId: 'srv_home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example.test',
     externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
     machineActionDirectTargetTransport: { machineId: target.machineId, invoke: vi.fn() } };

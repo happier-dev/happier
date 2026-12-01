@@ -301,7 +301,7 @@ describe('exact-machine SCM Action targeting', () => {
         const invoke = (actionId: Parameters<NonNullable<typeof deps.scmActionExecute>>[0]['actionId'],
           input: unknown, context: RpcActionExecutorContext) => deps.scmActionExecute!({ actionId, input, context,
           executeCanonicalAction: (nestedId, nestedInput) => executor.execute(nestedId, nestedInput, context),
-          executeHostingProviderAction: (nestedId, nestedInput) => executor.execute(nestedId, nestedInput, context),
+          executeHostingProviderAction: (action, input) => executor.execute('action.invoke', { action, input }, context),
         });
         const sibling = await scmDiffSummaryResultStore.create({ cwd: home, sessionId, output: saved.output });
         let machineVerifications = 0;

@@ -1,3 +1,4 @@
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, type ActionExecuteResult } from '@happier-dev/protocol';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
@@ -30,7 +31,7 @@ describe('original terminal Settings transport', () => {
     vi.spyOn(control, 'requestDaemonPluginActionExecution').mockImplementation(async request => {
       requests.push({ actionId: request.actionId, input: request.input, surface: request.surface });
       if (request.actionId === 'action.spec.get') return { matched: true,
-        result: { ok: true, result: { actionSpec: projectActionDefinitionForExternalDiscovery(definition) } } };
+        result: { ok: true, result: { actionSpec: projectNativeJsonValueForTransport(projectActionDefinitionForExternalDiscovery(definition)) } } };
       return { matched: true, result: { ok: true, result } };
     });
     const owner = createCliActionExecutorFromCredentials({
@@ -96,7 +97,8 @@ describe('original terminal Settings transport', () => {
     const result: ActionExecuteResult = { ok: true, result: { anchor: 'appearance.themeMode', value: 'dark' } };
     vi.spyOn(control, 'requestDaemonSignedRootActionExecution').mockImplementation(async (request, options) => {
       requests.push(request);
-      routedAccounts.push(options?.target?.accountId);
+      const target = options?.target;
+      routedAccounts.push(target && 'accountId' in target && typeof target.accountId === 'string' ? target.accountId : undefined);
       return result;
     });
     const owner = createCliActionExecutorFromCredentials({
@@ -105,14 +107,15 @@ describe('original terminal Settings transport', () => {
       externalActionClient: true,
       actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
     });
-    const prepared = await owner.prepare('settings.get', { anchor: 'appearance.themeMode' }, { surface: 'cli' });
+    const prepared = await owner.prepare('settings.get', { anchor: 'appearance.themeMode' }, { surface: 'cli', actionRequestId: 'captured-device-read' });
     if (prepared.kind !== 'ready') throw new Error('Device setting read did not prepare');
     current = retirement === 'signed_out' ? null : { ...credentials,
       token: `header.${Buffer.from(JSON.stringify({ sub: 'account-2', provenance: {
         v: 1, kind: 'terminal', authority: 'account_automation',
       } })).toString('base64url')}.signature` };
     expect(await prepared.invocation.run()).toEqual(result);
-    expect(requests).toEqual([{ actionId: 'settings.get', input: { anchor: 'appearance.themeMode' } }]);
+    expect(requests).toEqual([{ actionId: 'settings.get', input: { anchor: 'appearance.themeMode' },
+      actionRequestId: 'captured-device-read' }]);
     publicationBoundary.mockResolvedValue({ pid: 456, httpPort: 9876, accountId: 'account-2', machineId: 'machine-2' });
     const next = await owner.prepare('settings.get', { anchor: 'appearance.themeMode' }, { surface: 'cli' });
     expect(next).toEqual({ kind: 'settled', result: { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
