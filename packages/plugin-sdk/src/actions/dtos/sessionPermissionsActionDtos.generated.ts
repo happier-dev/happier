@@ -29,6 +29,10 @@ export type SessionPermissionsActionInputById = {
         sourceRef: string;
         sourceRevisionOrEpoch: string;
         cursor?: null | string | undefined;
+        occurrence?: undefined | {
+            requestId: string;
+            turnId: string;
+        };
     };
     readonly "session.permission.remote.respond": {
         sessionId: string;

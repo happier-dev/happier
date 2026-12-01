@@ -28,8 +28,8 @@ export type MachinePresetsActionInputById = {
         wakeOnAcceptedMessage?: boolean | undefined;
         controller?: ActionDtoShape_b1514a53343d4182;
         lastUsedAt?: number | undefined;
-        configurationRevision?: number | undefined;
         setupRevision?: number | undefined;
+        configurationRevision?: number | undefined;
         controllerPoolId?: string | undefined;
         teamAcquireDelegated?: boolean | undefined;
         simultaneousLimit?: undefined | {

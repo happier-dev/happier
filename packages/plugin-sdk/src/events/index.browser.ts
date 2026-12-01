@@ -1,7 +1,7 @@
+export type { AutomationDatabaseFindingSubjectV1 } from './databaseSubjects.js';
+export { AutomationDatabaseFindingSubjectV1ProtocolSchema } from './databaseSubjects.js';
 export type { AutomationDatabaseSubjectV1 } from './databaseSubjects.js';
 export { AutomationDatabaseSubjectV1ProtocolSchema } from './databaseSubjects.js';
-export { AutomationDatabaseFindingSubjectV1ProtocolSchema, projectAutomationDatabaseFindingSubjectV1 } from './databaseSubjects.js';
-export type { AutomationDatabaseFindingSubjectV1 } from './databaseSubjects.js';
 export { BackupOutcomeEventV1ProtocolSchema } from './machineServices.js';
 export type { ConnectedServiceCredentialHealthEventV1 } from './machineServices.js';
 export { ConnectedServiceCredentialHealthEventV1ProtocolSchema } from './machineServices.js';
@@ -24,7 +24,8 @@ export { DeploymentRollbackCompletedEventV1ProtocolSchema } from './deploymentRe
 export type { EventContribution } from '../events.js';
 export type { EventSubscriptionTarget } from '../events.js';
 export type { EventsService } from '../events.js';
-export { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '../events.js';
+export { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '../events.js';
+export { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '../events.js';
 export { GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '../events.js';
 export type { GuardStoppedEventV1 } from './machineServices.js';
 export { GuardStoppedEventV1ProtocolSchema } from './machineServices.js';
@@ -77,6 +78,7 @@ export { createPluginEventAutomationSetupResultV1JsonSchema } from '../events.js
 export { deploymentInProgressStates } from './deploymentReceipts.js';
 export { isAutomationEventSourcesListPageProgressingV1 } from '../eventAutomation.js';
 export { machineOutcomeSummaryAddress } from './machineServices.js';
+export { projectAutomationDatabaseFindingSubjectV1 } from './databaseSubjects.js';
 export { projectAutomationDatabaseSubjectV1 } from './databaseSubjects.js';
 export { projectPluginEventAdmissionSourceStatusV1 } from '../eventAutomation.js';
 export { projectPluginEventSourceConnectionStatusV1 } from '../eventAutomation.js';

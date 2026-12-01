@@ -589,8 +589,8 @@ export type SavedSecretSharingActionResultById = {
         notificationChannelRevision?: number | undefined;
         catalogRevisions?: undefined | ActionDtoShape_158a06734354b9a2;
         connectedAccountCredential?: undefined | {
-            credentialRevision: string;
             configurationRevision: null | string;
+            credentialRevision: string;
         };
     };
     readonly "secrets.shared.grants.set": {

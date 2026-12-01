@@ -120,10 +120,10 @@ export type ProvidersActionInputById = {
     readonly "providers.models.projection": {
         mode?: 'management' | 'picker' | undefined;
         agentTargetKey: string;
-        application?: ActionDtoShape_fedb09e60fd0dcff;
-        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
+        application?: ActionDtoShape_fedb09e60fd0dcff;
+        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         currentSelection?: ActionDtoShape_56c0264516797c5f;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
@@ -163,8 +163,8 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.models.manual.add": {
         action: 'manualAdd';
-        connectionId: string;
         models: ActionDtoShape_9e7d3920196a38a1[];
+        connectionId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
@@ -210,8 +210,8 @@ export type ProvidersActionInputById = {
         action: 'confirmExperimental';
         agentTargetKey: string;
         connectionId: string;
-        compatibilityFingerprint: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
+        compatibilityFingerprint: string;
         catalogSourceKey?: string | undefined;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
