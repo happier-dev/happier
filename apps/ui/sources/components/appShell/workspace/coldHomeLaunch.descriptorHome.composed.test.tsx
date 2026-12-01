@@ -171,6 +171,12 @@ async function expectColdDescriptorHomeBootstrap(serverUrl: string) {
       descriptor.endpoints,
     );
     expect(storage.getState().isDataReady).toBe(true);
+    await vi.waitFor(() => {
+      expect(authenticated.get('/v1/account/authoring-memory')).toBe(1);
+    });
+    // The automatic reachability wake must keep the socket's existing observation.
+    // These are the initial Account admission and the socket subscription read.
+    expect(authenticated.get('/v1/account/encryption/currentness')).toBe(2);
     // The bearer reached only the origin the carrier policy selected.
     expect([...bearerOrigins]).toEqual([new URL(serverUrl).origin]);
   } finally {

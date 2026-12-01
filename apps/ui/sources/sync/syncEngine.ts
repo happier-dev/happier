@@ -8836,13 +8836,12 @@ class Sync {
                       || reason === 'server-reachable'
                       || reason === 'manual';
                   if (forceSessionSystemRecordRefresh) this.blockedCursorWakePublished = null;
-                  if (forceSessionSystemRecordRefresh) {
-                      // Resume withdraws stale observations, not the Account's
-                      // encryption identity. Finite operations re-read through
-                      // their currentness owner with their original credentials.
-                      // A foreground adds no withdrawal of its own: the socket
-                      // owner already withdraws when the transport is lost and
-                      // again when it reconnects.
+                  if (forceSessionSystemRecordRefresh
+                      && (reason === 'manual' || !apiSocket.getAccountEncryptionObservationBinding(this.credentials))) {
+                      // The live socket owns withdrawal across disconnect and reconnect.
+                      // HTTP reachability and socket retry wakes can arrive after it has
+                      // begun a replacement observation. Changes catch-up below still
+                      // invalidates on an Account change. Manual recovery rereads authority.
                       invalidateAccountEncryptionModeCache({
                           serverId: this.getAppliedTransportTarget()?.serverId,
                           reason: 'transport-withdrawal',
