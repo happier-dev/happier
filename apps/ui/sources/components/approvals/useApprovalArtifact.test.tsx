@@ -348,6 +348,30 @@ describe('useApprovalArtifact', () => {
         }
     });
 
+    it('requests the approval actor grants while Account encryption mode is unresolved', async () => {
+        const serverId = await addHome(HOME_IDENTITY);
+        const artifactId = await openPresentUserApproval(serverId);
+        const encryptionPath = '/v1/account/encryption';
+        const grantsPath = `/v1/artifacts/${artifactId}/access/grants`;
+        const earlierModeReads = harness.requestsFor(encryptionPath).length;
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        harness.answer(serverId, encryptionPath, { respondAfter: held, body: { mode: 'plain', updatedAt: 0 } });
+        harness.answer(serverId, grantsPath, { status: 404 });
+        const hook = await renderHook(() => useApprovalArtifact({ artifactId, serverId, includeAccountActorRoster: true }));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(harness.requestsFor(encryptionPath)).toHaveLength(earlierModeReads + 1);
+            });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(grantsPath)).toHaveLength(1));
+            await act(async () => { release(); });
+            await settle(hook, artifactId, state => expect(state.artifact?.id).toBe(artifactId));
+        } finally {
+            release();
+            await hook.unmount();
+        }
+    });
+
     it('stops an empty approval loading state when its Home becomes unreachable without discarding the pending read', async () => {
         const serverId = await addHome(HOME_IDENTITY);
         const artifactId = await openPresentUserApproval(serverId);

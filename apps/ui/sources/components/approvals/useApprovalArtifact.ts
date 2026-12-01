@@ -11,7 +11,7 @@ import {
     getServerProfileById,
     resolveServerProfileForPortableIdentity,
 } from '@/sync/domains/server/serverProfiles';
-import { captureActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -20,21 +20,26 @@ import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useApprovalAutomaticChecksPresentation } from './useApprovalAutomaticChecksPresentation';
 
-function hasCompatibleApprovalArtifact(
-    artifact: DecryptedArtifact | null,
-    expectedServerIdentityId: string | null,
-    /** The caller addressed this Home by its portable identity, not a device-local profile id. */
-    requestedByPortableIdentity: boolean,
-): boolean {
-    if (!artifact) return true;
+function parseApprovalArtifact(artifact: DecryptedArtifact | null) {
     // A retained encrypted Artifact is intentionally readable only as a locked
     // structural row. Its body cannot be header-validated until the canonical
     // encryption owner opens it, so preserve it for the screen's locked-state
     // presentation instead of reclassifying it as malformed/missing.
-    if (artifact.isDecrypted === false) return true;
-    if (typeof artifact.body !== 'string') return false;
-    const parsed = approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body);
-    if (!parsed) return false;
+    if (!artifact || artifact.isDecrypted === false) return null;
+    return typeof artifact.body === 'string'
+        ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) ?? undefined
+        : undefined;
+}
+
+function hasCompatibleApprovalArtifact(
+    artifact: DecryptedArtifact | null,
+    parsed: ReturnType<typeof parseApprovalArtifact>,
+    expectedServerIdentityId: string | null,
+    /** The caller addressed this Home by its portable identity, not a device-local profile id. */
+    requestedByPortableIdentity: boolean,
+): boolean {
+    if (!artifact || parsed === null) return true;
+    if (parsed === undefined) return false;
     if (parsed.family !== 'built_in' || parsed.request.v !== 2) return true;
     const headerServerIdentityId = typeof artifact.header?.serverIdentityId === 'string'
         ? artifact.header.serverIdentityId
@@ -148,32 +153,36 @@ export function useApprovalArtifact(input: Readonly<{
         serverId: string | null;
         resolution: typeof resolution;
         artifact: DecryptedArtifact | null;
+        parsed: ReturnType<typeof parseApprovalArtifact>;
         accessGrants: ArtifactAccessGrantsListResponseV1 | null;
         invalidArtifact: boolean;
     }> | null>(null);
     const [loading, setLoading] = React.useState(false);
     const [error, setError] = React.useState(false);
     const pending = React.useRef<AbortController | null>(null);
-    const fetched = loaded?.artifactId === artifactId && loaded.serverId === serverId && loaded.resolution === resolution
-        ? loaded.artifact : null;
-    const fetchedInvalid = loaded?.artifactId === artifactId && loaded.serverId === serverId && loaded.resolution === resolution
-        ? loaded.invalidArtifact : false;
-    const accessGrants = loaded?.artifactId === artifactId && loaded.serverId === serverId && loaded.resolution === resolution
-        ? loaded.accessGrants : null;
+    const currentLoad = loaded?.artifactId === artifactId && loaded.serverId === serverId && loaded.resolution === resolution
+        ? loaded : null;
+    const fetched = currentLoad?.artifact ?? null;
+    const fetchedInvalid = currentLoad?.invalidArtifact ?? false;
+    const accessGrants = currentLoad?.accessGrants ?? null;
     // Socket updates are applied to the canonical artifact store while this
     // screen is open. Prefer a newer local projection so a terminal decision
     // cannot be hidden by the initial GET response.
     const requestedByPortableIdentity = requestedServerTarget?.portable === true;
+    const scopedLocal = localMatches ? local : null;
+    const parsedLocal = React.useMemo(() => parseApprovalArtifact(scopedLocal), [scopedLocal]);
     const compatibleFetched = hasCompatibleApprovalArtifact(
         fetched,
+        currentLoad?.parsed,
         requestedServerIdentityId,
         requestedByPortableIdentity,
     ) ? fetched : null;
     const compatibleLocal = hasCompatibleApprovalArtifact(
-        local,
+        scopedLocal,
+        parsedLocal,
         requestedServerIdentityId,
         requestedByPortableIdentity,
-    ) ? local : null;
+    ) ? scopedLocal : null;
     // HTTP acknowledgements carry storage revisions but use the device clock
     // for updatedAt. Equal/skewed clocks must not conceal a terminal revision.
     // Header and body advance independently; never prefer a crossed/older pair.
@@ -191,12 +200,9 @@ export function useApprovalArtifact(input: Readonly<{
     const artifact = !scopeMatches ? null : compatibleFetched && localMatches && compatibleLocal && (localRevisionIsNewer || localTimestampIsNewer)
         ? compatibleLocal
         : compatibleFetched ?? (localMatches ? compatibleLocal : null);
-    const automaticConsentRequest = React.useMemo(() => {
-        const matched = artifact?.isDecrypted !== false && typeof artifact?.body === 'string'
-            ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-        return matched?.family === 'target_action' ? matched.request
-            : matched?.family === 'built_in' && matched.request.v === 2 ? matched.request : null;
-    }, [artifact]);
+    const matched = !artifact ? null : artifact === compatibleLocal ? parsedLocal : currentLoad?.parsed;
+    const automaticConsentRequest = matched?.family === 'target_action' ? matched.request
+        : matched?.family === 'built_in' && matched.request.v === 2 ? matched.request : null;
     // A store row may legitimately be header-only while the encrypted body is
     // still loading. Only a completed exact-Home fetch can classify an Artifact
     // as structurally incompatible; absence and transport failure stay retryable.
@@ -222,7 +228,7 @@ export function useApprovalArtifact(input: Readonly<{
         }
         try {
             const result = await (async () => {
-                const context = await captureActionAccountContext(serverId, controller?.signal);
+                const context = await captureLazyActionAccountContext(serverId, controller?.signal, undefined, resolution.scope);
                 try {
                     if (resolution.kind !== 'bound' || context.accountId !== resolution.scope.accountId) return null;
                     if (input.scope && context.accountId !== input.scope.accountId) return null;
@@ -243,8 +249,10 @@ export function useApprovalArtifact(input: Readonly<{
             })();
             if (controller?.signal.aborted) return;
             const full = result?.full ?? null;
+            const parsed = parseApprovalArtifact(full);
             const compatible = hasCompatibleApprovalArtifact(
                 full,
+                parsed,
                 requestedServerIdentityId,
                 requestedByPortableIdentity,
             );
@@ -255,7 +263,7 @@ export function useApprovalArtifact(input: Readonly<{
                 setLoading(false);
             }
             const observed = { artifactId, artifact: compatible ? full : null, invalidArtifact: Boolean(full && !compatible) };
-            setLoaded({ ...observed, serverId, resolution, accessGrants: compatible ? result?.grants ?? null : null });
+            setLoaded({ ...observed, parsed, serverId, resolution, accessGrants: compatible ? result?.grants ?? null : null });
             setError(!full || !compatible);
             if (controller && full) onArtifactRead?.(observed);
             return observed.artifact;
