@@ -102,21 +102,24 @@ export function pushRoutes(app: Fastify) {
                 return reply.send({ success: true });
             }
 
-            await db.accountPushToken.upsert({
-                where: {
-                    accountId_token: {
-                        accountId: userId,
-                        token: token
-                    }
-                },
+            const where = { accountId_token: { accountId: userId, token } };
+            const current = await db.accountPushToken.findUnique({
+                where, select: { id: true, clientServerUrl: true },
+            });
+            if (current && (clientServerUrl === undefined || current.clientServerUrl === clientServerUrl)) {
+                return reply.send({ success: true });
+            }
+            const registration = await db.accountPushToken.upsert({
+                where,
                 update,
                 create: {
                     accountId: userId,
-                    token: token,
+                    token,
                     clientServerUrl: clientServerUrl ?? null,
-                }
+                },
+                select: { id: true },
             });
-            forgetAccountActivityBadgeDevice(userId, token);
+            if (registration.id !== current?.id) forgetAccountActivityBadgeDevice(userId, token);
 
             return reply.send({ success: true });
         } catch (error) {

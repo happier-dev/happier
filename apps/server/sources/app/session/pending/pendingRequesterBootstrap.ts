@@ -1,7 +1,7 @@
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapSchemasV1';
 import type { SessionPendingRequesterBootstrapRequestV1, SessionPendingRequesterBootstrapResponseV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 
 /** Only the admitted installation can recover opaque birth custody, then acknowledge its local persistence. */
@@ -11,7 +11,8 @@ export async function accessPendingRequesterBootstrap(input: Readonly<{
     installationId: string;
     request: SessionPendingRequesterBootstrapRequestV1;
 }>): Promise<SessionPendingRequesterBootstrapResponseV1> {
-    return inTx(async tx => {
+    const capture = input.request.operation === 'consume' ? inTx : inReadSnapshot;
+    return capture<SessionPendingRequesterBootstrapResponseV1>(async tx => {
         const machine = await tx.machine.findFirst({ where: { id: input.machineId, accountId: input.custodianAccountId,
             installationId: input.installationId }, select: { id: true } });
         if (!machine) return { v: 1, ok: false };

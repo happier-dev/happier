@@ -1,7 +1,7 @@
 import { randomUUID, randomBytes } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -20,6 +20,7 @@ import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { holdSqliteWriteLock } from '@/testkit/sqliteWriteLock';
 
 describe('admitted Pending requester bootstrap custody', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -100,8 +101,20 @@ describe('admitted Pending requester bootstrap custody', () => {
                 dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
             const anotherTarget = await invoke(otherMachine.installationId!, { v: 1, operation: 'list' }, otherMachine.id);
             expect(JSON.stringify(anotherTarget).includes(sealed.requesterBootstrap.ciphertext)).toBe(false);
-            const retained = await invoke(machine.installationId!, { v: 1, operation: 'list' });
+            const list = () => invoke(machine.installationId!, { v: 1, operation: 'list' });
+            const retained = await list();
             expect(JSON.stringify(retained).includes(sealed.requesterBootstrap.ciphertext)).toBe(true);
+            if (ending === 'consume') {
+                const lock = await holdSqliteWriteLock();
+                let result: unknown;
+                const read = list().then(value => { result = value; });
+                try {
+                    await vi.waitFor(() => expect(JSON.stringify(result) === JSON.stringify(retained)).toBe(true), { timeout: 2_000 });
+                } finally {
+                    await lock.release();
+                    await read;
+                }
+            }
             expect(JSON.stringify(retained).includes(token)).toBe(false);
             if (ending === 'consume') {
                 const acknowledged = await invoke(machine.installationId!, { v: 1, operation: 'consume', sessionId: session.id,

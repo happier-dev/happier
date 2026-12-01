@@ -1437,6 +1437,7 @@ model TerminalAuthRequest {
     createdAt         DateTime @default(now())
     updatedAt         DateTime @updatedAt
 
+    @@index([createdAt])
     @@index([updatedAt])
 }
 
@@ -1450,6 +1451,7 @@ model AccountAuthRequest {
     createdAt         DateTime @default(now())
     updatedAt         DateTime @updatedAt
 
+    @@index([createdAt])
     @@index([updatedAt])
 }
 

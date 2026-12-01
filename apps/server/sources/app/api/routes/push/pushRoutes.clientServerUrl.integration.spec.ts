@@ -123,6 +123,18 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         });
         expect(post.statusCode).toBe(200);
 
+        const current = await db.accountPushToken.findFirstOrThrow({ where: { accountId: account.id } });
+        const oldTimestamp = new Date(1);
+        await db.accountPushToken.update({ where: { id: current.id }, data: { updatedAt: oldTimestamp } });
+        const repeated = await app.inject({
+            method: "POST", url: "/v1/push-tokens",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { token: current.token, clientServerUrl: "http://lan.example.test:3005" },
+        });
+        expect(repeated.json()).toEqual({ success: true });
+        expect(await db.accountPushToken.findUniqueOrThrow({ where: { id: current.id } }))
+            .toMatchObject({ updatedAt: oldTimestamp, clientServerUrl: current.clientServerUrl });
+
         const get = await app.inject({
             method: "GET",
             url: "/v1/push-tokens",

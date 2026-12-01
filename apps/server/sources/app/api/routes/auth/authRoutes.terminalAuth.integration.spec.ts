@@ -153,6 +153,17 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         });
         expect(repeated.statusCode).toBe(200);
         expect(repeated.json()).toEqual({ state: "requested", expiresAt: originalCreatedAt.getTime() + 240_000 });
+        const expired = await db.terminalAuthRequest.create({ data: {
+            publicKey: "unrelated-expired-request", createdAt: new Date(Date.now() - 241_000),
+        } });
+        const beforePoll = await db.terminalAuthRequest.findUniqueOrThrow({ where: { id: row.id } });
+        const polled = await app.inject({
+            method: "POST", url: "/v1/auth/request", payload: { publicKey: publicKeyBase64, supportsV2: true },
+        });
+        expect(polled.json()).toEqual(repeated.json());
+        const unchanged = await db.terminalAuthRequest.findUniqueOrThrow({ where: { id: row.id } });
+        expect(unchanged.updatedAt).toEqual(beforePoll.updatedAt);
+        expect(await db.terminalAuthRequest.findUnique({ where: { id: expired.id } })).not.toBeNull();
     });
 
     it("returns 410 expired from /v1/auth/request when the request exceeded TTL and deletes it", async () => {

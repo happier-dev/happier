@@ -162,34 +162,31 @@ export function registerTerminalAuthRequestRoutes(
         const existing = await db.terminalAuthRequest.findUnique({
             where: { publicKey: publicKeyHex },
         });
-        await cleanupExpiredTerminalAuthRequests({
-            now: new Date(),
-            ttlMs: terminalAuthPolicy.ttlMs,
-            excludeId: existing?.id,
-        }).catch(() => {});
-
-        if (existing && isTerminalAuthExpired(existing.createdAt)) {
-            await db.terminalAuthRequest.delete({ where: { id: existing.id } }).catch(() => {});
-            return reply.code(410).send({ error: "expired" as const });
+        if (!existing || isTerminalAuthExpired(existing.createdAt)) {
+            await cleanupExpiredTerminalAuthRequests({
+                now: new Date(),
+                ttlMs: terminalAuthPolicy.ttlMs,
+                excludeId: existing?.id,
+            }).catch(() => {});
+            if (existing) {
+                await db.terminalAuthRequest.delete({ where: { id: existing.id } }).catch(() => {});
+                return reply.code(410).send({ error: "expired" as const });
+            }
         }
 
         if (existing && claimSecretHash && existing.claimSecretHash !== claimSecretHash) {
             return reply.code(409).send({ error: "claim_mismatch" as const });
         }
 
+        const supportsV2 = request.body.supportsV2;
         const answer = existing
-            ? await db.terminalAuthRequest.update({
-                where: { id: existing.id },
-                data: {
-                    ...(typeof request.body.supportsV2 === "boolean" && existing.supportsV2 !== request.body.supportsV2
-                        ? { supportsV2: request.body.supportsV2 }
-                        : {}),
-                },
-            })
+            ? typeof supportsV2 === "boolean" && existing.supportsV2 !== supportsV2
+                ? await db.terminalAuthRequest.update({ where: { id: existing.id }, data: { supportsV2 } })
+                : existing
             : await db.terminalAuthRequest.create({
                 data: {
                     publicKey: publicKeyHex,
-                    supportsV2: request.body.supportsV2 ?? false,
+                    supportsV2: supportsV2 ?? false,
                     ...(claimSecretHash ? { claimSecretHash } : {}),
                 },
             });
