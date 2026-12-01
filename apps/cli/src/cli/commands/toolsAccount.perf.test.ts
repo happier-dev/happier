@@ -67,7 +67,15 @@ describe('toolsAccount & sessionToolActions cost contracts (CM-B7)', () => {
         }),
         resolveCustomHappierToolsContext: async () => ({
           mcpServers: {},
+          warnings: [],
           cleanup: () => undefined,
+          sanitizeDiagnosticText: (value) => value,
+          createDiagnosticStreamingSanitizer: () => ({
+            push: (chunk) => String(chunk),
+            flush: () => '',
+            pushBytes: (chunk) => chunk,
+            flushBytes: () => new Uint8Array(),
+          }),
         }),
         listBuiltInHappierTools: async () => {
           await builtInGate;
@@ -136,7 +144,15 @@ describe('toolsAccount & sessionToolActions cost contracts (CM-B7)', () => {
             await contextGate;
             return {
               mcpServers: {},
+              warnings: [],
               cleanup: () => { cleanedUp = true; },
+              sanitizeDiagnosticText: (value) => value,
+              createDiagnosticStreamingSanitizer: () => ({
+                push: (chunk) => String(chunk),
+                flush: () => '',
+                pushBytes: (chunk) => chunk,
+                flushBytes: () => new Uint8Array(),
+              }),
             };
           },
         },
@@ -189,9 +205,9 @@ describe('toolsAccount & sessionToolActions cost contracts (CM-B7)', () => {
     const spy = vi.spyOn(actionCatalog, 'actionSearchText');
     try {
       const first = await actions.sessionToolsSearch({ query: 'title' }, { signal: undefined });
-      expect(first.tools).toHaveLength(1);
+      expect(first).toMatchObject({ tools: [{ id: 'session.title.set' }] });
       const second = await actions.sessionToolsSearch({ query: 'title' }, { signal: undefined });
-      expect(second.tools).toHaveLength(1);
+      expect(second).toMatchObject({ tools: [{ id: 'session.title.set' }] });
       // Known host ActionSpec reuses cached searchText from actionCatalog instead of calling actionSearchText per call.
       expect(spy).toHaveBeenCalledTimes(0);
     } finally {

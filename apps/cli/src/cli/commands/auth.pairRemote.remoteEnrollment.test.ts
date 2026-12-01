@@ -179,7 +179,7 @@ describe('auth pair-remote Home enrollment', () => {
       ['--ssh', 'user@host', '--json', '--no-post-check'],
       {
         resolveHomeTarget: async () => target as never,
-        parseHomeTargetArgs: async (args) => ({ target: null, source: null, rest: args }),
+        parseHomeTargetArgs: async (args) => ({ target: null, source: null, rest: [...args] }),
         fetchServerFeaturesSnapshot: fetchServerFeaturesSnapshot as never,
         createEnrollmentExecutor: () => executor,
       },

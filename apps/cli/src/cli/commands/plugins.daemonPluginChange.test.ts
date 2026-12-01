@@ -8,7 +8,7 @@ import type { ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, type ApprovalRequest, type CurrentApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 const daemon = vi.hoisted(() => ({
   ensureRunning: vi.fn(async () => undefined),
@@ -44,7 +44,7 @@ vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({
 import { handlePluginsCommand } from './plugins';
 
 function authenticatedActionDeps(options: Readonly<{ approve?: boolean }> = {}): Partial<ActionCliExecutionDeps> {
-  let storedRequest: Parameters<NonNullable<Parameters<typeof createActionExecutor>[0]['approvalsCreate']>>[0]['request'] | null = null;
+  let storedRequest: CurrentApprovalRequest | ApprovalRequest | null = null;
   const executor = createActionExecutor({
     ...createUnavailableActionTransportDeps(),
     pluginsDevLoopAction: async (args) => await executePluginDevLoopAction(args),

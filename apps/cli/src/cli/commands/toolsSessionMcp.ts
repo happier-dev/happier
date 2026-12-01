@@ -1,6 +1,6 @@
 import { CallToolResultSchema, McpError, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/mini';
-import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_SEARCH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionToolsCallOutputV1Schema, SessionToolsSearchOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
@@ -42,7 +42,7 @@ export function executeSessionMcpAction(
   actionId: string,
   input: unknown,
   context?: Pick<ActionExecutorContext, 'signal' | 'actionRequestId'>,
-): Promise<ToolResult> {
+): Promise<ActionExecuteResult> {
   return callSessionMcpTool({ source: 'happier', toolName: 'action_execute', args: { actionId, input },
     ...(context?.signal ? { signal: context.signal } : {}),
     ...(typeof context?.actionRequestId === 'string' ? { actionRequestId: context.actionRequestId } : {}),

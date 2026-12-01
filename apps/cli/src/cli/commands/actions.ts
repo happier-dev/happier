@@ -69,7 +69,8 @@ const INVOKE_TRANSPORT_VALUE_FLAGS = [
   ACTION_CLI_DESTINATION_PATH_FLAG,
 ] as const;
 
-type ActionsDeps = ActionCliExecutionDeps;
+type ActionsDeps = Pick<ActionCliExecutionDeps,
+  'readCredentialsFn' | 'readCredentialsForServerIdFn' | 'getServerProfileFn' | 'createExecutorFn'>;
 type ActionCommandError = Error & Readonly<{
   expectedFailure?: boolean;
   code?: unknown;
@@ -610,7 +611,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
 
 export async function handleActionsCommand(
   args: string[],
-  deps: Partial<ActionsDeps & ActionCliExecutionDeps> = {},
+  deps: Partial<ActionCliExecutionDeps> = {},
   signal?: AbortSignal,
 ): Promise<void> {
   const subcommand = args[0];

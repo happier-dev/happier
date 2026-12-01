@@ -79,7 +79,7 @@ function resolveToolsCommandDeps(overrides?: Partial<ToolsCommandDeps>): ToolsCo
 type ToolsRequestContext = Readonly<{
   sessionId: string | null;
   directory: string;
-  surface: BuiltInHappierToolsSurface;
+  surface: Extract<BuiltInHappierToolsSurface, 'agent' | 'cli'>;
   json: boolean;
 }>;
 

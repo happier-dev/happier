@@ -113,7 +113,7 @@ export async function runToolsScript(params: Readonly<{
     await writeJsonStdout(values.raw ? result ?? null : { ok: true, result: result ?? null, calls });
   } catch (error) {
     const code = error instanceof ScriptToolRefusal ? error.code : signal.aborted ? 'cancelled' : 'script_failed';
-    process.exitCode = Math.max(process.exitCode ?? 0, 1);
+    process.exitCode = Math.max(Number(process.exitCode ?? 0), 1);
     await writeJsonStdout({ ok: false, error: { code, message: error instanceof Error ? error.message : String(error),
       ...(error instanceof ScriptToolRefusal && error.failureCause ? { failureCause: error.failureCause } : {}),
     }, calls });

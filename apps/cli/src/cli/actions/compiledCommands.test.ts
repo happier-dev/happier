@@ -40,7 +40,7 @@ it('admits explicit managed Delete flags with the required dependency confirmati
       '--when', 'now', '--expected-revision', '0', ...effectFlags]);
     if (!parsed.ok) return parsed;
     return composeActionCliInput({ parsed, canonicalSchema: spec.inputSchema, callerSchema: command.callerSchema,
-      wholeInputSchema: command.wholeInputSchema, bindInput: command.bindInput,
+      wholeInputSchema: command.wholeInputSchema, bindInput: command.spec.cli?.bindInput,
       context: { actionId: spec.id, invocationId: 'managed-delete', commandPath: command.path } });
   };
   expect(compose('--intent', 'delete', '--reviewed-dependencies'))

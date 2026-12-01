@@ -18,13 +18,26 @@ import { createCliActionApprovalPresenter } from './approvalPrompt';
 
 const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
 const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+const stdin = Object.getOwnPropertyDescriptor(process, 'stdin');
+const stdout = Object.getOwnPropertyDescriptor(process, 'stdout');
+
+function installInteractiveTerminal(input: PassThrough, output: PassThrough): void {
+  Object.defineProperties(process, {
+    stdin: { configurable: true, value: input },
+    stdout: { configurable: true, value: output },
+  });
+}
 
 afterEach(() => {
   if (stdinTty) Object.defineProperty(process.stdin, 'isTTY', stdinTty);
-  else delete (process.stdin as { isTTY?: boolean }).isTTY;
+  else Reflect.deleteProperty(process.stdin, 'isTTY');
   if (stdoutTty) Object.defineProperty(process.stdout, 'isTTY', stdoutTty);
-  else delete (process.stdout as { isTTY?: boolean }).isTTY;
+  else Reflect.deleteProperty(process.stdout, 'isTTY');
   vi.restoreAllMocks();
+  if (stdin) Object.defineProperty(process, 'stdin', stdin);
+  else Reflect.deleteProperty(process, 'stdin');
+  if (stdout) Object.defineProperty(process, 'stdout', stdout);
+  else Reflect.deleteProperty(process, 'stdout');
 });
 
 describe('CLI Action approval presenter', () => {
@@ -52,8 +65,7 @@ describe('CLI Action approval presenter', () => {
   ])('shows Rollback versions, target and $data before asking', async ({ review, target, data }) => {
     const input = Object.assign(new PassThrough(), { isTTY: true });
     const output = Object.assign(new PassThrough(), { isTTY: true });
-    vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as NodeJS.ReadStream);
-    vi.spyOn(process, 'stdout', 'get').mockReturnValue(output as NodeJS.WriteStream);
+    installInteractiveTerminal(input, output);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     let written = '';
     output.on('data', (chunk: Buffer) => { written += chunk.toString(); });
@@ -89,8 +101,7 @@ describe('CLI Action approval presenter', () => {
   it.each(['machines.managed.delete', 'machines.reboot'])('shows partial Machine references before asking for %s', async actionId => {
     const input = Object.assign(new PassThrough(), { isTTY: true });
     const output = Object.assign(new PassThrough(), { isTTY: true });
-    vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as NodeJS.ReadStream);
-    vi.spyOn(process, 'stdout', 'get').mockReturnValue(output as NodeJS.WriteStream);
+    installInteractiveTerminal(input, output);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const controller = new AbortController();
     const decide = vi.fn(async () => ({ ok: true as const, result: {} }));
@@ -144,8 +155,7 @@ describe('CLI Action approval presenter', () => {
     // Exercise the real readline/confirmation path over the stdio boundary.
     const input = Object.assign(new PassThrough(), { isTTY: true });
     const output = Object.assign(new PassThrough(), { isTTY: true });
-    vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as NodeJS.ReadStream);
-    vi.spyOn(process, 'stdout', 'get').mockReturnValue(output as NodeJS.WriteStream);
+    installInteractiveTerminal(input, output);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const controller = new AbortController();
     const decide = vi.fn(async () => ({ ok: true as const, result: { done: true } }));
@@ -226,8 +236,7 @@ describe('CLI Action approval presenter', () => {
   it('renders the canonical approval summary (command, target, cwd, env keys without values) above Approve this Action? for projects.compute.exec', async () => {
     const input = Object.assign(new PassThrough(), { isTTY: true });
     const output = Object.assign(new PassThrough(), { isTTY: true });
-    vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as NodeJS.ReadStream);
-    vi.spyOn(process, 'stdout', 'get').mockReturnValue(output as NodeJS.WriteStream);
+    installInteractiveTerminal(input, output);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     let written = '';
     const controller = new AbortController();

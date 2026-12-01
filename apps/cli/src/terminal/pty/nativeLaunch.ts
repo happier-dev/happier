@@ -27,7 +27,7 @@ export function createTerminalNativeLaunch(
   options?: Readonly<{ onOperationRuntimeRetired?: () => void }>,
 ) {
   let phase: 'ready' | 'accepted' | 'running' | 'retired' | 'failed' = 'ready';
-  let pending = Buffer.alloc(0);
+  let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let settle!: (accepted: boolean) => void;
   const ready = new Promise<boolean>(resolve => { settle = resolve; });
   const watchRetired = Boolean(options?.onOperationRuntimeRetired);

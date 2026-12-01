@@ -40,7 +40,10 @@ describe('compiled Services command presentation', () => {
       expect(await presentation?.presentSuccess?.(result, { command, input, callerInput: input, json: false })).toBe(true);
       expect(output.text().trim()).toBe(result.destinationUrl);
       expect(await presentation?.presentSuccess?.(result, { command, input, callerInput: input, json: true })).toBe(false);
-      expect(getActionSpec(command.actionId).outputSchema.parse(result)).toEqual(result);
+      const outputSchema = getActionSpec(command.actionId).outputSchema;
+      expect(outputSchema).toBeDefined();
+      if (!outputSchema) throw new Error('Expected a canonical output schema');
+      expect(outputSchema.parse(result)).toEqual(result);
     } finally { output.restore(); }
   });
 

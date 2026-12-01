@@ -253,7 +253,7 @@ describe('emitted deployment CI step through the Actions command', () => {
           return { ok: true, environmentId, revision: 2, deploymentId: 'deployment', deploymentRevision: 1, state };
         };
         const executor = createCliActionExecutorHarness({ token, sessionId: '', mode: 'plain', ctx: null, serverId: configuration.activeServerId,
-          serverIdentityId: homeId }, {
+          serverIdentityId: homeId, serverHttpBaseUrl: 'https://ci.example.test' }, {
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"deployments.deploy": Object.keys(ActionSurfaceSchema.shape), "deployments.environments.get": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...createUnavailableActionTransportDeps(), deploymentAction: transport,
           actionOperationAction: request => {
             operationInputs.push(request.input);

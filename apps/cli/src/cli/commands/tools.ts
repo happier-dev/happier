@@ -83,7 +83,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
   try {
     if (subcommand === 'run') {
       if (surface === 'agent' && !useSessionMcp) {
-        process.exitCode = Math.max(process.exitCode ?? 0, 1);
+        process.exitCode = Math.max(Number(process.exitCode ?? 0), 1);
         await writeJsonStdout({ ok: false, error: { code: 'session_requester_unavailable',
           message: 'Session tool transport is unavailable.' }, calls: [] });
         return;

@@ -90,7 +90,8 @@ describe('Tools CLI & Preview cost contracts (CM2-B6, CM2-B9, CM2-B10)', () => {
             readSnapshot: () => snapshot,
         };
 
-        const execSourceSpy = vi.spyOn(executionSourceModule, 'assertMcpStdioExecutionSupported').mockResolvedValue(undefined);
+        const execSourceSpy = vi.spyOn(executionSourceModule, 'assertMcpStdioExecutionSupported')
+            .mockImplementation(async (source) => source);
         const secretSpy = vi.spyOn(secretReadModule, 'readSavedSecretMaterializerForOperation').mockResolvedValue({
             materializer: { resolve: () => ({ status: 'missing' as const, reference: '' }) },
             snapshot,
@@ -103,7 +104,12 @@ describe('Tools CLI & Preview cost contracts (CM2-B6, CM2-B9, CM2-B10)', () => {
                 warnings: [],
                 cleanup: () => undefined,
                 sanitizeDiagnosticText: (v) => v,
-                createDiagnosticStreamingSanitizer: () => ({ push: (c) => String(c), flush: () => '' }),
+                createDiagnosticStreamingSanitizer: () => ({
+                    push: (chunk) => String(chunk),
+                    flush: () => '',
+                    pushBytes: (chunk) => chunk,
+                    flushBytes: () => new Uint8Array(),
+                }),
             }),
         );
 
