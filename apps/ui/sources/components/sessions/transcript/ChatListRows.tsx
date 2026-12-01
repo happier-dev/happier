@@ -184,10 +184,30 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
     // The shell's `minHeight` is applied to the very node this layout would measure, so the shell can
     // only read its own reservation back: recording it would make a stale cached height permanent. The
     // row's measurement is its natural content, taken from the child wrapper below.
-    const [naturalLayout, setNaturalLayout] = React.useState<Readonly<{ heightPx: number }> | null>(null);
+    // A layout that repeats the recorded height, width and signature (a sub-pixel or position-only
+    // re-layout while neighbours stream) keeps the same state object, so it commits nothing.
+    const [naturalLayout, setNaturalLayout] = React.useState<Readonly<{
+        heightPx: number;
+        widthPx: number | null;
+        signatureKey: string;
+    }> | null>(null);
     const handleContentLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const height = event?.nativeEvent?.layout?.height;
-        if (typeof height === 'number' && Number.isFinite(height)) setNaturalLayout({ heightPx: Math.max(1, Math.trunc(height)) });
+        const layout = event?.nativeEvent?.layout;
+        const height = layout?.height;
+        if (typeof height !== 'number' || !Number.isFinite(height)) return;
+        const next = {
+            heightPx: Math.max(1, Math.trunc(height)),
+            widthPx: typeof layout.width === 'number' && Number.isFinite(layout.width) ? Math.trunc(layout.width) : null,
+            signatureKey: lastSignatureKeyRef.current,
+        };
+        setNaturalLayout((previous) => (
+            previous !== null
+            && previous.heightPx === next.heightPx
+            && previous.widthPx === next.widthPx
+            && previous.signatureKey === next.signatureKey
+                ? previous
+                : next
+        ));
     }, []);
 
     const handleLayout = React.useCallback((event: LayoutChangeEvent) => {

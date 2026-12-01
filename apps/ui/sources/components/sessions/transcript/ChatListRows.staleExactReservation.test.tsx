@@ -8,7 +8,7 @@
  */
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 
@@ -105,6 +105,23 @@ describe('TranscriptRowShell stale exact reservation', () => {
       kind: 'exact',
       minHeight: 242,
     });
+  });
+
+  it('does no measurement work for a content layout that changes nothing it records', async () => {
+    // Streaming re-lays rows out constantly; a sub-pixel or repeated layout of an unchanged row
+    // must not re-render the shell or re-file the same height.
+    const { reconciler, row } = setup(null);
+    const screen = await renderScreen(row(0));
+    await contentLayout(screen, 120);
+    expect(reconciler.resolveReservation(SIGNATURE)).toEqual({ kind: 'exact', minHeight: 120 });
+
+    const records = vi.spyOn(reconciler, 'recordMeasuredHeight');
+    await contentLayout(screen, 120);
+    await contentLayout(screen, 120.4);
+    expect(records).toHaveBeenCalledTimes(0);
+
+    await contentLayout(screen, 121);
+    expect(records).toHaveBeenCalledTimes(1);
   });
 
   it('never records the shell own forced height as a measurement', async () => {
