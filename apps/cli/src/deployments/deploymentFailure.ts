@@ -12,8 +12,10 @@ import { MachineNativeEffectAdmissionError } from '@/daemon/local/services/launc
 import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { DeploymentSourceAdmissionFailureV1Schema, DeploymentReceiptFailureV1Schema,
     type DeploymentReceiptFailureV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import type { DeploymentContentV1, DeploymentStageLogV1 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { DeploymentFailureRecoveryV1Schema, DeploymentImageResolutionFailureV1Schema, DeploymentNativeComposeFailureV1Schema,
-    describeDeploymentImageResolutionFailureV1, DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1,
+    type DeploymentNativeComposeFailureV1, describeDeploymentImageResolutionFailureV1,
+    DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1,
     projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBuildSupportV1Schema, DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
@@ -57,6 +59,51 @@ export function rethrowDeploymentSourceAcquisitionFailure(error: unknown, source
     throw error;
 }
 
+/** Durable Receipts keep structural Compose failure facts only, never raw subprocess stderr. */
+export function stripDeploymentNativeComposeStderrTail(
+    nativeCompose: DeploymentNativeComposeFailureV1,
+): DeploymentNativeComposeFailureV1 {
+    return { subcommand: nativeCompose.subcommand, exitStatus: nativeCompose.exitStatus };
+}
+
+/** Durable Receipts keep structural Stage Log provenance only, never carried-forward legacy excerpts. */
+export function stripDeploymentStageLogExcerpts(
+    stageLogs: readonly DeploymentStageLogV1[],
+): DeploymentStageLogV1[] {
+    return stageLogs.map(({ excerpt: _excerpt, ...provenance }) => provenance);
+}
+
+function stripReceiptFailureTextExcerpts(failure: DeploymentReceiptFailureV1): DeploymentReceiptFailureV1 {
+    if (!failure.nativeCompose || !('stderrTail' in failure.nativeCompose)) return failure;
+    return { ...failure, nativeCompose: stripDeploymentNativeComposeStderrTail(failure.nativeCompose) };
+}
+
+/** Single durable Receipt write choke point: strip subprocess stderr tails and legacy Stage Log excerpts. */
+export function stripDurableDeploymentReceiptTextExcerpts<
+    T extends DeploymentContentV1 & Readonly<{ cleanupFailure?: DeploymentReceiptFailureV1 }>,
+>(content: T): T {
+    const failure = content.failure ? stripReceiptFailureTextExcerpts(content.failure) : content.failure;
+    const cleanupFailure = content.cleanupFailure
+        ? stripReceiptFailureTextExcerpts(content.cleanupFailure) : content.cleanupFailure;
+    const ownServer = content.ownServer?.stageLogs?.some(log => 'excerpt' in log)
+        ? { ...content.ownServer, stageLogs: stripDeploymentStageLogExcerpts(content.ownServer.stageLogs) }
+        : content.ownServer;
+    const platform = content.platform?.stageLogs?.some(log => 'excerpt' in log)
+        ? { ...content.platform, stageLogs: stripDeploymentStageLogExcerpts(content.platform.stageLogs) }
+        : content.platform;
+    if (failure === content.failure && cleanupFailure === content.cleanupFailure
+        && ownServer === content.ownServer && platform === content.platform) {
+        return content;
+    }
+    return {
+        ...content,
+        ...(failure !== undefined ? { failure } : {}),
+        ...(cleanupFailure !== undefined ? { cleanupFailure } : {}),
+        ...(ownServer !== undefined ? { ownServer } : {}),
+        ...(platform !== undefined ? { platform } : {}),
+    } as T;
+}
+
 /** One receipt projection for provider failures, including their effect provenance. */
 export function projectDeploymentReceiptFailure(result: ActionExecuteFailure,
     fallbackPhase: DeploymentReceiptFailureV1['phase']): DeploymentReceiptFailureV1 {
@@ -67,8 +114,9 @@ export function projectDeploymentReceiptFailure(result: ActionExecuteFailure,
     const sourceAdmission = DeploymentSourceAdmissionFailureV1Schema.safeParse(authorDetails);
     const validation = readDeploymentOutputValidation(result);
     const recovery = DeploymentFailureRecoveryV1Schema.safeParse(result.details).data;
-    const nativeCompose = recovery?.nativeCompose
+    const rawNativeCompose = recovery?.nativeCompose
         ?? (isRecord(result.details) ? DeploymentNativeComposeFailureV1Schema.safeParse(result.details.nativeCompose).data : undefined);
+    const nativeCompose = rawNativeCompose ? stripDeploymentNativeComposeStderrTail(rawNativeCompose) : undefined;
     return DeploymentReceiptFailureV1Schema.parse(projectDeploymentFailureRecoveryV1({ code: result.errorCode,
         phase: phase.success ? phase.data : fallbackPhase,
         ...recovery,

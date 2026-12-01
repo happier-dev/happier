@@ -291,8 +291,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             machineId: host.machineId, installationId: runtime.source.installationId, expected, onProvenance });
         try {
             if (expected) return { output, receipt };
-            const content = DeploymentOwnServerContentV1Schema.parse({ ...receipt.content, ownServer: { ...receipt.content.ownServer,
-                stageLogs: [...(receipt.content.ownServer.stageLogs ?? []), output.provenance] } });
+            const content = DeploymentOwnServerContentV1Schema.parse(captureOwnServerDeploymentStageLog(receipt.content, output));
             const written = await host.writeTransition({ environmentId: receipt.deployment.environmentId,
                 deploymentId: receipt.deployment.id, receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state: 'running',
                 content, context: request.context });

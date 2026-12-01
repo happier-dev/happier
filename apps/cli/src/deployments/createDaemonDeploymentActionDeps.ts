@@ -9,7 +9,7 @@ import { createOwnServerDataRoleBindingsForHost } from './targets/ownServer/data
 import { createDomainDnsActionsForHost } from './targets/domainDnsActionsForHost';
 import { isDeploymentDomainDnsActionIdV1 } from '@happier-dev/protocol';
 import { deploymentOutputValidationFailure } from './outputValidation';
-import { projectDeploymentException, projectDeploymentFailure } from './deploymentFailure';
+import { projectDeploymentException, projectDeploymentFailure, stripDurableDeploymentReceiptTextExcerpts } from './deploymentFailure';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readExpectedDownDomainReferencesForHost, readTelemetryCollectorDomainForHost,
@@ -754,7 +754,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (!identity || !accountId) return failure('target_mismatch');
                 const receipt = request.receiptHeader;
                 if (request.state === 'skipped') return failure('deployment_conflict');
-                const content = request.content;
+                const content = request.content ? stripDurableDeploymentReceiptTextExcerpts(request.content) : undefined;
                 const binding = request.context.externalActionExecutionAuthorization?.binding;
                 const restoring = binding?.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1;
                 const settled = ['succeeded', 'running_unverified', 'failed', 'cancelled', 'outcome_unknown'].includes(request.state);
@@ -800,11 +800,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const environment = environmentOutcome.value;
                 const link = environment?.targetLinks.find(item => item.id === receipt.targetLinkId);
                 if (environment && !link) return failure('target_mismatch');
-                const uniformProof = link?.source.kind === 'plugin' && request.content?.platform
-                    ? { expectedTargetLinkRevision: request.observedTargetLinkRevision ?? request.content.platform.targetLinkRevision }
+                const uniformProof = link?.source.kind === 'plugin' && content?.platform
+                    ? { expectedTargetLinkRevision: request.observedTargetLinkRevision ?? content.platform.targetLinkRevision }
                     : link?.source.kind === 'host' ? readDeploymentUniformTargetLinkRevisionV1({ deploymentId: receipt.id,
                         actionOperationId: receipt.actionOperationId,
-                        targetLink: link, content: DeploymentOwnServerContentV1Schema.parse(request.content) }) : undefined;
+                        targetLink: link, content: DeploymentOwnServerContentV1Schema.parse(content) }) : undefined;
                 if (link && uniformProof == null) return failure('deployment_conflict');
                 const body: Omit<DeploymentTransitionInputV1, 'proof'> = {
                     serverId: request.context.externalActionExecutionAuthorization?.binding.serverIdentityId ?? host.serverId,
@@ -909,14 +909,15 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
             if (teardown && context.presentUserConfirmation?.actionId === binding.actionId
                 && context.presentUserConfirmation.reviewedDeploymentInput !== undefined) return refuse('approval_stale');
+            const durableContent = stripDurableDeploymentReceiptTextExcerpts(content);
             const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts,
                 owner: environment.environment.owner, async assertCurrent() {
                     await assertCandidateCurrent();
                     await assertEnvironmentContentOwnerCurrent({ environmentId: environment.environment.id, context }, environment.environment.owner);
                 }, content: { prepareRecipients: true,
                     ...await candidateIdentity(environment.environment.id, context, 'receipt', environment.environment),
-                    header: createDeploymentReceiptArtifactHeaderV1(environment.content.name, content),
-                    body: JSON.stringify(content), signal: context.signal, beforeWrite: assertCandidateCurrent,
+                    header: createDeploymentReceiptArtifactHeaderV1(environment.content.name, durableContent),
+                    body: JSON.stringify(durableContent), signal: context.signal, beforeWrite: assertCandidateCurrent,
                     authorizationHeaders: candidateArtifactAuthorization(context),
                 } }));
             return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
@@ -1570,12 +1571,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             await assertCandidateCurrent();
             const staged = staging.artifact;
             if (!staged) return failure('deployment_content_unavailable');
+            const durableContent = stripDurableDeploymentReceiptTextExcerpts(content);
             const updated = await atHome(() => artifacts.update({ artifactId: staged.artifactId, expectedRevision: staged.revision,
-                header: createDeploymentReceiptArtifactHeaderV1(environment.content.name, content), body: JSON.stringify(content),
+                header: createDeploymentReceiptArtifactHeaderV1(environment.content.name, durableContent), body: JSON.stringify(durableContent),
                 signal: request.context.signal, beforeWrite: assertCandidateCurrent,
                 authorizationHeaders: candidateArtifactAuthorization(request.context) }));
             if (!updated.ok) return failure(updated.errorCode);
-            return { ok: true, content, input: DeploymentDeployInputV1Schema.parse({ serverId: host.serverId,
+            return { ok: true, content: durableContent, input: DeploymentDeployInputV1Schema.parse({ serverId: host.serverId,
                 environmentId: request.environmentId, targetLinkId: request.targetLinkId,
                 expectedRevision: environment.environment.revision, expectedTargetLinkRevision: link.revision,
                 requestKey: request.requestKey ?? randomUUID(), ...(request.whenBusy ? { whenBusy: request.whenBusy } : {}),
@@ -2678,8 +2680,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 let retainedSource: DeploymentReceiptDetailV1 | undefined;
                 let preparedCandidate: Readonly<{ title: string; content: DeploymentContentV1 }> | undefined;
                 let input: OwnServerDeploymentReviewRequest['input'];
-                const createCandidate = async (environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1) => {
+                const createCandidate = async (environment: DeploymentEnvironmentDetailV1, rawContent: DeploymentContentV1) => {
                     const context = originalRequest.context;
+                    const content = stripDurableDeploymentReceiptTextExcerpts(rawContent);
                     const header = createDeploymentReceiptArtifactHeaderV1(environment.content.name, content);
                     const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts,
                         owner: environment.environment.owner,
@@ -2917,11 +2920,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     if (previewDomain) content = { ...content, previewDomain };
                 }
                 if (!isDeepStrictEqual(content, candidate.content)) {
+                    const durableContent = stripDurableDeploymentReceiptTextExcerpts(content);
                     const owner = await readContentOwner();
                     const effective = await atHome(async () => createDeploymentArtifactForHost({ artifacts, owner,
-                        assertCurrent: assertContentOwnerCurrent, content: { prepareRecipients: true, header: createDeploymentReceiptArtifactHeaderV1(candidate.title, content),
+                        assertCurrent: assertContentOwnerCurrent, content: { prepareRecipients: true, header: createDeploymentReceiptArtifactHeaderV1(candidate.title, durableContent),
                         ...await candidateIdentity(request.input.environmentId, request.context, 'receipt', metadata.environment, request.admittedTemplateSource),
-                        body: JSON.stringify(content), signal: request.context.signal, beforeWrite: () => assertCurrent(request.context),
+                        body: JSON.stringify(durableContent), signal: request.context.signal, beforeWrite: () => assertCurrent(request.context),
                         authorizationHeaders: candidateArtifactAuthorization(request.context) } }));
                     effectInput = { ...effectInput, contentArtifactId: effective.artifactId,
                         contentHeaderVersion: effective.revision.headerVersion, contentBodyVersion: effective.revision.bodyVersion };
@@ -2983,15 +2987,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (nativeCandidate.ownServer) {
                     return { input: effectInput, preview };
                 }
-                const reviewedBody = JSON.stringify({ ...content, ownServer: { approvedInputBasis: reviewed.inputBasis,
+                const reviewedContent = stripDurableDeploymentReceiptTextExcerpts({ ...content, ownServer: { approvedInputBasis: reviewed.inputBasis,
                     ...(sourceImageArchives === undefined ? {} : { imageArchives: sourceImageArchives }) } });
+                const reviewedBody = JSON.stringify(reviewedContent);
                 if (authorsCandidate || request.context.externalActionExecutionAuthorization?.binding.deploymentCandidatePublication
                     && effectInput.contentArtifactId === request.context.externalActionExecutionAuthorization.binding.deploymentCandidatePublication.contentArtifactId) {
                     // This invocation owns the fresh candidate. Retain the same
                     // identity P42 admitted; supplied/approved heads remain immutable.
                     const updated = await atHome(() => artifacts.update({ artifactId: effectInput.contentArtifactId,
                         expectedRevision: { headerVersion: effectInput.contentHeaderVersion, bodyVersion: effectInput.contentBodyVersion },
-                        header: createDeploymentReceiptArtifactHeaderV1(candidate.title, content), body: reviewedBody,
+                        header: createDeploymentReceiptArtifactHeaderV1(candidate.title, reviewedContent), body: reviewedBody,
                         signal: request.context.signal, beforeWrite: () => assertCurrent(request.context),
                         authorizationHeaders: candidateArtifactAuthorization(request.context) }));
                     if (!updated.ok) return failure(updated.errorCode);
@@ -3000,7 +3005,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 }
                 const owner = await readContentOwner();
                 const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts, owner,
-                    assertCurrent: assertContentOwnerCurrent, content: { prepareRecipients: true, header: createDeploymentReceiptArtifactHeaderV1(candidate.title, content),
+                    assertCurrent: assertContentOwnerCurrent, content: { prepareRecipients: true, header: createDeploymentReceiptArtifactHeaderV1(candidate.title, reviewedContent),
                     ...await candidateIdentity(request.input.environmentId, request.context, 'receipt', metadata.environment, request.admittedTemplateSource),
                     body: reviewedBody,
                     signal: request.context.signal, beforeWrite: () => assertCurrent(request.context),

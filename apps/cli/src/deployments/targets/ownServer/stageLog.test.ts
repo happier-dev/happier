@@ -2,7 +2,9 @@ import { mkdtemp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { openOwnServerDeploymentStageLog, readOwnServerDeploymentStageLogs } from './stageLog';
+import { captureOwnServerDeploymentStageLog, openOwnServerDeploymentStageLog, readOwnServerDeploymentStageLogs } from './stageLog';
+import { stripDurableDeploymentReceiptTextExcerpts } from '../../deploymentFailure';
+import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths';
 import { MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES } from '@/plugins/runtime/invocation/services/managedServiceNativeLogBudget';
 import { createStablePluginUiResourceWatchOwner } from '@/plugins/runtime/invocation/services/uiResourceWatch';
@@ -354,6 +356,74 @@ describe('operation-owned deployment stage file', () => {
                 } });
             } finally { await file.close(); }
         } finally { await rm(deploymentRoot, { recursive: true, force: true }); }
+    });
+    it('strips carried-forward legacy stage-log excerpts from other Machines on multi-Machine rollout updates', () => {
+        const legacySecret = 'legacy-member-a-stage-excerpt-secret';
+        const sourceIntent = {
+            kind: 'stored' as const,
+            contentRevision: 1,
+            composeDigest: `sha256:${'b'.repeat(64)}`,
+            document: 'services:\n  app:\n    image: nginx\n',
+            profiles: [],
+            services: ['app'],
+        };
+        const historical = DeploymentOwnServerContentV1Schema.parse({
+            sourceIntent,
+            machines: ['machine-a', 'machine-b'],
+            buildMachineId: 'machine-a',
+            onFailure: 'rollbackAll',
+            images: [],
+            machineResults: [],
+            steps: [],
+            ownServer: {
+                approvedInputBasis: {
+                    v: 1,
+                    environmentId: 'env-multi',
+                    environmentRevision: 1,
+                    targetLinkId: 'link-multi',
+                    targetLinkRevision: 1,
+                    sourceIntent,
+                    manifestFingerprint: 'fp-multi',
+                    configInputDigests: [],
+                    physicalProjectName: 'proj-multi',
+                    toolVersion: '2.29.0',
+                    services: ['app'],
+                    profiles: [],
+                    members: [
+                        { machineId: 'machine-a', installationId: 'installation-a' },
+                        { machineId: 'machine-b', installationId: 'installation-b' },
+                    ],
+                    bindings: [],
+                    images: [],
+                },
+                stageLogs: [{
+                    machineId: 'machine-a',
+                    installationId: 'installation-a',
+                    relativePath: '.happier/deploy.log',
+                    excerpt: { text: legacySecret, truncated: true },
+                    steps: [{ ref: 'activate', range: { start: 0, end: 64 } }],
+                }],
+            },
+        });
+        const memberBProvenance = {
+            machineId: 'machine-b',
+            installationId: 'installation-b',
+            relativePath: '.happier/deploy.log' as const,
+            steps: [{ ref: 'activate', range: { start: 0, end: null } }],
+        };
+        const captured = captureOwnServerDeploymentStageLog(historical, { provenance: memberBProvenance });
+        const durable = stripDurableDeploymentReceiptTextExcerpts(captured);
+        expect(durable.ownServer?.stageLogs).toEqual([
+            {
+                machineId: 'machine-a',
+                installationId: 'installation-a',
+                relativePath: '.happier/deploy.log',
+                steps: [{ ref: 'activate', range: { start: 0, end: 64 } }],
+            },
+            memberBProvenance,
+        ]);
+        expect(JSON.stringify(captured)).not.toContain(legacySecret);
+        expect(JSON.stringify(durable)).not.toContain(legacySecret);
     });
     it('pages UTF-8 bytes including BOM, follows appends after reopen, and refuses rotation or cancellation', async () => {
         const deploymentRoot = await mkdtemp(join(tmpdir(), 'happier-stage-reader-'));

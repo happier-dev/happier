@@ -6,7 +6,7 @@ import { createActionExecuteFailureError, ActionExecuteFailureSchema, projectAct
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createMachineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { logger } from '@/ui/logger';
-import { projectDeploymentException, projectDeploymentFailure, projectDeploymentReceiptFailure, privateServiceForwardAcquisitionError } from './deploymentFailure';
+import { projectDeploymentException, projectDeploymentFailure, projectDeploymentReceiptFailure, privateServiceForwardAcquisitionError, stripDurableDeploymentReceiptTextExcerpts } from './deploymentFailure';
 import { inspectNativeComposeStorage } from '@/daemon/local/services/launch/nativeComposeStorage';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
@@ -357,5 +357,93 @@ describe('deployment native typed reason', () => {
         const recovery = readDeploymentFailureRecoveryV1(receipt.code, { failure: receipt });
         expect(recovery).toMatchObject({ remedy: receipt.remedy, nextAction: { destination: 'settings' } });
         expect(recovery.remedy).toMatch(/Start First/);
+    });
+
+    it('strips subprocess stderrTail from durable Native Compose activation Receipt failures while keeping structural facts', () => {
+        const secret = 'opaque-unleased-compose-secret';
+        const failure = {
+            ok: false as const,
+            errorCode: 'native_failed',
+            error: 'native_failed',
+            effectAttempted: true,
+            details: {
+                requiredFact: 'deploymentActionResult',
+                remedy: 'Review deployment logs and retry.',
+                nativeCompose: { subcommand: 'up', exitStatus: 1, stderrTail: `compose error: ${secret}` },
+            },
+        };
+        const receiptFailure = projectDeploymentReceiptFailure(failure, 'activate');
+        expect(receiptFailure.nativeCompose).toEqual({ subcommand: 'up', exitStatus: 1 });
+        expect(receiptFailure.nativeCompose?.stderrTail).toBeUndefined();
+        expect(JSON.stringify(receiptFailure)).not.toContain(secret);
+
+        const sourceIntent = {
+            kind: 'stored' as const,
+            contentRevision: 1,
+            composeDigest: `sha256:${'a'.repeat(64)}`,
+            document: 'services:\n  app:\n    image: nginx\n',
+            profiles: [],
+            services: ['app'],
+        };
+        const rawReceipt = DeploymentOwnServerContentV1Schema.parse({
+            sourceIntent,
+            machines: ['machine-a'],
+            buildMachineId: 'machine-a',
+            onFailure: 'rollbackAll',
+            images: [],
+            machineResults: [],
+            steps: [],
+            failure: {
+                code: 'native_failed',
+                phase: 'activate',
+                nativeCompose: { subcommand: 'up', exitStatus: 1, stderrTail: secret },
+            },
+            ownServer: {
+                approvedInputBasis: {
+                    v: 1,
+                    environmentId: 'env-1',
+                    environmentRevision: 1,
+                    targetLinkId: 'link-1',
+                    targetLinkRevision: 1,
+                    sourceIntent,
+                    manifestFingerprint: 'fp-1',
+                    configInputDigests: [],
+                    physicalProjectName: 'proj-1',
+                    toolVersion: '2.29.0',
+                    services: ['app'],
+                    profiles: [],
+                    members: [{ machineId: 'machine-a', installationId: 'inst-a' }],
+                    bindings: [],
+                    images: [],
+                },
+                stageLogs: [{
+                    machineId: 'machine-a',
+                    installationId: 'inst-a',
+                    relativePath: '.happier/deploy.log',
+                    excerpt: { text: 'legacy-stage-log-secret', truncated: false },
+                    steps: [{ ref: 'activate', range: { start: 0, end: 12 } }],
+                }],
+            },
+        });
+        const stripped = stripDurableDeploymentReceiptTextExcerpts({
+            ...rawReceipt,
+            cleanupFailure: {
+                code: 'native_failed',
+                phase: 'cleanup',
+                nativeCompose: { subcommand: 'down', exitStatus: 2, stderrTail: 'opaque-cleanup-compose-secret' },
+            },
+        });
+        expect(stripped.failure?.nativeCompose).toEqual({ subcommand: 'up', exitStatus: 1 });
+        expect(stripped.cleanupFailure?.nativeCompose).toEqual({ subcommand: 'down', exitStatus: 2 });
+        expect(stripped.ownServer?.stageLogs).toEqual([{
+            machineId: 'machine-a',
+            installationId: 'inst-a',
+            relativePath: '.happier/deploy.log',
+            steps: [{ ref: 'activate', range: { start: 0, end: 12 } }],
+        }]);
+        const serialized = JSON.stringify(stripped);
+        expect(serialized).not.toContain(secret);
+        expect(serialized).not.toContain('opaque-cleanup-compose-secret');
+        expect(serialized).not.toContain('legacy-stage-log-secret');
     });
 });

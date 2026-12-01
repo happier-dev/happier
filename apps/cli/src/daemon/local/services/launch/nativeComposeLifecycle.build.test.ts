@@ -73,8 +73,11 @@ describe('phase-correct native platform image production', () => {
                 stderrTail: expect.stringContaining('candidate.compose.json') } };
             expect(failure).toMatchObject({ ok: false, errorCode: 'native_failed', details });
             expect(child).toMatchObject({ ok: false, errorCode: 'native_failed', details });
-            expect(projectDeploymentReceiptFailure(projectDeploymentFailure('native_failed',
-                new Error('refused', { cause: child })), 'build')).toMatchObject({ code: 'native_failed', ...details });
+            const receipt = projectDeploymentReceiptFailure(projectDeploymentFailure('native_failed',
+                new Error('refused', { cause: child })), 'build');
+            expect(receipt).toMatchObject({ code: 'native_failed', nativeCompose: { subcommand: 'config', exitStatus: 23 } });
+            expect(receipt.nativeCompose?.stderrTail).toBeUndefined();
+            expect(JSON.stringify(receipt)).not.toContain('candidate.compose.json');
             expect(JSON.stringify(child)).not.toContain('fixture-password');
             expect(JSON.stringify(child)).not.toContain('buildkit-only-fixture-secret');
             expect(JSON.stringify(child)).toContain('older diagnostic '.repeat(512));
@@ -95,7 +98,10 @@ describe('phase-correct native platform image production', () => {
             const nativeCompose = { subcommand: 'version', exitStatus: 125,
                 stderrTail: expect.stringContaining('unknown flag: --short') };
             expect(failure).toMatchObject({ ok: false, errorCode: 'native_failed', details: { nativeCompose } });
-            expect(projectDeploymentReceiptFailure(failure, 'build')).toMatchObject({ nativeCompose });
+            const receipt = projectDeploymentReceiptFailure(failure, 'build');
+            expect(receipt).toMatchObject({ nativeCompose: { subcommand: 'version', exitStatus: 125 } });
+            expect(receipt.nativeCompose?.stderrTail).toBeUndefined();
+            expect(JSON.stringify(receipt)).not.toContain('unknown flag: --short');
             expect(JSON.stringify(failure)).not.toContain('fixture-password');
             expect(requests.some(({ args }) => args.includes('config'))).toBe(false);
         }, { failureOutput: { command: 'compose-version', exitCode: 125, stderr } });
